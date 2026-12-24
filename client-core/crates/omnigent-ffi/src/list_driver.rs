@@ -593,7 +593,7 @@ impl Engine {
                 .and_then(|list| list.viewer_id.as_deref());
             self.read.set_projects(&saved.projects, viewer);
             self.emit(CoreEvent::ProjectsLoaded {
-                projects: saved.projects.iter().cloned().map(Into::into).collect(),
+                projects: saved.projects.clone(),
                 sort_mode: sort_mode(saved.sort),
             });
         }

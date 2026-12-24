@@ -28,6 +28,7 @@ const MAX_GRANT_PAGES: usize = 10;
 /// Those are `/`, `/root`, or a direct child of `/home`, `/Users` or `/var/home`, after `.` and
 /// `..` resolve. A relative path is not blocked.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn workspace_sharing_blocked(workspace: &str) -> bool {
     if !workspace.starts_with('/') {
         return false;
@@ -59,7 +60,8 @@ pub struct SessionGrant {
 
 /// The automation that keeps a session's shares (`managed_by_automation`): each of its runs,
 /// and each change to its sharing, replaces them with its own list.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ManagingAutomation {
     /// Its id.
     pub id: String,
@@ -78,7 +80,8 @@ pub struct SessionPermissions {
 
 /// Whether people with read access may browse a session's files (`share_workspace_files`), and
 /// the folder they would browse.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct WorkspaceSharing {
     /// Read access includes the session's files and changes.
     pub enabled: bool,

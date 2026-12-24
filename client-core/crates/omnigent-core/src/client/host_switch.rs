@@ -45,7 +45,9 @@ pub struct SandboxMoveTarget {
 }
 
 /// The sign-in prompt the session's terminal shows now.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "SessionSignInLink"))]
 pub struct SignInLink {
     /// A sign-in is waiting in the terminal.
     pub pending: bool,

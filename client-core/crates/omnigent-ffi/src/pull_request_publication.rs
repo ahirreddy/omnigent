@@ -5,52 +5,9 @@ use crate::{
     pull_request_detail::MergeMethod,
 };
 use omnigent_core::pull_request_publication as core;
-
-/// A reaction group on one comment.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct PublishedReaction {
-    /// Provider reaction name.
-    pub content: String,
-    /// Number of reactions.
-    pub count: u64,
-    /// Whether the viewer reacted, when known.
-    pub viewer_reacted: Option<bool>,
-}
-
-/// Published comment ID, authorized actions and observed reactions.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct CommentPublication {
-    /// Numeric provider comment ID.
-    pub number: u64,
-    /// This account can edit its comment.
-    pub can_edit: bool,
-    /// This account can delete its comment.
-    pub can_delete: bool,
-    /// This account can change a reaction.
-    pub can_react: bool,
-    /// Reported reaction groups.
-    pub reactions: Vec<PublishedReaction>,
-}
-
-impl From<core::CommentPublication> for CommentPublication {
-    fn from(value: core::CommentPublication) -> Self {
-        Self {
-            number: value.number,
-            can_edit: value.can_edit,
-            can_delete: value.can_delete,
-            can_react: value.can_react,
-            reactions: value
-                .reactions
-                .into_iter()
-                .map(|r| PublishedReaction {
-                    content: r.content,
-                    count: r.count,
-                    viewer_reacted: r.viewer_reacted,
-                })
-                .collect(),
-        }
-    }
-}
+pub use omnigent_core::pull_request_publication::{
+    CommentPublication, Reaction as PublishedReaction,
+};
 
 /// A specific change the user confirmed.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
@@ -124,7 +81,7 @@ impl ClientCore {
     ) -> Result<(), CoreError> {
         use PublishedPullRequestChange as Input;
         let change = match &change {
-            Input::AutoMerge { method, head } => core::Change::AutoMerge((*method).into(), head),
+            Input::AutoMerge { method, head } => core::Change::AutoMerge(*method, head),
             Input::Resolution { thread, resolved } => core::Change::Resolution(thread, *resolved),
             Input::Edit {
                 inline,
@@ -144,9 +101,7 @@ impl ClientCore {
                 content,
                 add,
             } => core::Change::React(*inline, *number, content, *add),
-            Input::Review { event, head, body } => {
-                core::Change::Review((*event).into(), head, body)
-            }
+            Input::Review { event, head, body } => core::Change::Review(*event, head, body),
         };
         self.sessions()
             .publish_pull_request_change(&session_id, &pr_url, change)

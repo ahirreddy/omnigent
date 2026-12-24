@@ -23,7 +23,8 @@ pub const HOST_OFFLINE_RETRIES: u32 = 12;
 const HOST_OFFLINE_MAX_DELAY_MS: u64 = 15_000;
 
 /// The poll intervals for one `session.github.info`, in milliseconds.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PullRequestPolling {
     /// The open panel showing this PR's detail.
     pub panel_ms: Option<u64>,
@@ -137,6 +138,10 @@ pub fn linked_poll_ms(statuses: impl IntoIterator<Item = PullRequestStatus>) -> 
 /// The wait before retry `attempt` (0-based) of a read that found the host offline: 1, 2, 4
 /// and 8 seconds, then 15; `None` after retry [`HOST_OFFLINE_RETRIES`].
 #[must_use]
+#[cfg_attr(
+    feature = "uniffi",
+    uniffi::export(name = "pull_request_host_offline_retry_ms")
+)]
 pub fn host_offline_retry_delay_ms(attempt: u32) -> Option<u64> {
     if attempt > HOST_OFFLINE_RETRIES {
         return None;

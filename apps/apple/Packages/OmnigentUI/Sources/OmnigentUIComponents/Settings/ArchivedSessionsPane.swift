@@ -1,4 +1,5 @@
 import Foundation
+import OmnigentCoreFFI
 import OmnigentPlatform
 
 #if os(macOS)
@@ -225,13 +226,11 @@ private final class ArchivedSessionsList: NativeSlot {
   private let discovery = NativeObservation()
   private var task: Task<Void, Never>?
 
+  private var table: BoundControl<ArchivedSessionsTable>?
   #if os(macOS)
-    private var table: BoundControl<MacArchivedSessionsTable>?
     private let header = NativeSlot(frame: .zero)
     private let body = NativeSlot(frame: .zero)
     private let more = NativeSlot(frame: .zero)
-  #else
-    private var table: BoundControl<TouchArchivedSessionsTable>?
   #endif
 
   init(source: NativeValue<ArchivedSessionsPane>, in context: NativeViewContext) {
@@ -280,21 +279,22 @@ private final class ArchivedSessionsList: NativeSlot {
     }
   }
 
-  #if os(macOS)
-    private func show(_ groups: [ArchivedGroup], _ controls: ArchivedSessionControls) {
-      let source = page.source.value
-      let context = page.context
+  private func show(_ groups: [ArchivedGroup], _ controls: ArchivedSessionControls) {
+    let source = page.source.value
+    let context = page.context
+    let restore: (@MainActor (SessionSummary) -> Void)? =
+      source.actions.unarchive == nil ? nil : { @MainActor [page] in page.unarchive($0) }
+    let remove: (@MainActor (String) -> Void)? =
+      source.actions.delete == nil ? nil : { @MainActor [page] in page.confirmDelete([$0])?() }
+    #if os(macOS)
       header.content = ArchiveHeader.make(controls, in: context)
       if let message = controls.emptyMessage {
         body.content = context.formDetail(message)
       } else {
-        let model = MacArchivedSessionsTable(
-          groups: groups, selection: page.selection,
-          allowsUnarchive: source.actions.unarchive != nil,
-          allowsDelete: source.actions.delete != nil,
-          protectedIDs: page.protectedIDs,
-          select: { [page] in page.selected($0).value.toggle() }, restore: page.unarchive,
-          remove: { [page] in page.confirmDelete([$0])?() })
+        let model = ArchivedSessionsTable(
+          groups: groups, selection: page.selection, protectedIDs: page.protectedIDs,
+          select: { [page] in page.selected($0).value.toggle() }, restore: restore, remove: remove,
+          loadMore: nil, header: nil)
         if let table {
           table.apply(model, in: context)
         } else {
@@ -307,28 +307,19 @@ private final class ArchivedSessionsList: NativeSlot {
       } else {
         more.content = nil
       }
-    }
-  #else
-    private func show(_ groups: [ArchivedGroup], _ controls: ArchivedSessionControls) {
-      let source = page.source.value
-      let restore: (@MainActor (SessionSummary) -> Void)? =
-        source.actions.unarchive == nil ? nil : { @MainActor [page] in page.unarchive($0) }
-      let remove: (@MainActor (String) -> Void)? =
-        source.actions.delete == nil ? nil : { @MainActor [page] in page.confirmDelete([$0])?() }
-      let model = TouchArchivedSessionsTable(
-        groups: groups, selection: page.selection,
-        protectedIDs: page.protectedIDs, select: { [page] in page.selected($0).value.toggle() },
-        restore: restore, remove: remove,
-        loadMore: source.hasMore ? source.actions.loadMoreArchived : nil,
-        header: controls)
+    #else
+      let model = ArchivedSessionsTable(
+        groups: groups, selection: page.selection, protectedIDs: page.protectedIDs,
+        select: { [page] in page.selected($0).value.toggle() }, restore: restore, remove: remove,
+        loadMore: source.hasMore ? source.actions.loadMoreArchived : nil, header: controls)
       if let table {
-        table.apply(model, in: page.context)
+        table.apply(model, in: context)
       } else {
-        table = BoundControl(model, in: page.context)
+        table = BoundControl(model, in: context)
         content = table
       }
-    }
-  #endif
+    #endif
+  }
 }
 
 #if os(macOS)
@@ -379,3 +370,255 @@ private final class ArchivedSessionsList: NativeSlot {
     }
   }
 #endif
+
+// MARK: - ArchivedSessionsTable
+
+enum ArchiveSectionID: Hashable {
+  case header
+  case date(String)
+  case loadMore
+}
+
+enum ArchiveRowID: Hashable {
+  case header
+  case session(String)
+  case loadMore
+}
+
+/// Cross-platform archived sessions list backed by ``NativeListView``.
+struct ArchivedSessionsTable: NativeControlConfiguration {
+  let groups: [ArchivedGroup]
+  let selection: Set<String>
+  let protectedIDs: Set<String>
+  let select: @MainActor (String) -> Void
+  let restore: (@MainActor (SessionSummary) -> Void)?
+  let remove: (@MainActor (String) -> Void)?
+  let loadMore: (@MainActor () -> Void)?
+  let header: ArchivedSessionControls?
+
+  func makeCoordinator() -> Coordinator { Coordinator() }
+  typealias Control = NativeListView<ArchiveSectionID, ArchiveRowID>
+  func makeControl(context: Context) -> NativeListView<ArchiveSectionID, ArchiveRowID> {
+    context.coordinator.list
+  }
+
+  func refresh(_ list: NativeListView<ArchiveSectionID, ArchiveRowID>, context: Context) {
+    context.coordinator.apply(self, environment: context.environment)
+  }
+
+  @MainActor
+  final class Coordinator {
+    let list: NativeListView<ArchiveSectionID, ArchiveRowID>
+    private var model: ArchivedSessionsTable?
+    private var sessionsByID: [String: SessionSummary] = [:]
+    private var environment = NativeViewContext()
+    #if os(iOS)
+      private var reveal: SettingsReveal?
+    #endif
+
+    init() {
+      #if os(macOS)
+        list = NativeListView(style: .plain, scrolls: true, rowHeight: .fixed(44))
+      #else
+        list = NativeListView(style: .insetGrouped, scrolls: true, rowHeight: .automatic(estimated: 70))
+      #endif
+      list.selectionMode = .none
+      list.highlightStyle = .none
+      list.preserveScrollAnchor = true
+      list.isAnchorCandidate = {
+        if case .session = $0 { return true }
+        return false
+      }
+      list.allowsInnerControlFocus = true
+      list.trailingSwipeActions = { [weak self] row in self?.rowActions(for: row) ?? [] }
+      list.contextMenu = { [weak self] row in self?.rowActions(for: row) ?? [] }
+      configurePlatform()
+    }
+
+    private func configurePlatform() {
+      #if os(macOS)
+        list.tableView.setAccessibilityLabel("Archived sessions")
+        list.rowHeight = .measured(estimated: 44) { [weak self] row, width in
+          guard let self, case .session(let id) = row, let session = sessionsByID[id], let model
+          else { return 44 }
+          return MacArchiveSessionCell.height(
+            for: session, width: width, restore: model.restore != nil,
+            delete: model.remove != nil && !model.protectedIDs.contains(id))
+        }
+        list.makeHeader = { _ in
+          let field = NSTextField(labelWithString: "")
+          field.font = .boldSystemFont(ofSize: NSFont.smallSystemFontSize)
+          field.textColor = .secondaryLabelColor
+          return field
+        }
+        list.configureHeader = { view, section in
+          guard case .date(let label) = section, let field = view as? NSTextField else { return }
+          field.stringValue = label
+        }
+        list.reuseID = { _ in "archive-session" }
+        list.makeRow = { _ in MacArchiveSessionCell() }
+        list.configureRow = { [weak self] view, row, _ in
+          guard let self, case .session(let id) = row, let session = sessionsByID[id],
+            let cell = view as? MacArchiveSessionCell, let model
+          else { return }
+          cell.apply(
+            session, selected: model.selection.contains(id), restore: model.restore != nil,
+            delete: model.remove != nil && !model.protectedIDs.contains(id),
+            enabled: environment.isEnabled)
+          cell.didSelect = { [weak self] in self?.performSelect(id) }
+          cell.didRestore = { [weak self] in self?.performRestore(id) }
+          cell.didDelete = { [weak self] in self?.performRemove(id) }
+        }
+      #else
+        list.tableView.accessibilityIdentifier = "archived-sessions-list"
+        list.activationPolicy = .singleClick
+        list.canSelect = { $0 == .loadMore }
+        list.onActivate = { [weak self] row, _ in
+          if row == .loadMore { self?.model?.loadMore?() }
+        }
+        list.reuseID = { row in
+          switch row {
+          case .header: "archive-header"
+          case .session: "archived-session"
+          case .loadMore: "archive-page"
+          }
+        }
+        list.makeUIKitCell = { _, key in
+          switch key {
+          case "archive-header": TouchArchivedHeaderCell(style: .default, reuseIdentifier: key)
+          case "archived-session": TouchArchivedSessionCell(style: .default, reuseIdentifier: key)
+          default: UITableViewCell(style: .default, reuseIdentifier: key)
+          }
+        }
+        list.configureUIKitCell = { [weak self] cell, row, _ in
+          self?.configureTouchCell(cell, row: row)
+        }
+      #endif
+    }
+
+    func apply(_ next: ArchivedSessionsTable, environment: NativeViewContext) {
+      let previous = model
+      model = next
+      self.environment = environment
+      sessionsByID = Dictionary(
+        next.groups.flatMap(\.sessions).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+      list.isEnabled = environment.isEnabled
+
+      let nextSections = buildSections(for: next)
+      let structureChanged = previous == nil || list.sections != nextSections
+      if structureChanged {
+        list.apply(sections: nextSections)
+      } else {
+        list.reconfigureVisible()
+      }
+
+      #if os(macOS)
+        let heightsChanged =
+          previous?.groups != next.groups
+          || (previous?.remove == nil) != (next.remove == nil)
+          || (previous?.restore == nil) != (next.restore == nil)
+          || previous?.protectedIDs != next.protectedIDs
+        if heightsChanged && !structureChanged { list.invalidateRowHeights() }
+      #else
+        let request = environment.settingsRevealRequest?.wrappedValue
+        if request != reveal, request?.anchor == "settings.archived.retention" {
+          list.reveal(.header, position: .top)
+        }
+        reveal = request
+      #endif
+    }
+
+    private func buildSections(for model: ArchivedSessionsTable)
+      -> [NativeListSection<ArchiveSectionID, ArchiveRowID>]
+    {
+      var sections: [NativeListSection<ArchiveSectionID, ArchiveRowID>] = []
+      #if os(iOS)
+        sections.append(NativeListSection(id: .header, rows: [.header]))
+      #endif
+      for group in model.groups {
+        #if os(macOS)
+          let header: NativeListHeader = .custom(reuseID: "archive-date", height: 30)
+        #else
+          let header: NativeListHeader = .title(group.label)
+        #endif
+        sections.append(
+          NativeListSection(
+            id: .date(group.label), header: header, rows: group.sessions.map { .session($0.id) }))
+      }
+      #if os(iOS)
+        if model.loadMore != nil {
+          sections.append(NativeListSection(id: .loadMore, rows: [.loadMore]))
+        }
+      #endif
+      return sections
+    }
+
+    private func rowActions(for row: ArchiveRowID) -> [NativeListAction] {
+      guard environment.isEnabled, let model, case .session(let id) = row, sessionsByID[id] != nil
+      else { return [] }
+      var actions: [NativeListAction] = []
+      if model.remove != nil && !model.protectedIDs.contains(id) {
+        actions.append(
+          NativeListAction(
+            title: "Delete\u{2026}", symbol: "trash", isDestructive: true
+          ) { [weak self] in self?.performRemove(id) })
+      }
+      if model.restore != nil {
+        actions.append(
+          NativeListAction(title: "Unarchive", symbol: "tray.and.arrow.up") { [weak self] in
+            self?.performRestore(id)
+          })
+      }
+      return actions
+    }
+
+    private func performSelect(_ id: String) {
+      guard environment.isEnabled, sessionsByID[id] != nil else { return }
+      model?.select(id)
+    }
+
+    private func performRestore(_ id: String) {
+      guard environment.isEnabled, let session = sessionsByID[id], let restore = model?.restore
+      else { return }
+      restore(session)
+    }
+
+    private func performRemove(_ id: String) {
+      guard environment.isEnabled, sessionsByID[id] != nil, let model,
+        !model.protectedIDs.contains(id), let remove = model.remove
+      else { return }
+      remove(id)
+    }
+
+    #if os(iOS)
+      private func configureTouchCell(_ cell: UITableViewCell, row: ArchiveRowID) {
+        guard let model else { return }
+        switch row {
+        case .header:
+          cell.selectionStyle = .none
+          if let headerCell = cell as? TouchArchivedHeaderCell, let header = model.header {
+            headerCell.show(header, environment: environment)
+          }
+        case .session(let id):
+          cell.selectionStyle = .none
+          guard let sessionCell = cell as? TouchArchivedSessionCell, let session = sessionsByID[id]
+          else { return }
+          let canDelete = model.remove != nil && !model.protectedIDs.contains(id)
+          sessionCell.show(
+            session, selected: model.selection.contains(id), enabled: environment.isEnabled,
+            actions: .init(
+              select: { [weak self] in self?.performSelect(id) },
+              unarchive: model.restore == nil ? nil : { [weak self] in self?.performRestore(id) },
+              delete: canDelete ? { [weak self] in self?.performRemove(id) } : nil))
+        case .loadMore:
+          cell.selectionStyle = .default
+          var content = cell.defaultContentConfiguration()
+          content.text = "Load More"
+          content.textProperties.color = .tintColor
+          cell.contentConfiguration = content
+          cell.accessibilityTraits = .button
+        }
+      }
+    #endif
+  }
+}

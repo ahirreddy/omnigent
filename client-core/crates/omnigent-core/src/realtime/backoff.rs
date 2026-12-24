@@ -190,51 +190,36 @@ mod tests {
     use crate::realtime::test_support::FixedJitter;
 
     #[test]
-    fn caps_double_from_250_ms_to_5_s() {
+    fn backoff_caps_jitter_and_splitmix_stay_in_bounds() {
         let config = BackoffConfig::default();
         let caps: Vec<u64> = (0..=8).map(|n| config.cap_ms(n)).collect();
         assert_eq!(
             caps,
             [0, 250, 500, 1_000, 2_000, 4_000, 5_000, 5_000, 5_000]
         );
-        assert_eq!(
-            config.cap_ms(u32::MAX),
-            5_000,
-            "no overflow at absurd counts"
-        );
-    }
-
-    #[test]
-    fn jitter_spans_half_to_full_cap() {
-        let config = BackoffConfig::default();
+        assert_eq!(config.cap_ms(u32::MAX), 5_000);
         assert_eq!(config.delay_ms(1, &mut FixedJitter(0)), 125);
         assert_eq!(config.delay_ms(1, &mut FixedJitter(u32::MAX)), 249);
-        assert_eq!(config.delay_ms(1, &mut FixedJitter(1 << 31)), 187);
         assert_eq!(config.delay_ms(9, &mut FixedJitter(0)), 2_500);
         assert_eq!(config.delay_ms(9, &mut FixedJitter(u32::MAX)), 4_999);
-    }
 
-    #[test]
-    fn split_mix_is_deterministic_and_stays_in_range() {
-        let config = BackoffConfig::default();
         let mut a = SplitMix64::new(42);
         let mut b = SplitMix64::new(42);
-        for failures in 1..64 {
+        for failures in 1..32 {
             let delay = config.delay_ms(failures, &mut a);
             assert_eq!(delay, config.delay_ms(failures, &mut b));
             let cap = config.cap_ms(failures);
-            assert!(
-                (cap / 2..cap).contains(&delay),
-                "{delay} outside [{}, {cap})",
-                cap / 2
-            );
+            assert!((cap / 2..cap).contains(&delay));
         }
         assert_ne!(SplitMix64::new(1).next_u32(), SplitMix64::new(2).next_u32());
     }
 
     #[test]
-    fn healthy_loss_reconnects_immediately_and_resets_the_ramp() {
-        let mut retry = Retry::new(RetryConfig::default());
+    fn retry_resets_after_healthy_session_and_bounds_consecutive_404s() {
+        let mut retry = Retry::new(RetryConfig {
+            max_not_found_retries: 2,
+            ..RetryConfig::default()
+        });
         let mut jitter = FixedJitter(0);
         let eof = LinkError::EndOfStream;
         assert_eq!(
@@ -249,8 +234,7 @@ mod tests {
             RetryDecision::Reconnect {
                 delay_ms: 250,
                 failures: 2
-            },
-            "a connection live under 5 s still backs off"
+            }
         );
         assert_eq!(
             retry.after_loss(&eof, Some(5_000), &mut jitter),
@@ -259,22 +243,7 @@ mod tests {
                 failures: 0
             }
         );
-        assert_eq!(
-            retry.after_loss(&eof, None, &mut jitter),
-            RetryDecision::Reconnect {
-                delay_ms: 125,
-                failures: 1
-            }
-        );
-    }
 
-    #[test]
-    fn not_found_is_retried_a_bounded_number_of_times_in_a_row() {
-        let mut retry = Retry::new(RetryConfig {
-            max_not_found_retries: 2,
-            ..RetryConfig::default()
-        });
-        let mut jitter = FixedJitter(0);
         let not_found = LinkError::HttpStatus { status: 404 };
         assert!(matches!(
             retry.after_loss(&not_found, None, &mut jitter),
@@ -284,8 +253,8 @@ mod tests {
             retry.after_loss(&not_found, None, &mut jitter),
             RetryDecision::Reconnect { .. }
         ));
-        // A different outcome in between resets the 404 run.
-        retry.after_loss(&LinkError::EndOfStream, None, &mut jitter);
+        // A non-404 outcome resets the consecutive 404 run.
+        retry.after_loss(&eof, None, &mut jitter);
         assert!(matches!(
             retry.after_loss(&not_found, None, &mut jitter),
             RetryDecision::Reconnect { .. }

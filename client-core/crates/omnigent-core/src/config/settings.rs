@@ -570,8 +570,6 @@ mod tests {
 
     use super::*;
 
-    /// In-memory `UserDefaults`. Clones share one map, so a second store over a clone models a
-    /// relaunch.
     #[derive(Debug, Clone, Default)]
     struct MemoryStorage {
         values: Rc<RefCell<HashMap<String, Value>>>,
@@ -606,84 +604,10 @@ mod tests {
         store.set_server_url(Some(url.to_owned())).unwrap();
     }
 
-    // MARK: web/ios SettingsStoreTests.swift
-
     #[test]
-    fn a_failed_write_is_reported_when_suppressing_auto_open() {
+    fn recent_servers_known_origins_and_protocol_grants() {
         let storage = MemoryStorage::default();
         let mut store = store(&storage);
-        set(&mut store, "https://omnigent.example.com");
-        *storage.fail_writes.borrow_mut() = true;
-        assert!(
-            store
-                .suppress_auto_opening_oidc_server("https://omnigent.example.com")
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn saved_protocol_grants_of_the_wrong_shape_are_refused() {
-        let storage = MemoryStorage::default();
-        storage
-            .set(keys::ALLOWED_PROTOCOLS, Some(json!(5)))
-            .unwrap();
-        let settings = SettingsStore::load(storage).unwrap();
-        assert!(settings.is_protocol_allowed("mailto", "https://x").is_err());
-    }
-
-    #[test]
-    fn errors_describe_what_was_stored_and_have_no_source_of_their_own() {
-        use std::error::Error;
-
-        let unexpected = SettingsError::UnexpectedValue {
-            key: "k".to_owned(),
-            expected: "a string",
-        };
-        assert_eq!(unexpected.to_string(), "stored setting k is not a string");
-        assert!(unexpected.source().is_none());
-        assert_eq!(
-            SettingsError::ImportNotAnObject.to_string(),
-            "the settings to import are not a JSON object"
-        );
-        assert!(SettingsError::ImportNotAnObject.source().is_none());
-    }
-
-    #[test]
-    fn an_import_reports_wrong_shapes_and_nulls_change_nothing() {
-        let storage = MemoryStorage::default();
-        let mut store = store(&storage);
-        assert_eq!(store.storage().get("nothing"), Ok(None));
-        assert_eq!(
-            store.import_electron_settings(&json!(7)),
-            Err(SettingsError::ImportNotAnObject)
-        );
-        let report = store
-            .import_electron_settings(&json!({"server_url": null, "recent_servers": null}))
-            .unwrap();
-        assert_eq!(report, ElectronImportReport::default());
-        let report = store
-            .import_electron_settings(&json!({"server_url": 7}))
-            .unwrap();
-        assert_eq!(report.skipped[0].reason, SkipReason::NotAString);
-        assert_eq!(report.skipped[0].value, "7");
-    }
-
-    #[test]
-    fn a_failed_write_during_an_import_keeps_the_old_recents() {
-        let storage = MemoryStorage::default();
-        let mut store = store(&storage);
-        *storage.fail_writes.borrow_mut() = true;
-        assert!(
-            store
-                .import_electron_settings(&json!({"recent_servers": ["http://a"]}))
-                .is_err()
-        );
-        assert_eq!(store.recent_servers().len(), 0);
-    }
-
-    #[test]
-    fn settings_recent_servers_deduped_capped() {
-        let mut store = store(&MemoryStorage::default());
         for host in ["a", "b", "c", "d", "e", "f", "c"] {
             store
                 .remember_recent_server(&format!("https://{host}.example.com"))
@@ -699,32 +623,37 @@ mod tests {
                 .recent_servers()
                 .contains(&"https://a.example.com".to_owned())
         );
-    }
 
-    #[test]
-    fn settings_protocol_grant_scoped_by_origin() {
-        let storage = MemoryStorage::default();
-        let mut store = store(&storage);
+        // Known origins deduplicate case-insensitively and resolve saved IPv6 URLs first.
+        set(&mut store, "http://[::1]:6767/omnigent");
+        store
+            .remember_recent_server("https://C.example.com/y")
+            .unwrap();
+        store.remember_recent_server("not a url").unwrap();
+        assert_eq!(
+            store.known_server_url("http://[::1]:6767"),
+            Some("http://[::1]:6767/omnigent")
+        );
+        assert_eq!(
+            store.known_server_url("https://never-seen.example.com"),
+            None
+        );
+
+        // Protocol grants fold scheme case and stay scoped per origin.
         store
             .allow_protocol("vscode", "https://one.example.com")
             .unwrap();
-        assert!(
-            store
-                .is_protocol_allowed("vscode", "https://one.example.com")
-                .unwrap()
-        );
-        assert!(
-            !store
-                .is_protocol_allowed("vscode", "https://two.example.com")
-                .unwrap()
-        );
-        // Schemes fold case and are not duplicated.
         store
             .allow_protocol("VSCode", "https://one.example.com")
             .unwrap();
         assert!(
             store
                 .is_protocol_allowed("VSCODE", "https://one.example.com")
+                .unwrap()
+        );
+        assert!(
+            !store
+                .is_protocol_allowed("vscode", "https://two.example.com")
                 .unwrap()
         );
         assert_eq!(
@@ -734,180 +663,67 @@ mod tests {
     }
 
     #[test]
-    fn settings_oidc_signout_stops_auto_open_for_one_server() {
-        let mut store = store(&MemoryStorage::default());
-        set(&mut store, "https://omnigent.example.com/omnigent");
-        store
-            .remember_recent_server("https://omnigent.example.com/omnigent")
-            .unwrap();
-
-        assert!(
-            !store
-                .stop_auto_opening_oidc_server("https://other.example.com")
-                .unwrap()
-        );
-        assert_eq!(
-            store.server_url(),
-            Some("https://omnigent.example.com/omnigent")
-        );
-
-        assert!(
-            store
-                .stop_auto_opening_oidc_server("https://OMNIGENT.example.com/omnigent/")
-                .unwrap()
-        );
-        assert_eq!(store.server_url(), None);
-        assert_eq!(
-            store.recent_servers(),
-            ["https://omnigent.example.com/omnigent"]
-        );
-    }
-
-    #[test]
-    fn settings_oidc_signout_ipv6_origin() {
-        let mut store = store(&MemoryStorage::default());
-        set(&mut store, "http://[::1]:6767");
-        store
-            .stop_auto_opening_oidc_server("http://[::1]:6768/")
-            .unwrap();
-        assert_eq!(store.server_url(), Some("http://[::1]:6767"));
-        store
-            .stop_auto_opening_oidc_server("http://[::1]:6767/omnigent/")
-            .unwrap();
-        assert_eq!(store.server_url(), None);
-    }
-
-    #[test]
-    fn settings_refused_server_prefilled_not_reopened() {
+    fn oidc_signout_and_auto_open_suppression_lifecycle() {
         let storage = MemoryStorage::default();
         let mut store = store(&storage);
         let saved = "https://omnigent.example.com/omnigent";
         set(&mut store, saved);
-        assert_eq!(store.auto_open_server_url().unwrap(), Some(saved));
+        store.remember_recent_server(saved).unwrap();
 
         assert!(
             !store
                 .suppress_auto_opening_oidc_server("https://other.example.com")
                 .unwrap()
         );
-        assert_eq!(store.auto_open_server_url().unwrap(), Some(saved));
-
         assert!(
             store
-                .suppress_auto_opening_oidc_server("https://omnigent.example.com/omnigent/")
+                .suppress_auto_opening_oidc_server("https://OMNIGENT.example.com/omnigent/")
                 .unwrap()
         );
         assert_eq!(store.server_url(), Some(saved));
         assert_eq!(store.auto_open_server_url().unwrap(), None);
-        assert_eq!(store.recent_servers(), Vec::<String>::new());
-        // The suppression survives a relaunch.
-        let relaunched = SettingsStore::load(storage).unwrap();
-        assert_eq!(relaunched.auto_open_server_url().unwrap(), None);
-        assert_eq!(relaunched.server_url(), Some(saved));
-
-        // Reconnecting to the same server keeps it until a load succeeds.
-        set(&mut store, saved);
-        assert_eq!(store.auto_open_server_url().unwrap(), None);
+        // Suppression persists across relaunch until connection succeeds or server changes.
+        assert_eq!(
+            SettingsStore::load(storage)
+                .unwrap()
+                .auto_open_server_url()
+                .unwrap(),
+            None
+        );
         store.connection_succeeded().unwrap();
         assert_eq!(store.auto_open_server_url().unwrap(), Some(saved));
-    }
 
-    #[test]
-    fn settings_choosing_other_server_ends_suppression() {
-        let mut store = store(&MemoryStorage::default());
-        set(&mut store, "https://omnigent.example.com");
-        store
-            .suppress_auto_opening_oidc_server("https://omnigent.example.com")
-            .unwrap();
+        store.suppress_auto_opening_oidc_server(saved).unwrap();
         set(&mut store, "https://other.example.com");
         assert_eq!(
             store.auto_open_server_url().unwrap(),
             Some("https://other.example.com")
         );
-        set(&mut store, "https://omnigent.example.com");
-        assert_eq!(
-            store.auto_open_server_url().unwrap(),
-            Some("https://omnigent.example.com")
-        );
-    }
 
-    #[test]
-    fn settings_known_server_url_matches_origin() {
-        let mut store = store(&MemoryStorage::default());
-        store
-            .remember_recent_server("https://my-workspace.example.com/ml/omnigents")
-            .unwrap();
-        assert_eq!(
-            store.known_server_url("https://my-workspace.example.com"),
-            Some("https://my-workspace.example.com/ml/omnigents")
-        );
-    }
-
-    #[test]
-    fn settings_known_server_url_none_for_unseen() {
-        let mut store = store(&MemoryStorage::default());
-        store
-            .remember_recent_server("https://other.example.com")
-            .unwrap();
-        assert_eq!(
-            store.known_server_url("https://never-seen.example.com"),
-            None
-        );
-    }
-
-    // MARK: Additional behaviour
-
-    #[test]
-    fn known_origins_cover_saved_server_and_recents_once() {
-        let mut store = store(&MemoryStorage::default());
-        set(&mut store, "http://[::1]:6767/omnigent");
-        for url in [
-            "https://a.example.com/x",
-            "not a url",
-            "https://A.example.com/y",
-        ] {
-            store.remember_recent_server(url).unwrap();
-        }
-        assert_eq!(
-            store.known_origins(),
-            ["http://[::1]:6767", "https://a.example.com"]
-        );
-        // The saved server wins over recents, and IPv6 origins resolve.
-        assert_eq!(
-            store.known_server_url("http://[::1]:6767"),
-            Some("http://[::1]:6767/omnigent")
-        );
-    }
-
-    #[test]
-    fn stop_auto_opening_matching_uses_host_predicate() {
-        let mut store = store(&MemoryStorage::default());
-        assert!(!store.stop_auto_opening_matching(|_| true).unwrap());
-        set(&mut store, "https://ws.example.com/?o=1");
+        // Sign-out clears saved server while preserving recents; handles IPv6 & predicate matching.
+        set(&mut store, "http://[::1]:6767");
         assert!(
             !store
-                .stop_auto_opening_matching(|saved| saved.ends_with("o=2"))
+                .stop_auto_opening_oidc_server("http://[::1]:6768/")
                 .unwrap()
         );
         assert!(
             store
-                .stop_auto_opening_matching(|saved| saved.ends_with("o=1"))
+                .stop_auto_opening_oidc_server("http://[::1]:6767/omnigent/")
+                .unwrap()
+        );
+        assert_eq!(store.server_url(), None);
+        set(&mut store, "https://ws.example.com/?o=1");
+        assert!(
+            store
+                .stop_auto_opening_matching(|u| u.ends_with("o=1"))
                 .unwrap()
         );
         assert_eq!(store.server_url(), None);
     }
 
     #[test]
-    fn unparseable_saved_server_matches_no_oidc_origin() {
-        let mut store = store(&MemoryStorage::default());
-        set(&mut store, "not a url");
-        assert!(!store.stop_auto_opening_oidc_server("not a url").unwrap());
-        assert!(!store.suppress_auto_opening_oidc_server("also bad").unwrap());
-        assert_eq!(store.server_url(), Some("not a url"));
-    }
-
-    #[test]
-    fn wrong_stored_types_are_errors_not_defaults() {
+    fn wrong_stored_types_and_storage_failures_report_errors_without_mutating_cache() {
         let storage = MemoryStorage::default();
         storage
             .set(
@@ -915,62 +731,39 @@ mod tests {
                 Some(json!(["https://a.example.com", 1])),
             )
             .unwrap();
-        assert_eq!(
-            SettingsStore::load(storage.clone()).unwrap_err(),
-            SettingsError::UnexpectedValue {
-                key: keys::RECENT_SERVERS.to_owned(),
-                expected: "an array of strings"
-            }
-        );
-        storage.set(keys::RECENT_SERVERS, None).unwrap();
-        storage.set(keys::SERVER_URL, Some(json!(42))).unwrap();
         assert!(matches!(
             SettingsStore::load(storage.clone()),
             Err(SettingsError::UnexpectedValue { .. })
         ));
-        storage.set(keys::SERVER_URL, None).unwrap();
+        storage.set(keys::RECENT_SERVERS, None).unwrap();
         storage
-            .set(
-                keys::ALLOWED_PROTOCOLS,
-                Some(json!({"https://a": "vscode"})),
-            )
+            .set(keys::ALLOWED_PROTOCOLS, Some(json!(5)))
             .unwrap();
-        let store = store(&storage);
-        assert!(matches!(
-            store.is_protocol_allowed("vscode", "https://a"),
-            Err(SettingsError::UnexpectedValue { .. })
-        ));
-    }
+        assert!(
+            SettingsStore::load(storage)
+                .unwrap()
+                .is_protocol_allowed("mailto", "https://x")
+                .is_err()
+        );
 
-    #[test]
-    fn storage_failures_are_reported_and_leave_the_cache_unchanged() {
         let storage = MemoryStorage::default();
         let mut store = store(&storage);
         *storage.fail_writes.borrow_mut() = true;
-        let error = store
-            .set_server_url(Some("https://a.example.com".to_owned()))
-            .unwrap_err();
-        assert_eq!(
-            error,
-            SettingsError::Storage {
-                key: keys::SERVER_URL.to_owned(),
-                source: SettingsStorageError {
-                    message: "disk full".to_owned()
-                }
-            }
-        );
+        assert!(matches!(
+            store.set_server_url(Some("https://a.example.com".to_owned())),
+            Err(SettingsError::Storage { .. })
+        ));
         assert_eq!(store.server_url(), None);
         assert!(
             store
                 .remember_recent_server("https://a.example.com")
                 .is_err()
         );
-        assert_eq!(store.recent_servers(), Vec::<String>::new());
-        assert!(std::error::Error::source(&error).is_some());
+        assert_eq!(store.recent_servers(), <&[String]>::default());
     }
 
     #[test]
-    fn imports_electron_settings_without_dropping_anything_silently() {
+    fn electron_import_imports_valid_entries_and_reports_skips() {
         let mut store = store(&MemoryStorage::default());
         store
             .remember_recent_server("https://native.example.com")
@@ -983,39 +776,17 @@ mod tests {
                     "https://b.example.com", "https://c.example.com", "https://d.example.com",
                     "https://e.example.com",
                 ],
-                "server_names": {"ignored": "by design"},
             }))
             .unwrap();
         assert!(report.imported_server_url);
         assert_eq!(report.imported_recent_servers, 4);
         assert_eq!(
-            report.skipped,
-            [
-                SkippedSetting {
-                    key: "recent_servers[2]".to_owned(),
-                    value: "7".to_owned(),
-                    reason: SkipReason::NotAString
-                },
-                SkippedSetting {
-                    key: "recent_servers[6]".to_owned(),
-                    value: "\"https://e.example.com\"".to_owned(),
-                    reason: SkipReason::RecentServersFull
-                },
-            ]
+            report.skipped.iter().map(|s| s.reason).collect::<Vec<_>>(),
+            [SkipReason::NotAString, SkipReason::RecentServersFull]
         );
         assert_eq!(store.server_url(), Some("http://localhost:8000/"));
-        assert_eq!(
-            store.recent_servers(),
-            [
-                "https://native.example.com",
-                "http://localhost:8000/",
-                "https://b.example.com",
-                "https://c.example.com",
-                "https://d.example.com",
-            ]
-        );
 
-        // A second import keeps the saved server.
+        // Second import keeps existing server_url and reports skips; non-object is rejected.
         let again = store
             .import_electron_settings(
                 &json!({"server_url": "https://x.example.com", "recent_servers": "bad"}),

@@ -1,192 +1,112 @@
-import Foundation
+public import OmnigentCoreFFI
 
 // `execPolicyAmendment` mirrors the core's `Option<Vec<String>>`: `nil` means no policy was
 // offered; a response must echo an offered policy exactly.
 // swiftlint:disable discouraged_optional_collection
 
-// Mirrors of the core's decision records (`omnigent-ffi` `decisions.rs`, built by
-// `omnigent_core::decisions::Decision::from_request`, which fails closed).
+/// What a card asks for (the core's `DecisionKind`).
+public typealias DecisionKind = OmnigentCoreFFI.DecisionKind
 
-/// What a card asks for.
-nonisolated public enum DecisionKind: Hashable, Sendable {
-  /// Approve or decline, plus the card's permission options.
-  case approval
-  /// One answer from `options`, posted under `answerKey`.
-  case choice(answerKey: String, options: [String])
-  /// A typed form.
-  case form(fields: [FormField])
-  /// A page to complete, then Done (``DecisionResponse/approve``) or Decline. The page is only
-  /// ever opened when the user asks.
-  case externalPage(url: String)
-  /// Cannot be answered natively. `externalUrl` is never opened automatically.
-  case unsupported(reason: String, externalUrl: String?)
+/// A permission mode an approval can switch the agent to (the core's `PermissionMode`).
+public typealias PermissionMode = OmnigentCoreFFI.PermissionMode
+
+/// One update a request offers to apply with an approval (the core's `PermissionSuggestion`).
+public typealias PermissionSuggestion = OmnigentCoreFFI.PermissionSuggestion
+
+/// Codex and Antigravity persistence scopes (the core's `PersistMode`).
+public typealias PersistMode = OmnigentCoreFFI.PersistMode
+
+/// A Codex command approval (the core's `CommandApproval`).
+public typealias CommandApproval = OmnigentCoreFFI.CommandApproval
+
+/// Antigravity permission details (the core's `AntigravityPermission`).
+public typealias AntigravityPermission = OmnigentCoreFFI.AntigravityPermission
+
+/// A verdict a native terminal applies and confirms (the core's `NativeDelivery`).
+public typealias NativeDelivery = OmnigentCoreFFI.NativeDelivery
+
+/// Permission choices the request advertises beyond approve and decline (the core's `PermissionOptions`).
+public typealias PermissionOptions = OmnigentCoreFFI.PermissionOptions
+
+/// One form answer (the core's `ElicitationValue`).
+public typealias ElicitationValue = OmnigentCoreFFI.ElicitationValue
+
+/// What the user chose (the core's `DecisionResponse`).
+public typealias DecisionResponse = OmnigentCoreFFI.DecisionResponse
+
+nonisolated extension PermissionMode: @retroactive CaseIterable {
+  /// All permission modes.
+  public static let allCases: [PermissionMode] = [
+    .default, .acceptEdits, .plan, .bypassPermissions, .dontAsk, .auto,
+  ]
 }
 
-/// A permission mode an approval can switch the agent to (Claude's modes).
-nonisolated public enum PermissionMode: String, Hashable, Sendable, CaseIterable {
-  /// Asks before edits and commands.
-  case `default`
-  /// Edits run without asking.
-  case acceptEdits
-  /// Plans without changing anything.
-  case plan
-  /// Nothing asks.
-  case bypassPermissions
-  /// Denies what would ask.
-  case dontAsk
-  /// A classifier decides.
-  case auto
+nonisolated extension PersistMode: @retroactive CaseIterable {
+  /// All persistence scopes.
+  public static let allCases: [PersistMode] = [.session, .always]
 }
 
-/// One update a request offers to apply with an approval: a rule, a mode switch, directories.
-nonisolated public struct PermissionSuggestion: Hashable, Sendable {
-  /// What it does, in one sentence: "Allow Bash(npm test:*) in this project".
-  public var label: String
-  /// It outlives this session (it is saved to settings).
-  public var persists: Bool
-
-  /// Creates a suggestion.
-  /// - Parameters:
-  ///   - label: What it does.
-  ///   - persists: It outlives this session.
-  public init(label: String, persists: Bool = false) {
-    self.label = label
-    self.persists = persists
+nonisolated extension PermissionSuggestion {
+  /// Creates a non-persistent suggestion.
+  public init(label: String) {
+    self.init(label: label, persists: false)
   }
 }
 
-/// Codex and Antigravity persistence scopes.
-nonisolated public enum PersistMode: String, Hashable, Sendable, CaseIterable {
-  /// For the rest of this session.
-  case session
-  /// Persistently.
-  case always
-}
+nonisolated extension CommandApproval {
+  /// Creates a command approval without directory or reason.
+  public init(command: String) {
+    self.init(command: command, cwd: nil, reason: nil)
+  }
 
-/// A Codex command approval.
-nonisolated public struct CommandApproval: Hashable, Sendable {
-  /// The command line.
-  public var command: String
-  /// Working directory.
-  public var cwd: String?
-  /// Why the agent wants to run it.
-  public var reason: String?
+  /// Creates a command approval with a working directory.
+  public init(command: String, cwd: String?) {
+    self.init(command: command, cwd: cwd, reason: nil)
+  }
 
-  /// Creates a command approval.
-  /// - Parameters:
-  ///   - command: Command line.
-  ///   - cwd: Working directory.
-  ///   - reason: Why.
-  public init(command: String, cwd: String? = nil, reason: String? = nil) {
-    self.command = command
-    self.cwd = cwd
-    self.reason = reason
+  /// Creates a command approval with a reason.
+  public init(command: String, reason: String?) {
+    self.init(command: command, cwd: nil, reason: reason)
   }
 }
 
-/// Antigravity permission details.
-nonisolated public struct AntigravityPermission: Hashable, Sendable {
-  /// What Antigravity wants to do.
-  public var actionDescription: String?
-  /// The command prefix it offers to always allow.
-  public var alwaysAllowPattern: String?
+nonisolated extension AntigravityPermission {
+  /// Creates empty Antigravity details.
+  public init() {
+    self.init(actionDescription: nil, alwaysAllowPattern: nil)
+  }
 
-  /// Creates Antigravity details.
-  /// - Parameters:
-  ///   - actionDescription: What it wants to do.
-  ///   - alwaysAllowPattern: The offered always-allow prefix.
-  public init(actionDescription: String? = nil, alwaysAllowPattern: String? = nil) {
-    self.actionDescription = actionDescription
-    self.alwaysAllowPattern = alwaysAllowPattern
+  /// Creates Antigravity details with an action description.
+  public init(actionDescription: String?) {
+    self.init(actionDescription: actionDescription, alwaysAllowPattern: nil)
+  }
+
+  /// Creates Antigravity details with an always-allow pattern.
+  public init(alwaysAllowPattern: String?) {
+    self.init(actionDescription: nil, alwaysAllowPattern: alwaysAllowPattern)
   }
 }
 
-/// A verdict a native terminal (Kiro) applies and confirms; the card stays pending until it does.
-nonisolated public struct NativeDelivery: Hashable, Sendable {
+nonisolated extension NativeDelivery {
   /// Where delivery stands.
-  public enum State: Hashable, Sendable {
-    /// Waiting for a verdict.
-    case ready
-    /// A verdict is on its way; nothing more can be sent.
-    case sending
-    /// The terminal never confirmed the verdict; only that verdict may be sent again.
-    case unconfirmed
-  }
-
+  public typealias State = NativeDeliveryState
   /// The verdict being delivered.
-  public enum Verdict: Hashable, Sendable {
-    /// Approved.
-    case accept
-    /// Rejected.
-    case decline
-    /// Dismissed.
-    case cancel
-  }
+  public typealias Verdict = DeliveredVerdict
 
-  /// Where delivery stands.
-  public var state: State
-  /// The attempt; a new one means the last answer was never confirmed.
-  public var attempt: String
-  /// The verdict being delivered, when one was sent.
-  public var verdict: Verdict?
-
-  /// Creates a delivery.
-  /// - Parameters:
-  ///   - state: Where delivery stands.
-  ///   - attempt: The attempt.
-  ///   - verdict: The verdict being delivered.
-  public init(state: State, attempt: String, verdict: Verdict? = nil) {
-    self.state = state
-    self.attempt = attempt
-    self.verdict = verdict
+  /// Creates a delivery without a sent verdict.
+  public init(state: NativeDeliveryState, attempt: String) {
+    self.init(state: state, attempt: attempt, verdict: nil)
   }
 }
 
-/// Permission choices the request advertises beyond approve and decline.
-nonisolated public struct PermissionOptions: Hashable, Sendable {
-  /// Offer "approve and allow all edits".
-  public var allowAllEdits: Bool
-  /// Offer "approve and switch to auto mode".
-  public var allowAutoMode: Bool
-  /// The directory scope offered for the session.
-  public var permissionDirectories: [String]
-  /// The "don't ask again" scope label.
-  public var rememberLabel: String?
-  /// The plan under review.
-  public var plan: String?
-  /// Codex command details.
-  public var command: CommandApproval?
-  /// The command policy the user may approve, exactly as offered.
-  public var execPolicyAmendment: [String]?
-  /// Offered persistence modes.
-  public var persistModes: [PersistMode]
-  /// Antigravity details.
-  public var antigravity: AntigravityPermission?
+nonisolated extension PermissionOptions {
   /// The files an edit would change, when the core provides them.
-  public var files: [DecisionFileChange]
-  /// The updates the request suggests, offered together as one choice
-  /// (``DecisionResponse/approveSuggestions``).
-  public var suggestions: [PermissionSuggestion]
-  /// The modes approving the plan may switch to (``DecisionResponse/approvePlanMode(mode:)``).
-  public var planModes: [PermissionMode]
-  /// A native terminal confirms the verdict.
-  public var nativeDelivery: NativeDelivery?
+  public var files: [DecisionFileChange] {
+    get { fileChanges }
+    set { fileChanges = newValue }
+  }
 
-  /// Creates permission options.
-  /// - Parameters:
-  ///   - allowAllEdits: Offer allow-all-edits.
-  ///   - allowAutoMode: Offer auto mode.
-  ///   - permissionDirectories: Offered directories.
-  ///   - rememberLabel: Remember scope label.
-  ///   - plan: Plan under review.
-  ///   - command: Codex command.
-  ///   - execPolicyAmendment: Offered command policy.
-  ///   - persistModes: Offered persistence modes.
-  ///   - antigravity: Antigravity details.
-  ///   - files: Files an edit would change.
-  ///   - suggestions: Suggested updates.
-  ///   - planModes: Modes a plan approval may switch to.
-  ///   - nativeDelivery: A native terminal confirms the verdict.
+  /// Creates permission options with UI defaults.
   public init(
     allowAllEdits: Bool = false, allowAutoMode: Bool = false,
     permissionDirectories: [String] = [], rememberLabel: String? = nil, plan: String? = nil,
@@ -195,80 +115,115 @@ nonisolated public struct PermissionOptions: Hashable, Sendable {
     files: [DecisionFileChange] = [], suggestions: [PermissionSuggestion] = [],
     planModes: [PermissionMode] = [], nativeDelivery: NativeDelivery? = nil
   ) {
-    self.allowAllEdits = allowAllEdits
-    self.allowAutoMode = allowAutoMode
-    self.permissionDirectories = permissionDirectories
-    self.rememberLabel = rememberLabel
-    self.plan = plan
-    self.command = command
-    self.execPolicyAmendment = execPolicyAmendment
-    self.persistModes = persistModes
-    self.antigravity = antigravity
-    self.files = files
-    self.suggestions = suggestions
-    self.planModes = planModes
-    self.nativeDelivery = nativeDelivery
+    self.init(
+      allowAllEdits: allowAllEdits, allowAutoMode: allowAutoMode,
+      permissionDirectories: permissionDirectories, rememberLabel: rememberLabel, plan: plan,
+      command: command, execPolicyAmendment: execPolicyAmendment, persistModes: persistModes,
+      antigravity: antigravity, fileChanges: files, suggestions: suggestions,
+      planModes: planModes, nativeDelivery: nativeDelivery)
   }
 
   /// Whether accepting with `mode` persistence was offered (Codex modes, or Antigravity's
   /// always-allow pattern). Mirrors `PermissionOptions::offers_persist`.
-  /// - Parameter mode: The persistence mode.
-  /// - Returns: `true` when offered.
   public func offersPersist(_ mode: PersistMode) -> Bool {
     persistModes.contains(mode) || antigravity?.alwaysAllowPattern != nil
   }
 }
 
-/// A decision card. A pending card is never hidden.
+/// A decision card, wrapping the core's ``OmnigentCoreFFI/DecisionCard`` with the resolved
+/// requester display name for mirrored child requests. A pending card is never hidden.
 nonisolated public struct DecisionCard: Hashable, Sendable, Identifiable {
-  /// The elicitation id.
-  public var id: String
-  /// The session whose stream or snapshot carried the card.
-  public var carryingSessionId: String
-  /// The session to resolve on (a child's id for a mirrored card).
-  public var targetSessionId: String
+  /// The core decision card payload.
+  public var core: OmnigentCoreFFI.DecisionCard
   /// The requester's display name when this account can establish its ancestry.
   public var requesterName: String?
+
+  /// The elicitation id.
+  public var id: String {
+    get { core.id }
+    set { core.id = newValue }
+  }
+  /// The session whose stream or snapshot carried the card.
+  public var carryingSessionId: String {
+    get { core.carryingSessionId }
+    set { core.carryingSessionId = newValue }
+  }
+  /// The session to resolve on (a child's id for a mirrored card).
+  public var targetSessionId: String {
+    get { core.targetSessionId }
+    set { core.targetSessionId = newValue }
+  }
   /// Headline.
-  public var title: String
+  public var title: String {
+    get { core.title }
+    set { core.title = newValue }
+  }
   /// Body text.
-  public var detail: String
+  public var detail: String {
+    get { core.detail }
+    set { core.detail = newValue }
+  }
   /// The agent's or policy's message on its own, when the core separates it from ``detail``.
-  public var message: String?
+  public var message: String? {
+    get { core.message }
+    set { core.message = newValue }
+  }
   /// The gated tool call's input, formatted, when the core separates it from ``detail``.
-  public var toolInput: String?
+  public var toolInput: String? {
+    get { core.toolInput }
+    set { core.toolInput = newValue }
+  }
   /// What it asks for.
-  public var kind: DecisionKind
+  public var kind: DecisionKind {
+    get { core.kind }
+    set { core.kind = newValue }
+  }
   /// Extra approval choices.
-  public var permissions: PermissionOptions
+  public var permissions: PermissionOptions {
+    get { core.permissions }
+    set { core.permissions = newValue }
+  }
   /// The policy phase, when sent.
-  public var phase: String?
+  public var phase: String? {
+    get { core.phase }
+    set { core.phase = newValue }
+  }
   /// The policy name, when sent.
-  public var policyName: String?
-  /// A decline can carry feedback the agent receives (``DecisionResponse/declineWithFeedback(feedback:)``).
-  public var acceptsFeedback: Bool
+  public var policyName: String? {
+    get { core.policyName }
+    set { core.policyName = newValue }
+  }
+  /// A decline can carry feedback the agent receives.
+  public var acceptsFeedback: Bool {
+    get { core.acceptsFeedback }
+    set { core.acceptsFeedback = newValue }
+  }
   /// The user answered locally and the server has not confirmed yet.
-  public var answered: Bool
+  public var answered: Bool {
+    get { core.answered }
+    set { core.answered = newValue }
+  }
   /// The request needs someone to complete a step in a browser tab.
-  public var needsBrowser: Bool = false
+  public var needsBrowser: Bool {
+    get { core.browserHandoff != nil }
+    set {
+      core.browserHandoff =
+        newValue ? (core.browserHandoff ?? BrowserHandoffPage(remote: false, tabId: "")) : nil
+    }
+  }
   /// The agent keeps working while the card waits (a non-blocking question).
-  public var agentKeepsWorking: Bool
-  /// Creates a card.
-  /// - Parameters:
-  ///   - id: Elicitation id.
-  ///   - carryingSessionId: Carrying session.
-  ///   - targetSessionId: Session to resolve on.
-  ///   - title: Headline.
-  ///   - detail: Body.
-  ///   - kind: What it asks for.
-  ///   - permissions: Extra choices.
-  ///   - phase: Policy phase.
-  ///   - policyName: Policy name.
-  ///   - acceptsFeedback: A decline can carry feedback.
-  ///   - answered: Answered locally.
-  ///   - message: The message on its own.
-  ///   - toolInput: The tool input on its own.
-  ///   - agentKeepsWorking: The agent keeps working while the card waits.
+  public var agentKeepsWorking: Bool {
+    get { core.agentKeepsWorking }
+    set { core.agentKeepsWorking = newValue }
+  }
+
+  /// Creates a card directly from the core payload.
+  public init(_ core: OmnigentCoreFFI.DecisionCard) {
+    self.core = core
+    self.requesterName = nil
+  }
+
+  /// Creates a card from UI values.
   public init(
     id: String, carryingSessionId: String, targetSessionId: String? = nil, title: String,
     detail: String, kind: DecisionKind, permissions: PermissionOptions = PermissionOptions(),
@@ -276,73 +231,17 @@ nonisolated public struct DecisionCard: Hashable, Sendable, Identifiable {
     answered: Bool = false, message: String? = nil, toolInput: String? = nil,
     agentKeepsWorking: Bool = false
   ) {
-    self.id = id
-    self.carryingSessionId = carryingSessionId
-    self.targetSessionId = targetSessionId ?? carryingSessionId
-    self.title = title
-    self.detail = detail
-    self.message = message
-    self.toolInput = toolInput
-    self.kind = kind
-    self.permissions = permissions
-    self.phase = phase
-    self.policyName = policyName
-    self.acceptsFeedback = acceptsFeedback
-    self.answered = answered
-    self.agentKeepsWorking = agentKeepsWorking
+    self.core = OmnigentCoreFFI.DecisionCard(
+      id: id, carryingSessionId: carryingSessionId,
+      targetSessionId: targetSessionId ?? carryingSessionId, title: title, detail: detail,
+      message: message, toolInput: toolInput, kind: kind, permissions: permissions, phase: phase,
+      policyName: policyName, acceptsFeedback: acceptsFeedback, answered: answered,
+      agentKeepsWorking: agentKeepsWorking)
+    self.requesterName = nil
   }
 }
 
-/// One form answer.
-nonisolated public enum ElicitationValue: Hashable, Sendable {
-  /// `null`.
-  case null
-  /// A boolean.
-  case bool(value: Bool)
-  /// An integer.
-  case integer(value: Int64)
-  /// A non-integer number.
-  case number(value: Double)
-  /// Text.
-  case text(value: String)
-  /// Several choices.
-  case textList(values: [String])
-}
-
-/// What the user chose.
-nonisolated public enum DecisionResponse: Hashable, Sendable {
-  /// Accept a binary approval.
-  case approve
-  /// Decline a binary approval.
-  case decline
-  /// Dismiss any answerable card without a choice.
-  case cancel
-  /// One of a choice card's options.
-  case answer(value: String)
-  /// Values for a form, keyed by field key.
-  case form(values: [String: ElicitationValue])
-  /// Values for a form plus notes on fields that ``FormField/acceptsNotes``, keyed by field key.
-  case formWithNotes(values: [String: ElicitationValue], notes: [String: String])
-  /// Accept and allow all edits.
-  case approveAllEdits
-  /// Accept and switch to auto mode.
-  case approveAutoMode
-  /// Accept and allow the offered directories.
-  case approveDirectories
-  /// Accept and don't ask again.
-  case approveRemembering
-  /// Accept with the offered command policy, exactly as offered.
-  case approveCommandPolicy(policy: [String])
-  /// Accept with persistence.
-  case approvePersist(mode: PersistMode)
-  /// Accept and apply every suggested update (``PermissionOptions/suggestions``).
-  case approveSuggestions
-  /// Approve the plan and switch to one of its ``PermissionOptions/planModes``.
-  case approvePlanMode(mode: PermissionMode)
-  /// Decline with feedback the agent receives, on a card that ``DecisionCard/acceptsFeedback``.
-  /// Must not be blank.
-  case declineWithFeedback(feedback: String)
-
+nonisolated extension DecisionResponse {
   /// A short past-tense description, for the answered state and VoiceOver.
   public var summary: String {
     switch self {
@@ -398,3 +297,120 @@ nonisolated public enum DecisionPhase: Hashable, Sendable {
 }
 
 // swiftlint:enable discouraged_optional_collection
+
+// MARK: - DecisionFormState
+
+/// One choice a form field offers (the core's `FormOption`).
+public typealias FormOption = OmnigentCoreFFI.FormOption
+
+/// The native control a field needs (the core's `FieldKind`).
+public typealias FieldKind = OmnigentCoreFFI.FieldKind
+
+/// A format a text field's answer must match (the core's `TextFormat`).
+public typealias TextFormat = OmnigentCoreFFI.TextFormat
+
+/// One form field (the core's `FormField`).
+public typealias FormField = OmnigentCoreFFI.FormField
+
+nonisolated extension FormOption: @retroactive Identifiable {
+  /// The option's identity is its value; values are unique within a field.
+  public var id: String { value }
+
+  /// Creates an option whose display label defaults to its value.
+  public init(value: String, detail: String = "", preview: String = "") {
+    self.init(value: value, label: value, detail: detail, preview: preview)
+  }
+
+  /// Creates an option with a custom display label and optional preview.
+  public init(value: String, label: String, preview: String = "") {
+    self.init(value: value, label: label, detail: "", preview: preview)
+  }
+}
+
+nonisolated extension FieldKind: @retroactive CaseIterable {
+  /// All field kinds.
+  public static let allCases: [FieldKind] = [
+    .text, .number, .integer, .boolean, .singleChoice, .multipleChoice,
+  ]
+}
+
+nonisolated extension TextFormat: @retroactive CaseIterable {
+  /// All text formats.
+  public static let allCases: [TextFormat] = [.email, .uri, .date, .dateTime]
+}
+
+nonisolated extension FormField: @retroactive Identifiable {
+  /// The field's identity is its key.
+  public var id: String { key }
+
+  /// Whether any option shows a preview.
+  public var hasPreviews: Bool { options.contains { !$0.preview.isEmpty } }
+
+  /// Creates a field with UI defaults for omitted constraints.
+  public init(
+    key: String, title: String, detail: String = "", kind: FieldKind, required: Bool = true,
+    options: [FormOption] = [], allowsCustom: Bool = false, isSecret: Bool = false,
+    exactText: Bool = false, minimum: Double? = nil, maximum: Double? = nil,
+    maxLength: UInt64? = nil, minItems: UInt64? = nil, maxItems: UInt64? = nil,
+    format: TextFormat? = nil, defaultValue: ElicitationValue? = nil,
+    acceptsNotes: Bool = false
+  ) {
+    self.init(
+      key: key, title: title, detail: detail, kind: kind, required: required, options: options,
+      allowsCustom: allowsCustom, isSecret: isSecret, exactText: exactText, minimum: minimum,
+      maximum: maximum, minLength: nil, maxLength: maxLength, minItems: minItems,
+      maxItems: maxItems, format: format, defaultValue: defaultValue, acceptsNotes: acceptsNotes)
+  }
+}
+
+// MARK: - DecisionFormProblem
+
+/// A problem the core's form validator found, and the field it is about (the core's `FormProblem`).
+public typealias DecisionFormProblem = OmnigentCoreFFI.FormProblem
+
+nonisolated extension FormProblem {
+  /// Creates a problem.
+  public init(message: String, fieldKey: String? = nil) {
+    self.init(fieldKey: fieldKey, message: message)
+  }
+
+  /// The field to show the problem under: the one with ``fieldKey``. Without a key (an older
+  /// validator), the field whose title the message names.
+  func field(in fields: [FormField]) -> FormField? {
+    guard let fieldKey else { return FormDraft.field(for: message, in: fields) }
+    return fields.first { $0.key == fieldKey }
+  }
+}
+
+// MARK: - DecisionFileChange
+
+/// One file an edit approval would change, with line counts when known (the core's `EditedFile`).
+public typealias DecisionFileChange = OmnigentCoreFFI.EditedFile
+
+nonisolated extension EditedFile: @retroactive Identifiable {
+  /// What happens to a file.
+  public typealias Kind = EditKind
+
+  /// The path identifies the file.
+  public var id: String { path }
+
+  /// Lines added, when known.
+  public var added: Int? {
+    get { linesAdded.map(Int.init) }
+    set { linesAdded = newValue.map { UInt32(max(0, $0)) } }
+  }
+
+  /// Lines removed, when known.
+  public var removed: Int? {
+    get { linesRemoved.map(Int.init) }
+    set { linesRemoved = newValue.map { UInt32(max(0, $0)) } }
+  }
+
+  /// Creates a file change from UI counts.
+  public init(path: String, added: Int? = nil, removed: Int? = nil, kind: EditKind? = nil) {
+    self.init(
+      path: path, kind: kind,
+      linesAdded: added.map { UInt32(max(0, $0)) },
+      linesRemoved: removed.map { UInt32(max(0, $0)) })
+  }
+}

@@ -1,5 +1,6 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
 
@@ -104,9 +105,9 @@ enum TasksAdapter {
     guard let view = view(tasks: tasks, conversation: conversation, summary: summary) else {
       return TasksPanelContent(state: .empty)
     }
-    let rowsByMarker = markerRows(conversation.rows)
     var content = TasksPanelContent(
-      state: state(view, tasks: tasks, supported: keepsJournal(tasks), rows: rowsByMarker))
+      state: state(view, tasks: tasks, supported: keepsJournal(tasks)),
+      markerRows: markerRows(conversation.rows))
     content.taskToShow = tasks?.taskToShow
     content.shown = { tasks?.taskToShow = nil }
     content.retry = { Task { await tasks?.retry() } }
@@ -133,8 +134,8 @@ enum TasksAdapter {
     content.perform = { action, row in
       switch action {
       case .stop: stop()
-      case .run, .resume, .proceed, .retry:
-        if let message = taskActionMessage(action: coreAction(action), taskName: row.name) {
+      case .run, .`continue`, .proceed, .retry:
+        if let message = taskActionMessage(action: action, taskName: row.name) {
           send(message)
         }
       }
@@ -151,7 +152,7 @@ enum TasksAdapter {
   }
 
   static func state(
-    _ view: TasksView, tasks: SessionTasksStore?, supported: Bool, rows: [String: String]
+    _ view: TasksView, tasks: SessionTasksStore?, supported: Bool
   ) -> TasksPanelState {
     if supported, let journal = tasks?.journal {
       switch journal {
@@ -165,93 +166,12 @@ enum TasksAdapter {
       }
     }
     guard !view.rows.isEmpty else { return .empty }
-    return .loaded(list(view, rows: rows))
+    return .loaded(view)
   }
 
-  static func list(_ view: TasksView, rows: [String: String]) -> TaskListState {
-    TaskListState(
-      planName: view.planName, updatedAt: view.updatedAt.map(date), summary: view.summary,
-      counts: view.counts.map { TaskCountLine(state: state($0.state), text: $0.text) },
-      paused: view.paused, canStop: view.canStop, isStopping: view.stopping,
-      canContinue: view.canContinue,
-      fromPlan: view.fromPlan, rows: view.rows.map { row($0, rows: rows) })
-  }
-
-  static func row(_ row: TaskRow, rows: [String: String]) -> TaskRowState {
-    TaskRowState(
-      id: row.id, number: Int(row.number), name: row.name, state: state(row.state),
-      stateLabel: row.stateLabel, isNative: row.native, detail: row.detail.map(detail),
-      endedAt: row.endedAt.map(date),
-      runningSince: row.countsUp ? row.startedAt.map(date) : nil,
-      action: zip(row.action, row.actionTitle).map {
-        TaskMenuItem(kind: menuAction($0.0), title: $0.1)
-      },
-      markerRowID: row.markerId.flatMap { rows[$0] }, dependsOn: row.dependsOnNames,
-      goal: row.goal,
-      history: row.history.map { entry in
-        TaskHistoryLine(
-          id: entry.id, label: entry.label, state: historyState(entry.status), text: entry.text,
-          date: date(entry.createdAt), restarted: entry.restarted)
-      })
-  }
-
-  private static func zip<A, B>(_ first: A?, _ second: B?) -> (A, B)? {
-    guard let first, let second else { return nil }
-    return (first, second)
-  }
-
-  static func date(_ seconds: Int64) -> Date { Date(timeIntervalSince1970: TimeInterval(seconds)) }
-
-  static func detail(_ detail: OmnigentCoreFFI.TaskDetail) -> TaskDetailLine {
-    switch detail {
-    case .text(let text): .text(text)
-    case .cantStart(let failed): .cantStart(failed: failed)
-    case .ready(let goal): .ready(goal: goal)
-    case .waitingForYou(let text): .waitingForYou(text: text)
-    case .started(let started, let text): .started(since: date(started), text: text)
-    }
-  }
-
-  static func state(_ state: StepState) -> TaskState {
-    switch state {
-    case .waiting: .waiting
-    case .ready: .ready
-    case .running: .running
-    case .stopped: .stopped
-    case .needsInput: .needsInput
-    case .done: .done
-    case .failed: .failed
-    }
-  }
-
-  static func historyState(_ status: StepStatus) -> TaskState {
-    switch status {
-    case .started: .running
-    case .done: .done
-    case .needsInput: .needsInput
-    case .failed: .failed
-    }
-  }
-
-  static func menuAction(_ action: OmnigentCoreFFI.TaskAction) -> TaskMenuAction {
-    switch action {
-    case .run: .run
-    case .`continue`: .resume
-    case .proceed: .proceed
-    case .retry: .retry
-    case .stop: .stop
-    }
-  }
-
-  static func coreAction(_ action: TaskMenuAction) -> OmnigentCoreFFI.TaskAction {
-    switch action {
-    case .run: .run
-    case .resume: .`continue`
-    case .proceed: .proceed
-    case .retry: .retry
-    case .stop: .stop
-    }
-  }
+  static func state(_ state: StepState) -> TaskState { state }
+  static func menuAction(_ action: OmnigentCoreFFI.TaskAction) -> TaskMenuAction { action }
+  static func coreAction(_ action: TaskMenuAction) -> OmnigentCoreFFI.TaskAction { action }
 }
 
 /// Whether the tab shows, and the links from the chat's task markers to it.
@@ -306,5 +226,159 @@ extension TasksAdapter {
   static func journalRead(_ tasks: SessionTasksStore?) -> Bool {
     if case .failed? = tasks?.journal { return false }
     return true
+  }
+}
+
+// MARK: - Workflows
+
+/// The Tasks tab's workflow actions (web `TasksPanel`): the plan on its graph, Save as workflow,
+/// and Run a workflow from the empty tab.
+extension TasksAdapter {
+  /// The saved workflows a session reaches, and whether the server shares them.
+  struct Workflows {
+    var store: WorkflowsStore
+    var sharing: Bool
+    /// Opens a run's session.
+    var openSession: (@MainActor (String) -> Void)?
+  }
+
+  /// Adds the plan's graph, Save as workflow and Run a workflow to `content`.
+  static func addWorkflows(
+    to content: inout TasksPanelContent, tasks: SessionTasksStore?,
+    conversation: ConversationStore, summary: OmnigentCoreFFI.SessionSummary?,
+    workflows: Workflows?
+  ) {
+    let composer = conversation.composer
+    let blocked: @MainActor () -> String? = { blockedReason(conversation) }
+    let readOnly = ComposerAdapter.isReadOnly(conversation)
+    guard case .loaded(let list) = content.state else {
+      if content.state == .empty, !readOnly, let workflows {
+        content.runWorkflow = WorkflowComposerAdapter.runSource(
+          composer: composer, store: workflows.store, sharing: workflows.sharing,
+          blockedReason: blocked)
+      }
+      return
+    }
+    guard list.fromPlan, let entries = tasks?.entries else { return }
+    let steps = journalPlanSteps(entries: entries)
+    if !steps.isEmpty {
+      let states = list.rows.map { row in
+        RunStep(
+          id: row.id, number: row.number, name: row.name, state: row.state,
+          goal: row.goal, action: nil, actionTitle: nil)
+      }
+      content.graph = WorkflowsMapping.graph(steps, runSteps: states)
+    }
+    if !readOnly {
+      content.saveAsWorkflow = WorkflowComposerAdapter.saveSource(
+        composer: composer, offered: workflows != nil, planName: list.planName,
+        workflowID: list.workflowId, blockedReason: blocked)
+    }
+    if let workflows, let workflowID = list.workflowId {
+      addRun(
+        to: &content, workflows: workflows, workflowID: workflowID,
+        sessionID: conversation.sessionID)
+    }
+  }
+
+  /// The session's current run of the plan's workflow, for "Ran N workflows" below the tasks
+  /// (web `SessionDescendantRuns`), read as the tab shows.
+  private static func addRun(
+    to content: inout TasksPanelContent, workflows: Workflows, workflowID: String,
+    sessionID: String
+  ) {
+    let store = workflows.store
+    content.loadWorkflowRun = {
+      await store.loadSessionRun(workflowID: workflowID, sessionID: sessionID)
+    }
+    let key = WorkflowsStore.sessionRunKey(workflowID: workflowID, sessionID: sessionID)
+    guard let run = store.sessionRuns[key], !run.descendantRuns.isEmpty else { return }
+    let context = WorkflowsMapping.RunContext(
+      workflowID: workflowID, stopping: store.stoppingRuns, acting: store.runActions,
+      descendants: { store.descendants(of: $0) },
+      hasMoreDescendants: { store.hasMoreDescendants(of: $0) },
+      loadingDescendants: store.loadingDescendants)
+    // The server names a workflow only for its owner, who alone acts on its runs.
+    content.workflowRun = WorkflowsMapping.run(
+      run, owned: run.workflowName != nil, context: context)
+    var actions = WorkflowDetailActions()
+    actions.openSession = workflows.openSession
+    let below = { (id: String) in store.descendants(of: run).first { $0.id == id } }
+    actions.runControl = { runID, control in
+      guard let target = below(runID) else { return }
+      let name = target.workflowName
+      Task {
+        switch control {
+        case .stop: await store.stop(target, planName: name, workflowID: workflowID)
+        case .play: await store.continuePlan(target, planName: name, workflowID: workflowID)
+        case .stopping: break
+        }
+      }
+    }
+    actions.loadMoreDescendants = { _ in
+      Task { await store.loadMoreDescendants(of: run, workflowID: workflowID) }
+    }
+    content.workflowRunActions = actions
+  }
+}
+
+// MARK: - Tab On Open
+
+/// Opening a session that has a plan or tasks shows its Tasks tab once they are known (web
+/// `TasksTabOnOpen`). Only the opening does: a tab picked afterwards stays. An iPhone keeps the
+/// chat in front, as the web leaves a phone's drawer closed.
+final class TasksTabOnOpen {
+  private var opened: String?
+  private let ready = NativeObservation()
+
+  func update(_ input: ConversationContainer, in context: NativeViewContext) {
+    let store = input.conversation
+    guard opened != store.sessionID else { return }
+    ready.bind {
+      TasksAdapter.tasksKnown(input.tasks, conversation: store)
+    } update: { [weak self] known in
+      guard let self, known, opened != store.sessionID else { return }
+      opened = store.sessionID
+      ready.cancel()
+      #if os(iOS)
+        guard context.layoutWidth != .compact else { return }
+      #endif
+      if TasksAdapter.hasTasks(input.tasks, conversation: store) { input.showTasks() }
+    }
+  }
+
+  func stop() { ready.cancel() }
+}
+
+extension TasksAdapter {
+  /// Whether the session's tasks are known: its snapshot is read, and its journal too where the
+  /// server keeps one.
+  static func tasksKnown(_ tasks: SessionTasksStore?, conversation: ConversationStore) -> Bool {
+    guard conversation.header != nil else { return false }
+    guard let journal = tasks?.journal else { return true }
+    return journal != .idle && journal != .loading
+  }
+
+  /// The chat's one-line preview of the session's tasks, while it has some (web
+  /// `hasTaskPreview`).
+  static func preview(
+    tasks: SessionTasksStore?, conversation: ConversationStore,
+    summary: OmnigentCoreFFI.SessionSummary?
+  ) -> ChatTasksPreviewState? {
+    guard tasks?.journal != .loading,
+      let view = view(tasks: tasks, conversation: conversation, summary: summary),
+      !view.rows.isEmpty
+    else { return nil }
+    return ChatTasksPreviewState(
+      finished: Int(view.finished), total: view.rows.count, text: view.preview,
+      planName: view.planName)
+  }
+
+  /// Whether the Tasks tab lists anything: a plan, journal tasks or the agent's own list.
+  static func hasTasks(_ tasks: SessionTasksStore?, conversation: ConversationStore) -> Bool {
+    guard case .shown(let ids) = listedTasks(tasks: tasks, conversation: conversation) else {
+      return false
+    }
+    return !ids.isEmpty
   }
 }

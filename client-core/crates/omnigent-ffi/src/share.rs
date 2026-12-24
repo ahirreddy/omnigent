@@ -2,6 +2,7 @@
 //! client's (`omnigent_core::client::share`).
 
 use omnigent_core::share as core;
+pub use omnigent_core::share::{ManagingAutomation, WorkspaceSharing};
 
 use crate::client::ClientCore;
 use crate::errors::CoreError;
@@ -11,14 +12,6 @@ use crate::errors::CoreError;
 #[uniffi::export]
 pub fn public_grantee() -> String {
     core::PUBLIC_GRANTEE.to_owned()
-}
-
-/// Whether a `restricted_read_only` server refuses to share a session working in `workspace`:
-/// a home or root folder.
-#[must_use]
-#[uniffi::export]
-pub fn workspace_sharing_blocked(workspace: String) -> bool {
-    core::workspace_sharing_blocked(&workspace)
 }
 
 /// One grant on a session.
@@ -42,15 +35,6 @@ impl From<core::SessionGrant> for SessionGrant {
     }
 }
 
-/// The automation that keeps a session's shares.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct ManagingAutomation {
-    /// Its id.
-    pub id: String,
-    /// Its name.
-    pub name: String,
-}
-
 /// A session's grants and the automation that keeps them, if one does.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct SessionPermissions {
@@ -58,24 +42,6 @@ pub struct SessionPermissions {
     pub grants: Vec<SessionGrant>,
     /// The automation whose runs replace the shares with its own list.
     pub managed_by: Option<ManagingAutomation>,
-}
-
-/// Whether people with read access may browse a session's files, and its folder.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct WorkspaceSharing {
-    /// Read access includes the session's files and changes.
-    pub enabled: bool,
-    /// The session's working directory; `nil` when it has none.
-    pub workspace: Option<String>,
-}
-
-impl From<core::WorkspaceSharing> for WorkspaceSharing {
-    fn from(sharing: core::WorkspaceSharing) -> Self {
-        Self {
-            enabled: sharing.enabled,
-            workspace: sharing.workspace,
-        }
-    }
 }
 
 #[uniffi::export]
@@ -92,7 +58,6 @@ impl ClientCore {
         self.sessions()
             .workspace_sharing(&session_id)
             .await
-            .map(Into::into)
             .map_err(CoreError::from)
     }
 
@@ -109,7 +74,6 @@ impl ClientCore {
         self.sessions()
             .set_workspace_sharing(&session_id, enabled)
             .await
-            .map(Into::into)
             .map_err(CoreError::from)
     }
 
@@ -129,10 +93,7 @@ impl ClientCore {
             .map_err(CoreError::from)?;
         Ok(SessionPermissions {
             grants: permissions.grants.into_iter().map(Into::into).collect(),
-            managed_by: permissions.managed_by.map(|automation| ManagingAutomation {
-                id: automation.id,
-                name: automation.name,
-            }),
+            managed_by: permissions.managed_by,
         })
     }
 

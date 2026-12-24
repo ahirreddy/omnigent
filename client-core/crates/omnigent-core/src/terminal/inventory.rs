@@ -23,7 +23,8 @@ use super::resource::TerminalResource;
 pub const ACTIVITY_WINDOW_MS: u64 = 1_500;
 
 /// The badge a terminal row shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum TerminalStatus {
     /// Running, with output in the last [`ACTIVITY_WINDOW_MS`].
     Active,

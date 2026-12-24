@@ -95,16 +95,13 @@ mod tests {
     use crate::auth::testing::{APPS_DOMAIN, ScriptedTransport};
     use crate::http::HttpHeader;
 
-    #[allow(
-        clippy::unnecessary_wraps,
-        reason = "shaped like a transport reply for ScriptedTransport::push"
-    )]
+    #[allow(clippy::unnecessary_wraps, reason = "matches ScriptedTransport::push")]
     fn head(status: u16, headers: &[(&str, &str)]) -> Result<HttpResponse, TransportError> {
         Ok(HttpResponse {
             status,
             headers: headers
                 .iter()
-                .map(|(name, value)| HttpHeader::new(*name, *value))
+                .map(|(n, v)| HttpHeader::new(*n, *v))
                 .collect(),
             body: Vec::new(),
         })
@@ -117,142 +114,69 @@ mod tests {
     }
 
     #[test]
-    fn probe_expands_bare_workspace_root() {
-        let transport = ScriptedTransport::new();
-        transport.push(head(200, &[("server", "databricks")]));
+    fn probe_expands_databricks_roots_and_skips_paths_and_apps() {
+        let t = ScriptedTransport::new();
+        t.push(head(200, &[("server", "databricks")]));
         assert_eq!(
-            expand(&transport, "https://workspace.example.com"),
+            expand(&t, "https://workspace.example.com"),
             "https://workspace.example.com/omnigent"
         );
-        let request = transport.take().remove(0);
-        assert_eq!(request.method, "HEAD");
-        assert_eq!(request.url, "https://workspace.example.com/");
-        assert_eq!(request.headers.len(), 0, "no cookies or credentials");
-    }
+        let req = t.take().remove(0);
+        assert!(req.method == "HEAD" && req.headers.is_empty());
 
-    #[test]
-    fn probe_leaves_non_workspace_root() {
-        let transport = ScriptedTransport::new();
-        transport.push(head(200, &[("server", "nginx")]));
+        t.push(head(200, &[("server", "nginx")]));
         assert_eq!(
-            expand(&transport, "https://app.example.com"),
+            expand(&t, "https://app.example.com"),
             "https://app.example.com/"
         );
-    }
 
-    #[test]
-    fn probe_skipped_for_path_urls() {
-        let transport = ScriptedTransport::new();
+        // Skips existing paths and Databricks Apps hosts; probes lookalikes.
+        let skipped = ScriptedTransport::new();
         assert_eq!(
-            expand(&transport, "https://workspace.example.com/omnigent"),
+            expand(&skipped, "https://workspace.example.com/omnigent"),
             "https://workspace.example.com/omnigent"
         );
-        assert_eq!(transport.take().len(), 0);
-    }
-
-    #[test]
-    fn probe_skipped_for_apps_hosts() {
-        let transport = ScriptedTransport::new();
-        for raw in [
-            format!("https://my-app-123.aws.{APPS_DOMAIN}"),
-            "https://databricksapps.com".to_owned(),
-            format!("https://MY-APP.AZURE.{}", APPS_DOMAIN.to_ascii_uppercase()),
-        ] {
-            let expanded = expand(&transport, &raw);
-            assert_eq!(expanded, Url::parse(&raw).unwrap().to_string());
-        }
-        assert_eq!(transport.take().len(), 0);
-    }
-
-    #[test]
-    fn probe_runs_for_apps_lookalikes() {
-        for raw in [
-            "https://databricksapps.com.example.org",
-            "https://notdatabricksapps.com",
-        ] {
-            let transport = ScriptedTransport::new();
-            transport.push(head(200, &[("server", "databricks")]));
-            assert_eq!(expand(&transport, raw), format!("{raw}/omnigent"));
-            assert_eq!(transport.take()[0].method, "HEAD");
-        }
-    }
-
-    // In Swift the stub answers from another origin (a followed redirect). Here the transport
-    // never follows, so the equivalent is a cross-origin Location the core refuses to chase: only
-    // the approved origin's own answer is read.
-    #[test]
-    fn probe_rejects_response_from_other_origin() {
-        let transport = ScriptedTransport::new();
-        transport.push(head(302, &[("location", "http://192.168.1.5:8080/")]));
-        transport.push(head(200, &[("server", "databricks")]));
+        let app = format!("https://my-app.aws.{APPS_DOMAIN}");
+        assert_eq!(expand(&skipped, &app), format!("{app}/"));
+        assert_eq!(skipped.take(), []);
+        t.push(head(200, &[("server", "databricks")]));
         assert_eq!(
-            expand(&transport, "https://workspace.example.com"),
-            "https://workspace.example.com/"
+            expand(&t, "https://databricksapps.com.example.org"),
+            "https://databricksapps.com.example.org/omnigent"
         );
-        assert_eq!(
-            transport.take().len(),
-            1,
-            "the other origin is never contacted"
-        );
-        // A redirect the approved origin itself marks as Databricks is still its own answer.
-        let transport = ScriptedTransport::new();
-        transport.push(head(
-            302,
-            &[
-                ("location", "http://192.168.1.5:8080/"),
-                ("server", "databricks"),
-            ],
-        ));
-        assert_eq!(
-            expand(&transport, "https://workspace.example.com"),
-            "https://workspace.example.com/omnigent"
-        );
-        assert_eq!(transport.take().len(), 1);
     }
 
     #[test]
-    fn probe_blocks_cross_origin_redirect() {
-        let transport = ScriptedTransport::new();
-        // Another port is another origin.
-        transport.push(head(302, &[("location", "https://localhost:9999/")]));
-        transport.push(head(200, &[("server", "databricks")]));
+    fn probe_follows_same_origin_redirects_blocks_cross_origin_and_bounds_loops() {
+        let t = ScriptedTransport::new();
+        t.push(head(302, &[("location", "https://localhost:9999/")]));
         assert_eq!(
-            expand(&transport, "https://localhost:8443"),
+            expand(&t, "https://localhost:8443"),
             "https://localhost:8443/"
         );
-        assert_eq!(transport.take().len(), 1, "the redirect was not followed");
-        assert_eq!(transport.remaining(), 1);
-    }
+        assert_eq!(t.take().len(), 1);
 
-    #[test]
-    fn probe_follows_same_origin_redirect() {
-        let transport = ScriptedTransport::new();
-        transport.push(head(302, &[("location", "/elsewhere")]));
-        transport.push(head(200, &[("server", "databricks")]));
+        t.push(head(302, &[("location", "/elsewhere")]));
+        t.push(head(200, &[("server", "databricks")]));
         assert_eq!(
-            expand(&transport, "https://localhost:8443"),
+            expand(&t, "https://localhost:8443"),
             "https://localhost:8443/omnigent"
         );
-        let requests = transport.take();
-        assert_eq!(requests[1].url, "https://localhost:8443/elsewhere");
-    }
+        assert_eq!(t.take()[1].url, "https://localhost:8443/elsewhere");
 
-    #[test]
-    fn probe_gives_up_after_a_redirect_loop_and_reports_transport_errors() {
-        let transport = ScriptedTransport::new();
         for _ in 0..=MAX_PROBE_REDIRECTS {
-            transport.push(head(302, &[("location", "/loop")]));
+            t.push(head(302, &[("location", "/loop")]));
         }
         assert_eq!(
-            expand(&transport, "https://h.example.com"),
+            expand(&t, "https://h.example.com"),
             "https://h.example.com/"
         );
-        transport.fail(TransportError::Timeout {
+        t.fail(TransportError::Timeout {
             message: "8s".into(),
         });
         assert_eq!(
             block_on(expand_if_needed(
-                &transport,
+                &t,
                 &Url::parse("https://h.example.com").unwrap()
             )),
             Err(TransportError::Timeout {

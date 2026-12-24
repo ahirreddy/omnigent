@@ -57,34 +57,32 @@ final class CoreDebugView: NativeLayoutView {
   private let store: ConnectionStore
   private let status = DebugStatus()
   private let current = DebugStatus()
-  private let sessions = DebugList("debug.sessions")
-  private let transcript = DebugList("debug.rows")
+  private let sessions = NativeListView<Int, String>(style: .plain, rowHeight: .fixed(40))
+  private let transcript = NativeListView<Int, String>(style: .plain)
+  private let sessionsEmpty = DebugEmptyView()
+  private let transcriptEmpty = DebugEmptyView()
   private let content = NativeStack()
   private let connection = NativeObservation()
   private let list = NativeObservation()
   private let conversation = NativeObservation()
   private let measure = CoreDebugRow()
   private var selection: String?
-  private var visible: [SessionSummary] = []
-  private var rows: [Row] = []
-  private var updating = false
-  private var measuredWidth: CGFloat = 0
+  private var visibleByID: [String: SessionSummary] = [:]
+  private var rowsByID: [String: Row] = [:]
+  private var syncingSessions = false
 
   init(connection store: ConnectionStore) {
     self.store = store
     super.init(frame: .zero)
     status.heading.setAccessibilityIdentifier("debug.phase")
     current.subtitle.setAccessibilityIdentifier("debug.conversation.status")
+    configureSessions()
+    configureTranscript()
     content.append(status)
     content.append(sessions, fixed: 180)
     content.append(current)
     content.append(transcript, share: 1)
     addSubview(content)
-    for table in [sessions.table, transcript.table] {
-      table.delegate = self
-      table.dataSource = self
-    }
-    transcript.table.selectionHighlightStyle = .none
     connection.observe { [weak self] in
       self?.status.show(
         "Core: \(Self.describe(store.phase))",
@@ -95,20 +93,54 @@ final class CoreDebugView: NativeLayoutView {
     select(UserDefaults.standard.string(forKey: "OmnigentCoreDebugSession"))
   }
 
+  private func configureSessions() {
+    sessions.tableView.setAccessibilityIdentifier("debug.sessions")
+    sessions.scrollView?.borderType = .lineBorder
+    sessions.selectionMode = .single(allowsEmpty: true)
+    sessions.emptyView = sessionsEmpty
+    sessions.makeRow = { _ in CoreDebugRow() }
+    sessions.configureRow = { [weak self] view, id, _ in
+      guard let session = self?.visibleByID[id], let row = view as? CoreDebugRow else { return }
+      row.update(session)
+    }
+    sessions.onSelectionChanged = { [weak self] selected in
+      guard let self, !self.syncingSessions else { return }
+      let next = selected.first
+      if next != self.selection { self.select(next) }
+    }
+  }
+
+  private func configureTranscript() {
+    transcript.tableView.setAccessibilityIdentifier("debug.rows")
+    transcript.scrollView?.borderType = .lineBorder
+    transcript.highlightStyle = .none
+    transcript.emptyView = transcriptEmpty
+    transcript.rowHeight = .measured(estimated: 40) { [weak self] id, width in
+      guard let self, let row = self.rowsByID[id] else { return 40 }
+      self.measure.update(row)
+      return self.measure.contentSizeThatFits(width: max(1, width - 8)).height
+    }
+    transcript.makeRow = { _ in CoreDebugRow() }
+    transcript.configureRow = { [weak self] view, id, _ in
+      guard let row = self?.rowsByID[id], let cell = view as? CoreDebugRow else { return }
+      cell.update(row)
+    }
+  }
+
   private func showSessions() {
-    updating = true
-    defer { updating = false }
-    visible = store.sessionList.visible
-    sessions.table.reloadData()
-    sessions.show(
+    syncingSessions = true
+    defer { syncingSessions = false }
+    let visible = store.sessionList.visible
+    visibleByID = Dictionary(
+      visible.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+    sessionsEmpty.show(
       store.sessionList.isLoaded
         ? (visible.isEmpty ? "No sessions" : nil)
         : "Loading sessions", progress: !store.sessionList.isLoaded)
-    if let index = visible.firstIndex(where: { $0.id == selection }) {
-      sessions.table.selectRowIndexes([index], byExtendingSelection: false)
-    } else {
-      sessions.table.deselectAll(nil)
-    }
+    sessions.apply(rows: visible.map(\.id))
+    let target: Set<String> =
+      if let selection, visibleByID[selection] != nil { [selection] } else { [] }
+    sessions.setSelection(target)
   }
 
   private func select(_ id: String?) {
@@ -127,7 +159,7 @@ final class CoreDebugView: NativeLayoutView {
 
   private func showConversation(_ conversation: ConversationStore?) {
     current.isHidden = conversation == nil
-    transcript.show(conversation == nil ? "Select a session" : nil)
+    transcriptEmpty.show(conversation == nil ? "Select a session" : nil)
     if let conversation {
       current.show(
         conversation.header?.title ?? conversation.sessionID,
@@ -136,53 +168,15 @@ final class CoreDebugView: NativeLayoutView {
           + "\(conversation.rows.count) rows, revision \(conversation.revision)",
         issues: conversation.errors.suffix(3).map(\.message))
     }
-    rows = conversation?.rows ?? []
-    transcript.table.reloadData()
+    let rows = conversation?.rows ?? []
+    rowsByID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+    transcript.apply(rows: rows.map(\.id))
+    transcript.invalidateRowHeights()
     invalidateMeasurement()
   }
 
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     content.preferredSize(in: limit)
-  }
-
-  override func arrange(in rect: CGRect) {
-    super.arrange(in: rect)
-    guard rect.width != measuredWidth else { return }
-    measuredWidth = rect.width
-    transcript.table.noteHeightOfRows(withIndexesChanged: IndexSet(rows.indices))
-  }
-}
-
-extension CoreDebugView: NSTableViewDataSource, NSTableViewDelegate {
-  func numberOfRows(in tableView: NSTableView) -> Int {
-    tableView === sessions.table ? visible.count : rows.count
-  }
-
-  func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-    if tableView === sessions.table { return 40 }
-    measure.update(rows[row])
-    return measure.contentSizeThatFits(width: max(1, tableView.bounds.width - 8)).height
-  }
-
-  func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView?
-  {
-    let cell =
-      tableView.makeView(withIdentifier: CoreDebugRow.reuse, owner: self) as? CoreDebugRow
-      ?? CoreDebugRow()
-    if tableView === sessions.table {
-      cell.update(visible[row])
-    } else {
-      cell.update(rows[row])
-    }
-    return cell
-  }
-
-  func tableViewSelectionDidChange(_ notification: Notification) {
-    guard !updating, let table = notification.object as? NSTableView, table === sessions.table
-    else { return }
-    let row = table.selectedRow
-    let next = visible.indices.contains(row) ? visible[row].id : nil
-    if next != selection { select(next) }
   }
 }
 
@@ -217,29 +211,19 @@ private final class DebugStatus: NativeLayoutView {
   }
 }
 
-private final class DebugList: NativeLayoutView {
-  let table = NSTableView()
-  private let scroll = NSScrollView()
+private final class DebugEmptyView: NativeLayoutView {
   private let info = NSTextField(labelWithString: "")
   private let progress = NSProgressIndicator()
   private let overlay = NativeStack(.horizontal, spacing: 8)
 
-  init(_ identifier: String) {
-    super.init(frame: .zero)
-    table.headerView = nil
-    table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
-    table.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier(identifier)))
-    table.setAccessibilityIdentifier(identifier)
-    scroll.hasVerticalScroller = true
-    scroll.autohidesScrollers = true
-    scroll.documentView = table
-    scroll.borderType = .lineBorder
-    addSubview(scroll)
+  override init(frame: NSRect) {
+    super.init(frame: frame)
     progress.style = .spinning
     progress.controlSize = .small
     info.textColor = .secondaryLabelColor
     overlay.append(progress, fixed: 16)
     overlay.append(info)
+    overlay.isHidden = true
     addSubview(overlay)
   }
 
@@ -248,29 +232,28 @@ private final class DebugList: NativeLayoutView {
     info.stringValue = title ?? ""
     progress.isHidden = !loading
     if loading { progress.startAnimation(nil) } else { progress.stopAnimation(nil) }
-    needsLayout = true
+    requestLayout()
   }
 
   override func arrange(in rect: CGRect) {
-    scroll.place(in: rect)
     let size = overlay.contentSizeThatFits(width: rect.width)
     overlay.place(
       in: CGRect(
         x: rect.midX - size.width / 2, y: rect.midY - size.height / 2,
         width: size.width, height: size.height))
   }
+
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 /// The upper and lower tables use separate pools of reusable cells.
 final class CoreDebugRow: NativeLayoutView {
-  static let reuse = NSUserInterfaceItemIdentifier("CoreDebugRow")
   private let heading = NSTextField(labelWithString: "")
   private let detail = NSTextField(wrappingLabelWithString: "")
   private let content = NativeStack(spacing: 2, insets: ContentInsets(3))
 
   override init(frame: NSRect) {
     super.init(frame: frame)
-    identifier = Self.reuse
     heading.lineBreakMode = .byTruncatingTail
     content.append(heading)
     content.append(detail)

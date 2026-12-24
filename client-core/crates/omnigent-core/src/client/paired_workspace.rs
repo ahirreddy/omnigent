@@ -11,6 +11,7 @@ use crate::http::{HttpHeader, HttpRequest, HttpTransport};
 
 /// The transport that will execute an authorized request on the Mac.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum PairedRequestKind {
     /// A finite HTTP response.
     Http,

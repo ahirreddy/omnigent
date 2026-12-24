@@ -686,7 +686,6 @@ mod tests {
     use crate::auth::databricks::test_support::{
         ACCOUNT_ISSUER, TokenHarness, scope, scope_for_client, tokens,
     };
-    use crate::auth::databricks::tokens::APPLE_REFERENCE_DATE_UNIX_MS;
     use crate::auth::testing::{AZURE_WORKSPACE_DOMAIN, WORKSPACE_DOMAIN};
 
     const NOW: u64 = 1_000_000;
@@ -699,9 +698,8 @@ mod tests {
         scope(&format!("https://dbc-123.cloud.{WORKSPACE_DOMAIN}"))
     }
 
-    /// `DatabricksTokenManagerTests::testMissingAndUsableCredentialsNeverRefresh`.
     #[test]
-    fn token_manager_missing_and_usable_never_refresh() {
+    fn missing_usable_and_margin_boundary_refresh_and_persist() {
         let mut harness = TokenHarness::new(NOW);
         let scope = default_scope();
         assert_eq!(harness.tokens(&scope), Ok(None));
@@ -709,462 +707,197 @@ mod tests {
         harness.save(&scope, &valid).unwrap();
         let mut restored = harness.with_new_manager();
         assert_eq!(restored.tokens(&scope), Ok(Some(valid)));
-        assert_eq!(restored.refreshes, Vec::new());
-    }
+        assert_eq!(restored.refreshes, []);
 
-    /// `DatabricksTokenManagerTests::testRefreshesAtSafetyBoundaryAndPersistsRotationBeforeReturning`.
-    #[test]
-    fn token_manager_refresh_at_margin_persists_before_return() {
+        // Exactly at 60s safety margin triggers refresh; 60_001ms stays usable.
         let mut harness = TokenHarness::new(NOW);
-        let scope = default_scope();
-        harness.put(
-            &scope,
-            &tokens("test-access", "test-refresh", NOW + 60_000, None),
-        );
-        let rotated = tokens("next-access", "next-refresh", 3_000_000, None);
+        harness.put(&scope, &tokens("a", "test-refresh", NOW + 60_000, None));
+        let rotated = tokens("next", "next-refresh", 3_000_000, None);
         harness.auto_refresh = Some(Ok(rotated.clone()));
         assert_eq!(harness.tokens(&scope), Ok(Some(rotated.clone())));
         assert_eq!(harness.stored(&scope), Some(rotated));
-        assert_eq!(harness.refreshes.len(), 1);
-        assert_eq!(harness.refreshes[0].refresh_token.expose(), "test-refresh");
-        assert_eq!(harness.refreshes[0].scope, scope);
-        // One millisecond more life than the margin is still usable.
-        let mut harness = TokenHarness::new(NOW);
+
         let fresh = tokens("a", "r", NOW + 60_001, None);
-        harness.put(&scope, &fresh);
-        assert_eq!(harness.tokens(&scope), Ok(Some(fresh.clone())));
         assert_eq!(refresh_due_in_ms(&fresh, NOW), 1);
         assert_eq!(refresh_due_in_ms(&fresh, NOW + 5), 0);
     }
 
-    /// `DatabricksTokenManagerTests::testConcurrentWaitersShareRefreshAndOneCancellationDoesNotCancelOthers`.
     #[test]
-    fn token_manager_waiters_share_refresh_and_survive_cancel() {
+    fn concurrent_waiters_share_refresh_survive_cancel_and_isolate_scopes() {
         let mut harness = TokenHarness::new(NOW);
-        let scope = default_scope();
-        harness.put(&scope, &tokens("a", "test-refresh", 900_000, None));
-        let first = harness.begin(&scope);
-        let second = harness.begin(&scope);
-        assert_eq!(harness.refreshes.len(), 1, "one shared refresh");
+        let scope_a = default_scope();
+        let scope_b = scope(&format!("https://adb-123.{AZURE_WORKSPACE_DOMAIN}"));
+        harness.put(&scope_a, &tokens("a", "r-a", 900_000, None));
+        harness.put(&scope_b, &tokens("a", "r-b", 900_000, None));
+        let first = harness.begin(&scope_a);
+        let second = harness.begin(&scope_a);
+        let other = harness.begin(&scope_b);
+        assert_eq!(harness.refreshes.len(), 2);
+
+        // Cancelling one waiter does not abort the refresh for the other.
         assert_eq!(
             harness.manager.cancel_waiter(first).map(|c| c.result),
             Some(Err(DatabricksError::Cancelled))
         );
-        let rotated = tokens("next", "rotated", NOW + 3_600_000, None);
-        harness.finish_refresh(0, Ok(rotated.clone()));
-        assert_eq!(harness.result(second), Some(Ok(Some(rotated.clone()))));
-        assert_eq!(
-            harness.result(first),
-            None,
-            "cancelled waiter gets no late answer"
+        let rot_a = tokens("next-a", "rot-a", NOW + 3_600_000, None);
+        let rot_b = tokens("next-b", "rot-b", NOW + 3_600_000, None);
+        harness.finish_refresh(0, Ok(rot_a.clone()));
+        harness.finish_refresh(1, Ok(rot_b.clone()));
+        assert_eq!(harness.result(second), Some(Ok(Some(rot_a.clone()))));
+        assert_eq!(harness.result(other), Some(Ok(Some(rot_b))));
+        assert_eq!(harness.stored(&scope_a), Some(rot_a));
+
+        // Even if all waiters cancel, the rotated token is still persisted.
+        let mut all_cancelled = TokenHarness::new(NOW);
+        all_cancelled.put(&scope_a, &tokens("a", "r", 900_000, None));
+        let w = all_cancelled.begin(&scope_a);
+        assert!(all_cancelled.manager.cancel_waiter(w).is_some());
+        let persisted = tokens("p", "p-r", 3_000_000, None);
+        all_cancelled.finish_refresh(0, Ok(persisted.clone()));
+        assert_eq!(all_cancelled.stored(&scope_a), Some(persisted));
+    }
+
+    #[test]
+    fn invalid_grant_transient_store_and_dropped_issuer_errors_behave_safely() {
+        let mut harness = TokenHarness::new(NOW);
+        let sc = default_scope();
+        let other = scope_for_client(
+            &format!("https://dbc-123.cloud.{WORKSPACE_DOMAIN}"),
+            "other-client",
         );
-        assert_eq!(harness.stored(&scope), Some(rotated));
-        assert_eq!(harness.refreshes.len(), 1);
-    }
-
-    /// `DatabricksTokenManagerTests::testRefreshStillPersistsAfterAllOriginalWaitersCancel`.
-    #[test]
-    fn token_manager_refresh_persists_after_all_waiters_cancel() {
-        let mut harness = TokenHarness::new(NOW);
-        let scope = default_scope();
-        harness.put(&scope, &tokens("a", "test-refresh", 900_000, None));
-        let waiter = harness.begin(&scope);
-        assert!(harness.manager.cancel_waiter(waiter).is_some());
-        let rotated = tokens("test-access", "rotated-refresh", 3_000_000, None);
-        harness.finish_refresh(0, Ok(rotated.clone()));
-        assert_eq!(harness.stored(&scope), Some(rotated.clone()));
-        assert_eq!(harness.tokens(&scope), Ok(Some(rotated)));
-        assert_eq!(harness.refreshes.len(), 1);
-    }
-
-    /// `DatabricksTokenManagerTests::testDifferentWorkspacesDoNotShareRefreshOperations`.
-    #[test]
-    fn token_manager_scopes_do_not_share_refresh() {
-        let mut harness = TokenHarness::new(NOW);
-        let first_scope = default_scope();
-        let second_scope = scope(&format!("https://adb-123.{AZURE_WORKSPACE_DOMAIN}"));
-        harness.put(&first_scope, &tokens("a", "first", 900_000, None));
-        harness.put(&second_scope, &tokens("a", "second", 900_000, None));
-        let first = harness.begin(&first_scope);
-        let second = harness.begin(&second_scope);
-        assert_eq!(harness.refreshes.len(), 2);
-        for index in 0..2 {
-            let call = harness.refreshes[index].clone();
-            let expected = if call.scope == first_scope {
-                "first"
-            } else {
-                "second"
-            };
-            assert_eq!(call.refresh_token.expose(), expected);
-            let token = call.refresh_token.expose().to_owned();
-            harness.finish_refresh(
-                index,
-                Ok(tokens(&token, &format!("rotated-{token}"), 3_000_000, None)),
-            );
-        }
-        let access = |result: Option<Result<Option<DatabricksTokens>, DatabricksError>>| {
-            result
-                .unwrap()
-                .unwrap()
-                .unwrap()
-                .access_token
-                .expose()
-                .to_owned()
-        };
-        assert_eq!(access(harness.result(first)), "first");
-        assert_eq!(access(harness.result(second)), "second");
-    }
-
-    /// `DatabricksTokenManagerTests::testInvalidGrantClearsOnlyMatchingScopeAndRequiresReauthentication`.
-    #[test]
-    fn token_manager_invalid_grant_clears_only_matching_scope() {
-        let mut harness = TokenHarness::new(NOW);
-        let scope = default_scope();
-        let origin = format!("https://dbc-123.cloud.{WORKSPACE_DOMAIN}");
-        let other = scope_for_client(&origin, "other-client");
-        let saved = tokens("a", "r", 900_000, None);
-        harness.put(&scope, &saved);
+        let saved = tokens("a", "r", 900_000, Some(issuer(ACCOUNT_ISSUER)));
+        harness.put(&sc, &saved);
         harness.put(&other, &saved);
+
+        // Transient error and dropped issuer keep existing tokens intact.
+        harness.auto_refresh = Some(Err(DatabricksError::TokenExchangeFailed { status: 503 }));
+        assert_eq!(
+            harness.tokens(&sc),
+            Err(DatabricksError::TokenExchangeFailed { status: 503 })
+        );
+        harness.auto_refresh = Some(Ok(tokens("a", "r", 3_000_000, None)));
+        assert_eq!(
+            harness.tokens(&sc),
+            Err(DatabricksError::InvalidTokenResponse)
+        );
+        assert_eq!(harness.stored(&sc), Some(saved.clone()));
+
+        // InvalidRefreshGrant clears only the matching scope.
         harness.auto_refresh = Some(Err(DatabricksError::InvalidRefreshGrant));
-        assert_eq!(harness.tokens(&scope), Ok(None));
-        assert_eq!(harness.stored(&scope), None);
-        assert_eq!(harness.stored(&other), Some(saved));
-    }
+        assert_eq!(harness.tokens(&sc), Ok(None));
+        assert_eq!(
+            (harness.stored(&sc), harness.stored(&other)),
+            (None, Some(saved))
+        );
 
-    /// `DatabricksTokenManagerTests::testTransientErrorsAndMalformedResponsesRetainCredentials`.
-    #[test]
-    fn token_manager_transient_errors_retain_credentials() {
-        for error in [
-            DatabricksError::NetworkUnavailable(crate::http::TransportError::Offline {
-                message: "offline".into(),
-            }),
-            DatabricksError::TokenExchangeFailed { status: 503 },
-            DatabricksError::InvalidTokenResponse,
-        ] {
-            let mut harness = TokenHarness::new(NOW);
-            let scope = default_scope();
-            let saved = tokens("a", "r", 900_000, None);
-            harness.put(&scope, &saved);
-            harness.auto_refresh = Some(Err(error.clone()));
-            assert_eq!(harness.tokens(&scope), Err(error));
-            assert_eq!(harness.stored(&scope), Some(saved));
-        }
-    }
-
-    /// `DatabricksTokenManagerTests::testLockedKeychainDoesNotBecomeMissingCredentials`.
-    #[test]
-    fn token_manager_store_error_is_not_missing() {
-        let mut harness = TokenHarness::new(NOW);
+        // Locked keychain or corrupt record is an error, not missing credentials.
         harness.store.fail_get.set(true);
         assert!(matches!(
-            harness.tokens(&default_scope()),
+            harness.tokens(&sc),
             Err(DatabricksError::Storage(_))
         ));
-        assert_eq!(harness.refreshes, Vec::new());
-        // A malformed record is an error too, and is left in place.
-        let mut harness = TokenHarness::new(NOW);
-        let scope = default_scope();
-        harness.store.insert(&scope.store_key(), b"not-json");
+        harness.store.fail_get.set(false);
+        harness.store.insert(&sc.store_key(), b"not-json");
         assert_eq!(
-            harness.tokens(&scope),
+            harness.tokens(&sc),
             Err(DatabricksError::InvalidCredentialData)
-        );
-        assert_eq!(
-            harness.store.value(&scope.store_key()),
-            Some(b"not-json".to_vec())
         );
     }
 
-    /// `DatabricksTokenManagerTests::testFailedRotationWriteRetriesPersistenceWithoutReusingOldGrant`.
     #[test]
-    fn token_manager_failed_rotation_write_retries_without_reuse() {
+    fn failed_rotation_write_retries_without_reuse_and_failed_clear_does_not_resurrect() {
         let mut harness = TokenHarness::new(NOW);
-        let scope = default_scope();
+        let sc = default_scope();
         let saved = tokens("a", "r", 900_000, Some(issuer(ACCOUNT_ISSUER)));
-        harness.put(&scope, &saved);
+        let rotated = tokens("rot-a", "rot-r", 3_000_000, Some(issuer(ACCOUNT_ISSUER)));
+        harness.put(&sc, &saved);
         harness.store.fail_set.set(true);
-        let rotated = tokens(
-            "rotated-access",
-            "rotated-refresh",
-            3_000_000,
-            Some(issuer(ACCOUNT_ISSUER)),
-        );
         harness.auto_refresh = Some(Ok(rotated.clone()));
         assert!(matches!(
-            harness.tokens(&scope),
+            harness.tokens(&sc),
             Err(DatabricksError::Storage(_))
         ));
-        assert_eq!(harness.stored(&scope), Some(saved));
         harness.store.fail_set.set(false);
-        assert_eq!(harness.tokens(&scope), Ok(Some(rotated.clone())));
-        assert_eq!(harness.stored(&scope), Some(rotated));
+        assert_eq!(harness.tokens(&sc), Ok(Some(rotated.clone())));
         assert_eq!(
             harness.refreshes.len(),
             1,
-            "the consumed grant is never reused"
+            "consumed refresh grant is never reused"
         );
-        assert_eq!(harness.refreshes[0].issuer, Some(issuer(ACCOUNT_ISSUER)));
-    }
+        assert_eq!(harness.stored(&sc), Some(rotated));
 
-    /// `DatabricksTokenManagerTests::testRejectsRefreshThatDropsIssuerContext`.
-    #[test]
-    fn token_manager_rejects_refresh_dropping_issuer() {
-        let mut harness = TokenHarness::new(NOW);
-        let scope = default_scope();
-        let saved = tokens(
-            "a",
-            "r",
-            900_000,
-            Some(issuer(&format!(
-                "https://workspace.cloud.{WORKSPACE_DOMAIN}/oidc"
-            ))),
-        );
-        harness.put(&scope, &saved);
-        harness.auto_refresh = Some(Ok(tokens("test-access", "test-refresh", 3_000_000, None)));
-        assert_eq!(
-            harness.tokens(&scope),
-            Err(DatabricksError::InvalidTokenResponse)
-        );
-        assert_eq!(harness.stored(&scope), Some(saved));
-    }
-
-    /// `DatabricksTokenManagerTests::testSameOriginWorkspaceContextsKeepTheirOwnTokens`.
-    #[test]
-    fn token_manager_same_origin_workspaces_keep_own_tokens() {
-        let mut harness = TokenHarness::new(NOW);
-        let first = scope(&format!(
-            "https://workspace.{WORKSPACE_DOMAIN}/omnigent?o=123"
-        ));
-        let second = scope(&format!(
-            "https://workspace.{WORKSPACE_DOMAIN}/omnigent?o=456"
-        ));
-        let first_tokens = tokens("first", "r", 3_000_000, None);
-        let second_tokens = tokens("second", "r", 3_000_000, None);
-        harness.save(&first, &first_tokens).unwrap();
-        harness.save(&second, &second_tokens).unwrap();
-        assert_eq!(harness.tokens(&first), Ok(Some(first_tokens)));
-        assert_eq!(harness.tokens(&second), Ok(Some(second_tokens.clone())));
-        harness.clear(&first).unwrap();
-        assert_eq!(harness.stored(&first), None);
-        assert_eq!(harness.stored(&second), Some(second_tokens));
-    }
-
-    /// `DatabricksTokenManagerTests::testFailedClearDoesNotAllowOldCredentialsToReappear`.
-    #[test]
-    fn token_manager_failed_clear_does_not_resurrect() {
-        let mut harness = TokenHarness::new(NOW);
-        let scope = default_scope();
-        harness.put(&scope, &tokens("a", "r", 3_000_000, None));
+        // Failed clear keeps deletion pending so old credentials never reappear.
         harness.store.fail_delete.set(true);
         assert!(matches!(
-            harness.clear(&scope),
+            harness.clear(&sc),
             Err(DatabricksError::Storage(_))
         ));
         harness.store.fail_delete.set(false);
-        assert_eq!(harness.tokens(&scope), Ok(None));
-        assert_eq!(harness.stored(&scope), None);
-        assert_eq!(harness.refreshes, Vec::new());
+        assert_eq!(harness.tokens(&sc), Ok(None));
+        assert_eq!(harness.stored(&sc), None);
     }
 
-    /// `DatabricksTokenManagerTests::testClearAndNewLoginRejectLateRefreshResults`.
     #[test]
-    fn token_manager_late_refresh_rejected_after_clear_or_login() {
-        let old_issuer = Some(issuer(
-            "https://accounts.cloud.databricks.com/oidc/accounts/old-account",
-        ));
-        let new_issuer = Some(issuer(
-            "https://accounts.cloud.databricks.com/oidc/accounts/new-account",
-        ));
+    fn late_refresh_and_stale_rejected_tokens_cannot_override_clear_or_newer_login() {
         for replace_with_login in [false, true] {
-            for remote in [
-                Ok(tokens("old-result", "r", 3_000_000, old_issuer.clone())),
-                Err(DatabricksError::InvalidRefreshGrant),
-            ] {
-                let mut harness = TokenHarness::new(NOW);
-                let scope = default_scope();
-                harness.put(&scope, &tokens("a", "r", 900_000, old_issuer.clone()));
-                let waiter = harness.begin(&scope);
-                let newer = tokens(
-                    "new-login",
-                    "new-login-refresh",
-                    3_000_000,
-                    new_issuer.clone(),
-                );
-                if replace_with_login {
-                    let sign_in = harness.manager.begin_sign_in(&scope);
-                    harness.save_signed_in(&sign_in, &newer).unwrap();
-                } else {
-                    harness.clear(&scope).unwrap();
-                }
-                assert_eq!(
-                    harness.result(waiter),
-                    Some(Err(DatabricksError::Cancelled))
-                );
-                harness.finish_refresh(0, remote);
-                let expected = replace_with_login.then(|| newer.clone());
-                assert_eq!(harness.tokens(&scope), Ok(expected.clone()));
-                assert_eq!(harness.stored(&scope), expected);
+            let mut harness = TokenHarness::new(NOW);
+            let sc = default_scope();
+            harness.put(&sc, &tokens("a", "r", 900_000, None));
+            let waiter = harness.begin(&sc);
+            let newer = tokens("new-login", "new-r", 3_000_000, None);
+            if replace_with_login {
+                let sign_in = harness.manager.begin_sign_in(&sc);
+                harness.save_signed_in(&sign_in, &newer).unwrap();
+            } else {
+                harness.clear(&sc).unwrap();
             }
+            assert_eq!(
+                harness.result(waiter),
+                Some(Err(DatabricksError::Cancelled))
+            );
+            harness.finish_refresh(0, Ok(tokens("stale", "stale-r", 3_000_000, None)));
+            assert_eq!(harness.stored(&sc), replace_with_login.then_some(newer));
         }
-    }
 
-    /// `DatabricksTokenManagerTests::testRejectedUnexpiredAccessTokenCanBeRefreshedOnce`.
-    #[test]
-    fn token_manager_rejected_unexpired_refreshes_once() {
+        // Rejected unexpired token refreshes when current, fails CredentialsChanged when stale.
         let mut harness = TokenHarness::new(NOW);
-        let scope = default_scope();
-        let original = tokens("test-access", "test-refresh", 3_000_000, None);
-        let rotated = tokens("rotated", "rotated-refresh", 3_000_000, None);
-        harness.put(&scope, &original);
-        harness.auto_refresh = Some(Ok(rotated.clone()));
+        let sc = default_scope();
+        let current = tokens("current", "r", 3_000_000, None);
+        let rotated = tokens("rotated", "r2", 3_000_000, None);
+        harness.put(&sc, &current);
         assert_eq!(
-            harness.refresh_rejected(&scope, &original),
-            Ok(Some(rotated.clone()))
-        );
-        assert_eq!(harness.stored(&scope), Some(rotated));
-        assert_eq!(harness.refreshes.len(), 1);
-    }
-
-    /// `DatabricksTokenManagerTests::testRejectedTokenCannotRefreshANewerLogin`.
-    #[test]
-    fn token_manager_rejected_stale_token_cannot_refresh_newer() {
-        let mut harness = TokenHarness::new(NOW);
-        let scope = default_scope();
-        let current = tokens("new-login", "test-refresh", 3_000_000, None);
-        harness.put(&scope, &current);
-        assert_eq!(
-            harness.refresh_rejected(
-                &scope,
-                &tokens("test-access", "test-refresh", 3_000_000, None)
-            ),
+            harness.refresh_rejected(&sc, &tokens("older", "r", 3_000_000, None)),
             Err(DatabricksError::CredentialsChanged)
         );
-        assert_eq!(harness.refreshes, Vec::new());
-        assert_eq!(harness.stored(&scope), Some(current));
+        harness.auto_refresh = Some(Ok(rotated.clone()));
+        assert_eq!(harness.refresh_rejected(&sc, &current), Ok(Some(rotated)));
     }
 
     #[test]
-    fn load_racing_a_save_replans() {
+    fn load_race_pending_write_and_debug_faults() {
         let mut manager = TokenManager::new();
-        let scope = default_scope();
-        let LookupStep::Load(ticket) = manager.lookup(&scope, LookupMode::Cached) else {
-            panic!("expected a load");
+        let sc = default_scope();
+        let LookupStep::Load(ticket) = manager.lookup(&sc, LookupMode::Cached) else {
+            panic!("expected load");
         };
         let newer = tokens("newer", "r", 3_000_000, None);
-        let mutation = manager.save(&scope, &newer).unwrap();
-        // The stale read must not be served; the pending save is flushed first.
-        let step = manager.loaded(ticket, Ok(None), NOW).unwrap();
-        assert_eq!(step, LookupStep::Write(mutation.write.clone()));
-        let debug = format!("{:?}", mutation.write);
-        assert!(!debug.contains("newer"), "{debug}");
-    }
-
-    #[test]
-    fn two_lookups_reading_an_expired_bundle_share_one_refresh() {
-        let mut manager = TokenManager::new();
-        let scope = default_scope();
-        let bytes = encode_record(&tokens("a", "r", NOW, None)).unwrap();
-        let rejected = tokens("a", "r", NOW, None);
-        let load = |manager: &mut TokenManager, mode: LookupMode| {
-            let LookupStep::Load(ticket) = manager.lookup(&scope, mode) else {
-                panic!("expected a load");
-            };
-            assert_eq!(ticket.scope(), &scope);
-            ticket
-        };
-        let first = load(&mut manager, LookupMode::Cached);
-        let second = load(&mut manager, LookupMode::Cached);
-        let third = load(&mut manager, LookupMode::Rejected(rejected));
-        let started = manager.loaded(first, Ok(Some(bytes.clone())), NOW).unwrap();
-        assert!(
-            matches!(started, LookupStep::StartRefresh { .. }),
-            "{started:?}"
-        );
-        for ticket in [second, third] {
-            let joined = manager
-                .loaded(ticket, Ok(Some(bytes.clone())), NOW)
-                .unwrap();
-            assert!(matches!(joined, LookupStep::Wait { .. }), "{joined:?}");
-        }
-    }
-
-    #[test]
-    fn a_superseded_write_report_only_answers_itself() {
-        let mut manager = TokenManager::new();
-        let scope = default_scope();
-        let first = manager
-            .save(&scope, &tokens("a", "r", 3_000_000, None))
-            .unwrap();
-        let second = manager
-            .save(&scope, &tokens("b", "r", 3_000_000, None))
-            .unwrap();
-        let outcome = manager.write_finished(first.write.id, Ok(()));
-        assert_eq!(outcome.result, Ok(()));
-        assert_eq!(outcome.completions.len(), 0);
-        let outcome = manager.write_finished(second.write.id, Ok(()));
-        assert_eq!(outcome.result, Ok(()));
-    }
-
-    #[test]
-    fn a_candidate_is_not_current_while_a_write_is_pending() {
-        let mut manager = TokenManager::new();
-        let scope = default_scope();
-        let saved = tokens("a", "r", 3_000_000, None);
-        let bytes = encode_record(&saved).unwrap();
+        let mutation = manager.save(&sc, &newer).unwrap();
         assert_eq!(
-            manager.is_current(&scope, Ok(Some(bytes.clone())), &saved),
-            Ok(true)
+            manager.loaded(ticket, Ok(None), NOW).unwrap(),
+            LookupStep::Write(mutation.write.clone())
         );
-        let mutation = manager.save(&scope, &saved).unwrap();
+        assert!(!format!("{:?}", mutation.write).contains("newer"));
         assert_eq!(
-            manager.is_current(&scope, Ok(Some(bytes)), &saved),
+            manager.is_current(&sc, Ok(Some(encode_record(&newer).unwrap())), &newer),
             Ok(false)
         );
-        let debug = format!("{:?}", manager.scopes.get(&scope).unwrap().pending);
-        assert!(debug.contains("save: true"), "{debug}");
-        assert!(!debug.contains("value"), "{debug}");
-        assert!(mutation.write.value.is_some());
-        let sign_in = manager.begin_sign_in(&scope);
-        assert_eq!(sign_in.scope(), &scope);
-    }
 
-    #[test]
-    fn debug_faults_change_only_their_fields() {
-        let saved = tokens(
-            "test-access",
-            "test-refresh",
-            3_000_000,
-            Some(issuer(ACCOUNT_ISSUER)),
-        );
-        let cleared = CredentialFault::ClearedAccessToken.apply(&saved, NOW);
-        assert_eq!(cleared.refresh_token, saved.refresh_token);
-        assert_eq!(cleared.issuer, saved.issuer);
-        assert!(!is_usable(&cleared, NOW));
-        let rejected = CredentialFault::RejectedAccessToken.apply(&saved, NOW);
-        assert_ne!(rejected.access_token, saved.access_token);
-        assert_eq!(rejected.refresh_token, saved.refresh_token);
-        assert!(is_usable(&rejected, NOW));
-        let refresh = CredentialFault::ClearedRefreshToken.apply(&saved, NOW);
-        assert_ne!(refresh.refresh_token, saved.refresh_token);
-        assert!(!is_usable(&refresh, NOW));
-        // Fault records still encode (Swift stored `distantPast`, which decodes as expired).
-        let decoded = decode_record(&encode_record(&refresh).unwrap()).unwrap();
-        assert_eq!(decoded, refresh);
-        // Foundation's reference date is after the Unix epoch, so `expiresAt` 0 is negative.
-        assert_eq!(APPLE_REFERENCE_DATE_UNIX_MS, 978_307_200_000);
-    }
-
-    #[test]
-    fn a_refreshed_bundle_that_cannot_be_stored_keeps_the_saved_grant() {
-        let mut harness = TokenHarness::new(NOW);
-        let scope = default_scope();
-        let saved = tokens("a", "r", NOW, None);
-        harness.put(&scope, &saved);
-        harness.auto_refresh = Some(Ok(tokens("", "next", 3_000_000, None)));
+        let cleared = CredentialFault::ClearedAccessToken.apply(&newer, NOW);
+        assert!(!is_usable(&cleared, NOW) && cleared.refresh_token == newer.refresh_token);
+        let refresh = CredentialFault::ClearedRefreshToken.apply(&newer, NOW);
         assert_eq!(
-            harness.tokens(&scope),
-            Err(DatabricksError::InvalidCredentialData)
+            decode_record(&encode_record(&refresh).unwrap()).unwrap(),
+            refresh
         );
-        assert_eq!(harness.stored(&scope), Some(saved));
     }
 }

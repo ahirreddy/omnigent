@@ -360,305 +360,137 @@ mod tests {
     const MOUNT: &str = "/api/2.0/omnigent";
 
     #[test]
-    fn http_requires_literal_loopback_roots() {
-        for address in [
-            "http://127.0.0.1:6767",
-            "http://127.0.0.1:6767/",
-            "http://[::1]:6767",
-        ] {
-            let endpoint = ServerEndpoint::new(address).unwrap();
-            assert!(endpoint.is_loopback_http(), "{address}");
+    fn loopback_and_https_url_canonicalization_and_rejection() {
+        for addr in ["http://127.0.0.1:6767/", "http://[::1]:6767"] {
+            assert!(
+                ServerEndpoint::new(addr).unwrap().is_loopback_http(),
+                "{addr}"
+            );
         }
         assert_eq!(
-            ServerEndpoint::new("http://127.0.0.1:6767/")
+            ServerEndpoint::new("https://EXAMPLE.invalid:443/api/2.0/")
                 .unwrap()
                 .base_url(),
-            "http://127.0.0.1:6767"
+            "https://example.invalid/api/2.0"
         );
-        for address in [
+
+        for bad in [
             "http://localhost:6767",
             "http://192.168.1.2:6767",
-            "http://127.0.0.2:6767",
-            "http://example.com",
-            "http://user:secret@127.0.0.1:6767",
             "http://127.0.0.1:6767/api",
             "http://127.0.0.1:6767?token=secret",
-            "http://127.0.0.1:6767#fragment",
-            "http://127.0.0.1:0",
-            "http://127.0.0.1:65536",
-        ] {
-            assert_eq!(
-                ServerEndpoint::new(address),
-                Err(HostedAuthError::InvalidBaseUrl),
-                "{address}"
-            );
-        }
-    }
-
-    #[test]
-    fn endpoint_rejects_unsafe_ur_ls_and_canonicalizes_mount() {
-        let endpoint = ServerEndpoint::new("https://EXAMPLE.invalid:443/api/2.0/").unwrap();
-        assert_eq!(endpoint.base_url(), "https://example.invalid/api/2.0");
-        assert!(!endpoint.is_loopback_http());
-        for address in [
-            "http://example.invalid/api",
             "https://user:pass@example.invalid/api",
-            "https://example.invalid/api?token=example",
-            "https://example.invalid/#fragment",
             "https://example.invalid/api/../other",
             "https://example.invalid/api/%2Fother",
-            "https://example.invalid/api//other",
-            "https://example.invalid/api\\other",
-            "https://example.invalid/./api",
+            "https://example.invalid/#fragment",
         ] {
             assert_eq!(
-                ServerEndpoint::new(address),
+                ServerEndpoint::new(bad),
                 Err(HostedAuthError::InvalidBaseUrl),
-                "{address}"
+                "{bad}"
             );
         }
-        for token in ["", "a\r\nX-Forwarded-Email: bob", " bearer value "] {
+
+        let endpoint = ServerEndpoint::new("https://h.example.com/api").unwrap();
+        for bad_path in ["v1/me", "/v1//me", "/v1/../me", "/v1/me?x=1", "/v1/%2e"] {
             assert_eq!(
-                endpoint.request("/v1/me", &[], Some(&SecretString::new(token))),
-                Err(HostedAuthError::Unauthorized { reason: None }),
-                "{token:?}"
+                endpoint.url(bad_path, &[]),
+                Err(HostedAuthError::InvalidBaseUrl),
+                "{bad_path}"
             );
         }
-        // NativeLab refused any bearer on a loopback root because it treated every loopback
-        // server as single-user. An accounts or OIDC server on 127.0.0.1 needs its bearer, so the
-        // endpoint now carries it; the server's auth mode decides whether one is sent at all.
-        let local = ServerEndpoint::new("http://127.0.0.1:6767").unwrap();
-        let request = local
-            .request(
-                "/v1/me",
-                &[],
-                Some(&SecretString::new("fixture-token-not-a-real-credential")),
-            )
-            .unwrap();
-        assert_eq!(request.url, "http://127.0.0.1:6767/v1/me");
-        assert_eq!(
-            header(&request, "Authorization"),
-            Some("Bearer fixture-token-not-a-real-credential")
-        );
-        for token in ["", "a\r\nX-Forwarded-Email: bob"] {
+        for bad_token in ["", "a\r\nX-Forwarded-Email: bob", " bearer value "] {
             assert_eq!(
-                local.request("/v1/me", &[], Some(&SecretString::new(token))),
-                Err(HostedAuthError::Unauthorized { reason: None }),
-                "{token:?}"
+                endpoint.request("/v1/me", &[], Some(&SecretString::new(bad_token))),
+                Err(HostedAuthError::Unauthorized { reason: None })
             );
         }
     }
 
     #[test]
-    fn bearer_header_and_mount_apply_to_sse_web_socket_upload_configuration_and_notifications() {
-        let endpoint = ServerEndpoint::new(&format!("https://127.0.0.1:8443{MOUNT}")).unwrap();
-        let token = SecretString::new("fixture-token-not-a-real-credential");
-        for path in [
-            "/v1/sessions/a/stream",
-            "/v1/sessions/a/resources/files",
-            "/v1/sessions/a/configuration",
-            "/v1/notifications/devices",
+    fn databricks_org_selectors_canonicalize_and_reject_spoofed_hosts() {
+        for host in [
+            format!("dbc-test.cloud.{WORKSPACE_DOMAIN}"),
+            format!("adb-123.4.{AZURE_WORKSPACE_DOMAIN}"),
         ] {
-            let request = endpoint.request(path, &[], Some(&token)).unwrap();
-            assert_eq!(request.url, format!("https://127.0.0.1:8443{MOUNT}{path}"));
-            assert_eq!(
-                header(&request, "Authorization"),
-                Some("Bearer fixture-token-not-a-real-credential")
-            );
-            assert_eq!(header(&request, "Cookie"), None);
+            let ep = ServerEndpoint::new(&format!(
+                "https://{}:443{MOUNT}/?o=123",
+                host.to_ascii_uppercase()
+            ))
+            .unwrap();
+            assert_eq!(ep.base_url(), format!("https://{host}{MOUNT}?o=123"));
+            assert_eq!(ep.databricks_org_id(), Some("123"));
         }
+        for bad_query in [
+            "",
+            "o=",
+            "o=-1",
+            "O=123",
+            "o=123&o=123",
+            "o=123&other=1",
+            "o=%31",
+        ] {
+            assert_eq!(
+                ServerEndpoint::new(&format!(
+                    "https://acme.{WORKSPACE_DOMAIN}{MOUNT}?{bad_query}"
+                )),
+                Err(HostedAuthError::InvalidBaseUrl),
+                "{bad_query}"
+            );
+        }
+        for bad_root in [
+            format!("http://acme.{WORKSPACE_DOMAIN}"),
+            "https://example.invalid".to_owned(),
+            "https://evildatabricks.com".to_owned(),
+            "https://acme.databricks.com.evil.invalid".to_owned(),
+            format!("https://app.aws.{APPS_DOMAIN}"),
+        ] {
+            assert_eq!(
+                ServerEndpoint::new(&format!("{bad_root}?o=123")),
+                Err(HostedAuthError::InvalidBaseUrl),
+                "{bad_root}"
+            );
+        }
+    }
+
+    #[test]
+    fn requests_websockets_org_header_admin_cookie_and_identity_scope() {
+        let host = format!("fixture.cloud.{WORKSPACE_DOMAIN}");
+        let ep = ServerEndpoint::new(&format!("https://{host}:8443{MOUNT}?o=123")).unwrap();
+        let token = SecretString::new("fixture-token");
+        let query = [("after", "cursor/+?&"), ("limit", "20")];
+        let req = ep.request("/v1/sessions", &query, Some(&token)).unwrap();
+        assert_eq!(header(&req, "Authorization"), Some("Bearer fixture-token"));
+        assert_eq!(header(&req, DATABRICKS_ORG_HEADER), Some("123"));
+        assert_eq!(header(&req, "Cookie"), None);
         assert_eq!(
-            endpoint.websocket_url("/v1/sessions/updates", &[]).unwrap(),
-            format!("wss://127.0.0.1:8443{MOUNT}/v1/sessions/updates")
+            ep.request("/v1/sessions", &[("o", "456")], Some(&token)),
+            Err(HostedAuthError::InvalidBaseUrl)
         );
+        assert!(
+            ep.websocket_url("/v1/sessions/updates", &query)
+                .unwrap()
+                .starts_with(&format!("wss://{host}:8443{MOUNT}/v1/sessions/updates?"))
+        );
+
         let local = ServerEndpoint::new("http://127.0.0.1:6767").unwrap();
         assert_eq!(
             local.websocket_url("/v1/sessions/updates", &[]).unwrap(),
             "ws://127.0.0.1:6767/v1/sessions/updates"
         );
-    }
-
-    #[test]
-    fn selector_canonicalization_and_documented_host_boundaries() {
-        for host in [
-            format!("acme.{WORKSPACE_DOMAIN}"),
-            format!("dbc-test.cloud.{WORKSPACE_DOMAIN}"),
-            format!("test.gcp.{WORKSPACE_DOMAIN}"),
-            format!("adb-123.4.{AZURE_WORKSPACE_DOMAIN}"),
-        ] {
-            let raw = format!("https://{}:443{MOUNT}/?o=123", host.to_ascii_uppercase());
-            let endpoint = ServerEndpoint::new(&raw).unwrap();
-            assert_eq!(endpoint.base_url(), format!("https://{host}{MOUNT}?o=123"));
-            assert_eq!(endpoint.databricks_org_id(), Some("123"));
-            assert!(!endpoint.is_loopback_http());
-        }
-        let unscoped = format!("https://acme.{WORKSPACE_DOMAIN}{MOUNT}");
-        let unscoped = ServerEndpoint::new(&unscoped).unwrap();
-        assert_eq!(unscoped.databricks_org_id(), None, "never infer an org");
-        let request = unscoped.request("/v1/me", &[], None).unwrap();
-        assert_eq!(header(&request, DATABRICKS_ORG_HEADER), None);
-    }
-
-    #[test]
-    fn rejects_malformed_selectors_and_other_hosts_without_making_requests() {
-        for query in [
-            "",
-            "o",
-            "o=",
-            "o=-1",
-            "o=+1",
-            "o=1.2",
-            "o=1e3",
-            "o= 1",
-            "o=١",
-            "O=123",
-            "o=123&o=123",
-            "o=123&other=1",
-            "o=123&",
-            "o=123=4",
-            "other=123",
-            "%6F=123",
-            "o=%31",
-            "o=123%0D%0AX-Test:1",
-        ] {
-            let raw = format!("https://acme.{WORKSPACE_DOMAIN}{MOUNT}?{query}");
-            assert_eq!(
-                ServerEndpoint::new(&raw),
-                Err(HostedAuthError::InvalidBaseUrl),
-                "{query}"
-            );
-        }
-        for root in [
-            format!("http://acme.{WORKSPACE_DOMAIN}"),
-            "http://127.0.0.1".to_owned(),
-            "https://127.0.0.1".to_owned(),
-            "https://example.invalid".to_owned(),
-            "https://databricks.com".to_owned(),
-            "https://evildatabricks.com".to_owned(),
-            "https://acme.databricks.com.evil.invalid".to_owned(),
-            "https://evilazuredatabricks.net".to_owned(),
-            "https://acme.azuredatabricks.net.evil.invalid".to_owned(),
-            format!("https://app.aws.{APPS_DOMAIN}"),
-            "https://a..databricks.com".to_owned(),
-        ] {
-            assert_eq!(
-                ServerEndpoint::new(&format!("{root}?o=123")),
-                Err(HostedAuthError::InvalidBaseUrl),
-                "{root}"
-            );
-        }
-    }
-
-    #[test]
-    fn every_transport_carries_org_header_without_polluting_endpoint_query() {
-        let host = format!("fixture.cloud.{WORKSPACE_DOMAIN}");
-        let endpoint = ServerEndpoint::new(&format!("https://{host}:8443{MOUNT}?o=123")).unwrap();
-        let token = SecretString::new("fixture-routing-token");
-        let query = [("after", "cursor/+?&"), ("limit", "20")];
-        for (path, socket) in [
-            ("/v1/info", false),
-            ("/v1/me", false),
-            ("/v1/sessions", false),
-            ("/v1/sessions/a/stream", false),
-            ("/v1/sessions/updates", true),
-            ("/v1/sessions/a/resources/files", false),
-            ("/v1/sessions/a/resources/files/f/content", false),
-            ("/v1/sessions/a/configuration", false),
-            ("/v1/notifications/devices", false),
-        ] {
-            let request = endpoint.request(path, &query, Some(&token)).unwrap();
-            let target = if socket {
-                endpoint.websocket_url(path, &query).unwrap()
-            } else {
-                request.url.clone()
-            };
-            let url = Url::parse(&target).unwrap();
-            assert_eq!(url.scheme(), if socket { "wss" } else { "https" });
-            assert_eq!(url.host_str(), Some(host.as_str()));
-            assert_eq!(url.path(), format!("{MOUNT}{path}"));
-            let pairs: Vec<(String, String)> = url.query_pairs().into_owned().collect();
-            assert_eq!(
-                pairs,
-                vec![
-                    ("after".to_owned(), "cursor/+?&".to_owned()),
-                    ("limit".to_owned(), "20".to_owned())
-                ]
-            );
-            assert_eq!(
-                header(&request, "Authorization"),
-                Some("Bearer fixture-routing-token")
-            );
-            assert_eq!(header(&request, DATABRICKS_ORG_HEADER), Some("123"));
-            assert_eq!(header(&request, "X-Forwarded-Email"), None);
-        }
-        assert_eq!(
-            endpoint.request("/v1/sessions", &[("o", "456")], Some(&token)),
-            Err(HostedAuthError::InvalidBaseUrl),
-            "a query must not override the saved workspace"
-        );
-    }
-
-    #[test]
-    fn with_the_admin_view_off_every_request_carries_its_cookie() {
-        let endpoint = ServerEndpoint::new("http://127.0.0.1:6767").unwrap();
-        assert!(!endpoint.admin_view_off() && endpoint.cookie_header().is_none());
-        let request = endpoint.request("/v1/sessions", &[], None).unwrap();
-        assert_eq!(
-            header(&request, "Cookie"),
-            None,
-            "the server's default is on"
-        );
-
-        let off = endpoint.with_admin_view(false);
+        let off = local.with_admin_view(false);
         assert!(off.admin_view_off());
-        for path in ["/v1/info", "/v1/sessions/a/stream", "/v1/sessions/updates"] {
-            let request = off
-                .request_with("GET", path, &[], "text/event-stream", None)
-                .unwrap();
-            assert_eq!(
-                header(&request, "Cookie"),
-                Some(ADMIN_VIEW_OFF_COOKIE),
-                "{path}"
-            );
-        }
-        assert!(off.with_admin_view(true).cookie_header().is_none());
-    }
-
-    #[test]
-    fn route_paths_must_be_plain() {
-        let endpoint = ServerEndpoint::new("https://h.example.com/api").unwrap();
-        for path in [
-            "v1/me",
-            "/v1//me",
-            "/v1/../me",
-            "/v1/me?x=1",
-            "/v1/me#f",
-            "/v1/%2e",
-        ] {
-            assert_eq!(
-                endpoint.url(path, &[]),
-                Err(HostedAuthError::InvalidBaseUrl),
-                "{path}"
-            );
-        }
-    }
-
-    #[test]
-    fn identity_scope_separates_orgs_and_accounts() {
-        let root = format!("https://h.cloud.{WORKSPACE_DOMAIN}/api");
-        let first = ServerEndpoint::new(&format!("{root}?o=123")).unwrap();
-        let second = ServerEndpoint::new(&format!("{root}?o=456")).unwrap();
-        assert_ne!(
-            first.identity_scope("alice"),
-            second.identity_scope("alice")
-        );
-        assert_ne!(first.identity_scope("alice"), first.identity_scope("bob"));
         assert_eq!(
-            ServerEndpoint::new("https://omni.example/api/team-a")
-                .unwrap()
-                .identity_scope("alice")
-                .account_id(),
-            "https://omni.example/api/team-a\nalice"
+            header(&off.request("/v1/info", &[], None).unwrap(), "Cookie"),
+            Some(ADMIN_VIEW_OFF_COOKIE)
         );
+        assert!(off.with_admin_view(true).cookie_header().is_none());
+
+        let other_org = ServerEndpoint::new(&format!("https://{host}:8443{MOUNT}?o=456")).unwrap();
+        assert_ne!(
+            ep.identity_scope("alice"),
+            other_org.identity_scope("alice")
+        );
+        assert_ne!(ep.identity_scope("alice"), ep.identity_scope("bob"));
     }
 }

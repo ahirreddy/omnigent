@@ -21,6 +21,7 @@ let componentTestDependencies: [Target.Dependency] = [
   .product(name: "OmnigentViewTextReading", package: "OmnigentViewTesting"),
   "OmnigentUIComponents", "OmnigentUITestSupport",
   .product(name: "OmnigentAuthUI", package: "OmnigentAuthUI"),
+  .product(name: "OmnigentCoreFFI", package: "OmnigentCoreFFI"),
   .product(name: "OmnigentPlatform", package: "OmnigentPlatform"),
   .product(name: "OmnigentWorkspaceUI", package: "OmnigentWorkspaceUI"),
 ]
@@ -31,24 +32,17 @@ let package = Package(
   products: [
     // Store-bound screens (connect, root, settings); re-exports OmnigentUIComponents.
     .library(name: "OmnigentUI", targets: ["OmnigentUI"]),
-    // Views, view state, design system, sample data and the gallery. No Rust core dependency.
+    // Views, view state, design system and sample data. No Rust core dependency.
     .library(name: "OmnigentUIComponents", targets: ["OmnigentUIComponents"]),
-    // A macOS app showing the full layout with sample data: `swift run OmnigentPlayground`.
-    .executable(name: "OmnigentPlayground", targets: ["OmnigentPlayground"]),
   ],
   dependencies: [
     .package(path: "../OmnigentViewTesting"),
     .package(path: "../OmnigentStores"),
     .package(path: "../OmnigentPlatform"),
     .package(path: "../OmnigentCoreFFI"),
-    // Sign-in screens for the gallery's sign-in pages and flow; it has no dependencies.
     .package(path: "../OmnigentAuthUI"),
-    // The shared syntax highlighter for markdown code blocks; in the playground, real Files,
-    // Changes and Terminals content for the right panel.
+    // The shared syntax highlighter for markdown code blocks.
     .package(path: "../OmnigentWorkspaceUI"),
-    .package(path: "../OmnigentTerminalUI"),
-    // The playground only: a remote browser tab playing the recorded fixture.
-    .package(path: "../OmnigentRemoteBrowser"),
     // Markdown parsing (CommonMark + GFM tables) for the transcript renderer. Pinned exactly.
     .package(url: "https://github.com/swiftlang/swift-markdown.git", exact: "0.9.0"),
   ],
@@ -66,6 +60,7 @@ let package = Package(
     .target(
       name: "OmnigentUIComponents",
       dependencies: [
+        .product(name: "OmnigentCoreFFI", package: "OmnigentCoreFFI"),
         .product(name: "OmnigentPlatform", package: "OmnigentPlatform"),
         .product(name: "OmnigentAuthUI", package: "OmnigentAuthUI"),
         .product(name: "OmnigentWorkspaceUI", package: "OmnigentWorkspaceUI"),
@@ -75,22 +70,11 @@ let package = Package(
       resources: [.copy("Resources/RichRender")],
       swiftSettings: mainActorSwiftSettings
     ),
-    .executableTarget(
-      name: "OmnigentPlayground",
-      dependencies: [
-        "OmnigentUIComponents",
-        .product(name: "OmnigentPlatform", package: "OmnigentPlatform"),
-        .product(name: "OmnigentWorkspaceUI", package: "OmnigentWorkspaceUI"),
-        .product(name: "OmnigentTerminalUI", package: "OmnigentTerminalUI"),
-        .product(name: "OmnigentRemoteBrowser", package: "OmnigentRemoteBrowser"),
-      ],
-      path: "Playground",
-      swiftSettings: mainActorSwiftSettings
-    ),
     // Helpers that tests in more than one area use; the area targets `@testable import` it.
     .target(
       name: "OmnigentUITestSupport",
       dependencies: [
+        .product(name: "OmnigentCoreFFI", package: "OmnigentCoreFFI"),
         .product(name: "OmnigentPlatform", package: "OmnigentPlatform"),
         .product(name: "OmnigentViewTesting", package: "OmnigentViewTesting"),
         .product(name: "OmnigentViewTextReading", package: "OmnigentViewTesting"),
@@ -129,10 +113,6 @@ let package = Package(
     // Decisions, new session, inbox, palette, commands, automations and usage.
     .testTarget(
       name: "OmnigentUIPagesTests", dependencies: componentTestDependencies,
-      swiftSettings: mainActorSwiftSettings),
-    // The gallery and its whole-catalog renders (the slow lane).
-    .testTarget(
-      name: "OmnigentUIGalleryTests", dependencies: componentTestDependencies,
       swiftSettings: mainActorSwiftSettings),
   ],
   swiftLanguageModes: [.v6]

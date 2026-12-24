@@ -13,12 +13,11 @@ use omnigent_core::remote_browser as core;
 use omnigent_protocol::remote_browser as wire;
 
 use super::{
-    ImeInput, ImeOp, ImeRange, KeyInput, KeyKind, KeyframeReason, MouseButton, MouseInput,
-    MouseKind, NavOp, RemoteBrowserCapabilities, RemoteBrowserCursor, RemoteBrowserListener,
-    RemoteBrowserNotice, RemoteBrowserSettingsUpdate, RemoteBrowserSnapshot, RemoteCursorImage,
-    RemoteEditOp, RemoteRect, RemoteScrollMetrics, RemoteSelection, RemoteViewport,
-    RemoteViewportRequest, RemoteViewportScope, StillImage, StillKind, TouchInput, TouchKind,
-    invalid_input, mode_of,
+    ImeInput, ImeOp, KeyInput, KeyKind, KeyframeReason, MouseButton, MouseInput, MouseKind, NavOp,
+    RemoteBrowserCapabilities, RemoteBrowserCursor, RemoteBrowserListener, RemoteBrowserNotice,
+    RemoteBrowserSettingsUpdate, RemoteBrowserSnapshot, RemoteEditOp, RemoteRect,
+    RemoteScrollMetrics, RemoteSelection, RemoteViewport, RemoteViewportRequest,
+    RemoteViewportScope, StillImage, StillKind, TouchInput, TouchKind, invalid_input, mode_of,
 };
 use crate::errors::CoreError;
 use crate::host::{MessageSink, SocketEvent, WebSocketHandle, WebSocketTransport};
@@ -219,7 +218,7 @@ impl Loop {
             }
             O::TabEnded { reason } => {
                 self.flush_state();
-                self.listener.on_closed(reason.map(Into::into));
+                self.listener.on_closed(reason);
             }
             O::Notice(notice) => {
                 self.flush_state();
@@ -326,15 +325,7 @@ fn snapshot(
     let tab = machine.tab();
     let (custom, cursor_error) = match tab.custom_cursor() {
         None => (None, None),
-        Some(Ok(image)) => (
-            Some(RemoteCursorImage {
-                png: image.png,
-                hotspot_x: image.hotspot_x,
-                hotspot_y: image.hotspot_y,
-                scale: image.scale,
-            }),
-            None,
-        ),
+        Some(Ok(image)) => (Some(image), None),
         Some(Err(error)) => (None, Some(error)),
     };
     let keyword = if custom.is_none() && tab.cursor_keyword() == "custom" {
@@ -343,12 +334,12 @@ fn snapshot(
         tab.cursor_keyword().to_owned()
     };
     let snapshot = RemoteBrowserSnapshot {
-        chrome: machine.chrome().map(Into::into),
+        chrome: machine.chrome().cloned(),
         connection: machine.connection().clone().into(),
         mode: tab.mode.as_ref().map(mode_of),
         profile: tab.profile.clone(),
         host_version: tab.host_version.clone(),
-        nav: tab.nav.clone().map(Into::into),
+        nav: tab.nav.clone(),
         control: tab.control.clone().map(Into::into),
         wants_control: machine.wants_control(),
         cursor: RemoteBrowserCursor { keyword, custom },
@@ -390,8 +381,8 @@ fn snapshot(
         },
         codecs: tab.codecs.clone(),
         settings: tab.settings.clone().map(Into::into),
-        stats: tab.stats.clone().map(Into::into),
-        dialogs: tab.dialogs.iter().cloned().map(Into::into).collect(),
+        stats: tab.stats.clone(),
+        dialogs: tab.dialogs.clone(),
     };
     (snapshot, cursor_error)
 }
@@ -535,13 +526,6 @@ const fn mouse_kind(kind: MouseKind) -> wire::MouseKind {
     }
 }
 
-const fn text_range(range: ImeRange) -> wire::TextRange {
-    wire::TextRange {
-        start: range.start,
-        end: range.end,
-    }
-}
-
 #[uniffi::export]
 impl RemoteBrowserDriver {
     /// Attaches (or reattaches after closing, stopping or failing) with a fresh reconnect budget.
@@ -668,8 +652,8 @@ impl RemoteBrowserDriver {
                 ImeOp::Cancel => wire::ImeOp::Cancel,
             },
             text: input.text,
-            selection: input.selection.map(text_range),
-            replacement: input.replacement.map(text_range),
+            selection: input.selection,
+            replacement: input.replacement,
         };
         core::input::validate_ime(&event).map_err(|error| invalid_input(&error))?;
         self.send(core::AttachInput::Ime(event));
@@ -834,7 +818,7 @@ pub(super) fn spawn(
             };
             pipe.armed.store(false, Ordering::Release);
             while let Some(frame) = pipe.pop() {
-                video_listener.on_video(frame.into());
+                video_listener.on_video(frame);
             }
         }
     });

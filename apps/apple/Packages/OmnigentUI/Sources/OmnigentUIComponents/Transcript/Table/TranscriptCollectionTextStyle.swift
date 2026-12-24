@@ -1,4 +1,5 @@
 #if os(iOS)
+  import OmnigentCoreFFI
   import OmnigentPlatform
   import UIKit
 
@@ -385,6 +386,520 @@
         MessageTextRunPrewarm.Context(
           palette: palette, width: metrics.promptWidth(layoutWidth), scale: scale,
           raster: rasterStyle, wrapsCode: wrapsCode))
+    }
+  }
+
+  // MARK: - TranscriptCollectionTextFrames
+
+  /// Where a text row puts a message from its run's size: an answer's run down the column with
+  /// its "Worked for" line under it, a prompt's in a bubble that hugs it at the column's
+  /// trailing edge, as ``MessageRowView`` stacks them on touch, where a hidden action row takes
+  /// no space.
+  struct TranscriptCollectionTextFrames: Equatable {
+    var run: CGRect = .zero
+    /// A prompt's bubble.
+    var bubble: CGRect?
+    var avatar: CGRect?
+    var strip: CGRect?
+    var stripLayout: TranscriptCollectionStripLayout?
+    /// An answer's "Worked for" line.
+    var worked: CGRect?
+    /// The message's own frame in the column: what a linked message's flash tints.
+    var content: CGRect = .zero
+    var height: CGFloat = 0
+
+    init(
+      role: TranscriptTableTextMessage.Role, runSize: CGSize,
+      metrics: TranscriptTableTextMetrics, stripLayout: TranscriptCollectionStripLayout? = nil,
+      mirrored: Bool = false, hasAvatar: Bool = false, workedHeight: CGFloat?
+    ) {
+      self.stripLayout = stripLayout
+      let bottom: CGFloat
+      switch role {
+      case .answer:
+        run = CGRect(origin: CGPoint(x: metrics.columnX, y: 0), size: runSize)
+        strip = stripLayout?.below(run, mirrored: mirrored)
+        var height = strip?.maxY ?? run.maxY
+        if let workedHeight {
+          height += Theme.Spacing.small
+          worked = CGRect(
+            x: metrics.columnX, y: height, width: metrics.columnWidth, height: workedHeight)
+          height += workedHeight
+        }
+        bottom = height
+      case .user:
+        let innerWidth = max(runSize.width, stripLayout?.size.width ?? 0)
+        let padding = Theme.Spacing.bubbleHorizontal(hasHinge: metrics.hasHinge)
+        let bubbleWidth = innerWidth + 2 * padding
+        let lane = hasAvatar ? TranscriptTableTextMetrics.avatarLane : 0
+        let right = metrics.columnX + metrics.columnWidth
+        if hasAvatar {
+          let size = lane - Theme.Spacing.small
+          avatar = CGRect(
+            x: mirrored ? metrics.columnX : right - size, y: 0, width: size, height: size)
+        }
+        let bubbleX = mirrored ? metrics.columnX + lane : right - lane - bubbleWidth
+        let leading = bubbleX + padding
+        let gap = stripLayout.map { $0.size.height + Theme.Spacing.small } ?? 0
+        if let stripLayout {
+          strip = CGRect(
+            x: leading + (mirrored ? innerWidth - stripLayout.size.width : 0),
+            y: Theme.Spacing.bubbleVertical, width: stripLayout.size.width,
+            height: stripLayout.size.height)
+        }
+        run = CGRect(
+          origin: CGPoint(
+            x: leading + (mirrored ? innerWidth - runSize.width : 0),
+            y: Theme.Spacing.bubbleVertical + gap),
+          size: runSize)
+        let bubbleHeight = runSize.height + gap + 2 * Theme.Spacing.bubbleVertical
+        bubble = CGRect(x: bubbleX, y: 0, width: bubbleWidth, height: bubbleHeight)
+        bottom = max(bubbleHeight, avatar?.maxY ?? 0)
+      }
+      content = CGRect(x: metrics.columnX, y: 0, width: metrics.columnWidth, height: bottom)
+      height = (bottom + Theme.Spacing.row).rounded(.up)
+    }
+  }
+
+  // MARK: - TranscriptCollectionLiveProse
+
+  extension TranscriptTableTextMessage {
+    var usesProseEditor: Bool {
+      promptFold != nil || row.isStreaming
+        || (role == .answer && decoration.showsActions && supportsProseEditor)
+    }
+    var isPreparing: Bool { row.isStreaming && row.text.isEmpty }
+
+    /// UITextView draws prose directly. The rich renderer owns blocks with additional controls or layers.
+    var supportsProseEditor: Bool {
+      if isPreparing { return true }
+      guard role == .user ? supportsPromptFold : (hasSingleTextBody || messageAccessory != nil),
+        split.cited.isEmpty,
+        runs.count == 1, let run = runs.first, run.inlineMath.isEmpty
+      else { return false }
+      return run.blocks.allSatisfy(\.isTranscriptProse)
+    }
+  }
+
+  extension MessageTextSelectionView {
+    func configureForTranscript(delegate: any UITextViewDelegate) {
+      isEditable = false
+      isSelectable = true
+      isScrollEnabled = false
+      backgroundColor = .clear
+      textContainer.lineFragmentPadding = 0
+      linkTextAttributes = [:]
+      self.delegate = delegate
+    }
+
+    /// Replace the growing tail without moving a selection in the same message.
+    func updateTranscript(
+      _ next: MessageTextDocument, replacing previous: MessageTextDocument?, appends: Bool
+    ) {
+      guard previous !== next else { return }
+      let selected = selectedRange
+      let start =
+        appends
+        ? previous.map {
+          MessageTextDocument.unchangedPrefix(of: $0, and: next, upTo: textStorage.length)
+        } ?? 0 : 0
+      let tail = NSRange(location: start, length: next.text.length - start)
+      textStorage.replaceCharacters(
+        in: NSRange(location: start, length: textStorage.length - start),
+        with: next.text.attributedSubstring(from: tail))
+      if previous != nil, selected.location != NSNotFound, selected.length > 0 {
+        let start = min(selected.location, textStorage.length)
+        selectedRange = NSRange(
+          location: start, length: min(selected.length, textStorage.length - start))
+      }
+      let insets = UIEdgeInsets(top: next.topInset, left: 0, bottom: 0, right: 0)
+      if insets != textContainerInset { textContainerInset = insets }
+    }
+  }
+
+  /// A selectable TextKit surface for live replies, their final action rows and long prompts.
+  final class TranscriptCollectionLiveProse: UIView, UITextViewDelegate {
+    let textView = MessageTextSelectionView(usingTextLayoutManager: true)
+    private weak var owner: TranscriptCollectionTextView?
+    private var document: MessageTextDocument?
+    private var actionFooter: TranscriptCollectionAnswerFooter?
+    private var responding: TranscriptRespondingView?
+
+    init(owner: TranscriptCollectionTextView) {
+      self.owner = owner
+      super.init(frame: .zero)
+      textView.configureForTranscript(delegate: self)
+      addSubview(textView)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func show(
+      _ message: TranscriptTableTextMessage, document next: MessageTextDocument?, width: CGFloat,
+      sameAnswer: Bool, appends: Bool
+    ) {
+      guard let owner else { return }
+      if !sameAnswer { endSelecting() }
+      textView.isHidden = message.isPreparing
+      guard let next else {
+        endSelecting()
+        document = nil
+        textView.attributedText = nil
+        textView.frame = .zero
+        layoutFooter(message, owner: owner, width: width)
+        return
+      }
+      textView.updateTranscript(next, replacing: sameAnswer ? document : nil, appends: appends)
+      document = next
+      textView.accessibilityIdentifier =
+        message.role == .answer ? "message-text-\(message.row.id)" : nil
+      textView.accessibilityCustomActions = owner.messageAccessibilityActions()
+      let textHeight = ceil(
+        textView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
+      textView.frame = CGRect(x: 0, y: 0, width: width, height: textHeight)
+      if message.role == .user {
+        responding?.removeFromSuperview()
+        responding = nil
+        actionFooter?.removeFromSuperview()
+        actionFooter = nil
+        accessibilityElements = nil
+        frame.size = textView.frame.size
+      } else {
+        layoutFooter(message, owner: owner, width: width)
+      }
+    }
+
+    private func layoutFooter(
+      _ message: TranscriptTableTextMessage, owner: TranscriptCollectionTextView, width: CGFloat
+    ) {
+      let style = owner.style
+      let footer: UIView?
+      let height: CGFloat
+      if message.row.isStreaming {
+        actionFooter?.removeFromSuperview()
+        actionFooter = nil
+        let status = responding ?? TranscriptRespondingView(style: style)
+        if responding == nil {
+          responding = status
+          addSubview(status)
+          status.sizeChanged = { [weak self] in self?.owner?.showAgain() }
+        }
+        status.show(width: width, preparing: message.isPreparing)
+        status.accessibilityCustomActions =
+          message.isPreparing ? owner.messageAccessibilityActions() : nil
+        footer = status
+        height = status.lineHeight
+      } else {
+        responding?.removeFromSuperview()
+        responding = nil
+        if message.decoration.showsActions || message.decoration.workedFor != nil {
+          let actions = actionFooter ?? TranscriptCollectionAnswerFooter(style: style)
+          if actionFooter == nil {
+            actionFooter = actions
+            addSubview(actions)
+            actions.sizeChanged = { [weak self] in self?.owner?.showAgain() }
+          }
+          height = actions.show(message.row, decoration: message.decoration, width: width)
+        } else {
+          actionFooter?.removeFromSuperview()
+          actionFooter = nil
+          height = 0
+        }
+        footer = actionFooter
+      }
+      let column = owner.placeProseFiles(message, in: self, column: textView.frame)
+      let statusHeight = owner.placeStatus(message, in: self, column: column)
+      if owner.fileCards != nil || owner.messageStatus != nil {
+        let elements: [UIView?] = [textView, owner.fileCards, owner.messageStatus, footer]
+        accessibilityElements = elements.compactMap { $0 }
+      } else if accessibilityElements != nil {
+        accessibilityElements = nil
+      }
+      let footerY =
+        column.maxY + statusHeight
+        + (height > 0 && !message.isPreparing ? Theme.Spacing.small : 0)
+      footer?.frame = CGRect(x: 0, y: footerY, width: width, height: height)
+      frame.size = CGSize(width: width, height: footerY + height)
+    }
+
+    func endSelecting() {
+      textView.selectedRange = NSRange(location: 0, length: 0)
+      if textView.isFirstResponder { textView.resignFirstResponder() }
+    }
+
+    func textView(
+      _ textView: UITextView, primaryActionFor textItem: UITextItem,
+      defaultAction: UIAction
+    ) -> UIAction? {
+      guard case .link(let url) = textItem.content else { return defaultAction }
+      return UIAction { [weak self] _ in self?.owner?.openLink(url) }
+    }
+
+    func textView(
+      _ textView: UITextView, editMenuForTextIn range: NSRange,
+      suggestedActions: [UIMenuElement]
+    ) -> UIMenu? {
+      guard let owner, let document, range.length > 0 else { return nil }
+      let selected = document.text.messageCopyText(in: range)
+      let actions = owner.selectionMenu(for: selected, range: range)
+      guard !actions.isEmpty else { return nil }
+      return UIMenu(
+        children: Array(suggestedActions.prefix(1)) + [
+          UIMenu(options: .displayInline, children: actions)
+        ] + suggestedActions.dropFirst())
+    }
+  }
+
+  // MARK: - TranscriptCollectionMessageStatus
+
+  extension TranscriptTableTextMessage {
+    /// A single text body may be followed by a native answer status.
+    var hasSingleTextBody: Bool {
+      let hasStatus = role == .answer && (row.isStreaming || row.interrupted)
+      guard entries.count == (hasStatus ? 2 : 1),
+        case .piece(let piece) = entries[0], case .text = piece.content
+      else { return false }
+      return true
+    }
+
+    /// The one status line supported after a prompt bubble or an answer's text.
+    var messageStatus: TranscriptTableAccessory? {
+      role == .user ? belowBubble : (row.interrupted ? .interrupted : nil)
+    }
+
+    var supportsPromptStatus: Bool {
+      switch belowBubble {
+      case nil, .interrupted: true
+      case .startupDelivery: !row.interrupted
+      default: false
+      }
+    }
+  }
+
+  /// A static status shares the working line's glyph column and the message's menu actions.
+  final class TranscriptCollectionMessageStatus: UIView {
+    private let image = UIImageView()
+    private let label = UILabel()
+
+    init() {
+      super.init(frame: .zero)
+      image.contentMode = .scaleAspectFit
+      image.tintColor = .secondaryLabel
+      label.textColor = .secondaryLabel
+      label.numberOfLines = 0
+      isAccessibilityElement = true
+      accessibilityTraits = .staticText
+      addSubview(image)
+      addSubview(label)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func show(
+      _ accessory: TranscriptTableAccessory, message: TranscriptTableTextMessage,
+      style: TranscriptCollectionTextStyle, column: CGRect
+    ) {
+      var title: LocalizedStringResource
+      let symbol: String
+      let font: UIFont
+      switch accessory {
+      case .interrupted:
+        title = InterruptedLabel.title
+        symbol = InterruptedLabel.symbol
+        accessibilityIdentifier = InterruptedLabel(rowID: message.row.id).identifier
+        font = RoutingText.font(style)
+      case .startupDelivery(let outcome):
+        let delivery = StartupDeliveryLabel(outcome: outcome, rowID: message.row.id)
+        title = delivery.title
+        symbol = StartupDeliveryLabel.symbol
+        accessibilityIdentifier = delivery.identifier
+        font = style.captionFont
+      default: return
+      }
+      title.locale = style.locale
+      label.text = String(localized: title)
+      accessibilityLabel = label.text
+      let resolvedFont: UIFont =
+        style.environment.values?.legibilityWeight == .bold
+        ? .systemFont(ofSize: font.pointSize, weight: .semibold) : font
+      label.font = resolvedFont
+      image.image = UIImage(
+        systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(font: resolvedFont))
+      layout(
+        in: column, prompt: message.role == .user, interrupted: accessory == .interrupted,
+        rtl: style.layoutDirection == .rightToLeft)
+    }
+
+    private func layout(in column: CGRect, prompt: Bool, interrupted: Bool, rtl: Bool) {
+      let glyph = image.image?.size ?? .zero
+      let indent = TranscriptTurnStatusColumn(
+        originX: 0, width: column.width, glyphWidth: glyph.width, rightToLeft: rtl)
+      let reserved =
+        interrupted
+        ? column.width - indent.captionWidth
+        : min(column.width, ceil(glyph.width) + Theme.Spacing.small)
+      let available = column.width - reserved
+      let measured = label.sizeThatFits(
+        CGSize(width: max(1, available), height: .greatestFiniteMagnitude))
+      let textWidth = min(available, ceil(measured.width))
+      let width = reserved + textWidth
+      let height = ceil(max(glyph.height, measured.height))
+      let gap = prompt ? Theme.Spacing.extraSmall : Theme.Spacing.small
+      let alignLeft = prompt ? rtl : !rtl
+      frame = CGRect(
+        x: alignLeft ? column.minX : column.maxX - width, y: column.maxY + gap,
+        width: width, height: height)
+      let iconWidth = interrupted ? indent.glyphWidth : min(glyph.width, width)
+      image.frame = CGRect(x: rtl ? width - iconWidth : 0, y: 0, width: iconWidth, height: height)
+      label.textAlignment = rtl ? .right : .left
+      label.frame = CGRect(x: rtl ? 0 : reserved, y: 0, width: textWidth, height: height)
+    }
+  }
+
+  extension TranscriptCollectionTextView {
+    /// The same label follows a retained editor or the settled drawing that replaces it.
+    func placeStatus(_ message: TranscriptTableTextMessage, in parent: UIView, column: CGRect)
+      -> CGFloat
+    {
+      guard let accessory = message.messageStatus else {
+        clearStatus()
+        return 0
+      }
+      let status = messageStatus ?? TranscriptCollectionMessageStatus()
+      if status.superview !== parent {
+        messageStatus = status
+        accessibilityElements = nil
+        parent.addSubview(status)
+      }
+      status.show(accessory, message: message, style: style, column: column)
+      status.accessibilityCustomActions = messageAccessibilityActions()
+      return status.frame.maxY - column.maxY
+    }
+
+    func clearStatus() {
+      guard let messageStatus else { return }
+      messageStatus.removeFromSuperview()
+      self.messageStatus = nil
+      accessibilityElements = nil
+    }
+  }
+
+  // MARK: - TranscriptCollectionPromptFold
+
+  extension TranscriptTableTextMessage {
+    var promptToggle: (title: String, collapses: Bool)? {
+      guard case .accessory(.promptToggle(let title, let collapses)) = entries.last else {
+        return nil
+      }
+      return (title, collapses)
+    }
+
+    var supportsPromptFold: Bool {
+      guard promptFold != nil, promptToggle != nil,
+        supportsPromptStatus, !decoration.showsActions
+      else { return false }
+      if entries.count == 2, case .piece(let piece) = entries.first,
+        case .text = piece.content
+      {
+        return true
+      }
+      return messageAccessory != nil
+    }
+  }
+
+  extension TranscriptCollectionTextStyle {
+    /// Cache both states once. Expanding a prompt must never switch to a collapsed hosted row.
+    enum MessageContent {
+      case single(TranscriptTableTextMessage)
+      indirect case foldable(preview: TranscriptTableTextMessage, full: TranscriptTableTextMessage)
+      indirect case adaptiveTable(
+        inline: TranscriptTableTextMessage, scrolling: TranscriptTableTextMessage, minimum: CGFloat)
+
+      func selected(in disclosures: TranscriptDisclosures, columnWidth: CGFloat)
+        -> TranscriptTableTextMessage
+      {
+        switch self {
+        case .single(let message): message
+        case .adaptiveTable(let inline, let scrolling, let minimum):
+          minimum > columnWidth + 0.5 ? scrolling : inline
+        case .foldable(let preview, let full):
+          disclosures.madeChoice(preview.row.id) == true ? full : preview
+        }
+      }
+    }
+
+    func foldablePrompt(_ preview: TranscriptTableTextMessage, row: TranscriptTableRow)
+      -> MessageContent?
+    {
+      guard preview.supportsProseEditor,
+        let full = TranscriptTableTextMessage.make(
+          row, ramp: ramp, expandsPrompt: true, commands: promptCommands, awaitingPrompts: true),
+        full.supportsProseEditor
+      else { return nil }
+      return .foldable(preview: preview, full: full)
+    }
+
+    func promptChanged(_ message: TranscriptTableTextMessage?) -> Bool {
+      guard let message, let fold = message.promptFold else { return false }
+      return (fold == .expanded) != (disclosures.madeChoice(message.row.id) == true)
+    }
+  }
+
+  extension TranscriptCollectionTextView {
+    /// Long prompts use selectable prose so the text can exceed a single bitmap's height.
+    func placeLongPrompt(
+      _ message: TranscriptTableTextMessage, editor: TranscriptCollectionLiveProse, width: CGFloat
+    ) -> TranscriptCollectionTextFrames {
+      let button = promptButton ?? makePromptButton()
+      let toggle = message.promptToggle
+      let rtl = style.layoutDirection == .rightToLeft
+      button.isEnabled = style.environment.unobservedValues?.isEnabled ?? true
+      button.accessibilityIdentifier = toggle?.collapses == false ? "user-prompt-show-more" : nil
+      button.contentHorizontalAlignment = rtl ? .right : .left
+      button.titleLabel?.textAlignment = rtl ? .right : .left
+      button.titleLabel?.font = RoutingText.font(style)
+      button.setTitle(toggle?.title, for: .normal)
+      let textWidth = editor.bounds.width
+      let proposal = CGSize(width: textWidth, height: .greatestFiniteMagnitude)
+      let height = max(
+        Theme.Control.target, ceil(button.titleLabel?.sizeThatFits(proposal).height ?? 0))
+      let size = CGSize(
+        width: textWidth, height: editor.bounds.height + Theme.Spacing.small + height)
+      var frames = style.frames(of: message, runSize: size, width: width)
+      frames.run.size = editor.bounds.size
+      editor.frame = frames.run
+      button.frame = CGRect(
+        x: frames.run.minX, y: frames.run.maxY + Theme.Spacing.small,
+        width: textWidth, height: height)
+      placeBubble(message, frames: frames)
+      placeMessageFooter(message, frames: &frames)
+      updateAccessibilityOrder()
+      return frames
+    }
+
+    private func makePromptButton() -> UIButton {
+      let button = TouchPrimaryActionButton(type: .system)
+      button.titleLabel?.numberOfLines = 0
+      button.titleLabel?.lineBreakMode = .byWordWrapping
+      button.addAction(
+        UIAction { [weak self] _ in
+          guard let self, let message, let fold = message.promptFold,
+            style.environment.unobservedValues?.isEnabled != false
+          else { return }
+          style.disclosures.choice(message.row.id).isExpanded = fold == .collapsed
+          style.disclosures.changed()
+          showAgain()
+        }, for: .primaryActionTriggered)
+      addSubview(button)
+      promptButton = button
+      return button
+    }
+
+    func clearPromptButton() {
+      guard let promptButton else { return }
+      promptButton.removeFromSuperview()
+      self.promptButton = nil
+      accessibilityElements = nil
     }
   }
 #endif

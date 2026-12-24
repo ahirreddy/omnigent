@@ -1,3 +1,5 @@
+import CoreGraphics
+import Foundation
 public import OmnigentPlatform
 
 #if os(macOS)
@@ -274,5 +276,436 @@ extension NativeView {
       frame.origin.y = (unsafe window?.contentLayoutRect.maxY ?? 0) - frame.maxY
     #endif
     return frame
+  }
+}
+
+// MARK: - TabSplitLayout
+
+/// Where the panes and the divider go for a width: the share, kept so both panes stay at least
+/// ``TabSplitState/minimumPaneWidth``, or either side of a hinge that leaves both that wide.
+nonisolated struct TabSplitLayout: Equatable {
+  /// How far a keyboard or accessibility adjustment moves the divider.
+  static let adjustStep = 0.05
+
+  /// The divider's fraction after one adjustment.
+  /// - Parameters:
+  ///   - fraction: The current fraction.
+  ///   - direction: Increment or decrement.
+  ///   - width: A legacy two-column layout also preserves its minimum pane width.
+  /// - Returns: The new fraction.
+  static func adjusted(
+    _ fraction: Double, direction: AdjustmentStep, width: CGFloat? = nil
+  ) -> Double {
+    let step = direction == .increment ? adjustStep : -adjustStep
+    guard let width else { return fraction + step }
+    let start = Self.fraction(at: fraction * width, width: width)
+    return Self.fraction(at: (start + step) * width, width: width)
+  }
+
+  var leading: CGFloat
+  var gap: CGFloat
+  var trailing: CGFloat
+  var isAtHinge = false
+
+  init(width: CGFloat, fraction: Double, hinge: CGRect? = nil) {
+    let minimum = TabSplitState.minimumPaneWidth
+    if let hinge, hinge.minX >= minimum, width - hinge.maxX >= minimum {
+      leading = hinge.minX
+      gap = hinge.width
+      trailing = width - hinge.maxX
+      isAtHinge = true
+      return
+    }
+    gap = TabSplitMetrics.divider
+    let room = max(0, width - gap)
+    let wanted = (room * TabSplitState.clamp(fraction)).rounded()
+    leading = min(max(wanted, minimum), max(minimum, room - minimum))
+    trailing = max(0, room - leading)
+  }
+
+  /// A pane's frame in `bounds`, whose width the layout was made for.
+  func frame(of pane: TabPane, in bounds: CGRect) -> CGRect {
+    CGRect(
+      x: bounds.minX + (pane == .leading ? 0 : leading + gap), y: bounds.minY,
+      width: pane == .leading ? leading : trailing, height: bounds.height)
+  }
+
+  /// The pane at a horizontal position; none on the divider.
+  func pane(at position: CGFloat) -> TabPane? {
+    if position < leading { return .leading }
+    return position >= leading + gap ? .trailing : nil
+  }
+
+  /// The left pane's share for a divider dragged to `position`.
+  static func fraction(at position: CGFloat, width: CGFloat) -> Double {
+    guard width > 0 else { return 0.5 }
+    let minimum = TabSplitState.minimumPaneWidth
+    let clamped = min(max(position, minimum), max(minimum, width - minimum))
+    return TabSplitState.clamp(Double(clamped / width))
+  }
+}
+
+// MARK: - TabPaneEdge
+
+/// The edge where a tab is inserted relative to another pane.
+nonisolated public enum TabPaneEdge: String, CaseIterable, Hashable, Sendable {
+  case left, right, above, below
+
+  /// Whether to divide into columns or rows.
+  public var axis: TerminalSplitAxis {
+    self == .left || self == .right ? .columns : .rows
+  }
+
+  /// Place the tab before its neighbor in reading order.
+  public var isBefore: Bool { self == .left || self == .above }
+  /// The edge name shown in the menu.
+  public var label: String { rawValue.capitalized }
+}
+
+nonisolated struct TabTileDrop {
+  var id: String
+  var edge: TabPaneEdge
+  var preview: CGRect
+  var paneFrame: CGRect
+
+  var isCenter: Bool
+  var highlight: CGRect { isCenter ? paneFrame : preview }
+
+  @MainActor func perform(_ source: String, actions: TabActions) -> Bool {
+    guard source != id else { return false }
+    if isCenter {
+      guard let show = actions.showTabInPane else { return false }
+      show(source, id)
+    } else {
+      guard let move = actions.movePane else { return false }
+      move(source, id, edge)
+    }
+    return true
+  }
+
+  static func find(in layout: PaneLayout<String>, size: CGSize, at point: CGPoint) -> Self? {
+    layout.pane(at: point, in: CGRect(origin: .zero, size: size)).map { target(in: $0, at: point) }
+  }
+
+  static func find(in panes: [PaneGeometry<String>.Pane], at point: CGPoint) -> Self? {
+    panes.first(where: { $0.frame.contains(point) }).map { target(in: $0, at: point) }
+  }
+
+  private static func target(in pane: PaneGeometry<String>.Pane, at point: CGPoint) -> Self {
+    let frame = pane.frame
+    let horizontal = (point.x - frame.minX) / frame.width
+    let vertical = (point.y - frame.minY) / frame.height
+    let edge: TabPaneEdge
+    if min(horizontal, 1 - horizontal) < min(vertical, 1 - vertical) {
+      edge = horizontal < 0.5 ? .left : .right
+    } else {
+      edge = vertical < 0.5 ? .above : .below
+    }
+    let side: CGRectEdge
+    switch edge {
+    case .left: side = .minXEdge
+    case .right: side = .maxXEdge
+    case .above: side = .minYEdge
+    case .below: side = .maxYEdge
+    }
+    let span = edge.axis == .columns ? frame.width : frame.height
+    return Self(
+      id: pane.key, edge: edge, preview: frame.divided(atDistance: span / 2, from: side).slice,
+      paneFrame: frame,
+      isCenter: frame.insetBy(dx: frame.width / 4, dy: frame.height / 4).contains(point))
+  }
+}
+
+// MARK: - WorkspaceDividerLayout
+
+/// Grip placement and input use the same top-left coordinate space as the workspace panes.
+enum WorkspaceDividerLayout: Equatable {
+  case classic(Double, hinge: CGRect? = nil)
+  case tiled(PaneLayout<String>)
+  case terminal(TerminalSplitLayout)
+
+  func grips(in area: CGRect) -> [WorkspaceDividerGeometry] {
+    switch self {
+    case .classic(let fraction, let hinge):
+      let divider = PaneDivider(path: [], axis: .columns, ratio: fraction, area: area)
+      return [
+        .init(
+          divider: divider,
+          style: .classic(TabSplitLayout(width: area.width, fraction: fraction, hinge: hinge)))
+      ]
+    case .tiled(let tree):
+      return tree.geometry(in: area).dividers.map { .init(divider: $0, style: .tiled) }
+    case .terminal(let tree):
+      return tree.geometry(in: area).dividers.map { .init(divider: $0, style: .terminal) }
+    }
+  }
+}
+
+struct WorkspaceDividerGeometry: Equatable {
+  let divider: PaneDivider
+  enum Style: Equatable {
+    case classic(TabSplitLayout)
+    case tiled
+    case terminal
+  }
+
+  let style: Style
+
+  private var classic: TabSplitLayout? {
+    if case .classic(let layout) = style { return layout }
+    return nil
+  }
+
+  var isClassic: Bool { classic != nil }
+  var isLocked: Bool { classic?.isAtHinge == true }
+  var identifier: String {
+    switch style {
+    case .classic: "tab-split-divider"
+    case .tiled: "tab-tiles-divider"
+    case .terminal: "terminal-split-divider"
+    }
+  }
+  var label: String {
+    switch style {
+    case .classic: String(localized: "Split divider")
+    case .tiled: String(localized: "Resize tab panes")
+    case .terminal: String(localized: "Resize terminal panes")
+    }
+  }
+  var value: String {
+    let percent = divider.ratio * 100
+    return "\(Int(isClassic ? percent : percent.rounded())) percent"
+  }
+
+  var frame: CGRect {
+    let area = divider.area
+    let center = classic.map { area.minX + $0.leading + $0.gap / 2 } ?? divider.offset
+    let width = isLocked ? TabSplitMetrics.divider : TabSplitMetrics.handle
+    return divider.axis == .columns
+      ? CGRect(x: center - width / 2, y: area.minY, width: width, height: area.height)
+      : CGRect(x: area.minX, y: center - width / 2, width: area.width, height: width)
+  }
+
+  func ratio(at point: CGPoint) -> Double {
+    isClassic
+      ? TabSplitLayout.fraction(at: point.x - divider.area.minX, width: divider.area.width)
+      : divider.ratio(at: point)
+  }
+
+  func adjusted(_ direction: AdjustmentStep) -> Double {
+    let ratio = TabSplitLayout.adjusted(
+      divider.ratio, direction: direction, width: isClassic ? divider.area.width : nil)
+    return isClassic ? ratio : TerminalSplitLayout.clamped(ratio)
+  }
+}
+
+/// A tap leaves the panes alone. Only a tracking sequence that published a preview may commit.
+struct WorkspaceDividerDrag {
+  let start: CGPoint
+  private(set) var lastRatio: Double?
+
+  mutating func move(to point: CGPoint, in grip: WorkspaceDividerGeometry) -> Double? {
+    guard !grip.isLocked,
+      lastRatio != nil || hypot(point.x - start.x, point.y - start.y) >= 1
+    else { return nil }
+    let ratio = grip.ratio(at: point)
+    guard ratio != lastRatio else { return nil }
+    lastRatio = ratio
+    return ratio
+  }
+
+  func finish(at point: CGPoint, in grip: WorkspaceDividerGeometry) -> Double? {
+    guard lastRatio != nil, !grip.isLocked else { return nil }
+    return grip.ratio(at: point)
+  }
+}
+
+// MARK: - WorkspaceDividerOverlay
+
+struct WorkspacePaneDividers {
+  let layout: WorkspaceDividerLayout
+  let source: WorkspaceDividerLayout
+  let drag: ([Int], Double) -> Void
+  let commit: ([Int], Double) -> Void
+}
+
+/// The overlay receives hits only on a grip. Terminal and tab panes keep their responders.
+final class WorkspaceDividerLayer: NativeLayoutView {
+  #if os(macOS)
+    private let overlay = WorkspaceDividerOverlay()
+    override func hitTest(_ point: NSPoint) -> NSView? {
+      let hit = super.hitTest(point)
+      return hit === self ? nil : hit
+    }
+  #else
+    private let overlay = MobileDividerOverlay()
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+      let hit = super.hitTest(point, with: event)
+      return hit === self ? nil : hit
+    }
+  #endif
+  private var source: WorkspaceDividerLayout?
+  private var cancel: (() -> Void)?
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    addSubview(overlay)
+    attachmentDidChange = { [weak self] attached in
+      if !attached { self?.cancel?() }
+    }
+  }
+
+  func show(
+    _ controls: WorkspacePaneDividers?, in context: NativeViewContext, cancel: @escaping () -> Void
+  ) {
+    let changed = source != nil && source != controls?.source
+    source = controls?.source
+    if changed { self.cancel?() }
+    self.cancel = cancel
+    isHidden = controls == nil
+    guard let controls else { return }
+    #if os(macOS)
+      let model = MacWorkspaceDividers(
+        layout: controls.layout, source: controls.source, drag: controls.drag,
+        commit: controls.commit)
+    #else
+      let model = MobileWorkspaceDividers(
+        layout: controls.layout, source: controls.source, drag: controls.drag,
+        commit: controls.commit,
+        cancel: cancel)
+    #endif
+    model.refresh(overlay, context: .init(coordinator: (), environment: context))
+  }
+}
+
+// MARK: - PaneFocusOnClick
+
+/// Reports where the panes are clicked or tapped, without taking the click from their content,
+/// so the pane under it can take focus. On the Mac it watches mouse-down events, so pages and
+/// terminals (AppKit views) focus their pane too.
+#if os(macOS)
+  final class PaneClickMonitor: NSView {
+    var onClick: (@MainActor (CGPoint) -> Void)?
+    private var monitor: Any?
+
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      stop()
+      // AppKit declares `window` unowned(unsafe); it is only compared here, never retained.
+      guard unsafe window != nil else { return }
+      monitor = NSEvent.addLocalMonitorForEvents(
+        matching: [.leftMouseDown, .rightMouseDown]
+      ) { [weak self] event in
+        self?.handleMouseDown(at: event.locationInWindow, in: event.window)
+        return event
+      }
+    }
+
+    override var isFlipped: Bool { true }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func stop() {
+      if let monitor { NSEvent.removeMonitor(monitor) }
+      monitor = nil
+    }
+
+    func handleMouseDown(at location: NSPoint, in source: NSWindow?) {
+      guard let window = unsafe window, source === window else { return }
+      let point = convert(location, from: nil)
+      if bounds.contains(point) { onClick?(point) }
+    }
+  }
+#else
+  /// Observe taps alongside the button, text selection or scroll view in the pane.
+  final class PaneTapRecognizer: UITapGestureRecognizer, UIGestureRecognizerDelegate {
+    init() {
+      super.init(target: nil, action: nil)
+      cancelsTouchesInView = false
+      delaysTouchesBegan = false
+      delaysTouchesEnded = false
+      delegate = self
+    }
+
+    func gestureRecognizer(
+      _ recognizer: UIGestureRecognizer,
+      shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+    ) -> Bool { true }
+  }
+#endif
+
+// MARK: - PaneNumberBadge
+
+/// Matches a visible tab to its pane in the workspace.
+public struct PaneNumberBadge {
+  let number: Int
+
+  /// Creates a badge for the given pane number.
+  public init(_ number: Int) { self.number = number }
+
+  /// Displays the pane number with a VoiceOver label.
+  public func makeView(in context: NativeViewContext) -> NativeView {
+    let font = NativeFont.monospacedDigitSystemFont(
+      ofSize: context.font(.caption2).pointSize, weight: .semibold)
+    let label = contentLabel(String(number), font: font, lines: 1)
+    label.describeContent("Pane \(number)")
+    let stack = NativeStack(.vertical, alignment: .center, views: [label])
+    let fit = label.contentSizeThatFits()
+    let tint = NativeColor.primaryText.applyingOpacity(0.1)
+    stack.backdrop = ThemeBackdrop(.card(tint: .system(tint)), in: context, radius: 3)
+    return SizedContent(stack, width: max(fit.width + 6, 14), height: max(fit.height, 15))
+  }
+}
+
+// MARK: - PaneArrangement
+
+enum PaneArrangement: String, CaseIterable {
+  case columns = "Columns"
+  case rows = "Rows"
+  case grid = "Grid"
+
+  var symbol: String {
+    switch self {
+    case .columns: "rectangle.split.2x1"
+    case .rows: "rectangle.split.1x2"
+    case .grid: "square.grid.2x2"
+    }
+  }
+}
+
+extension PaneLayout {
+  /// Keeps the reading order and gives each row or column an equal share.
+  func arranged(_ arrangement: PaneArrangement) -> Self {
+    let leaves = keys.map(Self.pane)
+    switch arrangement {
+    case .columns, .rows:
+      return Self.balanced(leaves[...], axis: arrangement == .columns ? .columns : .rows)
+    case .grid:
+      let count = Int(Double(leaves.count).squareRoot().rounded())
+      var remaining = leaves[...]
+      var rows: [Self] = []
+      for index in 0..<count {
+        let width = (remaining.count + count - index - 1) / (count - index)
+        rows.append(Self.balanced(remaining.prefix(width), axis: .columns))
+        remaining = remaining.dropFirst(width)
+      }
+      return Self.balanced(rows[...], axis: .rows)
+    }
+  }
+
+  private static func balanced(_ nodes: ArraySlice<Self>, axis: TerminalSplitAxis) -> Self {
+    if nodes.count == 1 { return nodes[nodes.startIndex] }
+    let half = (nodes.count + 1) / 2
+    return .split(
+      axis: axis, ratio: Double(half) / Double(nodes.count),
+      first: balanced(nodes.prefix(half), axis: axis),
+      second: balanced(nodes.dropFirst(half), axis: axis))
+  }
+
+  /// Moves a visible pane to an edge of another, or swaps their contents at the center.
+  public func moving(_ source: Key, to target: Key, edge: TabPaneEdge?) -> Self {
+    guard source != target, keys.contains(source), keys.contains(target) else { return self }
+    guard let edge, let rest = removing(source) else { return swapping(source, target) }
+    return rest.splitting(target, with: source, axis: edge.axis, before: edge.isBefore)
   }
 }

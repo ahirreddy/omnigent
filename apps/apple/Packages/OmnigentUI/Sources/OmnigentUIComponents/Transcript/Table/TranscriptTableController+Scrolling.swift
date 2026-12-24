@@ -1,8 +1,10 @@
-import OmnigentPlatform
-
 #if os(macOS)
   import AppKit
+  import OmnigentCoreFFI
+  import OmnigentPlatform
+#endif
 
+#if os(macOS)
   extension TranscriptTableController {
     // MARK: Scrolling
 
@@ -374,6 +376,387 @@ import OmnigentPlatform
       scrollView.contentInsets = next
       if grew, follow.layoutGrew() { pinBottom() } else { restore(anchor) }
       reportFooterViewport()
+    }
+  }
+#endif
+
+// MARK: - Access
+
+#if os(macOS)
+  extension TranscriptTableController {
+    // MARK: Keyboard
+
+    /// How far an arrow key scrolls.
+    static let keyLine: CGFloat = 40
+
+    /// Scrolls for a key a row passed on, as the reader's own step: an arrow a line, Page Up
+    /// and Down and Space (Shift-Space up) a page, Home and End to the ends.
+    /// - Returns: Whether the key scrolls the transcript.
+    func scrolls(for event: NSEvent) -> Bool {
+      let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+      guard let key = event.charactersIgnoringModifiers?.utf16.first.map(Int.init) else {
+        return false
+      }
+      let offset = clipView.bounds.minY
+      let page = max(Self.keyLine, visibleHeight - Self.keyLine)
+      let target: CGFloat
+      switch (key, modifiers) {
+      case (NSUpArrowFunctionKey, []): target = offset - Self.keyLine
+      case (NSDownArrowFunctionKey, []): target = offset + Self.keyLine
+      case (NSPageUpFunctionKey, []), (0x20, .shift): target = offset - page
+      case (NSPageDownFunctionKey, []), (0x20, []): target = offset + page
+      case (NSHomeFunctionKey, []):
+        readerScrolled()
+        moveToTop()
+        return true
+      case (NSEndFunctionKey, []):
+        measureEnd()
+        target = maximumOffset
+      default: return typesIntoComposer(event)
+      }
+      // The follow rules take it as a step of the reader's wheel.
+      readerScrolled()
+      move(to: target)
+      return true
+    }
+
+    /// A printable key without a chord, other than Space, starts a message: the composer takes
+    /// focus and the character, as the web's `useTypeToComposer`.
+    /// - Returns: Whether the composer took it.
+    func typesIntoComposer(_ event: NSEvent) -> Bool {
+      guard let type = actions.typeIntoComposer,
+        event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
+        let characters = event.characters, characters.count == 1, characters != " ",
+        let scalar = characters.unicodeScalars.first, scalar.value < 0xF700,
+        !CharacterSet.controlCharacters.contains(scalar)
+      else { return false }
+      type(characters)
+      return true
+    }
+
+    // MARK: Assistive clients
+
+    /// What an assistive client reads of the rows, top to bottom: the elements of the rows the
+    /// table shows, and while one reads the window, a text element for each row it does not,
+    /// as the stack lays out every row for one.
+    func accessibilityRows() -> [Any] {
+      // Only an assistive client asks: the rows on screen take elements made with it there.
+      if !isReadByAssistiveClient { setReadByAssistiveClient(true) }
+      var mounted: [Int: [Any]] = [:]
+      tableView.enumerateAvailableRowViews { row, index in
+        guard let cell = row.view(atColumn: 0) as? any TranscriptTableCell else { return }
+        mounted[index] = unsafe NSAccessibility.unignoredChildren(from: [cell])
+      }
+      return accessibleHistory.children(ids: model.ids, mounted: mounted) { id in
+        TranscriptRowElement(controller: self, table: tableView, rowID: id)
+      }
+    }
+
+    func replaceRows(_ rows: TranscriptTableRows) -> TranscriptTableChange {
+      let previousRows = model.rows
+      let change = model.replaceRows(rows)
+      if isReadByAssistiveClient {
+        for row in previousRows[change.removed] { accessibleHistory.removed(row.id) }
+      }
+      return change
+    }
+
+    func accessibilityLabel(for id: String) -> String? {
+      guard let index = model.index(of: id) else { return nil }
+      return accessibleHistory.label(for: id, version: model.version(at: index)) {
+        model.rows[index].accessibilityText
+      }
+    }
+
+    /// Where row `id` is on the screen, for its stand-in element.
+    func screenFrame(of id: String) -> NSRect {
+      guard let index = model.index(of: id), index < tableView.numberOfRows,
+        let window = unsafe tableView.window
+      else { return .zero }
+      let rect = tableView.convert(tableView.rect(ofRow: index), to: nil)
+      return window.convertToScreen(rect)
+    }
+
+    /// An assistive client reads the window, or stopped. While one reads, the rows the table
+    /// has not laid out are read through stand-ins (``TranscriptRowElement``), as the stack lays
+    /// out every row for one.
+    func setReadByAssistiveClient(_ isRead: Bool) {
+      guard isRead != isReadByAssistiveClient else { return }
+      isReadByAssistiveClient = isRead
+      probe("transcript assistive client", "\(isRead)")
+      if isRead {
+        textStyle.defersTableFields = false
+        AssistiveClientNotice.write(usesTable: true)
+        // Cells made before a client read the window have no elements: the rows on screen
+        // take new ones, made with the client there.
+        let shown = tableView.rows(in: tableView.visibleRect)
+        if shown.length > 0 {
+          tableView.reloadData(
+            forRowIndexes: IndexSet(integersIn: shown.location..<(shown.location + shown.length)),
+            columnIndexes: [0])
+        }
+      } else {
+        accessibleHistory = .init()
+      }
+      rowsChangedForAssistiveClient()
+    }
+
+    /// Tells an assistive client the rows it reads changed.
+    func rowsChangedForAssistiveClient() {
+      // AppKit's poster is not annotated for memory safety; the table outlives the call.
+      unsafe NSAccessibility.post(element: tableView, notification: .layoutChanged)
+    }
+  }
+#endif
+
+#if os(macOS)
+  /// A row the table has not laid out, as an assistive client reads it: its text, where the
+  /// row is, and the transcript as its parent. Scrolled into view, the row's own elements take
+  /// its place.
+  nonisolated final class TranscriptRowElement: NSAccessibilityElement {
+    weak var controller: TranscriptTableController?
+    /// The transcript's table, which reads the rows.
+    weak var table: NSView?
+    let rowID: String
+    let sessionID: String?
+
+    @MainActor init(controller: TranscriptTableController, table: NSView, rowID: String) {
+      self.controller = controller
+      self.table = table
+      self.rowID = rowID
+      self.sessionID = controller.sessionID
+      super.init()
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .staticText }
+    override func accessibilityLabel() -> String? {
+      let owner = controller
+      let session = sessionID
+      let id = rowID
+      return MainActor.assumeIsolated {
+        guard let owner, session == owner.sessionID else { return nil }
+        return owner.accessibilityLabel(for: id)
+      }
+    }
+    override func accessibilityIdentifier() -> String { "transcript-row-\(rowID)" }
+    override func accessibilityParent() -> Any? { table }
+
+    // Assistive clients ask on the main thread.
+    override func accessibilityFrame() -> NSRect {
+      let controller = controller
+      let id = rowID
+      return MainActor.assumeIsolated { controller?.screenFrame(of: id) ?? .zero }
+    }
+  }
+
+  extension TranscriptTableRow {
+    /// What an assistive client reads of the row while the table has not laid it out: its
+    /// messages' and activities' text; `nil` for the header and footer.
+    var accessibilityText: String? {
+      switch content {
+      case .header, .footer: nil
+      case .segment(let entry): Self.text(of: entry.segment)
+      case .block(let entry):
+        switch entry.block {
+        case .segment(let segment): Self.text(of: segment)
+        case .footer(_, let text): text
+        }
+      }
+    }
+
+    private static func text(of segment: TurnSegment) -> String {
+      switch segment {
+      case .item(let item): text(of: item)
+      case .worked(_, _, let items, _): items.map(text(of:)).joined(separator: "\n")
+      }
+    }
+
+    private static func text(of item: TranscriptItem) -> String {
+      switch item {
+      case .message(let row): row.text
+      case .activity(let row):
+        [row.activity?.title, row.activity?.summary, row.text].compactMap(\.self)
+          .filter { !$0.isEmpty }.joined(separator: ", ")
+      case .toolFragment(let fragment):
+        fragment.entries.compactMap { $0.primary?.activity?.displayTitle }.joined(separator: "\n")
+      case .tools(_, let entries):
+        entries.compactMap { $0.primary?.activity.map { "\($0.title) \($0.summary)" } }
+          .joined(separator: "\n")
+      }
+    }
+  }
+#endif
+
+// MARK: - CLI
+
+#if os(macOS)
+  /// What the table keeps for CLI text cells: their style, each row's CLI text by content
+  /// version, and the texts handed to the prewarm.
+  @MainActor
+  final class TranscriptTableCLIState {
+    let style: TranscriptTableCLIStyle
+    /// The tool work the reader opened, closed or collapsed.
+    let expansions = CLIWorkExpansions()
+    /// Cache each row’s CLI text, including a nil result for rows that need another renderer.
+    var texts: [String: Known] = [:]
+
+    /// A row's CLI text, for its content version and the work opened when it was worked out.
+    struct Known {
+      var version: Int
+      var opened: Int
+      var text: TranscriptTableCLIText?
+    }
+    /// Texts handed to the prewarm, by row id and version.
+    var prewarmed: [String: Int] = [:]
+    /// Texts offered to the prewarm to lay out while the reader is still, by row id and version.
+    var offered: [String: Int] = [:]
+    /// The text idle measuring waits for the prewarm to lay out, and since when.
+    var awaited: (id: String, since: CFTimeInterval)?
+    /// The specs of the texts idle measuring waits for, by their prewarm keys.
+    var awaitedSpecs: [String: CLITextSpec] = [:]
+
+    init(environment: TranscriptTableEnvironment, textStyle: TranscriptTableTextStyle) {
+      style = TranscriptTableCLIStyle(environment: environment, textStyle: textStyle)
+    }
+
+    /// Forgets what each row drew as, after the style changed.
+    func forget() {
+      texts = [:]
+      prewarmed = [:]
+      offered = [:]
+    }
+  }
+
+  extension TranscriptTableController {
+    /// Returns the cached CLI text for this content version and disclosure state, if supported.
+    func cliText(at index: Int) -> TranscriptTableCLIText? {
+      guard isCLI, cli.style.isEnabled else { return nil }
+      let row = model.rows[index]
+      let version = model.version(at: index)
+      let opened = cli.expansions.serial
+      if let known = cli.texts[row.id], known.version == version, known.opened == opened {
+        return known.text
+      }
+      let text = cli.style.text.flatMap {
+        TranscriptTableCLIText.make(
+          row, rendering: cli.style.rendering, palette: $0.palette, expansions: cli.expansions)
+      }
+      cli.texts[row.id] = TranscriptTableCLIState.Known(
+        version: version, opened: opened, text: text)
+      return text
+    }
+
+    /// CLI row `index`'s height far from view, from its built document, with no views; `nil`
+    /// for a row that isn't CLI text.
+    func cliMeasuredHeight(at index: Int) -> CGFloat? {
+      guard let text = cliText(at: index) else { return nil }
+      return TranscriptTableCLICell.measuredHeight(of: text, style: cli.style, width: model.width)
+    }
+
+    /// Hands the CLI texts in `rect` to the prewarm, each once per version, at its place, so
+    /// they lay out and draw off the main thread before they scroll in, nearest the reader
+    /// first.
+    func prewarmCLI(in rect: NSRect, upward: Bool) {
+      guard cli.style.isEnabled, tableView.numberOfRows > 0 else { return }
+      let range = tableView.rows(in: rect)
+      guard range.length > 0 else { return }
+      var indexes = Array(range.location..<(range.location + range.length))
+      if upward { indexes.reverse() }
+      var specs: [CLITextSpec] = []
+      var positions: [Double] = []
+      for index in indexes where model.rows.indices.contains(index) {
+        let id = model.rows[index].id
+        let version = model.version(at: index)
+        guard cli.prewarmed[id] != version, let text = cliText(at: index) else { continue }
+        cli.prewarmed[id] = version
+        specs.append(text.spec)
+        positions.append(Double(tableView.rect(ofRow: index).midY))
+      }
+      CLITextPrewarm.shared.prioritize(specs, at: positions)
+    }
+
+    /// While the reader is still, offers the prewarm the CLI texts in `rect` not built yet,
+    /// nearest `position` first, for a couple of milliseconds a pass: they lay out behind those
+    /// asked for ahead, so a scroll later finds them built.
+    func offerCLI(in rect: NSRect, around position: CGFloat) {
+      guard isCLI, cli.style.isEnabled, CLITextPrewarm.shared.context != nil,
+        tableView.numberOfRows > 0
+      else { return }
+      let range = tableView.rows(in: rect)
+      guard range.length > 0 else { return }
+      let center = max(range.location, tableView.row(at: NSPoint(x: 1, y: position)))
+      let indexes = (range.location..<(range.location + range.length)).sorted {
+        abs($0 - center) < abs($1 - center)
+      }
+      let width = cli.style.column(width: model.width).width
+      let deadline = CACurrentMediaTime() + Self.offerBudget
+      var specs: [CLITextSpec] = []
+      for index in indexes where model.rows.indices.contains(index) {
+        guard CACurrentMediaTime() < deadline else { break }
+        let id = model.rows[index].id
+        let version = model.version(at: index)
+        guard cli.offered[id] != version else { continue }
+        cli.offered[id] = version
+        guard let text = cliText(at: index),
+          cli.style.builtDocument(for: text.spec, width: width) == nil
+        else { continue }
+        specs.append(text.spec)
+      }
+      CLITextPrewarm.shared.offer(specs)
+    }
+
+    /// The main thread time one idle pass may spend offering CLI texts.
+    static let offerBudget: CFTimeInterval = 0.002
+
+    /// The prewarm key of CLI row `index` when the prewarm lays it out and it is not built
+    /// yet: idle measuring leaves it to the prewarm rather than build it here, for a while.
+    func cliLaidOutAhead(at index: Int) -> String? {
+      guard let context = CLITextPrewarm.shared.context, let text = cliText(at: index) else {
+        return nil
+      }
+      let column = cli.style.column(width: model.width)
+      guard context.width == column.width,
+        cli.style.builtDocument(for: text.spec, width: column.width) == nil
+      else {
+        cli.awaited = nil
+        return nil
+      }
+      let id = model.rows[index].id
+      let now = CACurrentMediaTime()
+      if let awaited = cli.awaited, awaited.id == id {
+        guard now - awaited.since < Self.prewarmPatience else { return nil }
+      } else {
+        cli.awaited = (id, now)
+      }
+      let key = text.spec.key
+      cli.awaitedSpecs[key] = text.spec
+      return key
+    }
+
+    /// Tells the prewarms where the reader is and which way they scroll.
+    func focusPrewarms(at position: Double, direction: Int) {
+      for prewarm in [MessageTextPrewarm.shared, .prompts] {
+        prewarm.focus(at: position, direction: direction)
+      }
+      CLITextPrewarm.shared.focus(at: position, direction: direction)
+    }
+
+    /// Asks the prewarm for the texts idle measuring waits for, at their places.
+    func prioritizeAwaited(_ texts: [String], at positions: [Double]) {
+      guard isCLI else {
+        MessageTextPrewarm.shared.prioritize(texts, at: positions)
+        return
+      }
+      var specs: [CLITextSpec] = []
+      var places: [Double] = []
+      for (key, position) in zip(texts, positions) {
+        guard let spec = cli.awaitedSpecs[key] else { continue }
+        specs.append(spec)
+        places.append(position)
+      }
+      cli.awaitedSpecs = [:]
+      CLITextPrewarm.shared.prioritize(specs, at: places)
     }
   }
 #endif

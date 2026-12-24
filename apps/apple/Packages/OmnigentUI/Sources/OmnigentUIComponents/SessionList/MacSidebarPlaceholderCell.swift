@@ -1,4 +1,5 @@
 #if os(macOS)
+  import OmnigentCoreFFI
   import AppKit
   import OmnigentPlatform
 

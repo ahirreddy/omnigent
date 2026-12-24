@@ -1,7 +1,9 @@
 #if os(iOS)
   import IOSurface
+  import OmnigentCoreFFI
   import OmnigentPlatform
-  import UIKit
+  public import UIKit
+  import UniformTypeIdentifiers
 
   /// A run of message text drawn ahead (``MessageTextRaster``), shown as layer contents, so
   /// scrolling moves it and draws nothing: the iPhone and iPad text cells' surface. A long press
@@ -393,6 +395,361 @@
     func show(_ surface: IOSurface?, scale: CGFloat) {
       layer.contents = surface
       layer.contentsScale = scale
+    }
+  }
+
+  /// A drawn code header: unwrapping hands the row to the horizontally scrollable code view.
+  /// Download exports the original code, and Copy shows a brief confirmation.
+  final class MessageTextCodeControls: UIView {
+    let wrapButton = TouchCodeWrapButton(type: .system)
+    let downloadButton = UIButton(type: .system)
+    let copyButton = UIButton(type: .system)
+    /// What Copy and Download give.
+    private(set) var code: String
+    private var language: String?
+    private var copied = false
+    private var reset: Task<Void, Never>?
+
+    init(
+      code: String, language: String?, palette: MessageTextPalette,
+      unwrap: @escaping @MainActor () -> Void
+    ) {
+      self.code = code
+      self.language = language
+      super.init(frame: .zero)
+      wrapButton.show(wrapped: true, symbol: .init(pointSize: palette.style.ramp.body)) { _ in
+        unwrap()
+      }
+      downloadButton.accessibilityLabel = "Download code"
+      downloadButton.accessibilityIdentifier = "markdown.code.download"
+      downloadButton.addTarget(self, action: #selector(download), for: .primaryActionTriggered)
+      copyButton.addTarget(self, action: #selector(copyCode), for: .primaryActionTriggered)
+      for button in [wrapButton, downloadButton, copyButton] { addSubview(button) }
+      apply(palette)
+    }
+
+    func apply(_ palette: MessageTextPalette) {
+      let size = palette.style.ramp.body
+      let symbol = UIImage.SymbolConfiguration(pointSize: size)
+      downloadButton.setImage(
+        UIImage(systemName: "arrow.down.circle", withConfiguration: symbol), for: .normal)
+      var copy = UIButton.Configuration.plain()
+      copy.imagePadding = Theme.Spacing.extraSmall
+      copy.preferredSymbolConfigurationForImage = symbol
+      copy.contentInsets = .zero
+      copy.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
+        var attributes = $0
+        attributes.uiKit.font = UIFont.systemFont(ofSize: size)
+        return attributes
+      }
+      copyButton.configuration = copy
+      for button in [wrapButton, downloadButton, copyButton] {
+        button.tintColor = palette.secondary
+      }
+      showCopied(copied)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func setContent(code: String, language: String?) {
+      self.code = code
+      self.language = language
+      reset?.cancel()
+      showCopied(false)
+    }
+
+    override func layoutSubviews() {
+      super.layoutSubviews()
+      // Match the header’s outer margin and the spacing between controls.
+      let target = Theme.Control.target
+      let top = Theme.Spacing.extraSmall
+      let copyWidth = max(target, copyButton.intrinsicContentSize.width.rounded(.up))
+      let trailing = bounds.width - Theme.Spacing.medium
+      copyButton.frame = CGRect(x: trailing - copyWidth, y: top, width: copyWidth, height: target)
+      downloadButton.frame = CGRect(
+        x: copyButton.frame.minX - Theme.Spacing.small - target, y: top, width: target,
+        height: target)
+      wrapButton.frame = downloadButton.frame.offsetBy(dx: -target - Theme.Spacing.small, dy: 0)
+      if effectiveUserInterfaceLayoutDirection == .rightToLeft {
+        for button in [wrapButton, downloadButton, copyButton] {
+          button.frame.origin.x = bounds.width - button.frame.maxX
+        }
+      }
+    }
+
+    // Only the buttons take touches: the rest of the header is the run's text.
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+      let hit = super.hitTest(point, with: event)
+      return hit === self ? nil : hit
+    }
+
+    private func showCopied(_ copied: Bool) {
+      self.copied = copied
+      copyButton.configuration?.title = copied ? "Copied" : "Copy code"
+      copyButton.configuration?.image = UIImage(systemName: copied ? "checkmark" : "doc.on.doc")
+      copyButton.accessibilityLabel = copied ? "Copied" : "Copy code"
+      setNeedsLayout()
+    }
+
+    /// Copies the code, and says "Copied" for a moment.
+    @objc func copyCode() {
+      Pasteboard.copy(code)
+      showCopied(true)
+      reset?.cancel()
+      reset = Task { [weak self] in
+        do {
+          try await Task.sleep(for: Theme.Timing.pause(.seconds(1.5)))
+        } catch {
+          // A newer copy or the view going away cancelled it; that one shows its own state.
+          return
+        }
+        self?.showCopied(false)
+      }
+    }
+
+    @objc private func download() {
+      let name = "snippet.\(CodeFileExtension.for(language))"
+      presentTextExport(TextExport(text: code, name: name, type: .plainText))
+    }
+  }
+
+  extension UIView {
+    /// Presents `controller` over the front-most controller of this view's window.
+    public func presentFromFront(_ controller: UIViewController, animated: Bool = true) {
+      var front = window?.rootViewController
+      while let presented = front?.presentedViewController, !presented.isBeingDismissed {
+        front = presented
+      }
+      guard let front else { return }
+      if let popover = controller.popoverPresentationController {
+        popover.sourceView = self
+        popover.sourceRect = bounds
+      }
+      front.present(controller, animated: animated)
+    }
+  }
+
+  /// The drawn table's toolbar. Its expanded grid is created when the reader opens it.
+  final class MessageTextTableControls: UIView {
+    var table: MarkdownTable
+    var onExpand: (() -> Void)?
+    private var symbolSize: CGFloat?
+    private var symbolColor: UIColor?
+    var showsExpand = true {
+      didSet {
+        guard oldValue != showsExpand else { return }
+        buttons[.expand]?.isHidden = !showsExpand
+        setReadingOrder()
+        setNeedsLayout()
+      }
+    }
+    private let environment: TranscriptTableEnvironment?
+    var direction: InterfaceDirection? { didSet { if oldValue != direction { setNeedsLayout() } } }
+    private var overflow: UIScrollView?
+    private(set) var buttons: [MarkdownTableControl: UIButton] = [:]
+
+    init(
+      table: MarkdownTable, environment: TranscriptTableEnvironment?, size: CGFloat, tint: UIColor
+    ) {
+      self.table = table
+      self.environment = environment
+      super.init(frame: .zero)
+      for control in MarkdownTableControl.allCases {
+        let button = UIButton(type: .system)
+        button.accessibilityLabel = control.label
+        button.accessibilityIdentifier = control.identifier
+        button.addInteraction(UIToolTipInteraction(defaultToolTip: control.label))
+        if control == .expand {
+          button.addAction(
+            UIAction { [weak self] _ in self?.expand() }, for: .primaryActionTriggered)
+        } else {
+          button.menu = UIMenu(
+            children: control.actions.map { action in
+              UIAction(title: action.rawValue) { [weak self] _ in
+                guard let self else { return }
+                action.run(on: self.table) { self.presentTextExport($0) }
+              }
+            })
+          button.showsMenuAsPrimaryAction = true
+        }
+        buttons[control] = button
+        addSubview(button)
+      }
+      setReadingOrder()
+      updateSymbols(size: size, tint: tint)
+    }
+
+    convenience init(
+      table: MarkdownTable, environment: TranscriptTableEnvironment, palette: MessageTextPalette
+    ) {
+      self.init(
+        table: table, environment: environment, size: palette.style.ramp.body,
+        tint: palette.secondary)
+    }
+
+    func updateSymbols(size: CGFloat, tint: UIColor) {
+      guard size != symbolSize || symbolColor != tint else { return }
+      symbolSize = size
+      symbolColor = tint
+      let symbol = UIImage.SymbolConfiguration(pointSize: size)
+      for (control, button) in buttons {
+        button.setImage(
+          UIImage(systemName: control.systemImage, withConfiguration: symbol), for: .normal)
+        button.tintColor = tint
+      }
+    }
+
+    private func setReadingOrder() {
+      accessibilityElements =
+        MarkdownTableControl.allCases.compactMap { control in
+          guard let button = buttons[control], !button.isHidden else { return nil }
+          return button
+        } as [UIButton]
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func layoutSubviews() {
+      super.layoutSubviews()
+      let rtl =
+        (direction ?? environment?.values?.layoutDirection).map { $0 == .rightToLeft }
+        ?? (effectiveUserInterfaceLayoutDirection == .rightToLeft)
+      guard bounds.width > 0 else { return }
+      let canvas = CGRect(
+        x: 0, y: 0,
+        width: max(
+          bounds.width,
+          (showsExpand ? MarkdownTableControl.expand : .download).frame(
+            in: .zero, rightToLeft: false
+          ).maxX),
+        height: bounds.height)
+      if canvas.width > bounds.width {
+        let scroll = overflow ?? makeScroll()
+        let pinned =
+          rtl && scroll.contentOffset.x >= scroll.contentSize.width - scroll.bounds.width - 0.5
+        scroll.frame = bounds
+        scroll.contentSize = canvas.size
+        if pinned { scroll.contentOffset.x = canvas.width - bounds.width }
+      } else if let overflow {
+        for button in buttons.values { addSubview(button) }
+        overflow.removeFromSuperview()
+        self.overflow = nil
+      }
+      for (control, button) in buttons {
+        button.frame = control.frame(in: canvas, rightToLeft: rtl)
+      }
+    }
+
+    /// A very narrow pane can still reach all three full-sized controls.
+    private func makeScroll() -> UIScrollView {
+      let scroll = UIScrollView()
+      scroll.contentInsetAdjustmentBehavior = .never
+      scroll.showsHorizontalScrollIndicator = false
+      scroll.showsVerticalScrollIndicator = false
+      scroll.delaysContentTouches = false
+      addSubview(scroll)
+      for button in buttons.values { scroll.addSubview(button) }
+      overflow = scroll
+      return scroll
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+      let hit = super.hitTest(point, with: event)
+      return hit === self ? nil : hit
+    }
+
+    private func expand() {
+      if let onExpand {
+        onExpand()
+        return
+      }
+      presentTable(in: environment?.values)
+    }
+
+    func presentTable(in context: NativeViewContext?) {
+      let controller = ExpandedTableController(table: table, context: context ?? .init(view: self))
+      let navigation = UINavigationController(rootViewController: controller)
+      navigation.modalPresentationStyle = .fullScreen
+      presentFromFront(navigation)
+    }
+  }
+
+  /// The Files picker needs the exported bytes even if the transcript row scrolls away.
+  final class MessageTextExportFile: NSObject, UIDocumentPickerDelegate {
+    private static let pending = NSMapTable<UIDocumentPickerViewController, MessageTextExportFile>
+      .weakToStrongObjects()
+    let url: URL
+
+    convenience init(_ export: TextExport) throws {
+      try self.init(data: Data(export.text.utf8), filename: export.name)
+    }
+
+    init(data: Data, filename: String) throws {
+      guard !filename.isEmpty, ![".", ".."].contains(filename), !filename.contains("/"),
+        !filename.contains("\0")
+      else { throw CocoaError(.fileWriteInvalidFileName) }
+      let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+        UUID().uuidString, isDirectory: true)
+      url = directory.appendingPathComponent(filename)
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      do {
+        try data.write(to: url)
+      } catch {
+        try? FileManager.default.removeItem(at: directory)
+        throw error
+      }
+    }
+
+    deinit { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+
+    func picker() -> UIDocumentPickerViewController {
+      let picker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
+      picker.delegate = self
+      Self.pending.setObject(self, forKey: picker)
+      return picker
+    }
+
+    func documentPicker(
+      _ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]
+    ) {
+      finish(controller)
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+      finish(controller)
+    }
+
+    private func finish(_ controller: UIDocumentPickerViewController) {
+      try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+      Self.pending.removeObject(forKey: controller)
+    }
+  }
+
+  extension UIView {
+    func presentTextExport(_ export: TextExport) {
+      presentExport { try MessageTextExportFile(export) }
+    }
+
+    func presentImageExport(_ document: ChatImageExport) {
+      presentExport { try MessageTextExportFile(data: document.data, filename: document.filename) }
+    }
+
+    /// Exports a workspace file or a transcript using this view’s scene.
+    public func exportDocument(_ data: Data, filename: String) throws {
+      guard window?.rootViewController != nil else { throw CocoaError(.fileWriteUnknown) }
+      presentFromFront(try MessageTextExportFile(data: data, filename: filename).picker())
+    }
+
+    private func presentExport(_ prepare: () throws -> MessageTextExportFile) {
+      guard window?.rootViewController != nil else { return }
+      do {
+        presentFromFront(try prepare().picker())
+      } catch {
+        let alert = UIAlertController(
+          title: "Could Not Save", message: error.localizedDescription, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .cancel))
+        presentFromFront(alert)
+      }
     }
   }
 #endif

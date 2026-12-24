@@ -16,9 +16,13 @@ const SESSIONS_PATH: &str = "/v1/sessions";
 
 /// A bundle asset as read.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum ExtensionAsset {
     /// The asset's text.
-    Loaded(String),
+    Loaded {
+        /// The text.
+        text: String,
+    },
     /// The server no longer has this digest (it restarted with another build): read the catalog
     /// again for the current one.
     Stale,
@@ -67,7 +71,7 @@ impl<T: HttpTransport> ClientCore<T> {
             })?;
             match self.read(self.prepare("GET", path, &[], None)?).await {
                 Ok(response) => String::from_utf8(response.body)
-                    .map(ExtensionAsset::Loaded)
+                    .map(|text| ExtensionAsset::Loaded { text })
                     .map_err(|_| SessionError::MalformedResponse {
                         detail: format!("{path}: not UTF-8 text"),
                     }),

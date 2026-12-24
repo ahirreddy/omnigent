@@ -26,92 +26,104 @@ fn project(id: Option<&str>, name: &str) -> ProjectSummary {
 }
 
 #[test]
-fn unplaced_cards_fill_a_near_square_grid_newest_first() {
+fn grid_placement_skips_saved_spots_and_isolates_project_boards() {
     let sessions = [session("a", 1), session("b", 3), session("c", 2)];
     let refs: Vec<&SessionSummary> = sessions.iter().collect();
     let positions = merge_session_positions(&refs, &BTreeMap::new());
-    assert_eq!(positions.get("b"), Some(&at(0, 0)));
-    assert_eq!(positions.get("c"), Some(&at(320, 0)));
-    assert_eq!(positions.get("a"), Some(&at(0, 160)));
-}
+    assert_eq!(
+        (positions.get("b"), positions.get("c"), positions.get("a")),
+        (Some(&at(0, 0)), Some(&at(320, 0)), Some(&at(0, 160)))
+    );
 
-#[test]
-fn saved_spots_stay_and_their_cells_are_skipped() {
-    let sessions = [session("a", 2), session("b", 1)];
-    let refs: Vec<&SessionSummary> = sessions.iter().collect();
-    let saved = BTreeMap::from([
-        ("b".to_owned(), at(0, 0)),
-        ("gone".to_owned(), at(640, 0)),
-        ("far".to_owned(), at(5_000_000, 0)),
-    ]);
-    let positions = merge_session_positions(&refs, &saved);
-    assert_eq!(positions.get("b"), Some(&at(0, 0)));
-    assert_eq!(positions.get("a"), Some(&at(320, 0)));
-    // A spot for a session that is not live is not returned.
-    assert_eq!(positions.len(), 2);
-}
+    let saved = BTreeMap::from([("a".to_owned(), at(0, 0)), ("gone".to_owned(), at(640, 0))]);
+    let merged = merge_session_positions(&refs[..2], &saved);
+    assert_eq!(
+        (merged.len(), merged.get("a"), merged.get("b")),
+        (2, Some(&at(0, 0)), Some(&at(320, 0)))
+    );
 
-#[test]
-fn boards_follow_project_membership_and_lay_out_separately() {
-    let mut filed = session("filed", 2);
-    filed.project_id = Some("p1".to_owned());
-    let mut labelled = session("labelled", 1);
-    labelled.project_label = Some("Legacy".to_owned());
-    let mut shared = session("shared", 3);
-    shared.project_id = Some("p1".to_owned());
-    shared.owner = Some("someone-else".to_owned());
+    let filed = SessionSummary {
+        project_id: Some("p1".into()),
+        ..session("filed", 2)
+    };
+    let labelled = SessionSummary {
+        project_label: Some("Legacy".into()),
+        ..session("labelled", 1)
+    };
+    let shared = SessionSummary {
+        project_id: Some("p1".into()),
+        owner: Some("other".into()),
+        ..session("shared", 3)
+    };
     let projects = [project(Some("p1"), "Docs"), project(None, "Legacy")];
-    let viewer = Some("me");
-    assert_eq!(canvas_id_for(&filed, &projects, viewer), "p1");
-    assert_eq!(canvas_id_for(&labelled, &projects, viewer), "name:Legacy");
-    // Filing is owner-only, as in the sidebar.
-    assert_eq!(canvas_id_for(&shared, &projects, viewer), MAIN_CANVAS_ID);
-    let sessions = [filed, labelled, shared];
-    let positions = merge_canvas_positions(&sessions, &projects, &BTreeMap::new(), viewer);
-    // Each board starts at its own origin.
-    assert!(positions.values().all(|position| *position == at(0, 0)));
-    assert_eq!(positions.len(), 3);
+    assert_eq!(canvas_id_for(&filed, &projects, Some("me")), "p1");
+    assert_eq!(
+        canvas_id_for(&labelled, &projects, Some("me")),
+        "name:Legacy"
+    );
+    assert_eq!(
+        canvas_id_for(&shared, &projects, Some("me")),
+        MAIN_CANVAS_ID
+    );
+    let board_pos = merge_canvas_positions(
+        &[filed, labelled, shared],
+        &projects,
+        &BTreeMap::new(),
+        Some("me"),
+    );
+    assert!(board_pos.len() == 3 && board_pos.values().all(|pos| *pos == at(0, 0)));
 }
 
 #[test]
-fn reset_regrids_one_board_and_keeps_the_others() {
-    let mut filed = session("filed", 2);
-    filed.project_id = Some("p1".to_owned());
-    let main = session("main", 1);
+fn reset_eligibility_and_grid_snapping() {
+    let filed = SessionSummary {
+        project_id: Some("p1".into()),
+        ..session("filed", 2)
+    };
     let projects = [project(Some("p1"), "Docs")];
     let saved = BTreeMap::from([
         ("filed".to_owned(), at(96, 96)),
         ("main".to_owned(), at(640, 640)),
         ("unloaded".to_owned(), at(32, 32)),
     ]);
-    let sessions = [filed, main];
-    let reset = reset_canvas_positions(&sessions, &projects, &saved, None, MAIN_CANVAS_ID);
-    assert_eq!(reset.get("main"), Some(&at(0, 0)));
-    assert_eq!(reset.get("filed"), Some(&at(96, 96)));
-    assert_eq!(reset.get("unloaded"), Some(&at(32, 32)));
-}
+    let reset = reset_canvas_positions(
+        &[filed, session("main", 1)],
+        &projects,
+        &saved,
+        None,
+        MAIN_CANVAS_ID,
+    );
+    assert_eq!(
+        (reset.get("main"), reset.get("filed"), reset.get("unloaded")),
+        (Some(&at(0, 0)), Some(&at(96, 96)), Some(&at(32, 32)))
+    );
 
-#[test]
-fn canvas_sessions_are_the_viewers_own_top_level_live_ones() {
-    let mine = session("mine", 1);
-    assert!(is_canvas_session(&mine, Some("me")));
-    let mut archived = session("archived", 1);
-    archived.is_archived = true;
-    assert!(!is_canvas_session(&archived, Some("me")));
-    let mut theirs = session("theirs", 1);
-    theirs.owner = Some("them".to_owned());
-    assert!(!is_canvas_session(&theirs, Some("me")));
-    let mut child = session("child", 1);
-    child.configuration = Some(SessionConfiguration {
-        parent_id: Some("mine".to_owned()),
-        ..SessionConfiguration::default()
-    });
+    assert!(is_canvas_session(&session("mine", 1), Some("me")));
+    assert!(!is_canvas_session(
+        &SessionSummary {
+            is_archived: true,
+            ..session("a", 1)
+        },
+        Some("me")
+    ));
+    assert!(!is_canvas_session(
+        &SessionSummary {
+            owner: Some("them".into()),
+            ..session("t", 1)
+        },
+        Some("me")
+    ));
+    let child = SessionSummary {
+        configuration: Some(SessionConfiguration {
+            parent_id: Some("mine".into()),
+            ..SessionConfiguration::default()
+        }),
+        ..session("c", 1)
+    };
     assert!(!is_canvas_session(&child, Some("me")));
-}
 
-#[test]
-fn drops_snap_to_the_grid_and_stay_bounded() {
-    assert_eq!(snap(47, 48), at(32, 64));
-    assert_eq!(snap(-16, -17), at(0, -32));
-    assert_eq!(snap(9_000_000, 0), at(MAX_ABS_COORDINATE, 0));
+    assert_eq!(
+        (snap(47, 48), snap(-16, -17), snap(9_000_000, 0)),
+        (at(32, 64), at(0, -32), at(MAX_ABS_COORDINATE, 0))
+    );
 }

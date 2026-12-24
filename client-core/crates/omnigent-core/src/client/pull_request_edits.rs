@@ -27,7 +27,8 @@ pub const MAX_IMAGE_ATTACHMENT_BYTES: u64 = 10 * 1024 * 1024;
 pub const MAX_VIDEO_ATTACHMENT_BYTES: u64 = 70 * 1024 * 1024;
 
 /// The PR's title and description after an edit, as the provider stored them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PullRequestText {
     /// The title.
     pub title: String,
@@ -90,6 +91,7 @@ pub fn attachment_problem(file_name: &str, content_type: &str, size: u64) -> Opt
 
 /// How a PR is merged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum MergeMethod {
     /// A merge commit.
     Merge,
@@ -130,16 +132,18 @@ fn merge_as_unsupported(status: u16, message: &str) -> bool {
 }
 
 /// The merge methods the PR's repository allows.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct MergeOptions {
     /// Allowed methods, in the provider's order.
     pub methods: Vec<MergeMethod>,
     /// The one to preselect.
-    pub default: Option<MergeMethod>,
+    pub default_method: Option<MergeMethod>,
 }
 
 /// Someone a review can be requested from.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ReviewCandidate {
     /// Login or team slug.
     pub login: String,
@@ -150,7 +154,8 @@ pub struct ReviewCandidate {
 }
 
 /// A reviewer named in a request or withdrawal.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ReviewerTarget {
     /// Login or team slug.
     pub login: String,
@@ -396,11 +401,14 @@ impl<T: HttpTransport> ClientCore<T> {
                     .filter_map(Value::as_str)
                     .filter_map(MergeMethod::parse)
                     .collect();
-                let default = opt_str(object, "default")
+                let default_method = opt_str(object, "default")
                     .map_err(malformed(&path))?
                     .as_deref()
                     .and_then(MergeMethod::parse);
-                Ok(MergeOptions { methods, default })
+                Ok(MergeOptions {
+                    methods,
+                    default_method,
+                })
             });
         self.dispatch();
         result

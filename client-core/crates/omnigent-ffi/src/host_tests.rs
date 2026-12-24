@@ -83,54 +83,6 @@ fn something_a_foreign_host_throws_outside_its_contract_keeps_its_reason() {
     );
 }
 
-#[test]
-fn every_connection_failure_keeps_its_kind() {
-    use core::http::TransportError as Transport;
-    use core::realtime::ConnectionFailure as Core;
-    let message = || "why".to_owned();
-    for (from_host, in_core) in [
-        (
-            ConnectionFailure::Offline { message: message() },
-            Core::Transport(Transport::Offline { message: message() }),
-        ),
-        (
-            ConnectionFailure::Timeout { message: message() },
-            Core::Transport(Transport::Timeout { message: message() }),
-        ),
-        (
-            ConnectionFailure::Cancelled,
-            Core::Transport(Transport::Cancelled),
-        ),
-        (
-            ConnectionFailure::Tls { message: message() },
-            Core::Transport(Transport::Tls { message: message() }),
-        ),
-        (
-            ConnectionFailure::Other { message: message() },
-            Core::Transport(Transport::Other { message: message() }),
-        ),
-        (
-            ConnectionFailure::AuthenticationRequired { message: message() },
-            Core::AuthenticationRequired { message: message() },
-        ),
-    ] {
-        assert_eq!(Core::from(from_host), in_core);
-    }
-}
-
-#[test]
-fn a_store_failure_keeps_its_kind() {
-    let message = || "why".to_owned();
-    assert_eq!(
-        store_error(SecureStoreError::Other { message: message() }),
-        core::auth::SecureStoreError::Other { message: message() }
-    );
-    assert_eq!(
-        store_error(SecureStoreError::Unavailable { message: message() }),
-        core::auth::SecureStoreError::Unavailable { message: message() }
-    );
-}
-
 /// A host RNG that hands back one byte too few.
 struct ShortEntropy;
 

@@ -365,7 +365,7 @@ mod tests {
 #[cfg(test)]
 mod databricks_tests {
     use super::*;
-    use crate::api_tests::workspace_host;
+    use crate::test_support::workspace_host;
 
     #[test]
     fn databricks_workspaces_skip_unauthenticated_discovery() {

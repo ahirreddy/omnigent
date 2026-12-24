@@ -30,6 +30,8 @@ use super::partial_json::{self, Json};
 
 /// What happens to a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "EditKind"))]
 #[serde(rename_all = "lowercase")]
 pub enum FileChangeKind {
     /// The file is created.
@@ -44,6 +46,8 @@ pub enum FileChangeKind {
 
 /// One file an edit approval would change.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "EditedFile"))]
 pub struct FileChange {
     /// The path as the agent reported it.
     pub path: String,

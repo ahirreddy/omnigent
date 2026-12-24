@@ -32,6 +32,7 @@ pub fn mention_preamble(harness: Option<&str>, paths: &[String]) -> String {
 
 /// A sent message as Edit and resend puts it back in the composer.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RecalledMessage {
     /// The paths its leading marker lines tagged, to show as `@` chips again.
     pub mentions: Vec<String>,
@@ -45,6 +46,7 @@ pub struct RecalledMessage {
 /// The marker lines [`mention_preamble`] put ahead of it become `@` paths again, in either
 /// harness's wording, and the rest is the text. A message without them comes back whole.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn recall_sent_message(text: &str) -> RecalledMessage {
     let mut mentions = Vec::new();
     let mut rest = text;

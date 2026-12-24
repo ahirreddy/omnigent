@@ -54,13 +54,15 @@ const FAMILY_HARNESSES: [&str; 6] = [
 ];
 
 /// Where to start a fork: a directory on a host.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ForkStart {
     /// The host.
     pub host_id: String,
     /// Absolute directory on the host.
     pub workspace: String,
     /// A new git worktree branch to start in; `None` starts in the directory itself.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub branch: Option<String>,
 }
 
@@ -127,7 +129,8 @@ pub struct ForkedSession {
 }
 
 /// A host the fork sheet offers to start the copy on.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ForkHost {
     /// Host id.
     pub host_id: String,

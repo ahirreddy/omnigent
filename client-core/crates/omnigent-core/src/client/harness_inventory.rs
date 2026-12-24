@@ -29,6 +29,7 @@ pub fn inventory_family(harness: &str) -> Option<&'static str> {
 
 /// Whether a family's skills open a page with their contents (not Pi's).
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export(name = "harness_skill_pages_open"))]
 pub fn skill_pages_open(family: &str) -> bool {
     matches!(family, "claude" | "codex" | "cursor")
 }
@@ -156,7 +157,9 @@ pub struct McpSwitch {
 }
 
 /// A row of the Skills tab, or a plugin's skill.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "InventorySkill"))]
 pub struct SkillRow {
     /// The name the skill page asks for: `review`, or `plugin:review`.
     pub name: String,
@@ -201,7 +204,9 @@ pub struct HarnessInventory {
 }
 
 /// A skill's contents (`SkillContentResponse`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "SkillContentRecord"))]
 pub struct SkillContent {
     /// The name asked for.
     pub name: String,
@@ -214,7 +219,9 @@ pub struct SkillContent {
 }
 
 /// How one of the inventory's reads went.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "InventoryReadState"))]
 pub enum InventoryRead {
     /// It answered.
     Loaded,

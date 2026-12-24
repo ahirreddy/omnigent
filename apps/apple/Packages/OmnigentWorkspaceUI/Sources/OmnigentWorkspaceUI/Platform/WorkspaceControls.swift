@@ -1,16 +1,21 @@
-import OmnigentPlatform
+public import Foundation
+public import OmnigentCoreFFI
+public import OmnigentPlatform
 
 #if os(macOS)
-  import AppKit
-  typealias WorkspaceLabelBase = NSTextField
-  typealias WorkspaceButtonBase = NSButton
-  typealias WorkspaceInputBase = NSTextField
+  public import AppKit
 #else
-  import UIKit
-  typealias WorkspaceLabelBase = UILabel
-  typealias WorkspaceButtonBase = UIButton
-  typealias WorkspaceInputBase = UITextField
+  public import UIKit
 #endif
+
+typealias WorkspaceLabel = NativeLabel
+typealias WorkspaceButton = NativeButton
+typealias WorkspaceInput = NativeTextField
+typealias WorkspacePopover = NativePopover
+typealias WorkspaceSegments = NativeSegments
+typealias WorkspaceMenuButton = NativeMenuButton
+typealias WorkspaceCommand = NativeMenuItem
+typealias WorkspaceControlRow = NativeWrapRow
 
 enum WorkspaceTextStyle {
   case title, heading, body, small, caption, code
@@ -38,23 +43,7 @@ enum WorkspaceTextStyle {
   }
 }
 
-extension NativeView {
-  func identify(_ id: String?, label: String) {
-    identify(id)
-    #if os(macOS)
-      setAccessibilityLabel(label)
-    #else
-      accessibilityLabel = label
-    #endif
-  }
-
-  func place(x left: CGFloat, y top: CGFloat, width: CGFloat, height: CGFloat) {
-    let rect = CGRect(x: left, y: top, width: max(0, width), height: max(0, height))
-    place(in: rect)
-  }
-}
-
-extension WorkspaceLabelBase {
+extension NativeLabelBase {
   /// A manually positioned AppKit field needs the cell's horizontal insets, too.
   var workspaceLineWidth: CGFloat {
     #if os(macOS)
@@ -65,283 +54,419 @@ extension WorkspaceLabelBase {
   }
 }
 
-final class WorkspaceLabel: WorkspaceLabelBase {
-  init(
-    _ value: String = "", style: WorkspaceTextStyle = .body, secondary: Bool = false,
-    lines: Int = 0
+extension NativeLabel {
+  convenience init(
+    _ value: String = "", style: WorkspaceTextStyle, secondary: Bool = false, lines: Int = 0
   ) {
-    super.init(frame: .zero)
-    font = style.font
-    #if os(macOS)
-      isEditable = false
-      isBordered = false
-      drawsBackground = false
-      maximumNumberOfLines = lines
-      cell?.wraps = lines != 1
-      textColor = secondary ? .secondaryLabelColor : .labelColor
-    #else
+    self.init(value, font: style.font, secondary: secondary, lines: lines)
+    #if os(iOS)
       adjustsFontForContentSizeCategory = style != .code
-      numberOfLines = lines
-      textColor = secondary ? .secondaryLabel : .label
     #endif
-    lineBreakMode = lines == 1 ? .byTruncatingTail : .byWordWrapping
-    self.value = value
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
-  #if os(macOS)
-    var value: String {
-      get { stringValue }
-      set { if newValue != stringValue { stringValue = newValue } }
-    }
-  #else
-    var value: String {
-      get { text ?? "" }
-      set { if newValue != text { text = newValue } }
-    }
-  #endif
 
   convenience init(inline: AttributedString) {
-    self.init()
-    let value = NSAttributedString(inline)
-    #if os(macOS)
-      attributedStringValue = value
-      isSelectable = true
-    #else
-      attributedText = value
-    #endif
-  }
-
-  func height(for width: CGFloat) -> CGFloat {
-    width > 0 ? contentSizeThatFits(width: width).height : 0
-  }
-
-  func align(_ alignment: NSTextAlignment) {
-    #if os(macOS)
-      self.alignment = alignment
-    #else
-      textAlignment = alignment
-    #endif
+    self.init(attributed: inline, selectable: true)
   }
 }
 
-final class WorkspaceButton: WorkspaceButtonBase {
-  var invoke: (() -> Void)?
-
-  init(
-    _ label: String, symbol: String? = nil, id: String? = nil, iconOnly: Bool = false,
-    pressed: (() -> Void)? = nil
-  ) {
-    super.init(frame: .zero)
-    invoke = pressed
-    #if os(macOS)
-      title = iconOnly ? "" : label
-      isBordered = !iconOnly
-      bezelStyle = .rounded
-      imagePosition = iconOnly ? .imageOnly : (symbol == nil ? .noImage : .imageLeading)
-      toolTip = label
-      target = self
-      action = #selector(run)
-    #else
-      var config = UIButton.Configuration.plain()
-      config.title = iconOnly ? nil : label
-      config.imagePadding = 4
-      config.contentInsets = .init(top: 2, leading: 4, bottom: 2, trailing: 4)
-      config.titleLineBreakMode = .byTruncatingTail
-      configuration = config
-      addTarget(self, action: #selector(run), for: .primaryActionTriggered)
-    #endif
-    if let symbol { setSymbol(symbol) }
-    identify(id, label: label)
+extension NativeButton {
+  var invoke: (@MainActor () -> Void)? {
+    get { onPress }
+    set { onPress = newValue }
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   func rename(_ label: String) {
-    #if os(macOS)
-      if imagePosition != .imageOnly { title = label }
-      toolTip = label
-      setAccessibilityLabel(label)
-    #else
-      if configuration?.title != nil { configuration?.title = label }
-      accessibilityLabel = label
-    #endif
+    setTitle(label)
+    setHelp(label)
   }
 
-  func setSymbol(_ symbol: String) {
-    #if os(macOS)
-      image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-    #else
-      configuration?.image = UIImage(systemName: symbol)
-    #endif
-  }
+  func toggle(_ selected: Bool) { setSelected(selected) }
+}
 
-  func toggle(_ selected: Bool) {
-    #if os(macOS)
-      state = selected ? .on : .off
-    #else
-      isSelected = selected
-      configuration?.background.backgroundColor =
-        selected ? tintColor.withAlphaComponent(0.15) : .clear
-      accessibilityValue = selected ? String(localized: "On") : String(localized: "Off")
-    #endif
-  }
-
-  #if os(iOS)
-    override func accessibilityActivate() -> Bool {
-      guard isEnabled, !isHidden, let invoke else { return false }
-      invoke()
-      return true
-    }
-  #endif
-
-  @objc private func run() {
-    if isEnabled && !isHidden { invoke?() }
+extension NativeTextField {
+  var navigate: ((Bool) -> Bool)? {
+    get { navigateTab }
+    set { navigateTab = newValue }
   }
 }
 
-final class WorkspaceInput: WorkspaceInputBase {
-  var changed: ((String) -> Void)?
-  var submitted: (() -> Void)?
-  var shiftSubmitted: (() -> Void)?
-  var escaped: (() -> Void)?
-  var ended: (() -> Void)?
-  var navigate: ((Bool) -> Bool)?
+extension NativeSegments {
+  var choose: ((Int) -> Void)? {
+    get { onSelect }
+    set { onSelect = newValue }
+  }
+}
+
+extension NativeMenuButton {
+  var commands: @MainActor () -> [NativeMenuItem] {
+    get { items }
+    set { items = newValue }
+  }
+}
+
+extension NativeMenuItem {
+  var enabled: Bool { isEnabled }
+  var selected: Bool { isSelected }
 
   init(
-    _ placeholder: String, id: String? = nil, label: String? = nil, acceptsShiftReturn: Bool = false
+    title: String, symbol: String? = nil, identifier: String? = nil, enabled: Bool,
+    selected: Bool = false, help: String? = nil, group: String? = nil,
+    perform: @escaping @MainActor () -> Void
   ) {
-    super.init(frame: .zero)
-    #if os(macOS)
-      if acceptsShiftReturn {
-        cell = SubmissionCell(textCell: "")
-        isEditable = true
-        isBezeled = true
-        drawsBackground = true
-        usesSingleLineMode = true
-      }
-      bezelStyle = .roundedBezel
-      font = .systemFont(ofSize: 12)
-      placeholderString = placeholder
-    #else
-      self.placeholder = placeholder
-      borderStyle = .roundedRect
-      font = .preferredFont(forTextStyle: .callout)
-      adjustsFontForContentSizeCategory = true
-      autocapitalizationType = .none
-      autocorrectionType = .no
-      smartQuotesType = .no
-      smartDashesType = .no
-      addTarget(self, action: #selector(edited), for: .editingChanged)
-    #endif
-    delegate = self
-    identify(id, label: label ?? placeholder)
+    self.init(
+      title: title, symbol: symbol, identifier: identifier, isEnabled: enabled,
+      isSelected: selected, help: help, group: group, perform: perform)
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+  init(
+    title: String, symbol: String? = nil, identifier: String? = nil, selected: Bool,
+    help: String? = nil, group: String? = nil, perform: @escaping @MainActor () -> Void
+  ) {
+    self.init(
+      title: title, symbol: symbol, identifier: identifier, isEnabled: true, isSelected: selected,
+      help: help, group: group, perform: perform)
+  }
+}
 
-  #if os(macOS)
-    var value: String {
-      get { stringValue }
-      set {
-        if newValue != stringValue, (currentEditor() as? NSTextView)?.hasMarkedText() != true {
-          stringValue = newValue
-        }
-      }
-    }
-  #else
-    var value: String {
-      get { text ?? "" }
-      set { if text != newValue, markedTextRange == nil { text = newValue } }
-    }
-  #endif
+extension NativeWrapRow {
+  var gap: CGFloat {
+    get { spacing }
+    set { spacing = newValue }
+  }
 
-  #if os(iOS)
-    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-      if let key = presses.first?.key, key.keyCode == .keyboardReturnOrEnter,
-        key.modifierFlags == .shift, markedTextRange == nil, let shiftSubmitted
-      {
-        shiftSubmitted()
-        return
-      }
-      if let key = presses.first?.key, key.keyCode == .keyboardTab,
-        key.modifierFlags.isSubset(of: [.shift]), markedTextRange == nil,
-        navigate?(key.modifierFlags.contains(.shift)) == true
-      {
-        return
-      }
-      super.pressesBegan(presses, with: event)
-    }
-  #endif
+  var trailing: Bool {
+    get { alignsTrailing }
+    set { alignsTrailing = newValue }
+  }
 
-  func focus() {
+  func show(_ controls: [NativeView]) { setViews(controls) }
+}
+
+// MARK: - Theme & Palette
+
+/// Colors and metrics for the workspace views, matching the web UI's diff and file panels.
+public enum WorkspaceTheme {
+  /// The monospaced body font, sized by Settings › Appearance › Code typography.
+  public static var code: NativeFont { CodeTypography.shared.nativeFont(size: 12) }
+  /// The line-number gutter font.
+  public static var gutter: NativeFont { CodeTypography.shared.nativeFont(size: 11) }
+  /// Row height for one code line.
+  public static var lineHeight: CGFloat { (17 * CodeTypography.shared.scale).rounded() }
+
+  /// Whether the workspace views animate: off when launched with
+  /// `-OmnigentDisableAnimations YES`, as test processes are, so views change at once.
+  static var animates = !UserDefaults.standard.bool(forKey: "OmnigentDisableAnimations")
+
+  /// Background of added lines.
+  /// - Parameter scheme: The color scheme.
+  /// - Returns: The color.
+  public static func addedBackground(_ scheme: InterfaceScheme) -> NativeColor {
+    scheme == .dark
+      ? rgb(red: 0.16, green: 0.33, blue: 0.20).withAlphaComponent(0.55)
+      : rgb(red: 0.86, green: 0.97, blue: 0.88)
+  }
+
+  /// Background of removed lines.
+  /// - Parameter scheme: The color scheme.
+  /// - Returns: The color.
+  public static func removedBackground(_ scheme: InterfaceScheme) -> NativeColor {
+    scheme == .dark
+      ? rgb(red: 0.42, green: 0.16, blue: 0.18).withAlphaComponent(0.55)
+      : rgb(red: 1.0, green: 0.90, blue: 0.90)
+  }
+
+  static func lineBackground(_ kind: DiffLineKind?, _ scheme: InterfaceScheme) -> NativeColor {
+    switch kind {
+    case .added: addedBackground(scheme)
+    case .removed: removedBackground(scheme)
+    case .context: .clear
+    case nil: secondary.withAlphaComponent(0.06)
+    }
+  }
+
+  /// The stronger tint marking the changed span of a paired line.
+  /// - Parameters:
+  ///   - kind: Added or removed.
+  ///   - scheme: The color scheme.
+  /// - Returns: The color.
+  public static func spanBackground(_ kind: DiffLineKind, _ scheme: InterfaceScheme) -> NativeColor
+  {
+    switch kind {
+    case .added: NativeColor.systemGreen.withAlphaComponent(scheme == .dark ? 0.45 : 0.30)
+    case .removed: NativeColor.systemRed.withAlphaComponent(scheme == .dark ? 0.45 : 0.25)
+    case .context: .clear
+    }
+  }
+
+  /// Background of hunk headers.
+  /// - Parameter scheme: The color scheme.
+  /// - Returns: The color.
+  public static func hunkBackground(_ scheme: InterfaceScheme) -> NativeColor {
+    scheme == .dark
+      ? rgb(red: 0.17, green: 0.20, blue: 0.30) : rgb(red: 0.93, green: 0.95, blue: 1.0)
+  }
+
+  /// Gutter background.
+  /// - Parameter scheme: The color scheme.
+  /// - Returns: The color.
+  public static func gutterBackground(_ scheme: InterfaceScheme) -> NativeColor {
+    scheme == .dark
+      ? NativeColor.white.withAlphaComponent(0.03) : NativeColor.black.withAlphaComponent(0.025)
+  }
+
+  /// The badge color for each changed file.
+  public static func statusColor(_ status: ChangeStatus) -> NativeColor {
+    switch status {
+    case .created: .systemGreen
+    case .modified: .systemOrange
+    case .deleted: .systemRed
+    case .unknown: secondary
+    }
+  }
+
+  private static var secondary: NativeColor {
     #if os(macOS)
-      unsafe window?.makeFirstResponder(self)
+      .secondaryLabelColor
     #else
-      becomeFirstResponder()
+      .secondaryLabel
     #endif
+  }
+
+  /// The highlight of a search match.
+  public static func matchBackground(_ scheme: InterfaceScheme) -> NativeColor {
+    NativeColor.systemYellow.withAlphaComponent(scheme == .dark ? 0.35 : 0.45)
+  }
+
+  /// The color of a syntax token.
+  /// - Parameters:
+  ///   - token: The token class.
+  ///   - scheme: The color scheme.
+  /// - Returns: The color.
+  public static func tokenColor(_ token: SyntaxToken, _ scheme: InterfaceScheme) -> NativeColor {
+    let (dark, light): (NativeColor, NativeColor) =
+      switch token {
+      case .keyword:
+        (rgb(red: 0.99, green: 0.47, blue: 0.66), rgb(red: 0.61, green: 0.14, blue: 0.58))
+      case .string:
+        (rgb(red: 0.99, green: 0.55, blue: 0.40), rgb(red: 0.77, green: 0.10, blue: 0.09))
+      case .comment:
+        (rgb(red: 0.50, green: 0.55, blue: 0.60), rgb(red: 0.36, green: 0.42, blue: 0.47))
+      case .number:
+        (rgb(red: 0.82, green: 0.75, blue: 0.47), rgb(red: 0.11, green: 0.00, blue: 0.81))
+      case .type:
+        (rgb(red: 0.36, green: 0.85, blue: 1.0), rgb(red: 0.04, green: 0.31, blue: 0.47))
+      }
+    return scheme == .dark ? dark : light
+  }
+
+  private static func rgb(red: CGFloat, green: CGFloat, blue: CGFloat) -> NativeColor {
+    NativeColor(red: red, green: green, blue: blue, alpha: 1)
+  }
+}
+
+extension WorkspaceFailure {
+  var presentationTitle: String {
+    switch kind {
+    case .notConnected: "Not Connected"
+    case .invalidInput: "Invalid Request"
+    case .notFound: "Not Found"
+    case .notChanged: "No Changes"
+    case .unavailable: "No Workspace"
+    case .forbidden: "No Access"
+    case .runnerOffline: "Agent Is Asleep"
+    case .searchDisabled: "Search Unavailable"
+    case .searchFailed: "Search Failed"
+    case .server: "Could Not Load"
+    }
+  }
+}
+
+// MARK: - Path Menu & AppKit Support
+
+/// The path context menu shared by tree rows, search results and changed files.
+struct PathMenu {
+  typealias Command = WorkspaceCommand
+
+  let path: String
+  let source: any WorkspaceDataSource
+  let actions: WorkspaceActions
+  /// A file, which can be shared and previewed; folders cannot.
+  var isFile = true
+  var leadingCommands: [Command] = []
+
+  /// The name of the system file manager, for "Reveal in ...".
+  static var fileManagerName: String {
+    #if os(macOS)
+      "Finder"
+    #else
+      "Files"
+    #endif
+  }
+
+  init(
+    path: String, source: any WorkspaceDataSource, actions: WorkspaceActions, isFile: Bool = true,
+    leadingCommands: [Command] = []
+  ) {
+    self.path = path
+    self.source = source
+    self.actions = actions
+    self.isFile = isFile
+    self.leadingCommands = leadingCommands
+  }
+
+  init(
+    entry: WorkspaceEntry, model: FileTreeModel, source: any WorkspaceDataSource,
+    actions: WorkspaceActions
+  ) {
+    let root = Command(title: String(localized: "Show Folder as Tree Root"), symbol: "folder") {
+      Task { await model.showFolder(entry.path) }
+    }
+    self.init(
+      path: entry.path, source: source, actions: actions,
+      isFile: !entry.kind.isDirectory, leadingCommands: entry.kind.isDirectory ? [root] : [])
+  }
+
+  init(file: ChangedFile, source: any WorkspaceDataSource, actions: WorkspaceActions) {
+    self.init(path: file.path, source: source, actions: actions, isFile: file.status != .deleted)
+  }
+
+  var commandGroups: [[Command]] {
+    var file: [Command] = []
+    if isFile {
+      if let quickLook = actions.quickLook {
+        file.append(
+          Command(title: String(localized: "Quick Look"), symbol: "eye") { quickLook(path) })
+      }
+      if let share = actions.share {
+        file.append(
+          Command(title: String(localized: "Share…"), symbol: "square.and.arrow.up") { share(path) }
+        )
+      }
+      if let download = actions.download {
+        file.append(
+          Command(
+            title: String(localized: "Download…"), symbol: "arrow.down.circle",
+            identifier: "workspace.download"
+          ) { download(path) })
+      }
+    }
+    var location = [Command(title: String(localized: "Copy Path")) { Pasteboard.copy(path) }]
+    if let absolute = source.absoluteLocation(of: path) {
+      location.append(
+        Command(title: String(localized: "Copy Absolute Path")) { Pasteboard.copy(absolute) }
+      )
+      if let reveal = actions.reveal {
+        location.append(
+          Command(title: String(localized: "Reveal in \(Self.fileManagerName)")) {
+            reveal(absolute)
+          })
+      }
+      if let open = actions.openExternally {
+        location.append(Command(title: String(localized: "Open in Editor")) { open(absolute) })
+      }
+    }
+    var groups = [leadingCommands, file, location].filter { !$0.isEmpty }
+    if let mention = actions.mention {
+      groups.append([Command(title: String(localized: "Mention in Message")) { mention(path) }])
+    }
+    return groups
+  }
+
+  var listActions: [NativeListAction] {
+    var actions: [NativeListAction] = []
+    for (groupIndex, group) in commandGroups.enumerated() {
+      for (itemIndex, command) in group.enumerated() {
+        actions.append(
+          NativeListAction(
+            title: command.title, symbol: command.symbol, identifier: command.identifier,
+            isDestructive: command.isDestructive, isEnabled: command.isEnabled,
+            separatorBefore: groupIndex > 0 && itemIndex == 0, perform: command.perform))
+      }
+    }
+    return actions
   }
 }
 
 #if os(macOS)
-  /// The standard field editor maps Return and Shift-Return to the same insertNewline command.
-  private final class SubmissionCell: NSTextFieldCell {
-    private lazy var editor = SubmissionEditor()
-
-    override func fieldEditor(for controlView: NSView) -> NSTextView? {
-      editor.isFieldEditor = true
-      editor.field = controlView as? WorkspaceInput
-      return editor
+  extension PathMenu {
+    var macMenu: NSMenu {
+      let menu = NSMenu()
+      for group in commandGroups {
+        if !menu.items.isEmpty { menu.addItem(.separator()) }
+        for command in group {
+          menu.addItem(
+            WorkspaceMenuItem(
+              title: command.title, symbol: command.symbol, identifier: command.identifier,
+              perform: command.perform))
+        }
+      }
+      return menu
     }
   }
 
-  private final class SubmissionEditor: NSTextView {
-    weak var field: WorkspaceInput?
+  nonisolated final class WorkspaceMenuItem: NSMenuItem {
+    private let performAction: @MainActor () -> Void
 
-    override func keyDown(with event: NSEvent) {
-      if event.keyCode == 36 || event.keyCode == 76,
-        event.modifierFlags.intersection([.command, .shift, .option, .control]) == .shift,
-        !hasMarkedText(), let submit = field?.shiftSubmitted
-      {
-        submit()
-      } else {
-        super.keyDown(with: event)
+    @MainActor init(
+      title: String, symbol: String? = nil, identifier: String? = nil,
+      perform: @escaping @MainActor () -> Void
+    ) {
+      performAction = perform
+      super.init(title: title, action: #selector(choose), keyEquivalent: "")
+      target = self
+      image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
+      if let identifier {
+        self.identifier = NSUserInterfaceItemIdentifier(identifier)
+        setAccessibilityIdentifier(identifier)
       }
     }
+
+    @available(*, unavailable)
+    required init(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    @MainActor @objc private func choose() { performAction() }
   }
 
-  extension WorkspaceInput: NSTextFieldDelegate {
-    func controlTextDidEndEditing(_ notification: Notification) { ended?() }
-    func controlTextDidChange(_ notification: Notification) { changed?(value) }
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool
+  class WorkspacePathTableView: NSTableView {
+    var pathMenu: ((Int) -> NSMenu?)?
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+      let index = row(at: convert(event.locationInWindow, from: nil))
+      return pathMenu?(index)
+    }
+
+    override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?)
+      -> Bool
     {
-      guard !textView.hasMarkedText() else { return false }
-      if command == #selector(NSResponder.insertTab(_:)), let navigate { return navigate(false) }
-      if command == #selector(NSResponder.insertBacktab(_:)), let navigate { return navigate(true) }
-      if command == #selector(NSResponder.insertNewline(_:)), let submitted {
-        submitted()
-        return true
-      }
-      if command == #selector(NSResponder.cancelOperation(_:)), let escaped {
-        escaped()
-        return true
-      }
-      return false
+      if let button = responder as? NSButton, button.isDescendant(of: self) { return true }
+      return super.validateProposedFirstResponder(responder, for: event)
     }
   }
-#else
-  extension WorkspaceInput: UITextFieldDelegate {
-    @objc fileprivate func edited() { changed?(value) }
-    func textFieldDidEndEditing(_ textField: UITextField) { ended?() }
-    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-      guard markedTextRange == nil else { return false }
-      submitted?()
-      resignFirstResponder()
-      return false
+
+#elseif os(iOS)
+  extension PathMenu {
+    var mobileConfiguration: UIContextMenuConfiguration {
+      UIContextMenuConfiguration(identifier: path as any NSCopying, previewProvider: nil) { _ in
+        UIMenu(
+          children: commandGroups.map { group in
+            UIMenu(
+              options: .displayInline,
+              children: group.map { command in
+                UIAction(
+                  title: command.title, image: command.symbol.flatMap(UIImage.init(systemName:))
+                ) { _ in command.perform() }
+              })
+          })
+      }
+    }
+
+    var mobileAccessibilityActions: [UIAccessibilityCustomAction] {
+      commandGroups.joined().map { command in
+        UIAccessibilityCustomAction(name: command.title) { _ in
+          command.perform()
+          return true
+        }
+      }
     }
   }
 #endif

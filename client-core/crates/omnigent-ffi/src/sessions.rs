@@ -3,32 +3,23 @@
 //! (`omnigent_core::session_query`).
 
 use futures::channel::oneshot;
-use omnigent_core::projects::{self, ProjectSummary as CoreProject};
-use omnigent_core::session_families::{
-    self as families, SessionFamily as CoreFamily, SiblingDestinations as CoreDestinations,
+use omnigent_core::projects;
+pub use omnigent_core::projects::ProjectSummary;
+use omnigent_core::session_families as families;
+pub use omnigent_core::session_families::{
+    SessionFamily, SiblingDestinations as SiblingSessionDestinations,
 };
-use omnigent_core::session_query::{self, SessionFilter as CoreFilter};
+use omnigent_core::session_query;
+pub use omnigent_core::session_query::SessionFilter;
 use omnigent_core::session_search::SearchScope;
-use omnigent_core::sessions::{
-    SessionChange as CoreChange, SessionSummary as CoreSummary, SummaryStatus,
-};
+pub use omnigent_core::sessions::SummaryStatus as SessionListStatus;
+use omnigent_core::sessions::{SessionChange as CoreChange, SessionSummary as CoreSummary};
 
 use crate::client::ClientCore;
 use crate::configuration::SessionConfiguration;
 use crate::engine::Msg;
 use crate::errors::CoreError;
 use crate::pull_requests::PullRequestStatus;
-
-/// The status a session list shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum SessionListStatus {
-    /// Idle, including failed (see `failure_message`).
-    Idle,
-    /// A turn or background work is in progress.
-    Running,
-    /// A decision is pending, here or at a prompt in the agent's terminal.
-    NeedsResponse,
-}
 
 /// Pending requests carried by another session on behalf of this one.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
@@ -183,7 +174,7 @@ impl From<omnigent_core::sessions::RowPullRequest> for RowPullRequest {
     fn from(pull_request: omnigent_core::sessions::RowPullRequest) -> Self {
         Self {
             number: pull_request.number,
-            status: pull_request.status.into(),
+            status: pull_request.status,
             checked_at: pull_request.checked_at,
             url: pull_request.url,
             repository: pull_request.repository,
@@ -198,7 +189,7 @@ impl From<RowPullRequest> for omnigent_core::sessions::RowPullRequest {
     fn from(pull_request: RowPullRequest) -> Self {
         Self {
             number: pull_request.number,
-            status: pull_request.status.into(),
+            status: pull_request.status,
             checked_at: pull_request.checked_at,
             url: pull_request.url,
             repository: pull_request.repository,
@@ -207,47 +198,6 @@ impl From<RowPullRequest> for omnigent_core::sessions::RowPullRequest {
             request_name: pull_request.request_name,
         }
     }
-}
-
-/// The session family ("nested agents") a session belongs to: independent root sessions grouped
-/// under one representative. Only the caller's own sessions carry one.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct SessionFamily {
-    /// The family id (the original source session's id); it never changes.
-    pub id: String,
-    /// The representative: the oldest active member, else the oldest kept one.
-    pub representative_id: Option<String>,
-    /// The representative's title.
-    pub representative_title: Option<String>,
-    /// The caller pinned the family.
-    pub pinned: bool,
-    /// The family pin's sort key, when pinned.
-    pub pinned_at: Option<String>,
-}
-
-/// Where "Add nested agent" may start the new member (`sibling_session_destinations`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum SiblingSessionDestinations {
-    /// Only the source session's host.
-    CurrentHost,
-    /// The source session's host, or a new managed sandbox.
-    CurrentHostOrNewSandbox,
-    /// Any host.
-    AnyHost,
-}
-
-/// One of the caller's projects (a sidebar folder).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct ProjectSummary {
-    /// The first-class id; `None` for a legacy label-only project.
-    pub id: Option<String>,
-    /// The name.
-    pub name: String,
-    /// An emoji icon, when set.
-    pub icon: Option<String>,
-    /// The viewer muted this project.
-    #[uniffi(default)]
-    pub muted: bool,
 }
 
 /// A change to a session's organisation (`PATCH /v1/sessions/{id}`).
@@ -320,83 +270,6 @@ pub enum SessionListChange {
     },
 }
 
-/// Which sessions a list shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum SessionFilter {
-    /// Every session that is not archived.
-    All,
-    /// Running, not archived.
-    Running,
-    /// A decision is pending, archived or not.
-    NeedsResponse,
-    /// Archived.
-    Archived,
-}
-
-impl From<SummaryStatus> for SessionListStatus {
-    fn from(status: SummaryStatus) -> Self {
-        match status {
-            SummaryStatus::Idle => Self::Idle,
-            SummaryStatus::Running => Self::Running,
-            SummaryStatus::NeedsResponse => Self::NeedsResponse,
-        }
-    }
-}
-
-impl From<SessionListStatus> for SummaryStatus {
-    fn from(status: SessionListStatus) -> Self {
-        match status {
-            SessionListStatus::Idle => Self::Idle,
-            SessionListStatus::Running => Self::Running,
-            SessionListStatus::NeedsResponse => Self::NeedsResponse,
-        }
-    }
-}
-
-impl From<CoreFamily> for SessionFamily {
-    fn from(family: CoreFamily) -> Self {
-        Self {
-            id: family.id,
-            representative_id: family.representative_id,
-            representative_title: family.representative_title,
-            pinned: family.pinned,
-            pinned_at: family.pinned_at,
-        }
-    }
-}
-
-impl From<SessionFamily> for CoreFamily {
-    fn from(family: SessionFamily) -> Self {
-        Self {
-            id: family.id,
-            representative_id: family.representative_id,
-            representative_title: family.representative_title,
-            pinned: family.pinned,
-            pinned_at: family.pinned_at,
-        }
-    }
-}
-
-impl From<CoreDestinations> for SiblingSessionDestinations {
-    fn from(destinations: CoreDestinations) -> Self {
-        match destinations {
-            CoreDestinations::CurrentHost => Self::CurrentHost,
-            CoreDestinations::CurrentHostOrNewSandbox => Self::CurrentHostOrNewSandbox,
-            CoreDestinations::AnyHost => Self::AnyHost,
-        }
-    }
-}
-
-impl From<SiblingSessionDestinations> for CoreDestinations {
-    fn from(destinations: SiblingSessionDestinations) -> Self {
-        match destinations {
-            SiblingSessionDestinations::CurrentHost => Self::CurrentHost,
-            SiblingSessionDestinations::CurrentHostOrNewSandbox => Self::CurrentHostOrNewSandbox,
-            SiblingSessionDestinations::AnyHost => Self::AnyHost,
-        }
-    }
-}
-
 impl From<CoreSummary> for SessionSummary {
     fn from(summary: CoreSummary) -> Self {
         Self {
@@ -410,7 +283,7 @@ impl From<CoreSummary> for SessionSummary {
             id: summary.id,
             title: summary.title,
             preview: summary.preview,
-            status: summary.status.into(),
+            status: summary.status,
             pending_requests: summary.pending_requests,
             pending_mirrors: summary
                 .pending_mirrors
@@ -439,7 +312,7 @@ impl From<CoreSummary> for SessionSummary {
             created_by_session_id: summary.created_by_session_id,
             client_create_token: summary.client_create_token,
             automation_source_id: summary.automation_source_id,
-            family: summary.family.map(Into::into),
+            family: summary.family,
             pull_request: summary.pull_request.clone().map(Into::into),
             pull_requests_synced: summary.pull_requests_synced,
             is_automation_run: summary.is_automation_run,
@@ -452,7 +325,7 @@ impl From<&SessionSummary> for CoreSummary {
     fn from(summary: &SessionSummary) -> Self {
         Self {
             goal_observation: summary.goal_observation.as_ref().map(Into::into),
-            status: summary.status.into(),
+            status: summary.status,
             pending_requests: summary.pending_requests,
             pending_mirrors: summary
                 .pending_mirrors
@@ -481,7 +354,7 @@ impl From<&SessionSummary> for CoreSummary {
             created_by_session_id: summary.created_by_session_id.clone(),
             client_create_token: summary.client_create_token.clone(),
             automation_source_id: summary.automation_source_id.clone(),
-            family: summary.family.clone().map(Into::into),
+            family: summary.family.clone(),
             pull_request: summary.pull_request.clone().map(Into::into),
             pull_requests_synced: summary.pull_requests_synced,
             is_automation_run: summary.is_automation_run,
@@ -491,39 +364,6 @@ impl From<&SessionSummary> for CoreSummary {
                 summary.title.clone(),
                 summary.preview.clone(),
             )
-        }
-    }
-}
-
-impl From<CoreProject> for ProjectSummary {
-    fn from(project: CoreProject) -> Self {
-        Self {
-            id: project.id,
-            name: project.name,
-            icon: project.icon,
-            muted: project.muted,
-        }
-    }
-}
-
-impl From<ProjectSummary> for CoreProject {
-    fn from(project: ProjectSummary) -> Self {
-        Self {
-            id: project.id,
-            name: project.name,
-            icon: project.icon,
-            muted: project.muted,
-        }
-    }
-}
-
-impl From<SessionFilter> for CoreFilter {
-    fn from(filter: SessionFilter) -> Self {
-        match filter {
-            SessionFilter::All => Self::All,
-            SessionFilter::Running => Self::Running,
-            SessionFilter::NeedsResponse => Self::NeedsResponse,
-            SessionFilter::Archived => Self::Archived,
         }
     }
 }
@@ -538,7 +378,7 @@ pub fn filter_sessions(
     filter: SessionFilter,
 ) -> Vec<SessionSummary> {
     let core: Vec<CoreSummary> = sessions.iter().map(Into::into).collect();
-    let matched = session_query::matching(&core, &text, filter.into());
+    let matched = session_query::matching(&core, &text, filter);
     let mut by_id: std::collections::HashMap<String, SessionSummary> = sessions
         .into_iter()
         .map(|summary| (summary.id.clone(), summary))
@@ -558,7 +398,6 @@ pub fn project_members(
     sessions: Vec<SessionSummary>,
     viewer_id: Option<String>,
 ) -> Vec<Vec<String>> {
-    let projects: Vec<CoreProject> = projects.into_iter().map(Into::into).collect();
     let sessions: Vec<CoreSummary> = sessions.iter().map(Into::into).collect();
     projects::project_members(&projects, &sessions, viewer_id.as_deref())
 }
@@ -626,7 +465,7 @@ pub fn pinned_unit_count(sessions: Vec<SessionSummary>) -> u32 {
 #[must_use]
 #[uniffi::export]
 pub fn session_filter_title(filter: SessionFilter) -> String {
-    CoreFilter::from(filter).title().to_owned()
+    filter.title().to_owned()
 }
 
 impl ClientCore {
@@ -771,11 +610,7 @@ impl ClientCore {
     ///
     /// [`CoreError::Session`]: the read errors (`HttpStatus` 404 on a server without projects).
     pub async fn projects(&self) -> Result<Vec<ProjectSummary>, CoreError> {
-        self.sessions()
-            .projects()
-            .await
-            .map(|projects| projects.into_iter().map(Into::into).collect())
-            .map_err(CoreError::from)
+        self.sessions().projects().await.map_err(CoreError::from)
     }
 
     /// Creates an empty project.
@@ -788,7 +623,6 @@ impl ClientCore {
         self.sessions()
             .create_project(&name)
             .await
-            .map(Into::into)
             .map_err(CoreError::from)
     }
 
@@ -803,9 +637,9 @@ impl ClientCore {
         project: ProjectSummary,
         name: String,
     ) -> Result<ProjectSummary, CoreError> {
-        let renamed = self.sessions().rename_project(&project.into(), &name).await;
+        let renamed = self.sessions().rename_project(&project, &name).await;
         self.events_published().await;
-        renamed.map(Into::into).map_err(CoreError::from)
+        renamed.map_err(CoreError::from)
     }
 
     /// Deletes a project after archiving and unfiling its members (never deleting them); it
@@ -816,7 +650,7 @@ impl ClientCore {
     /// [`CoreError::Session`]: the read and write errors; the first member failure, with the
     /// project kept.
     pub async fn delete_project(&self, project: ProjectSummary) -> Result<(), CoreError> {
-        let deleted = self.sessions().delete_project(&project.into()).await;
+        let deleted = self.sessions().delete_project(&project).await;
         self.events_published().await;
         deleted.map_err(CoreError::from)
     }
@@ -832,7 +666,7 @@ impl ClientCore {
         project: ProjectSummary,
     ) -> Result<u32, CoreError> {
         self.sessions()
-            .project_working_sessions(&project.into())
+            .project_working_sessions(&project)
             .await
             .map_err(CoreError::from)
     }

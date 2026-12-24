@@ -22,12 +22,24 @@ let package = Package(
   name: "OmnigentAuthUI",
   platforms: [.iOS("26.0"), .macOS("26.0")],
   products: [.library(name: "OmnigentAuthUI", targets: ["OmnigentAuthUI"])],
-  dependencies: [.package(path: "../OmnigentViewTesting")],
+  dependencies: [
+    .package(path: "../OmnigentCoreFFI"),
+    .package(path: "../OmnigentPlatform"),
+    .package(path: "../OmnigentViewTesting"),
+  ],
   targets: [
-    .target(name: "OmnigentAuthUI", swiftSettings: mainActorSwiftSettings),
+    .target(
+      name: "OmnigentAuthUI",
+      dependencies: [
+        .product(name: "OmnigentCoreFFI", package: "OmnigentCoreFFI"),
+        .product(name: "OmnigentPlatform", package: "OmnigentPlatform"),
+      ],
+      swiftSettings: mainActorSwiftSettings),
     .testTarget(
       name: "OmnigentAuthUITests",
       dependencies: [
+        .product(name: "OmnigentCoreFFI", package: "OmnigentCoreFFI"),
+        .product(name: "OmnigentPlatform", package: "OmnigentPlatform"),
         .product(name: "OmnigentViewTesting", package: "OmnigentViewTesting"),
         .product(name: "OmnigentViewTextReading", package: "OmnigentViewTesting"),
         "OmnigentAuthUI",

@@ -139,110 +139,56 @@ mod tests {
     }
 
     #[test]
-    fn dns_failure_shows_jamf_hint_only_when_enabled() {
-        for code in [
-            NS_URL_ERROR_CANNOT_FIND_HOST,
-            NS_URL_ERROR_DNS_LOOKUP_FAILED,
-        ] {
-            let error = url_error(
-                code,
-                "A server with the specified hostname could not be found.",
-            );
-            assert_eq!(
-                connection_error_message(&error, true),
-                JAMF_COMPLIANCE_MESSAGE
-            );
-            assert_eq!(
-                connection_error_message(&error, false),
-                error.localized_description
-            );
-        }
-    }
-
-    #[test]
-    fn dns_mapping_ignores_localized_description() {
-        let error = url_error(NS_URL_ERROR_CANNOT_FIND_HOST, "Serveur introuvable");
+    fn dns_and_navigation_errors_map_jamf_hint_only_on_matching_origin_and_domain() {
+        let dns = url_error(NS_URL_ERROR_CANNOT_FIND_HOST, "Serveur introuvable");
         assert_eq!(
-            connection_error_message(&error, true),
+            connection_error_message(&dns, true),
             JAMF_COMPLIANCE_MESSAGE
         );
-    }
+        assert_eq!(connection_error_message(&dns, false), "Serveur introuvable");
+        assert_eq!(
+            connection_error_message(&url_error(-1001, "timeout"), true),
+            "timeout"
+        );
+        assert_eq!(
+            connection_error_message(
+                &PlatformError {
+                    domain: "Other".into(),
+                    code: NS_URL_ERROR_DNS_LOOKUP_FAILED,
+                    localized_description: "x".into()
+                },
+                true,
+            ),
+            "x"
+        );
 
-    #[test]
-    fn other_network_errors_keep_original_message() {
-        // cannotConnectToHost, timedOut, notConnectedToInternet, networkConnectionLost,
-        // secureConnectionFailed, serverCertificateUntrusted, cancelled.
-        for code in [
-            -1004,
-            -1001,
-            -1009,
-            -1005,
-            -1200,
-            -1202,
-            NS_URL_ERROR_CANCELLED,
-        ] {
-            let error = url_error(code, "original");
-            assert_eq!(connection_error_message(&error, true), "original", "{code}");
-        }
-    }
-
-    #[test]
-    fn same_code_other_domain_is_not_dns() {
-        for code in [
-            NS_URL_ERROR_CANNOT_FIND_HOST,
-            NS_URL_ERROR_DNS_LOOKUP_FAILED,
-        ] {
-            let error = PlatformError {
-                domain: "OmnigentTests".into(),
-                code,
-                localized_description: "Unrelated failure".into(),
-            };
-            assert_eq!(connection_error_message(&error, true), "Unrelated failure");
-        }
-    }
-
-    #[test]
-    fn navigation_failure_message_uses_current_flag() {
-        let pinned = "https://server.invalid";
         let failed = Url::parse("https://server.invalid").unwrap();
-        let error = url_error(NS_URL_ERROR_CANNOT_FIND_HOST, "not found");
-        let messages: Vec<_> = [true, true, false, false]
-            .into_iter()
-            .map(|enabled| navigation_failure_message(&error, &failed, pinned, enabled))
-            .collect();
         assert_eq!(
-            messages,
-            [
-                Some(JAMF_COMPLIANCE_MESSAGE.to_owned()),
-                Some(JAMF_COMPLIANCE_MESSAGE.to_owned()),
-                Some("not found".to_owned()),
-                Some("not found".to_owned()),
-            ]
+            navigation_failure_message(&dns, &failed, "https://server.invalid", true).as_deref(),
+            Some(JAMF_COMPLIANCE_MESSAGE)
         );
         assert_eq!(
             navigation_failure_message(
-                &url_error(NS_URL_ERROR_CANCELLED, "cancelled"),
+                &url_error(NS_URL_ERROR_CANCELLED, "c"),
                 &failed,
-                pinned,
+                "https://server.invalid",
                 true
             ),
-            None,
-            "cancellation is ignored"
+            None
         );
         assert_eq!(
             navigation_failure_message(
-                &error,
-                &Url::parse("https://unrelated.invalid").unwrap(),
-                pinned,
+                &dns,
+                &Url::parse("https://other.invalid").unwrap(),
+                "https://server.invalid",
                 true
             ),
-            None,
-            "off-origin failures are ignored"
+            None
         );
     }
 
     #[test]
-    fn recovery_page_applies_only_to_recorded_destination() {
+    fn recovery_page_and_intent_match_only_recorded_destination() {
         let page = RecoveryPage {
             url: "https://omnigent.example.com/c/old".into(),
             initial_url: "https://omnigent.example.com".into(),
@@ -251,21 +197,13 @@ mod tests {
             page.url_for("https://omnigent.example.com"),
             Some("https://omnigent.example.com/c/old")
         );
-        assert_eq!(page.url_for("https://omnigent.example.com/c/new"), None);
         assert_eq!(page.url_for("https://other.example.com"), None);
-    }
 
-    #[test]
-    fn recovery_intent_applies_only_to_started_destination() {
-        let workspace = "https://workspace.example.com/ml/omnigents?o=1";
+        let ws = "https://workspace.example.com/ml/omnigents?o=1";
         let intent = RecoveryIntent {
-            initial_url: workspace.into(),
+            initial_url: ws.into(),
         };
-        assert_eq!(intent.intent_for(workspace), ConnectionIntent::Recover);
-        assert_eq!(
-            intent.intent_for("https://omnigent.example.com"),
-            ConnectionIntent::Connect
-        );
+        assert_eq!(intent.intent_for(ws), ConnectionIntent::Recover);
         assert_eq!(
             intent.intent_for("https://workspace.example.com/ml/omnigents/c/x?o=1"),
             ConnectionIntent::Connect

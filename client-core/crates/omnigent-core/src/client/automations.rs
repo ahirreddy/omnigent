@@ -271,6 +271,7 @@ impl ServerPages {
 
 /// Whether an automation fires.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum AutomationState {
     /// It fires on schedule.
     Active,
@@ -285,6 +286,7 @@ pub enum AutomationState {
 
 /// One automation.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "independent facts of the server's record, mirrored one to one"
@@ -297,8 +299,10 @@ pub struct Automation {
     /// The prompt each run sends.
     pub prompt: String,
     /// The workflow each scheduled run starts, when reported by the server.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub workflow_id: Option<String>,
     /// Additional instructions for that workflow run.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub workflow_details: Option<String>,
     /// The RFC 5545 rule.
     pub rrule: String,
@@ -323,38 +327,54 @@ pub struct Automation {
     /// Last edit, Unix seconds.
     pub updated_at: i64,
     /// The model each run uses instead of the agent's.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub model_override: Option<String>,
     /// The reasoning effort each run uses instead of the agent's.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub reasoning_effort: Option<String>,
     /// The permission mode each run launches in instead of the agent's (Claude Code).
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub permission_mode: Option<String>,
     /// The session a continuing automation sends to; `None` until its first run.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub session_id: Option<String>,
     /// The pinned host; `None` runs on the host used most recently.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub host_id: Option<String>,
     /// The pinned folder on that host; `None` is the host's home.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub workspace: Option<String>,
     /// The ref each run's random worktree branches from (`HEAD`); `None` runs in the folder.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub base_branch: Option<String>,
     /// Each run starts in a new managed sandbox (`execution_target` `managed_sandbox`).
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub runs_in_sandbox: bool,
     /// The project every run's session is filed into.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub project_id: Option<String>,
     /// It continues one session whose prompt a trigger template rendered: it runs when new
     /// items match, so it shows no schedule, next run or Run now.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub is_trigger: bool,
     /// The MCP services every run's session starts with.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub mcp_services: Vec<String>,
     /// The cost limit per run in USD, as decimal text (`2.5`); `None` is no limit.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub max_cost_usd: Option<String>,
     /// The session copy every run starts from.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub source_session_id: Option<String>,
     /// Someone else shared it with the caller, who may only read it.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub shared_with_me: bool,
     /// Whose it is, for a shared one: the owner's name, else their id.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub owner_name: String,
     /// The server can keep grants for it; `false` for a legacy one (`shareable`, absent on older
     /// servers, which can share every automation).
+    #[cfg_attr(feature = "uniffi", uniffi(default = true))]
     pub shareable: bool,
 }
 
@@ -369,6 +389,7 @@ impl Automation {
 /// What the editor saves. On create, `None` fields are left out (the server's defaults); on edit,
 /// only what differs from the saved automation is sent.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "independent editor switches, as the web's dialog"
@@ -379,6 +400,7 @@ pub struct AutomationDraft {
     /// Prompt.
     pub prompt: String,
     /// A structured association change on a supporting server. Otherwise send the prompt.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub workflow: Option<AutomationWorkflowChange>,
     /// The RFC 5545 rule.
     pub rrule: String,
@@ -389,36 +411,50 @@ pub struct AutomationDraft {
     /// Continue one session across runs; `None` on servers without session modes.
     pub continues_session: Option<bool>,
     /// The pinned host; required on create unless [`Self::runs_in_sandbox`].
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub host_id: Option<String>,
     /// The pinned folder on the host; `None` or blank is the host's home.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub workspace: Option<String>,
     /// Start in a random worktree branched from this ref (`HEAD`); `None` runs in the folder.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub base_branch: Option<String>,
     /// Run each time in a new managed sandbox instead of on a host.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub runs_in_sandbox: bool,
     /// The project to file sessions into; `None` for none.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub project_id: Option<String>,
     /// Whether the agent takes the model, effort and permission overrides (Claude Code). When
     /// it does not, they are left out and the server keeps or clears them.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub sends_overrides: bool,
     /// The model; `None` is the agent's.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub model_override: Option<String>,
     /// The reasoning effort; `None` is the agent's.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub reasoning_effort: Option<String>,
     /// The permission mode; `None` is the agent's.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub permission_mode: Option<String>,
     /// A continuing automation's next run starts a new session.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub start_new_session: bool,
     /// The MCP services every run starts with; `None` leaves them as they are.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub mcp_services: Option<Vec<String>>,
     /// The cost limit per run in USD as typed; blank is no limit.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub max_cost_usd: String,
     /// Create the automation from this session: each run starts from a copy of it.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub source_session_id: Option<String>,
 }
 
 /// How a scheduled task changes the saved workflow each run starts.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum AutomationWorkflowChange {
     /// Run the saved workflow with these additional instructions.
     Run {
@@ -433,6 +469,7 @@ pub enum AutomationWorkflowChange {
 
 /// What one run of an automation did.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum AutomationRunStatus {
     /// Waiting to fire.
     Scheduled,
@@ -514,6 +551,7 @@ pub struct AutomationRun {
 
 /// The automations other users shared with the caller, one page at a time.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SharedAutomationsPage {
     /// The page, each read-only.
     pub automations: Vec<Automation>,
@@ -523,6 +561,7 @@ pub struct SharedAutomationsPage {
 
 /// A PR's state as its host last fetched it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum RunPullRequestStatus {
     /// Open.
     Open,
@@ -706,6 +745,7 @@ pub fn parse_cost_limit(text: &str) -> Result<Option<f64>, String> {
 
 /// The automations page filter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum AutomationFilter {
     /// Every automation.
     All,
@@ -717,6 +757,7 @@ pub enum AutomationFilter {
 
 /// The automations page order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum AutomationSort {
     /// Active first with the soonest next run on top, then paused by name.
     #[default]
@@ -730,6 +771,7 @@ pub enum AutomationSort {
 /// By next run: active first with the soonest next run on top (unknown next runs after), then
 /// paused by name. By name: alphabetical ignoring case, whatever the state.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn arrange_automations(
     automations: &[Automation],
     filter: AutomationFilter,
@@ -1232,6 +1274,7 @@ pub fn describe_run_failure(
 
 /// One person or group an automation or a saved workflow is shared with, at read access.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct AutomationGrant {
     /// The grantee's id or email.
     pub user_id: String,

@@ -12,8 +12,8 @@ name = "omnigent_ffi"
 crate-type = ["lib", "staticlib", "cdylib"]
 
 [dependencies]
-omnigent-core.workspace = true
-omnigent-protocol.workspace = true
+omnigent-core = { workspace = true, features = ["uniffi"] }
+omnigent-protocol = { workspace = true, features = ["uniffi"] }
 async-trait.workspace = true
 futures.workspace = true
 serde_json.workspace = true

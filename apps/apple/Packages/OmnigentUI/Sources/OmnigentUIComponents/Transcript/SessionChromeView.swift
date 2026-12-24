@@ -1,4 +1,5 @@
-import Foundation
+public import Foundation
+import OmnigentCoreFFI
 public import OmnigentPlatform
 
 #if os(macOS)
@@ -6,6 +7,149 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
+
+extension NativeViewContext {
+  /// The window shows its session's toolbar controls and right panel around its tabs
+  /// (``SessionChrome``), so a conversation inside shows neither.
+  var hostsSessionChrome: Bool {
+    get { self[HostsSessionChromeOption.self] }
+    set { self[HostsSessionChromeOption.self] = newValue }
+  }
+
+  private enum HostsSessionChromeOption: NativeContextKey {
+    static let defaultValue: Bool = false
+  }
+}
+
+/// A session's toolbar controls (Agent info, the session menu, Share and the right-panel
+/// toggle, with the Chat / Terminal switch where no tab carries it) and its right panel, with
+/// what they act on.
+public struct SessionChrome {
+  let state: ConversationViewState
+  let extras: ConversationExtras
+  let actions: ConversationActions
+  let mode: NativeValue<SessionViewMode>
+  let showsInspector: NativeValue<Bool>
+  let inspectorWidth: NativeValue<CGFloat?>?
+  let inspectorTab: NativeValue<InspectorTab>
+  let fork: NativeValue<ForkViewState?>
+  var harnessMenus: SessionHarnessMenus?
+
+  /// Creates the chrome.
+  /// - Parameters:
+  ///   - state: The session's conversation; its rows are not read.
+  ///   - extras: The session menu, the right panel's content and Share.
+  ///   - actions: What the right panel opens.
+  ///   - mode: Chat or Terminal.
+  ///   - showsInspector: Whether the right panel shows.
+  ///   - inspectorWidth: The width the user last chose for this session's right panel.
+  ///   - inspectorTab: The right panel's tab.
+  ///   - fork: The Fork dialog's state; non-`nil` shows it.
+  public init(
+    state: ConversationViewState, extras: ConversationExtras, actions: ConversationActions,
+    mode: NativeValue<SessionViewMode>, showsInspector: NativeValue<Bool>,
+    inspectorWidth: NativeValue<CGFloat?>? = nil,
+    inspectorTab: NativeValue<InspectorTab>, fork: NativeValue<ForkViewState?>
+  ) {
+    self.state = state
+    self.extras = extras
+    self.actions = actions
+    self.mode = mode
+    self.showsInspector = showsInspector
+    self.inspectorWidth = inspectorWidth
+    self.inspectorTab = inspectorTab
+    self.fork = fork
+  }
+}
+extension SessionChrome {
+  /// Shows the right panel on `tab`, setting aside any open file or diff.
+  func showPanel(_ tab: InspectorTab) {
+    if let show = extras.showPanelTab {
+      show(tab)
+    } else {
+      inspectorTab.wrappedValue = tab
+      extras.slots.visibleDocuments?.showPanel()
+      showsInspector.wrappedValue = true
+    }
+  }
+
+  var creatorAction: TabMenuEntry.Item? {
+    guard let open = actions.openSession, let creator = extras.menuContext.createdBy,
+      !creator.id.isEmpty, creator.id != state.header.id
+    else { return nil }
+    var item = TabMenuEntry.Item(
+      title: "Go to Creating Session", symbol: "arrow.turn.up.backward",
+      identifier: "session-created-by"
+    ) { open(creator.id) }
+    item.subtitle = SessionOrigin.name(
+      creator.title?.trimmingCharacters(in: .whitespacesAndNewlines))
+    return item
+  }
+
+  func appendSessionActions(
+    to menu: inout [TabMenuEntry], in context: NativeViewContext,
+    showLogs: @escaping @MainActor () -> Void
+  ) {
+    if let route = extras.switchHost {
+      menu.append(
+        .action(
+          .init(
+            title: "Switch Host…", symbol: "arrow.left.arrow.right",
+            identifier: "header-switch-host"
+          ) { [context] in
+            HostMoveSheet.present(route.kind, actions: route.actions, in: context)
+          }))
+    }
+    if let export = extras.exportTranscript {
+      menu.append(
+        .action(
+          .init(
+            title: "Export…", symbol: "square.and.arrow.down",
+            identifier: "header-export-conversation", run: export)))
+    }
+    if extras.executionLogs != nil {
+      menu.append(
+        .action(
+          .init(
+            title: "Execution Logs", symbol: "doc.text.magnifyingglass",
+            identifier: "header-execution-logs", run: showLogs)))
+    }
+    if let open = actions.openSession, let parent = state.parentSessionID ?? state.sideChatSourceID
+    {
+      menu.append(
+        .action(.init(title: "Go to Parent Session", symbol: "chevron.backward") { open(parent) })
+      )
+    }
+  }
+}
+
+extension NativeViewContext {
+  /// Publishes the selected session’s title and status to the window header.
+  public var sessionTitle: (@MainActor (String, String) -> Void)? {
+    get { self[SessionTitleKey.self] }
+    set { self[SessionTitleKey.self] = newValue }
+  }
+
+  private enum SessionTitleKey: NativeContextKey {
+    static let defaultValue: (@MainActor (String, String) -> Void)? = nil
+  }
+}
+
+extension SessionRowMenu.Entry {
+  var toolbarItem: TabMenuEntry {
+    switch self {
+    case .action(let title, let symbol, let enabled, let reason, let help, _, let perform):
+      .action(
+        .init(title: title, symbol: symbol, help: reason ?? help, enabled: enabled, run: perform))
+    case .submenu(let title, let symbol, let children):
+      .submenu(title, children().map(\.toolbarItem), symbol: symbol)
+    case .divider: .divider
+    case .label(let text): .action(.init(title: text, enabled: false) {})
+    }
+  }
+}
+
+// MARK: - SessionChromeView
 
 /// One owner for a window's selected session, or for an independent conversation.
 public final class SessionChromeView: NativeSlot {
@@ -368,5 +512,276 @@ extension SessionChromeView {
       project: context.projects.first { $0.id == context.projectID })
     menu.shareUnavailableReason = chrome.state.shareUnavailableReason
     return menu
+  }
+}
+
+// MARK: - SessionHeaderParts
+
+/// A sub-agent or side chat links back to its parent above the transcript.
+struct SessionOriginBar {
+  enum Relation {
+    case subagentOf
+    case sideChatOf
+
+    var label: String {
+      switch self {
+      case .subagentOf: "Sub-agent of"
+      case .sideChatOf: "Side chat of"
+      }
+    }
+
+    var help: String {
+      switch self {
+      case .subagentOf: "Go back to the session that started this sub-agent"
+      case .sideChatOf: "Go back to the conversation this side chat is about"
+      }
+    }
+
+    var identifier: String {
+      switch self {
+      case .subagentOf: "session-open-parent"
+      case .sideChatOf: "sidechat-open-parent"
+      }
+    }
+  }
+
+  let relation: Relation
+  let origin: CreatingSession
+  let open: @MainActor (String) -> Void
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let stack = NativeStack(.vertical)
+    let line = NativeStack(
+      .horizontal, spacing: Theme.Spacing.extraSmall,
+      insets: .init(horizontal: Theme.Spacing.large, vertical: Theme.Spacing.small),
+      alignment: .center)
+    line.append(
+      contentLabel(relation.label, font: context.font(.caption1), color: .secondaryText, lines: 1))
+    let button = ContentAction(origin.title ?? "another session", in: context) { open(origin.id) }
+    button.identify(relation.identifier)
+    button.explain(relation.help)
+    #if os(macOS)
+      button.font = context.font(.caption1)
+      button.lineBreakMode = .byTruncatingTail
+      button.alignment = .left
+    #else
+      button.contentHorizontalAlignment = .leading
+      button.configuration?.titleLineBreakMode = .byTruncatingTail
+      button.configuration?.titleTextAttributesTransformer = .init { incoming in
+        var attributes = incoming
+        attributes.font = context.font(.caption1)
+        return attributes
+      }
+    #endif
+    line.append(button, share: 1)
+    stack.backdrop = ThemeBackdrop(.canvas, in: context)
+    stack.append(line)
+    stack.append(contentDivider())
+    return stack
+  }
+}
+
+// MARK: - SessionOriginViews
+
+/// A message another session sent with `sys_session_message`, as the web shows it by default:
+/// collapsed to "From @sender" and its first line until the reader opens it.
+nonisolated enum SessionOrigin {
+  /// Where the reader's open or closed choice for message `rowID` is kept.
+  static func disclosureKey(_ rowID: String) -> String { "origin-\(rowID)" }
+
+  /// The first non-blank line of `text`, which a collapsed message shows.
+  static func preview(_ text: String) -> String {
+    text.split(separator: "\n", omittingEmptySubsequences: false)
+      .first { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+      .map(String.init) ?? ""
+  }
+
+  /// The sender's name as the line shows it: its title, "Untitled session" for a blank one.
+  static func name(_ title: String?) -> String? {
+    guard let title else { return nil }
+    return title.isEmpty ? "Untitled session" : title
+  }
+}
+
+/// "From @sender" over a message another session sent (the web's `SessionMessageOriginLine`).
+/// The sender opens its session; one this app can't name reads "another session".
+struct SessionOriginLine {
+  let sessionID: String
+  var verb = "From"
+  var symbol = "arrow.turn.down.right"
+  var identifier = "message-origin"
+  var stacksRecipient = false
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let actions = context.conversationActions
+    let line = NativeStack(
+      stacksRecipient ? .vertical : .horizontal, spacing: Theme.Spacing.tiny,
+      alignment: stacksRecipient ? .start : .center)
+    line.append(
+      NativeStack(
+        .horizontal, spacing: Theme.Spacing.tiny, alignment: .center,
+        views: [
+          contentIcon(symbol, size: 12),
+          contentLabel(verb, font: context.font(.caption1), color: .secondaryText),
+        ]))
+    let name = SessionOrigin.name(actions.sessionTitle?(sessionID))
+    if let name, let open = actions.openSession {
+      let button = ContentAction("@\(name)", in: context) { open(sessionID) }
+      button.explain("Open \(name)")
+      line.append(button.named("\(identifier)-open-\(sessionID)"))
+    } else {
+      line.append(
+        contentLabel(
+          name.map { "@\($0)" } ?? "another session", font: context.font(.caption1),
+          color: .secondaryText, lines: 1))
+    }
+    return line.named(identifier)
+  }
+}
+
+struct SessionOriginHeader {
+  let sessionID: String
+  let collapse: @MainActor () -> Void
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    NativeStack(
+      .horizontal, spacing: Theme.Spacing.medium, alignment: .center,
+      views: [
+        SessionOriginLine(sessionID: sessionID).makeView(in: context),
+        ContentAction(
+          "Collapse message", symbol: "chevron.up", iconOnly: true, in: context, action: collapse
+        ).named("collapse-session-message"),
+      ])
+  }
+}
+
+struct CollapsedSessionMessage {
+  let sessionID: String
+  let preview: String
+  let expand: @MainActor () -> Void
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let line = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
+    line.append(SessionOriginLine(sessionID: sessionID).makeView(in: context))
+    let button = ContentAction(preview, symbol: "chevron.right", in: context, action: expand)
+    button.describeContent("Show message")
+    button.explain(preview)
+    line.append(button.named("expand-session-message"), share: 1)
+    return line.named("collapsed-session-message")
+  }
+}
+
+extension MessageRowView {
+  /// Who VoiceOver says sent the message.
+  var speaker: String {
+    if row.originSessionId != nil { return "Another session said" }
+    return decoration.showsAvatar ? "\(row.author ?? "Someone") said" : "You said"
+  }
+}
+
+// MARK: - ChatTasksPreview
+
+/// The chat's one-line task preview (the web's `ChatTasksPreview`): "Tasks 3/7 · Profiling the
+/// request".
+nonisolated public struct ChatTasksPreviewState: Hashable, Sendable {
+  /// The words that lead a task waiting for the user.
+  public static let waitingForYou = "Waiting for you"
+
+  /// Tasks finished, failed ones included.
+  public var finished: Int
+  /// All the tasks.
+  public var total: Int
+  /// The task waiting, running or next, or how they finished; `nil` says nothing more.
+  public var text: String?
+  /// The plan's name, which the preview's tooltip shows.
+  public var planName: String?
+
+  /// Creates a preview.
+  /// - Parameters:
+  ///   - finished: Finished tasks.
+  ///   - total: All tasks.
+  ///   - text: The line after the count.
+  ///   - planName: The plan's name.
+  public init(finished: Int, total: Int, text: String?, planName: String?) {
+    self.finished = finished
+    self.total = total
+    self.text = text
+    self.planName = planName
+  }
+
+  /// A task waits for the user, which the line names first.
+  var isWaiting: Bool { text?.hasPrefix("\(Self.waitingForYou):") == true }
+
+  /// What VoiceOver reads.
+  var accessibilityLabel: String {
+    let plan = planName.map { " for \($0)" } ?? ""
+    let rest = text.map { ": \($0)" } ?? ""
+    return "Tasks\(plan), \(finished) of \(total) finished\(rest)"
+  }
+}
+
+/// The preview pinned above the chat while the session has tasks; a click opens the Tasks tab.
+/// It reads the tasks itself, so their changes draw it and not the conversation.
+struct ChatTasksPreviewBar {
+  let read: @MainActor () -> ChatTasksPreviewState?
+  let open: @MainActor () -> Void
+  func makeView(in context: NativeViewContext) -> NativeView {
+    ObservedContent(reading: read) { state in
+      guard let state else { return nil }
+      let row = NativeStack(
+        .horizontal, spacing: Theme.Spacing.small,
+        insets: .init(horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.small),
+        alignment: .center)
+      row.backdrop = ThemeBackdrop(
+        .card(tint: .controlTint.opacity(0.1), stroke: .controlTint.opacity(0.25)),
+        in: context, radius: Theme.Radius.large)
+      row.append(contentIcon("checklist", color: context.controlAccent))
+      row.append(contentLabel("Tasks", font: context.font(.callout, weight: .medium), lines: 1))
+      row.append(
+        contentLabel(
+          "\(state.finished)/\(state.total)",
+          font: .monospacedDigitSystemFont(
+            ofSize: context.font(.callout).pointSize, weight: .regular), color: .secondaryText,
+          lines: 1))
+      if let text = state.text {
+        row.append(contentLabel("·", font: context.font(.callout), color: .secondaryText))
+        row.append(description(text, waiting: state.isWaiting, in: context), share: 1)
+      } else {
+        row.appendSpace()
+      }
+      row.append(contentIcon("chevron.right", size: 12))
+      let button = PressableContent(row, label: state.accessibilityLabel, in: context, action: open)
+      button.button.identify("tasks-preview")
+      button.button.explain(state.planName ?? "Show the Tasks tab")
+      let width =
+        context.hasDeviceHinge
+        ? context.transcriptAppearance.contentWidth.maxWidth : Theme.transcriptWidth
+      return ContentColumn(
+        button, maximum: width,
+        insets: .init(
+          horizontal: Theme.Spacing.medium,
+          vertical: Theme.Spacing.extraSmall))
+    }
+  }
+
+  private func description(_ text: String, waiting: Bool, in context: NativeViewContext)
+    -> NativeView
+  {
+    let detail = contentLabel(text, font: context.font(.callout), lines: 1)
+    if waiting {
+      let attributed = NSMutableAttributedString(string: text)
+      let lead = ChatTasksPreviewState.waitingForYou
+      attributed.addAttributes(
+        [
+          .foregroundColor: Theme.attention.resolve(in: context),
+          .font: context.font(.callout, weight: .medium),
+        ], range: NSRange(location: 0, length: lead.utf16.count))
+      #if os(macOS)
+        detail.attributedStringValue = attributed
+      #else
+        detail.attributedText = attributed
+      #endif
+    }
+    return detail
   }
 }

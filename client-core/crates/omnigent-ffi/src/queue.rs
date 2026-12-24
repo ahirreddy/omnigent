@@ -2,7 +2,7 @@
 //! quote blocks.
 
 use omnigent_core::attachments::{HoldId, UploadFile};
-use omnigent_core::reply_draft as core;
+pub use omnigent_core::reply_draft::{ReplyDraft, ReplyQuote};
 
 use crate::client::{ClientCore, DraftAttachment, MessageSent};
 use crate::engine::Msg;
@@ -57,73 +57,23 @@ pub struct ExternalAttachment {
     pub data: Vec<u8>,
 }
 
-/// One quoted selection and the text typed before it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct ReplyQuote {
-    /// The text typed before the quote.
-    pub before: String,
-    /// The quoted text.
-    pub text: String,
-}
-
-/// A composer draft with quote blocks (the web's `replyDraft`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct ReplyDraft {
-    /// The quotes, in order.
-    pub quotes: Vec<ReplyQuote>,
-    /// The text after the last quote.
-    pub text: String,
-}
-
-impl From<ReplyDraft> for core::ReplyDraft {
-    fn from(draft: ReplyDraft) -> Self {
-        Self {
-            quotes: draft
-                .quotes
-                .into_iter()
-                .map(|quote| core::ReplyQuote {
-                    before: quote.before,
-                    text: quote.text,
-                })
-                .collect(),
-            text: draft.text,
-        }
-    }
-}
-
-impl From<core::ReplyDraft> for ReplyDraft {
-    fn from(draft: core::ReplyDraft) -> Self {
-        Self {
-            quotes: draft
-                .quotes
-                .into_iter()
-                .map(|quote| ReplyQuote {
-                    before: quote.before,
-                    text: quote.text,
-                })
-                .collect(),
-            text: draft.text,
-        }
-    }
-}
-
 /// The message `draft` sends: its quotes as Markdown block quotes, a blank line apart.
 #[uniffi::export]
 pub fn reply_draft_message(draft: ReplyDraft) -> String {
-    core::ReplyDraft::from(draft).message()
+    draft.message()
 }
 
 /// `draft` with `selection` quoted after its text; the reply starts empty.
 #[uniffi::export]
 pub fn reply_draft_quoting(draft: ReplyDraft, selection: String) -> ReplyDraft {
-    core::ReplyDraft::from(draft).quoting(&selection).into()
+    draft.quoting(&selection)
 }
 
 /// `draft` without quote `index`; its leading text joins the text after it.
 #[uniffi::export]
 pub fn reply_draft_removing(draft: ReplyDraft, index: u32) -> ReplyDraft {
     let index = usize::try_from(index).unwrap_or(usize::MAX);
-    core::ReplyDraft::from(draft).removing(index).into()
+    draft.removing(index)
 }
 
 #[uniffi::export]

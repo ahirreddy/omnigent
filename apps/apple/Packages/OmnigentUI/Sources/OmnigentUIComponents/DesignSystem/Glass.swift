@@ -1,4 +1,6 @@
+public import CoreGraphics
 public import OmnigentPlatform
+import Synchronization
 
 #if os(macOS)
   public import AppKit
@@ -244,3 +246,183 @@ public final class ThemeBackdrop: NativeView {
     CATransaction.commit()
   }
 }
+
+/// The child's layout stays at full height as the visible area expands from its upper edge.
+final class RevealLayout: NativeSlot {
+  var progress: CGFloat {
+    didSet {
+      fade(progress)
+      invalidateMeasurement()
+    }
+  }
+
+  init(progress: CGFloat) {
+    self.progress = progress
+    super.init(frame: .zero)
+    clipsToBounds = true
+    fade(progress)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    guard let content else { return .zero }
+    let size = content.contentSizeThatFits(width: limit.width)
+    return CGSize(width: size.width, height: size.height * progress)
+  }
+
+  override func arrange(in rect: CGRect) {
+    guard let content else { return }
+    let size = content.contentSizeThatFits(width: rect.width)
+    content.place(
+      in: CGRect(origin: rect.origin, size: CGSize(width: rect.width, height: size.height)))
+  }
+}
+
+/// Wraps short content at its natural height and routes vertical overflow to the surrounding list.
+func boundedScrollView(_ content: NativeView, maxHeight: CGFloat) -> NativeScrollPane {
+  #if os(macOS)
+    NativeScrollPane(
+      content: content, maximumHeight: maxHeight, scrollView: InnerScrollView(frame: .zero))
+  #else
+    NativeScrollPane(content: content, maximumHeight: maxHeight)
+  #endif
+}
+
+/// Keeps narrow documents inline. A wider document scrolls across without capturing vertical
+/// scrolls destined for the transcript.
+final class SidewaysScrollView: NativeLayoutView {
+  private let document: NativeView
+  private var pane: NativeScrollPane?
+
+  init(content: NativeView) {
+    document = content
+    super.init(frame: .zero)
+    addSubview(content)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    let natural = document.contentSizeThatFits()
+    let width = limit.width ?? natural.width
+    var height = ceil(natural.height)
+    #if os(macOS)
+      if natural.width > width + 0.5 && NSScroller.preferredScrollerStyle == .legacy {
+        height += NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+      }
+    #endif
+    return CGSize(width: width, height: height)
+  }
+
+  override func arrange(in rect: CGRect) {
+    let size = document.contentSizeThatFits()
+    guard size.width > rect.width + 0.5 else {
+      if let pane {
+        document.removeFromSuperview()
+        pane.removeFromSuperview()
+        self.pane = nil
+        addSubview(document)
+      }
+      let left = isLayoutRightToLeft ? rect.maxX - size.width : rect.minX
+      document.place(in: CGRect(x: left, y: rect.minY, width: size.width, height: size.height))
+      return
+    }
+    if pane == nil {
+      document.removeFromSuperview()
+      #if os(macOS)
+        let scroll = InnerScrollView(frame: .zero)
+      #else
+        let scroll = UIScrollView(frame: .zero)
+      #endif
+      let content = NativeScrollPane(content: document, axis: .horizontal, scrollView: scroll)
+      addSubview(content)
+      pane = content
+    }
+    pane?.place(in: rect)
+  }
+}
+
+extension NativeView {
+  /// Counts a body evaluation under `name` for the Debug frame monitor; does nothing in Release.
+  /// - Parameter name: The scope's name in the render counts.
+  /// - Returns: The view, unchanged.
+  public func countsRenders(_ name: String) -> Self {
+    #if DEBUG
+      FrameMonitor.count(name)
+      RenderTally.count(name)
+    #endif
+    return self
+  }
+}
+
+#if DEBUG
+  /// Counts body evaluations by name while a test records them, so a test can say what an update
+  /// re-rendered. Nothing is recorded otherwise.
+  @MainActor
+  enum RenderTally {
+    private static var isRecording = false
+    private static var counts: [String: Int] = [:]
+
+    /// Counts one render of `name` while recording.
+    static func count(_ name: String) {
+      if isRecording { counts[name, default: 0] += 1 }
+    }
+
+    /// Includes native updates deferred to the next turn of the main actor.
+    static func recordingAsync(_ update: @MainActor () async throws -> Void) async rethrows
+      -> [String: Int]
+    {
+      counts = [:]
+      isRecording = true
+      defer { isRecording = false }
+      try await update()
+      return counts
+    }
+
+    /// Runs `update` and says what rendered during it.
+    /// - Parameter update: The change to measure, with the layout pass that applies it.
+    /// - Returns: The renders, by name.
+    static func recording(_ update: () -> Void) -> [String: Int] {
+      counts = [:]
+      isRecording = true
+      defer { isRecording = false }
+      update()
+      return counts
+    }
+  }
+#endif
+
+/// Counts calls of the app's own layouts by name while a Debug test records them, so a test can
+/// say what a change measured and placed. Nothing is recorded otherwise, or in Release.
+nonisolated enum LayoutTally {
+  /// Counts one call of `name` while recording. A layout is not bound to the main actor.
+  static func count(_ name: String) {
+    #if DEBUG
+      recorded.withLock { tally in
+        if tally.isRecording { tally.counts[name, default: 0] += 1 }
+      }
+    #endif
+  }
+
+  #if DEBUG
+    /// The calls so far, while a test records.
+    private static let recorded = Mutex<(isRecording: Bool, counts: [String: Int])>((false, [:]))
+
+    /// Runs `update` and says which layouts ran during it.
+    /// - Parameter update: The change to measure, with the layout pass that applies it.
+    /// - Returns: The calls, by name.
+    static func recording(_ update: () throws -> Void) rethrows -> [String: Int] {
+      recorded.withLock { $0 = (true, [:]) }
+      defer { recorded.withLock { $0.isRecording = false } }
+      try update()
+      return recorded.withLock { $0.counts }
+    }
+  #endif
+}
+
+#if os(macOS)
+  typealias InnerScrollView = NativeInnerScrollView
+#endif

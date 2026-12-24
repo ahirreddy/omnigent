@@ -119,7 +119,12 @@ impl ServerSettingsInfo {
 }
 
 /// One account on the server (`GET /auth/users`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(uniffi::Record),
+    uniffi(name = "ServerMemberRecord")
+)]
 pub struct Member {
     /// User id (a username or email).
     pub id: String,
@@ -134,7 +139,12 @@ pub struct Member {
 }
 
 /// A server-wide default policy (`GET /v1/policies`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(uniffi::Record),
+    uniffi(name = "DefaultPolicyRecord")
+)]
 pub struct DefaultPolicy {
     /// Id; `None` for a policy from the server's config file.
     pub id: Option<String>,
@@ -150,6 +160,11 @@ pub struct DefaultPolicy {
 
 /// Server-wide sharing (`GET /v1/sharing`), each setting with whether it is editable here.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(uniffi::Record),
+    uniffi(name = "SharingSettingsRecord")
+)]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "each setting carries its own editable flag"
@@ -179,25 +194,38 @@ pub struct SharingSettings {
     pub default_public_sessions_options: Vec<String>,
     /// Where a nested agent may start: `current_host`, `current_host_or_new_sandbox` or
     /// `any_host` (Admin › General); `None` on a server that predates the setting.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub nested_agent_destinations: Option<String>,
     /// The destinations can be changed here.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub nested_agent_destinations_editable: bool,
     /// Destinations, as the server lists them.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub nested_agent_destinations_options: Vec<String>,
 }
 
 /// A partial `PUT /v1/sharing`; at least one field must be set.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(uniffi::Record),
+    uniffi(name = "SharingUpdateRecord")
+)]
 pub struct SharingUpdate {
     /// A new mode.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub mode: Option<String>,
     /// Allow or disallow public links.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub public_sharing: Option<bool>,
     /// A new public level.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub public_max_level: Option<String>,
     /// A new default for new sessions.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub default_public_sessions: Option<String>,
     /// Where nested agents may start.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub nested_agent_destinations: Option<String>,
 }
 
@@ -233,7 +261,12 @@ impl McpService {
 }
 
 /// A provider account connection (`GET /v1/connections/{provider}/status`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(uniffi::Record),
+    uniffi(name = "ProviderConnectionRecord")
+)]
 pub struct ProviderConnection {
     /// `github` or `databricks`.
     pub provider: String,
@@ -295,6 +328,11 @@ pub const MAX_IMPORT_SESSION_ID_CHARS: usize = 128;
 
 /// What `POST /v1/imports/local` imported.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(uniffi::Record),
+    uniffi(name = "ImportResultRecord")
+)]
 pub struct ImportResult {
     /// Newly imported.
     pub imported: u64,

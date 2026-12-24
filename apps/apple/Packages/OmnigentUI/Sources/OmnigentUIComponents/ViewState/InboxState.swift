@@ -1,4 +1,5 @@
 public import Foundation
+public import OmnigentCoreFFI
 
 /// One Inbox item.
 nonisolated public struct InboxItem: Hashable, Sendable, Identifiable {
@@ -334,5 +335,221 @@ public struct InboxActions {
     self.markRead = markRead
     self.reply = reply
     self.respond = respond
+  }
+}
+
+// MARK: - InboxFeedState
+
+/// An item an agent posted to its owner's Inbox, backed directly by ``AgentInboxItemRecord``.
+nonisolated public struct InboxSuggestion: Hashable, Sendable {
+  /// The core item record.
+  public var record: AgentInboxItemRecord
+  /// The session the agent posted from, named as the sidebar names it, else "its session".
+  public var sourceTitle: String
+  /// The Dismiss menu's reasons.
+  public var dismissChoices: [InboxDismissChoice]
+  /// Omni Advisor posted it: the Omni Advisor tab lists it, and it names no source session.
+  public var isAdvisor: Bool
+
+  /// "Suggested follow-up", "Reminder" or "For your information".
+  public var kindLabel: String {
+    get { record.kindLabel }
+    set { record.kindLabel = newValue }
+  }
+  /// Title.
+  public var title: String {
+    get { record.title }
+    set { record.title = newValue }
+  }
+  /// The body, as Markdown.
+  public var body: String {
+    get { record.bodyMd }
+    set { record.bodyMd = newValue }
+  }
+  /// Charts the agent attached.
+  public var charts: [InboxChart] { record.charts.map(InboxChart.init) }
+  /// Links the agent attached, each target once.
+  public var links: [InboxLink] { record.links }
+  /// Action labels, the first the primary one; each opens a new session with its prompt.
+  public var actions: [String] { record.actions.map(\.label) }
+
+  /// Creates a suggestion directly from a core record.
+  public init(
+    _ record: AgentInboxItemRecord, sourceTitle: String = "its session",
+    dismissChoices: [InboxDismissChoice] = inboxDismissOptions(), isAdvisor: Bool = false
+  ) {
+    var stored = record
+    if isAdvisor { stored.kindLabel = "\(advisorName()) \u{00B7} \(record.kindLabel)" }
+    self.record = stored
+    self.sourceTitle = sourceTitle
+    self.dismissChoices = dismissChoices
+    self.isAdvisor = isAdvisor
+  }
+
+  /// Creates a suggestion from individual values.
+  public init(
+    kindLabel: String, title: String, body: String, charts: [InboxChart] = [],
+    links: [InboxLink] = [], actions: [String] = [], sourceTitle: String = "its session",
+    dismissChoices: [InboxDismissChoice] = [], isAdvisor: Bool = false
+  ) {
+    self.record = AgentInboxItemRecord(
+      id: "", sourceSessionId: "", agentId: "", kind: "", kindLabel: kindLabel, title: title,
+      bodyMd: body, preview: "", links: links,
+      actions: actions.map { InboxActionRecord(label: $0, prompt: "") },
+      charts: charts.map(\.record), isUnread: true, isOpen: true, createdAt: 0)
+    self.sourceTitle = sourceTitle
+    self.dismissChoices = dismissChoices
+    self.isAdvisor = isAdvisor
+  }
+}
+
+/// A link on an agent-posted item: a session here or a web page.
+public typealias InboxLink = InboxLinkRecord
+
+nonisolated extension InboxLinkRecord {
+  /// The link's target.
+  public var id: String { sessionId.map { "session:\($0)" } ?? webUrl ?? title }
+
+  /// The session it opens.
+  public var sessionID: String? {
+    get { sessionId }
+    set { sessionId = newValue }
+  }
+
+  /// The web page it opens.
+  public var url: URL? {
+    get { webUrl.flatMap(URL.init) }
+    set { webUrl = newValue?.absoluteString }
+  }
+
+  /// Creates a link.
+  public init(title: String, sessionID: String? = nil, url: URL? = nil) {
+    self.init(title: title, sessionId: sessionID, webUrl: url?.absoluteString)
+  }
+}
+
+nonisolated extension InboxChartSeriesRecord {
+  /// Creates a series with default emphasis.
+  public init(name: String, values: [Double?]) {
+    self.init(name: name, values: values, emphasis: false)
+  }
+}
+
+/// A line or bar chart on an agent-posted item, backed directly by ``InboxChartRecord``.
+nonisolated public struct InboxChart: Hashable, Sendable, Identifiable {
+  /// One series: a name and one value (or a gap) per label.
+  public typealias Series = InboxChartSeriesRecord
+
+  /// The core chart record.
+  public var record: InboxChartRecord
+
+  /// Bars rather than lines.
+  public var isBar: Bool {
+    get { record.isBar }
+    set { record.isBar = newValue }
+  }
+  /// The caption.
+  public var title: String {
+    get { record.title }
+    set { record.title = newValue }
+  }
+  /// The x labels.
+  public var labels: [String] {
+    get { record.labels }
+    set { record.labels = newValue }
+  }
+  /// The series.
+  public var series: [Series] {
+    get { record.series }
+    set { record.series = newValue }
+  }
+  /// A shaded band from one label to another.
+  public var highlight: ClosedRange<Int>? {
+    guard let from = record.highlightFrom.flatMap({ record.labels.firstIndex(of: $0) }),
+      let to = record.highlightTo.flatMap({ record.labels.firstIndex(of: $0) })
+    else { return nil }
+    return min(from, to)...max(from, to)
+  }
+  /// Labelled vertical lines, by label index.
+  public var markers: [Int: String] {
+    var result: [Int: String] = [:]
+    for marker in record.markers {
+      if let index = record.labels.firstIndex(of: marker.at) { result[index] = marker.label }
+    }
+    return result
+  }
+  /// Where the numbers come from, and its link.
+  public var source: String? {
+    get { record.sourceLabel }
+    set { record.sourceLabel = newValue }
+  }
+  /// The source's web page.
+  public var sourceURL: URL? {
+    get { record.sourceUrl.flatMap(URL.init) }
+    set { record.sourceUrl = newValue?.absoluteString }
+  }
+  /// The values' unit, such as `ms` or `%`.
+  public var unit: String? {
+    get { record.unit }
+    set { record.unit = newValue }
+  }
+
+  /// The caption names the chart.
+  public var id: String { record.title }
+
+  /// Creates a chart from a core record.
+  public init(_ record: InboxChartRecord) {
+    self.record = record
+  }
+
+  /// Creates a chart from individual values.
+  public init(
+    isBar: Bool, title: String, labels: [String], series: [Series],
+    highlight: ClosedRange<Int>? = nil, markers: [Int: String] = [:], source: String? = nil,
+    sourceURL: URL? = nil, unit: String? = nil
+  ) {
+    let highlightFrom = highlight.flatMap { labels.indices.contains($0.lowerBound) ? labels[$0.lowerBound] : nil }
+    let highlightTo = highlight.flatMap { labels.indices.contains($0.upperBound) ? labels[$0.upperBound] : nil }
+    let markerRecords = markers.sorted { $0.key < $1.key }.compactMap { index, label in
+      labels.indices.contains(index) ? InboxChartMarkerRecord(at: labels[index], label: label) : nil
+    }
+    self.record = InboxChartRecord(
+      isBar: isBar, title: title, unit: unit, labels: labels, series: series,
+      highlightFrom: highlightFrom, highlightTo: highlightTo, markers: markerRecords,
+      sourceLabel: source, sourceUrl: sourceURL?.absoluteString)
+  }
+}
+
+/// An automation whose latest run failed before it made a session.
+public typealias InboxAutomationFailure = AutomationFailureRecord
+
+nonisolated extension AutomationFailureRecord {
+  /// The automation id.
+  public var automationID: String {
+    get { taskId }
+    set { taskId = newValue }
+  }
+  /// Its name.
+  public var name: String {
+    get { taskName }
+    set { taskName = newValue }
+  }
+
+  /// Creates a failure record.
+  public init(automationID: String, name: String, reason: String) {
+    self.init(taskId: automationID, taskName: name, runId: "", reason: reason, at: 0)
+  }
+}
+
+/// A reason the Dismiss menu offers.
+public typealias InboxDismissChoice = InboxDismissOption
+
+nonisolated extension InboxDismissOption {
+  /// The reason itself.
+  public var id: InboxDismissReason { reason }
+  /// The menu's label.
+  public var title: String {
+    get { label }
+    set { label = newValue }
   }
 }

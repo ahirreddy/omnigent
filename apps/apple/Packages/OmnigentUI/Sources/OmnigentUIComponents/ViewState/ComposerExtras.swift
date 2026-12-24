@@ -1,4 +1,5 @@
 public import Foundation
+public import OmnigentCoreFFI
 
 /// What the composer is for.
 nonisolated public enum ComposerPurpose: Hashable, Sendable {
@@ -10,20 +11,26 @@ nonisolated public enum ComposerPurpose: Hashable, Sendable {
 
 /// How much an approval mode lets the agent do without asking, lowest first (the core's
 /// `ApprovalRisk`).
-nonisolated public enum ApprovalRisk: Int, Hashable, Sendable, Comparable, CaseIterable {
-  /// Reads and plans only.
-  case readOnly
-  /// Asks before edits and commands.
-  case ask
-  /// Applies edits without asking.
-  case autoEdit
-  /// Runs what it judges safe without asking.
-  case autoApprove
-  /// Runs everything without asking.
-  case fullAccess
+public typealias ApprovalRisk = OmnigentCoreFFI.ApprovalRisk
+
+nonisolated extension ApprovalRisk: @retroactive Comparable, @retroactive CaseIterable {
+  /// All risk levels from safest to most permissive.
+  public static let allCases: [ApprovalRisk] = [
+    .readOnly, .ask, .autoEdit, .autoApprove, .fullAccess,
+  ]
+
+  private var rank: Int {
+    switch self {
+    case .readOnly: 0
+    case .ask: 1
+    case .autoEdit: 2
+    case .autoApprove: 3
+    case .fullAccess: 4
+    }
+  }
 
   /// Lower risk first.
-  public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+  public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rank < rhs.rank }
 
   /// A shield-family symbol.
   public var systemImage: String {
@@ -37,39 +44,48 @@ nonisolated public enum ApprovalRisk: Int, Hashable, Sendable, Comparable, CaseI
   }
 }
 
-/// One approval mode the harness offers.
-nonisolated public struct ApprovalModeOption: Hashable, Sendable, Identifiable {
-  /// The wire value.
-  public var id: String
-  /// The clear name, for example "Ask first", "Auto-edit", "Full access".
-  public var label: String
-  /// What it allows, for the menu and the ⇧Tab HUD.
-  public var detail: String?
-  /// The harness's own name, for example Codex's "Approve for me".
-  public var harnessLabel: String?
-  /// How much it allows; picks the symbol and tint.
-  public var risk: ApprovalRisk
-  /// A running session can be switched into it; launch-only modes are shown, never offered.
-  public var isSwitchable: Bool
+/// One approval mode the harness offers (the core's `ApprovalModeOption`).
+public typealias ApprovalModeOption = OmnigentCoreFFI.ApprovalModeOption
 
-  /// Creates a mode.
-  /// - Parameters:
-  ///   - id: Wire value.
-  ///   - label: Clear name.
-  ///   - detail: What it allows.
-  ///   - harnessLabel: The harness's own name.
-  ///   - risk: How much it allows.
-  ///   - isSwitchable: Can be switched into.
+nonisolated extension ApprovalModeOption: @retroactive Identifiable {
+  /// The wire value.
+  public var id: String {
+    get { value }
+    set { value = newValue }
+  }
+
+  /// The clear name, for example "Ask first", "Auto-edit", "Full access".
+  public var label: String {
+    get { title }
+    set { title = newValue }
+  }
+
+  /// What it allows, for the menu and the ⇧Tab HUD.
+  public var detail: String? {
+    get { description.isEmpty ? nil : description }
+    set { description = newValue ?? "" }
+  }
+
+  /// The harness's own name, for example Codex's "Approve for me".
+  public var harnessLabel: String? {
+    get { harnessTitle.isEmpty ? nil : harnessTitle }
+    set { harnessTitle = newValue ?? "" }
+  }
+
+  /// A running session can be switched into it; launch-only modes are shown, never offered.
+  public var isSwitchable: Bool {
+    get { switchable }
+    set { switchable = newValue }
+  }
+
+  /// Creates a mode from UI labels.
   public init(
     id: String, label: String, detail: String? = nil, harnessLabel: String? = nil,
     risk: ApprovalRisk = .ask, isSwitchable: Bool = true
   ) {
-    self.id = id
-    self.label = label
-    self.detail = detail
-    self.harnessLabel = harnessLabel
-    self.risk = risk
-    self.isSwitchable = isSwitchable
+    self.init(
+      value: id, title: label, harnessTitle: harnessLabel ?? "", description: detail ?? "",
+      risk: risk, switchable: isSwitchable)
   }
 }
 
@@ -144,31 +160,26 @@ nonisolated public struct ComposerTray: Hashable, Sendable {
   }
 }
 
-/// A command or skill for the `/` menu.
-nonisolated public struct SlashCommand: Hashable, Sendable, Identifiable {
-  /// The name without the prefix.
-  public var name: String
-  /// What is typed before the name: `/`, or `$` for Codex skills.
-  public var prefix: String
-  /// One line.
-  public var description: String
-  /// A skill rather than a command.
-  public var isSkill: Bool
+/// A command or skill for the `/` menu (the core's `SlashCommand`).
+public typealias SlashCommand = OmnigentCoreFFI.SlashCommand
 
+nonisolated extension SlashCommand: @retroactive Identifiable {
   /// The typed form, for example `/compact`.
   public var id: String { prefix + name }
 
-  /// Creates a command.
-  /// - Parameters:
-  ///   - name: Name.
-  ///   - prefix: The typed prefix.
-  ///   - description: Description.
-  ///   - isSkill: Skill.
-  public init(name: String, prefix: String = "/", description: String = "", isSkill: Bool = false) {
-    self.name = name
-    self.prefix = prefix
-    self.description = description
-    self.isSkill = isSkill
+  /// Creates a `/` command or skill.
+  public init(name: String, description: String = "", isSkill: Bool = false) {
+    self.init(name: name, prefix: "/", description: description, isSkill: isSkill)
+  }
+
+  /// Creates a command or skill with an explicit prefix and empty description.
+  public init(name: String, prefix: String, isSkill: Bool = false) {
+    self.init(name: name, prefix: prefix, description: "", isSkill: isSkill)
+  }
+
+  /// Creates a command with an explicit prefix and description.
+  public init(name: String, prefix: String, description: String) {
+    self.init(name: name, prefix: prefix, description: description, isSkill: false)
   }
 }
 
@@ -370,5 +381,412 @@ nonisolated public struct ContextTokens: Hashable, Sendable {
   public init(used: Int, window: Int) {
     self.used = used
     self.window = window
+  }
+}
+
+// MARK: - ComposerIndicators
+
+/// The session's goal, as the composer tray's pill and the goal sheet show it.
+nonisolated public struct ComposerGoal: Hashable, Sendable {
+  /// What the agent works toward.
+  public var objective: String
+  /// The harness's status word, for example `active` or `budgetLimited`.
+  public var status: String
+  /// "1,200 / 40,000 tokens · 3 min".
+  public var usage: String
+  /// The token cap, when set.
+  public var tokenBudget: UInt64?
+  /// It can be paused now.
+  public var canPause: Bool
+  /// It can be resumed now.
+  public var canResume: Bool
+
+  /// Creates a goal.
+  /// - Parameters:
+  ///   - objective: Objective.
+  ///   - status: Status word.
+  ///   - usage: Usage line.
+  ///   - tokenBudget: Token cap.
+  ///   - canPause: Pausable.
+  ///   - canResume: Resumable.
+  public init(
+    objective: String, status: String, usage: String = "", tokenBudget: UInt64? = nil,
+    canPause: Bool = false, canResume: Bool = false
+  ) {
+    self.objective = objective
+    self.status = status
+    self.usage = usage
+    self.tokenBudget = tokenBudget
+    self.canPause = canPause
+    self.canResume = canResume
+  }
+
+  /// The current status in the sidebar, composer and goal sheet.
+  public var statusLabel: String {
+    switch status {
+    case "budgetLimited": "Budget limited"
+    case "usageLimited": "Usage limited"
+    default: status.prefix(1).uppercased() + status.dropFirst()
+    }
+  }
+
+  /// The goal mark also distinguishes completed and paused goals without color.
+  public var symbol: String {
+    switch status {
+    case "complete", "completed": "checkmark.circle"
+    case "paused": "pause.circle"
+    case "blocked", "budgetLimited", "usageLimited": "exclamationmark.circle"
+    default: "target"
+    }
+  }
+
+  /// Status and objective, including when the sidebar truncates the objective.
+  public var detail: String { "Goal (\(statusLabel)): \(objective)" }
+
+  /// "1,200 / 40,000 tokens · 3 min" (web `formatGoalUsage`).
+  /// - Parameters:
+  ///   - tokensUsed: Tokens spent.
+  ///   - tokenBudget: The cap.
+  ///   - seconds: Time spent.
+  /// - Returns: The line.
+  public static func usage(tokensUsed: UInt64, tokenBudget: UInt64?, seconds: UInt64) -> String {
+    let used = tokensUsed.formatted()
+    let tokens =
+      tokenBudget.map { "\(used) / \($0.formatted()) tokens" } ?? "\(used) tokens"
+    let minutes = seconds / 60
+    return minutes > 0 ? "\(tokens) \u{00B7} \(minutes.formatted()) min" : tokens
+  }
+}
+
+/// One running background shell, as the background-task list names it.
+nonisolated public struct ComposerBackgroundTask: Hashable, Sendable, Identifiable {
+  /// Stable id.
+  public var id: String
+  /// Its description, or its command.
+  public var title: String
+  /// Its command, when the title is its description.
+  public var command: String?
+
+  /// Creates a task.
+  /// - Parameters:
+  ///   - id: Id.
+  ///   - title: Description or command.
+  ///   - command: Command under a description.
+  public init(id: String, title: String, command: String? = nil) {
+    self.id = id
+    self.title = title
+    self.command = command
+  }
+}
+
+/// The composer tray's task indicators (web `composer-task-indicators`): background tasks,
+/// sub-agents still in play, and the goal.
+nonisolated public struct ComposerTaskIndicators: Hashable, Sendable {
+  /// Background tasks still running.
+  public var backgroundTasks: Int
+  /// The running tasks the session named; it may name fewer than ``backgroundTasks``.
+  public var backgroundTaskList: [ComposerBackgroundTask]
+  /// "+1 more — details unavailable", when some tasks are not named.
+  public var backgroundTaskNote: String?
+  /// Sub-agents still in play: see ``SubagentGroup/tally``.
+  public var subagents: [SubagentChild]
+  /// The goal, when the session has one.
+  public var goal: ComposerGoal?
+  /// The agent's own turn is running: the background-task count doubles as the working cue,
+  /// since on a phone the transcript's working line scrolls off screen.
+  public var agentWorking = false
+
+  /// Creates indicators.
+  /// - Parameters:
+  ///   - backgroundTasks: Running background tasks.
+  ///   - backgroundTaskList: The named tasks.
+  ///   - backgroundTaskNote: What is said about unnamed ones.
+  ///   - subagents: Sub-agents in play.
+  ///   - goal: The goal.
+  public init(
+    backgroundTasks: Int = 0, backgroundTaskList: [ComposerBackgroundTask] = [],
+    backgroundTaskNote: String? = nil, subagents: [SubagentChild] = [], goal: ComposerGoal? = nil
+  ) {
+    self.backgroundTasks = backgroundTasks
+    self.backgroundTaskList = backgroundTaskList
+    self.backgroundTaskNote = backgroundTaskNote
+    self.subagents = subagents
+    self.goal = goal
+  }
+
+  /// Nothing to show.
+  public var isEmpty: Bool { backgroundTasks <= 0 && subagents.isEmpty && goal == nil }
+
+  /// "3 sub-agents: 2 active, 1 awaiting input" (web `statusSummary`).
+  public var subagentSummary: String {
+    let count = { (statuses: Set<AgentTreeActivity>) in
+      subagents.count { statuses.contains($0.status) }
+    }
+    let errors = count([.failed])
+    let parts = [
+      (count([.launching, .working]), "active"), (count([.needsYou]), "awaiting input"),
+      (count([.disconnected]), "disconnected"),
+      (errors, errors == 1 ? "needs attention" : "need attention"),
+    ].filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }
+    let total = "\(subagents.count) sub-agent\(subagents.count == 1 ? "" : "s")"
+    return parts.isEmpty ? total : "\(total): \(parts.joined(separator: ", "))"
+  }
+
+  /// What tints the sub-agent count: a failure first, then a request waiting on the user; `nil`
+  /// leaves it plain (web trigger state).
+  public var subagentAlert: AgentTreeActivity? {
+    if subagents.contains(where: { $0.status == .failed }) { return .failed }
+    if subagents.contains(where: { $0.status == .needsYou }) { return .needsYou }
+    return nil
+  }
+}
+
+/// The tray indicators' actions. `nil` leaves an indicator as a plain label.
+public struct ComposerIndicatorActions {
+  /// Shows the session's pull requests.
+  public var openPullRequests: (@MainActor () -> Void)?
+  /// Shows one linked pull request, by its page, in the Pull Requests tab.
+  public var openPullRequest: (@MainActor (String) -> Void)?
+  /// Opens a sub-agent's chat by session id.
+  public var openSubagent: (@MainActor (String) -> Void)?
+  /// Opens the goal sheet.
+  public var openGoal: (@MainActor () -> Void)?
+
+  /// Creates actions.
+  /// - Parameters:
+  ///   - openPullRequests: Show the pull requests.
+  ///   - openPullRequest: Show one pull request.
+  ///   - openSubagent: Open a sub-agent.
+  ///   - openGoal: Open the goal.
+  public init(
+    openPullRequests: (@MainActor () -> Void)? = nil,
+    openPullRequest: (@MainActor (String) -> Void)? = nil,
+    openSubagent: (@MainActor (String) -> Void)? = nil, openGoal: (@MainActor () -> Void)? = nil
+  ) {
+    self.openPullRequests = openPullRequests
+    self.openPullRequest = openPullRequest
+    self.openSubagent = openSubagent
+    self.openGoal = openGoal
+  }
+}
+
+// MARK: - ComposerQueue
+
+/// A message queued (or steering) while the agent works, with the files and `@` paths it was
+/// queued with.
+nonisolated public struct QueuedMessage: Hashable, Sendable, Identifiable {
+  /// Its state.
+  public enum State: Hashable, Sendable {
+    /// Waiting for the turn to end.
+    case queued
+    /// Being sent.
+    case sending
+    /// "Waiting for host".
+    case waitingForHost
+    /// "Send failed".
+    case failed(message: String)
+  }
+
+  /// A file that goes with it.
+  public struct File: Hashable, Sendable {
+    /// The file name.
+    public var name: String
+    /// An image.
+    public var isImage: Bool
+
+    /// Creates a file.
+    /// - Parameters:
+    ///   - name: The file name.
+    ///   - isImage: An image.
+    public init(name: String, isImage: Bool = false) {
+      self.name = name
+      self.isImage = isImage
+    }
+  }
+
+  /// Stable id.
+  public var id: String
+  /// The text; empty when the files or paths are the message.
+  public var text: String
+  /// State.
+  public var state: State
+  /// Files sent with it.
+  public var files: [File] = []
+  /// Workspace paths tagged with `@`, sent ahead of the text.
+  public var mentions: [String] = []
+
+  /// Creates a queued message.
+  /// - Parameters:
+  ///   - id: Id.
+  ///   - text: Text.
+  ///   - state: State.
+  ///   - files: Files sent with it.
+  ///   - mentions: Tagged workspace paths.
+  public init(
+    id: String, text: String, state: State = .queued, files: [File] = [], mentions: [String] = []
+  ) {
+    self.id = id
+    self.text = text
+    self.state = state
+    self.files = files
+    self.mentions = mentions
+  }
+}
+
+/// Transcript text the draft quotes (Reply), after the text typed before it (the core's
+/// `ReplyQuote`).
+public typealias ComposerQuote = OmnigentCoreFFI.ReplyQuote
+
+nonisolated extension ReplyQuote {
+  /// Creates a quote with no leading text.
+  public init(text: String) {
+    self.init(before: "", text: text)
+  }
+}
+
+/// What the draft's quote blocks can do. `nil` hides the control.
+public struct ComposerQuoteActions {
+  /// Removes quote `index` ("Remove quote").
+  public var remove: (@MainActor (Int) -> Void)?
+  /// Replaces the text typed before quote `index`.
+  public var editLead: (@MainActor (Int, String) -> Void)?
+
+  /// Creates actions.
+  /// - Parameters:
+  ///   - remove: Remove a quote.
+  ///   - editLead: Edit the text before a quote.
+  public init(
+    remove: (@MainActor (Int) -> Void)? = nil, editLead: (@MainActor (Int, String) -> Void)? = nil
+  ) {
+    self.remove = remove
+    self.editLead = editLead
+  }
+}
+
+/// A prompt already held by the native harness. The action targets that existing submission.
+nonisolated public struct HarnessQueuedPrompt: Hashable, Sendable, Identifiable {
+  /// The host's identifier for this input.
+  public let id: String
+  /// The prompt or attachment description shown in the composer.
+  public let text: String
+  /// The host's token for starting this input, when available.
+  public let action: String?
+  /// Whether queue membership is confirmed.
+  public let isQueued: Bool
+
+  /// Creates a status row from a host receipt.
+  public init(id: String, text: String, action: String?, isQueued: Bool = true) {
+    self.id = id
+    self.text = text
+    self.action = action
+    self.isQueued = isQueued
+  }
+}
+
+/// Starts an existing pending prompt without sending its text a second time.
+@MainActor
+public struct PendingSubmission {
+  private let startsAll: Bool
+  /// Whether the harness can accept this request now.
+  public let isEnabled: Bool
+  /// Why a confirmed receipt cannot be started yet.
+  public let unavailableReason: String?
+  /// Revalidates the receipt and asks the harness to start it.
+  public let submit: @MainActor () -> Void
+
+  /// Creates an action for one prompt or a harness that starts the whole queue.
+  public init(
+    startsAll: Bool = false, isEnabled: Bool = true, unavailableReason: String? = nil,
+    submit: @escaping @MainActor () -> Void
+  ) {
+    self.startsAll = startsAll
+    self.unavailableReason = unavailableReason
+    self.isEnabled = isEnabled && unavailableReason == nil
+    self.submit = submit
+  }
+
+  func title(locale: Locale) -> String {
+    Self.title(startsAll: startsAll, locale: locale)
+  }
+
+  static func title(startsAll: Bool, locale: Locale) -> String {
+    startsAll
+      ? String(localized: "Submit all now", locale: locale)
+      : String(localized: "Submit now", locale: locale)
+  }
+}
+
+// MARK: - DesignRequestRow
+
+/// A Browser design tool request (Annotate, Draw) on its way to the session, as the composer
+/// lists it above the field, like its queued messages.
+nonisolated public struct DesignRequestRow: Hashable, Sendable, Identifiable {
+  /// The tool that made it.
+  public enum Tool: Hashable, Sendable {
+    /// A picked element and what should change.
+    case annotate
+    /// A marked-up screenshot.
+    case draw
+
+    /// The tool's SF Symbol, as the browser's toolbar shows it.
+    public var systemImage: String {
+      switch self {
+      case .annotate: "cursorarrow.click.2"
+      case .draw: "pencil.and.scribble"
+      }
+    }
+  }
+
+  /// Where it stands.
+  public enum State: Hashable, Sendable {
+    /// Waiting for the session's turn to end.
+    case waiting
+    /// On its way.
+    case sending
+    /// On its way, and the server hasn't answered for a while.
+    case slow
+    /// Not sent, with why; `canRetry` is false for one a policy blocked.
+    case failed(String, canRetry: Bool)
+  }
+
+  /// Identity.
+  public var id: UUID
+  /// The tool.
+  public var tool: Tool
+  /// A one-line name (`Annotate p "Hello"`).
+  public var label: String
+  /// Where it stands.
+  public var state: State
+
+  /// Creates a row.
+  /// - Parameters:
+  ///   - id: Identity.
+  ///   - tool: The tool.
+  ///   - label: Its name.
+  ///   - state: Where it stands.
+  public init(id: UUID, tool: Tool, label: String, state: State) {
+    self.id = id
+    self.tool = tool
+    self.label = label
+    self.state = state
+  }
+}
+
+/// What the composer's design request rows do.
+public struct DesignRequestActions {
+  /// Sends a failed request again.
+  public var retry: @MainActor (UUID) -> Void
+  /// Drops a request that isn't on its way.
+  public var remove: @MainActor (UUID) -> Void
+
+  /// Creates the actions.
+  /// - Parameters:
+  ///   - retry: Sends a failed request again.
+  ///   - remove: Drops a request.
+  public init(
+    retry: @escaping @MainActor (UUID) -> Void, remove: @escaping @MainActor (UUID) -> Void
+  ) {
+    self.retry = retry
+    self.remove = remove
   }
 }

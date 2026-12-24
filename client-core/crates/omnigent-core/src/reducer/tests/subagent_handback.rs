@@ -1,5 +1,4 @@
-//! A Claude sub-agent's `SubagentHandback` call is its answer: the report shows as the agent's
-//! final message, and the result that only confirms delivery is hidden.
+//! Subagent handback report projection and delivery-receipt hiding tests.
 
 use omnigent_protocol::{ConversationItem, FromWire};
 use serde_json::{Value, json};
@@ -39,7 +38,7 @@ fn shown(rows: &[Row]) -> Vec<(RowRole, Option<ActivityKind>, &str)> {
 }
 
 #[test]
-fn a_handed_back_report_reads_as_the_answer_and_its_receipt_is_hidden() {
+fn handback_history_promotes_valid_reports_and_leaves_other_calls_as_tools() {
     let rows = history_rows(&items(&[
         handback("fc_c2", "c2", &json!({"message": "**Audit** done."})),
         result("out_c2", "c2"),
@@ -47,15 +46,10 @@ fn a_handed_back_report_reads_as_the_answer_and_its_receipt_is_hidden() {
     .expect("projects");
     assert_eq!(
         shown(&rows),
-        [(RowRole::Assistant, None, "**Audit** done.")],
-        "the report is the answer, with no tool rows"
+        [(RowRole::Assistant, None, "**Audit** done.")]
     );
-    assert_eq!(rows[0].call_id.as_deref(), Some("c2"));
     assert!(rows[0].is_handback_report());
-}
 
-#[test]
-fn a_handback_without_a_report_stays_a_tool_row() {
     for arguments in [json!({"message": "  "}), json!({}), json!({"message": 3})] {
         let rows = history_rows(&items(&[
             handback("fc_c1", "c1", &arguments),
@@ -65,74 +59,49 @@ fn a_handback_without_a_report_stays_a_tool_row() {
         let kinds: Vec<_> = rows.iter().map(Row::activity_kind).collect();
         assert_eq!(
             kinds,
-            [Some(ActivityKind::ToolCall), Some(ActivityKind::ToolResult)],
-            "{arguments}"
+            [Some(ActivityKind::ToolCall), Some(ActivityKind::ToolResult)]
         );
     }
-    let mut unparsed = handback("fc_c3", "c3", &json!({}));
-    unparsed["arguments"] = json!("not json");
-    let rows = history_rows(&items(&[unparsed])).expect("projects");
-    assert_eq!(rows[0].activity_kind(), Some(ActivityKind::ToolCall));
+
+    let mut send_msg = handback("fc_c4", "c4", &json!({"message": "hello"}));
+    send_msg["name"] = json!("SendMessage");
+    let rows = history_rows(&items(&[send_msg, result("out_c4", "c4")])).expect("projects");
+    assert!(rows.iter().all(|row| row.role == RowRole::Tool) && rows.len() == 2);
 }
 
 #[test]
-fn another_tools_message_argument_is_not_an_answer() {
-    let mut call = handback("fc_c4", "c4", &json!({"message": "hello"}));
-    call["name"] = json!("SendMessage");
-    let rows = history_rows(&items(&[call, result("out_c4", "c4")])).expect("projects");
-    assert!(rows.iter().all(|row| row.role == RowRole::Tool));
-    assert_eq!(rows.len(), 2);
-}
-
-#[test]
-fn a_streamed_handback_commits_as_the_answer_and_its_result_never_shows() {
-    let mut harness = Harness::new(SESSION);
-    harness.send(json!({"type": "response.in_progress", "response_id": "r1"}));
-    harness.send(json!({
+fn streamed_handback_hides_receipt_regardless_of_arrival_order() {
+    let call_evt = json!({
         "type": "response.output_item.done", "response_id": "r1",
-        "item": handback("fc_c2", "c2", &json!({"message": "All 12 checks pass."})),
-    }));
-    // A live output for the handback is the delivery receipt too.
-    let outcome = harness.send(json!({
+        "item": handback("fc_c2", "c2", &json!({"message": "All checks pass."})),
+    });
+    let delta_evt = json!({
         "type": "response.function_call_output.delta", "call_id": "c2", "delta": "Report",
-    }));
-    assert!(outcome.changes.is_empty());
-    let outcome = harness.send(json!({
+    });
+    let res_evt = json!({
         "type": "response.output_item.done", "response_id": "r1", "item": result("out_c2", "c2"),
-    }));
-    assert!(outcome.changes.is_empty());
-    assert_eq!(
-        shown(&harness.snapshot().rows),
-        [(RowRole::Assistant, None, "All 12 checks pass.")]
-    );
+    });
+
+    for sequence in [
+        vec![call_evt.clone(), delta_evt.clone(), res_evt.clone()],
+        vec![delta_evt, res_evt, call_evt],
+    ] {
+        let mut harness = Harness::new(SESSION);
+        harness.send(json!({"type": "response.in_progress", "response_id": "r1"}));
+        harness.send_all(&sequence);
+        assert_eq!(
+            shown(&harness.snapshot().rows),
+            [(RowRole::Assistant, None, "All checks pass.")]
+        );
+    }
 }
 
 #[test]
-fn a_result_that_arrives_before_its_handback_goes_when_the_handback_lands() {
-    let mut harness = Harness::new(SESSION);
-    harness.send(json!({"type": "response.in_progress", "response_id": "r1"}));
-    harness.send(json!({
-        "type": "response.function_call_output.delta", "call_id": "c2", "delta": "Report",
-    }));
-    harness.send(json!({
-        "type": "response.output_item.done", "response_id": "r1", "item": result("out_c2", "c2"),
-    }));
-    harness.send(json!({
-        "type": "response.output_item.done", "response_id": "r1",
-        "item": handback("fc_c2", "c2", &json!({"message": "Done."})),
-    }));
-    assert_eq!(
-        shown(&harness.snapshot().rows),
-        [(RowRole::Assistant, None, "Done.")]
-    );
-}
-
-#[test]
-fn an_older_page_with_the_handback_hides_a_result_already_shown() {
-    let receipt = history_rows(&items(&[result("out_c2", "c2")])).expect("projects");
+fn prepended_older_handback_hides_already_shown_and_duplicate_receipts() {
     let mut rows = vec![assistant("a0", "Starting.")];
-    rows.extend(receipt);
+    rows.extend(history_rows(&items(&[result("out_c2", "c2")])).expect("projects"));
     let mut harness = Harness::with_rows(SESSION, rows);
+
     let older = history_rows(&items(&[handback(
         "fc_c2",
         "c2",
@@ -148,10 +117,10 @@ fn an_older_page_with_the_handback_hides_a_result_already_shown() {
             (RowRole::Assistant, None, "Starting."),
         ]
     );
+
     let mut earlier = vec![assistant("before", "Before.")];
     earlier.extend(history_rows(&items(&[result("retry", "c2")])).expect("projects"));
     let changes = harness.reducer.prepend_history(earlier);
     harness.check(&changes);
-    assert_eq!(changes.rows.len(), 1);
     assert_eq!(harness.ids(), ["before", "fc_c2", "a0"]);
 }

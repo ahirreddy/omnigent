@@ -13,6 +13,8 @@ use crate::workspace::{
 
 /// Which comparisons and suggestions the session host serves.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "WorkspaceComparisonCapabilities"))]
 pub struct ComparisonCapabilities {
     /// The host can list and read comparisons.
     pub branch_point: bool,
@@ -24,6 +26,8 @@ pub struct ComparisonCapabilities {
 
 /// Optional sources of Git revision names.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "WorkspaceRevisionSources"))]
 pub struct RevisionSources {
     /// Suggestions can include branches and tags.
     pub refs: bool,
@@ -33,6 +37,8 @@ pub struct RevisionSources {
 
 /// A branch, tag or commit offered to the native revision picker.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "WorkspaceRevisionSuggestion"))]
 pub struct RevisionSuggestion {
     /// Text to send to the host when selected.
     pub revision: String,
@@ -122,7 +128,9 @@ impl ComparedFile {
         } else if enum_value(status, "CHANGE_STATUS_MODIFIED", 2) {
             ChangeStatus::Modified
         } else {
-            ChangeStatus::Unknown(detail(row, "status", "CHANGE_STATUS_"))
+            ChangeStatus::Unknown {
+                value: detail(row, "status", "CHANGE_STATUS_"),
+            }
         };
         let problem = value(row, "problem");
         let refusal =

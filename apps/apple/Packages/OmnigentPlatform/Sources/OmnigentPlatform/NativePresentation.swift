@@ -4,7 +4,86 @@
   public import UIKit
 #endif
 
+/// One button choice presented by ``NativeViewContext/choose(_:message:choices:animated:)``.
+public struct NativeChoice {
+  /// Visual and keyboard role for an alert choice.
+  public nonisolated enum Role: Equatable, Sendable {
+    case standard
+    case cancel
+    case destructive
+  }
+
+  /// Button title shown in the alert.
+  public let title: String
+  /// Semantic action role (default, cancel, or destructive).
+  public let role: Role
+  /// Optional accessibility identifier for the button.
+  public let identifier: String?
+  /// Invoked on the main actor when the user selects this choice.
+  public let perform: @MainActor () -> Void
+
+  /// Creates an alert choice.
+  public init(
+    _ title: String, role: Role = .standard, identifier: String? = nil,
+    perform: @escaping @MainActor () -> Void
+  ) {
+    self.title = title
+    self.role = role
+    self.identifier = identifier
+    self.perform = perform
+  }
+}
+
 extension NativeViewContext {
+  /// Presents a multi-button alert in the originating window.
+  @discardableResult
+  public func choose(
+    _ title: String, message: String? = nil, choices: [NativeChoice], animated: Bool = true
+  ) -> Bool {
+    guard !choices.isEmpty else { return false }
+    #if os(macOS)
+      guard let window = unsafe presentationAnchor?.window, window.attachedSheet == nil else {
+        return false
+      }
+      let alert = NSAlert()
+      alert.messageText = title
+      if let message { alert.informativeText = message }
+      for choice in choices {
+        let button = alert.addButton(withTitle: choice.title)
+        if choice.role == .destructive { button.hasDestructiveAction = true }
+        if choice.role == .cancel { button.keyEquivalent = "\u{1b}" }
+        if let identifier = choice.identifier { button.identify(identifier) }
+      }
+      alert.beginSheetModal(for: window) { response in
+        let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+        if choices.indices.contains(index) {
+          choices[index].perform()
+        } else {
+          choices.first(where: { $0.role == .cancel })?.perform()
+        }
+      }
+    #else
+      guard let anchor = presentationAnchor, let window = anchor.window,
+        let presenter = anchor.containingController ?? window.rootViewController,
+        presenter.presentedViewController == nil, !presenter.isBeingDismissed
+      else { return false }
+      let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+      for choice in choices {
+        let style: UIAlertAction.Style =
+          switch choice.role {
+          case .standard: .default
+          case .cancel: .cancel
+          case .destructive: .destructive
+          }
+        let action = UIAlertAction(title: choice.title, style: style) { _ in choice.perform() }
+        action.accessibilityIdentifier = choice.identifier
+        alert.addAction(action)
+      }
+      presenter.present(alert, animated: animated)
+    #endif
+    return true
+  }
+
   /// Blocks interactive closing during an in-flight operation. Its owner can still call dismiss.
   public func setInteractiveDismissDisabled(_ disabled: Bool) {
     #if os(macOS)
@@ -241,6 +320,116 @@ extension NativeViewContext {
 
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
       presentation?.finish()
+    }
+  }
+#endif
+
+/// Retains one anchored popover and releases its content on programmatic or user dismissal.
+@MainActor
+public final class NativePopover: NSObject {
+  private var onDismiss: (@MainActor () -> Void)?
+  #if os(macOS)
+    private var panel: NSPopover?
+  #else
+    private weak var controller: UIViewController?
+  #endif
+
+  /// Whether a popover is currently shown.
+  public var isPresented: Bool {
+    #if os(macOS)
+      panel?.isShown == true
+    #else
+      controller != nil
+    #endif
+  }
+
+  /// Shows `view` anchored to `anchor`, closing any previously presented popover first.
+  public func present(
+    _ view: NativeView, size: CGSize, from anchor: NativeView, animated: Bool = true,
+    dismiss: (@MainActor () -> Void)? = nil
+  ) {
+    close(animated: false)
+    #if os(macOS)
+      guard unsafe anchor.window != nil else { return }
+      let content = NSViewController()
+      view.frame = NSRect(origin: .zero, size: size)
+      content.view = view
+      content.preferredContentSize = size
+      let popover = NSPopover()
+      panel = popover
+      onDismiss = dismiss
+      popover.behavior = .transient
+      popover.animates = animated
+      popover.delegate = self
+      popover.contentViewController = content
+      popover.contentSize = size
+      popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
+    #else
+      guard let owner = anchor.containingController, owner.presentedViewController == nil else {
+        return
+      }
+      let content = UIViewController()
+      content.view.backgroundColor = .systemBackground
+      content.view.addSubview(view)
+      view.translatesAutoresizingMaskIntoConstraints = false
+      let guide = content.view.safeAreaLayoutGuide
+      NSLayoutConstraint.activate([
+        view.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
+        view.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
+        view.topAnchor.constraint(equalTo: guide.topAnchor),
+        view.bottomAnchor.constraint(equalTo: content.view.keyboardLayoutGuide.topAnchor),
+      ])
+      content.modalPresentationStyle = .popover
+      content.preferredContentSize = size
+      let popover = content.popoverPresentationController
+      popover?.sourceView = anchor
+      popover?.sourceRect = anchor.bounds
+      popover?.delegate = self
+      popover?.adaptiveSheetPresentationController.detents = [.medium(), .large()]
+      controller = content
+      onDismiss = dismiss
+      owner.present(content, animated: animated)
+    #endif
+  }
+
+  /// Dismisses the active popover, if any, and fires the dismissal handler once.
+  public func close(animated: Bool = true) {
+    #if os(macOS)
+      panel?.delegate = nil
+      panel?.close()
+      panel = nil
+    #else
+      controller?.dismiss(animated: animated)
+      controller = nil
+    #endif
+    finishDismiss()
+  }
+
+  private func finishDismiss() {
+    let done = onDismiss
+    onDismiss = nil
+    done?()
+  }
+}
+
+#if os(macOS)
+  extension NativePopover: NSPopoverDelegate {
+    /// Clears popover state and invokes the dismissal handler when the user closes the popover.
+    public func popoverDidClose(_ notification: Notification) {
+      guard notification.object as? NSPopover === panel else { return }
+      panel = nil
+      finishDismiss()
+    }
+  }
+#else
+  extension NativePopover: UIPopoverPresentationControllerDelegate {
+    /// Clears popover state and invokes the dismissal handler when the user dismisses the popover.
+    public func presentationControllerDidDismiss(
+      _ presentationController: UIPresentationController
+    ) {
+      guard presentationController.presentedViewController === controller else { return }
+      controller = nil
+      finishDismiss()
     }
   }
 #endif

@@ -14,28 +14,16 @@ use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use futures::future::AbortHandle;
 use omnigent_core::realtime::{AttemptId, SplitMix64};
 use omnigent_core::terminal as core;
+pub use omnigent_core::terminal::{
+    ClosedReason as TerminalClosedReason, DropReason as TerminalInputDropReason, ShellActivity,
+    TerminalStatus, can_type as terminal_can_type,
+};
 
 use crate::client::ClientCore;
 use crate::errors::CoreError;
 use crate::events::CoreEvent;
 use crate::host::{MessageSink, SocketEvent, WebSocketHandle, WebSocketTransport};
 use crate::runtime::{Host, Sessions, post};
-
-/// Jobs the runner observes when a client asks to close a shell.
-#[derive(Debug, uniffi::Enum)]
-pub enum ShellActivity {
-    /// No jobs in this shell.
-    Idle,
-    /// A job is still running.
-    Busy {
-        /// The foreground command name.
-        foreground: Option<String>,
-        /// Known count of background jobs.
-        background_jobs: Option<u32>,
-    },
-    /// The shell's activity could not be determined.
-    Unknown,
-}
 
 /// [`core::TerminalError`]'s variants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
@@ -120,30 +108,6 @@ impl From<core::TerminalResource> for TerminalResource {
     }
 }
 
-/// The badge a terminal row shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum TerminalStatus {
-    /// Running, with recent output.
-    Active,
-    /// Running and quiet.
-    Idle,
-    /// The tmux session is not running.
-    Exited,
-    /// The runner did not say whether it is running.
-    Unknown,
-}
-
-impl From<core::TerminalStatus> for TerminalStatus {
-    fn from(status: core::TerminalStatus) -> Self {
-        match status {
-            core::TerminalStatus::Active => Self::Active,
-            core::TerminalStatus::Idle => Self::Idle,
-            core::TerminalStatus::Exited => Self::Exited,
-            core::TerminalStatus::Unknown => Self::Unknown,
-        }
-    }
-}
-
 /// One row of a session's terminal list.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct TerminalRow {
@@ -157,7 +121,7 @@ impl From<core::TerminalRow> for TerminalRow {
     fn from(row: core::TerminalRow) -> Self {
         Self {
             terminal: row.resource.into(),
-            status: row.status.into(),
+            status: row.status,
         }
     }
 }
@@ -224,36 +188,6 @@ pub(crate) fn harness_of(
 )]
 pub fn is_terminal_first(labels: HashMap<String, String>) -> bool {
     core::is_terminal_first(&labels.into_iter().collect())
-}
-
-/// Whether a caller with `permission_level` may type into a terminal (owner, or permissions
-/// disabled); anyone else attaches read-only.
-#[must_use]
-#[uniffi::export]
-pub const fn terminal_can_type(permission_level: Option<i64>) -> bool {
-    core::can_type(permission_level)
-}
-
-/// Why a terminal attach closed without an error.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum TerminalClosedReason {
-    /// The terminal is gone or not running.
-    TerminalEnded {
-        /// The server's reason.
-        reason: String,
-    },
-    /// This attach was detached; the terminal still runs and can be reattached.
-    Detached {
-        /// The server's reason.
-        reason: String,
-    },
-    /// The server closed the attach on purpose.
-    ServerClosed {
-        /// The close code.
-        code: u16,
-        /// The reason.
-        reason: String,
-    },
 }
 
 /// A failure that stops the attach until it is started again.
@@ -346,19 +280,7 @@ impl From<core::AttachState> for TerminalAttachState {
                 failures,
                 delay_ms,
             },
-            core::AttachState::Closed { reason } => Self::Closed {
-                reason: match reason {
-                    core::ClosedReason::TerminalEnded { reason } => {
-                        TerminalClosedReason::TerminalEnded { reason }
-                    }
-                    core::ClosedReason::Detached { reason } => {
-                        TerminalClosedReason::Detached { reason }
-                    }
-                    core::ClosedReason::ServerClosed { code, reason } => {
-                        TerminalClosedReason::ServerClosed { code, reason }
-                    }
-                },
-            },
+            core::AttachState::Closed { reason } => Self::Closed { reason },
             core::AttachState::Stopped => Self::Stopped,
             core::AttachState::Failed { error } => Self::Failed {
                 message: error.to_string(),
@@ -389,15 +311,6 @@ impl From<core::AttachState> for TerminalAttachState {
             },
         }
     }
-}
-
-/// Why typed input was not sent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum TerminalInputDropReason {
-    /// The socket is not open. Input is never buffered for a later attach.
-    NotAttached,
-    /// The attach is read-only.
-    ReadOnly,
 }
 
 /// Receives one attach's output, on a background thread, in order. Implementations must
@@ -528,13 +441,9 @@ impl AttachLoop {
             O::FrameRejected { error } => self
                 .listener
                 .on_notice(format!("unreadable terminal frame: {error}")),
-            O::InputDropped { len, reason } => self.listener.on_input_dropped(
-                u64::try_from(len).unwrap_or(u64::MAX),
-                match reason {
-                    core::DropReason::NotAttached => TerminalInputDropReason::NotAttached,
-                    core::DropReason::ReadOnly => TerminalInputDropReason::ReadOnly,
-                },
-            ),
+            O::InputDropped { len, reason } => self
+                .listener
+                .on_input_dropped(u64::try_from(len).unwrap_or(u64::MAX), reason),
         }
     }
 
@@ -771,17 +680,6 @@ impl ClientCore {
         self.sessions()
             .terminal_shell_activity(&session_id, &terminal_id)
             .await
-            .map(|activity| match activity {
-                core::ShellActivity::Idle => ShellActivity::Idle,
-                core::ShellActivity::Busy {
-                    foreground,
-                    background_jobs,
-                } => ShellActivity::Busy {
-                    foreground,
-                    background_jobs,
-                },
-                core::ShellActivity::Unknown => ShellActivity::Unknown,
-            })
             .map_err(terminal_error)
     }
 

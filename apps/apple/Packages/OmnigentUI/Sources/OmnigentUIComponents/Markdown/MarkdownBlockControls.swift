@@ -1,3 +1,6 @@
+import CoreGraphics
+import Foundation
+import OmnigentCoreFFI
 import OmnigentPlatform
 import UniformTypeIdentifiers
 
@@ -198,4 +201,191 @@ enum TextExporter {
     return error.localizedDescription
   }
 
+}
+
+enum MarkdownTableControl: String, CaseIterable {
+  case copy, download, expand
+
+  var systemImage: String {
+    switch self {
+    case .copy: "doc.on.doc"
+    case .download: "arrow.down.circle"
+    case .expand: "arrow.up.left.and.arrow.down.right"
+    }
+  }
+
+  var label: String {
+    switch self {
+    case .copy: "Copy table"
+    case .download: "Download table"
+    case .expand: "Expand table"
+    }
+  }
+
+  var identifier: String { "markdown.table.\(rawValue)" }
+
+  var actions: [MarkdownTableAction] {
+    switch self {
+    case .copy: MarkdownTableAction.copy
+    case .download: MarkdownTableAction.download
+    case .expand: []
+    }
+  }
+
+  func frame(in bounds: CGRect, rightToLeft: Bool) -> CGRect {
+    let size = Theme.Control.target
+    let step = size + Theme.Spacing.extraSmall
+    let offset: CGFloat =
+      switch self {
+      case .copy: 0
+      case .download: step
+      case .expand: 2 * step
+      }
+    return CGRect(
+      x: rightToLeft ? bounds.maxX - offset - size : bounds.minX + offset,
+      y: bounds.minY, width: size, height: size)
+  }
+}
+
+/// The actions above the grid, shared with the expanded table.
+struct MarkdownTableControls {
+  let table: MarkdownTable
+  @NativeValue var isExpanded: Bool
+
+  var size: CGSize {
+    let last: MarkdownTableControl = isExpanded ? .download : .expand
+    let rect = last.frame(in: .zero, rightToLeft: false)
+    return CGSize(width: rect.maxX, height: rect.height)
+  }
+}
+
+#if os(macOS)
+  extension MarkdownTableControls: NativeControlConfiguration {
+    typealias Coordinator = Void
+    typealias Control = MessageTableControlsView
+    func makeControl(context: Context) -> MessageTableControlsView {
+      MessageTableControlsView(environment: nil)
+    }
+
+    func refresh(_ view: MessageTableControlsView, context: Context) {
+      view.table = table
+      view.onExpand = { [weak view, values = context.environment] in
+        if view?.presentNativeTable(in: values) != true { isExpanded = true }
+      }
+      view.direction = context.environment.layoutDirection
+      view.showsExpand = !isExpanded
+    }
+
+    func measure(
+      _ proposal: ControlSizeLimit, control nsView: MessageTableControlsView, context: Context
+    ) -> CGSize? { size }
+  }
+#else
+  extension MarkdownTableControls: NativeControlConfiguration {
+    typealias Coordinator = Void
+    typealias Control = MessageTextTableControls
+    func makeControl(context: Context) -> MessageTextTableControls {
+      MessageTextTableControls(
+        table: table, environment: nil,
+        size: context.environment.typeRamp.body, tint: .secondaryLabel)
+    }
+
+    func refresh(_ view: MessageTextTableControls, context: Context) {
+      view.table = table
+      view.onExpand = { [weak view, values = context.environment] in
+        if let view, view.window != nil { view.presentTable(in: values) } else { isExpanded = true }
+      }
+      view.showsExpand = !isExpanded
+      view.direction = context.environment.layoutDirection
+      view.updateSymbols(size: context.environment.typeRamp.body, tint: .secondaryLabel)
+    }
+
+    func measure(
+      _ proposal: ControlSizeLimit, control uiView: MessageTextTableControls, context: Context
+    ) -> CGSize? {
+      CGSize(width: min(size.width, proposal.width ?? size.width), height: size.height)
+    }
+  }
+#endif
+
+/// A Markdown table as text to copy or save: Markdown, CSV (RFC 4180 quoting) or TSV.
+enum MarkdownTableText {
+  /// The table as a GitHub-flavored Markdown table.
+  static func markdown(_ table: MarkdownTable) -> String {
+    let columns = columnCount(table)
+    let escape = { (cell: String) in
+      cell.replacingOccurrences(of: "|", with: "\\|").replacingOccurrences(of: "\n", with: " ")
+    }
+    let row = { (cells: [String]) in
+      "| " + padded(cells, to: columns).map(escape).joined(separator: " | ") + " |"
+    }
+    let rule = (0..<columns).map { column in
+      switch column < table.alignments.count ? table.alignments[column] : .leading {
+      case .leading: "---"
+      case .center: ":---:"
+      case .trailing: "---:"
+      }
+    }
+    return
+      ([row(plain(table.header)), "| " + rule.joined(separator: " | ") + " |"]
+      + table.rows.map { row(plain($0)) }).joined(separator: "\n") + "\n"
+  }
+
+  /// The table as comma-separated values; cells with a comma, quote or line break are quoted.
+  static func csv(_ table: MarkdownTable) -> String {
+    delimited(table, separator: ",") { cell in
+      guard cell.contains(where: { $0 == "," || $0 == "\"" || $0.isNewline }) else { return cell }
+      return "\"" + cell.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+    }
+  }
+
+  /// The table as tab-separated values; tabs and line breaks in cells become spaces.
+  static func tsv(_ table: MarkdownTable) -> String {
+    delimited(table, separator: "\t") { cell in
+      String(cell.map { $0 == "\t" || $0.isNewline ? " " : $0 })
+    }
+  }
+
+  private static func delimited(
+    _ table: MarkdownTable, separator: String, escape: (String) -> String
+  ) -> String {
+    let columns = columnCount(table)
+    return ([table.header] + table.rows)
+      .map { padded(plain($0), to: columns).map(escape).joined(separator: separator) }
+      .joined(separator: "\n") + "\n"
+  }
+
+  private static func plain(_ cells: [AttributedString]) -> [String] {
+    cells.map { String($0.characters) }
+  }
+
+  private static func columnCount(_ table: MarkdownTable) -> Int {
+    ([table.header.count] + table.rows.map(\.count)).max() ?? 0
+  }
+
+  private static func padded(_ cells: [String], to count: Int) -> [String] {
+    cells + Array(repeating: "", count: max(count - cells.count, 0))
+  }
+}
+
+/// The file extension for a code block's language, for downloads.
+enum CodeFileExtension {
+  /// `language`'s usual extension; `txt` when unknown.
+  static func `for`(_ language: String?) -> String {
+    let name = (language ?? "").lowercased().trimmingCharacters(in: .whitespaces)
+    if let fence = CodeHighlighting.fenceName(language), let known = known[fence] { return known }
+    let isPlainName = !name.isEmpty && name.count <= 10 && name.allSatisfy(\.isLetter)
+    return isPlainName ? name : "txt"
+  }
+
+  private static let known: [String: String] = [
+    "python": "py", "py": "py", "javascript": "js", "js": "js", "typescript": "ts", "ts": "ts",
+    "tsx": "tsx", "jsx": "jsx", "rust": "rs", "rs": "rs", "swift": "swift", "go": "go",
+    "golang": "go", "ruby": "rb", "rb": "rb", "kotlin": "kt", "java": "java", "c": "c",
+    "cpp": "cpp", "c++": "cpp", "csharp": "cs", "c#": "cs", "cs": "cs", "shell": "sh",
+    "bash": "sh", "sh": "sh", "zsh": "sh", "console": "sh", "json": "json", "yaml": "yaml",
+    "yml": "yaml", "toml": "toml", "html": "html", "css": "css", "scss": "scss", "sql": "sql",
+    "markdown": "md", "md": "md", "diff": "diff", "patch": "diff", "xml": "xml",
+    "dockerfile": "dockerfile", "makefile": "mk", "text": "txt", "plaintext": "txt",
+  ]
 }

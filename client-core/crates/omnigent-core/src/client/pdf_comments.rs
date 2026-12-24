@@ -16,6 +16,8 @@ const FRACTION_STEPS: f64 = 10_000.0;
 
 /// A rectangle on a page: fractions of its width and height, from its top left corner.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "PdfCommentRect"))]
 pub struct PdfRect {
     /// Left edge.
     pub x: f64,
@@ -29,6 +31,8 @@ pub struct PdfRect {
 
 /// A PDF selection a comment is on.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "PdfCommentAnchor"))]
 pub struct PdfAnchor {
     /// The 1-based page.
     pub page: u32,
@@ -40,6 +44,7 @@ pub struct PdfAnchor {
 
 /// What a new PDF comment stores: its offsets and anchor.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct EncodedPdfAnchor {
     /// Where it sorts: by page, then from the top, then from the left.
     pub start_index: u64,

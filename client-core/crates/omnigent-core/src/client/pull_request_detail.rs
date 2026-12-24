@@ -33,6 +33,7 @@ pub const HOST_OFFLINE: &str =
 /// Where a pull request stands, as the web's status chip names it. Merge conflicts and failing
 /// checks lead because they need the user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum PullRequestCondition {
     /// GitHub reports merge conflicts.
     Conflict,
@@ -86,6 +87,7 @@ impl PullRequestCondition {
 
 /// Which bucket a CI check fell in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum CheckBucket {
     /// Passed.
     Passing,
@@ -100,7 +102,8 @@ pub enum CheckBucket {
 }
 
 /// One CI check.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CheckRun {
     /// The job name.
     pub name: String,
@@ -111,7 +114,8 @@ pub struct CheckRun {
 }
 
 /// The PR's CI checks.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PullRequestChecks {
     /// Passed.
     pub passing: u64,
@@ -132,9 +136,11 @@ pub struct PullRequestChecks {
 }
 
 /// A top-level conversation comment.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PullRequestComment {
     /// Provider actions and reactions for this exact comment.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub publication: Option<super::pull_request_publication::CommentPublication>,
     /// The author's login.
     pub author: Option<String>,
@@ -148,6 +154,7 @@ pub struct PullRequestComment {
 
 /// What a timeline event records.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum TimelineEventKind {
     /// A commit on the PR's branch.
     Commit,
@@ -159,7 +166,8 @@ pub enum TimelineEventKind {
 }
 
 /// A commit or force push in the PR's activity.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PullRequestTimelineEvent {
     /// Stable id.
     pub id: String,
@@ -179,6 +187,7 @@ pub struct PullRequestTimelineEvent {
 
 /// A user or a team.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum ReviewerKind {
     /// A user, by login.
     User,
@@ -188,6 +197,7 @@ pub enum ReviewerKind {
 
 /// Where a reviewer's review stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum ReviewState {
     /// Requested, not reviewed yet.
     Pending,
@@ -202,7 +212,8 @@ pub enum ReviewState {
 }
 
 /// A reviewer on the PR.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PullRequestReviewer {
     /// Login or team slug.
     pub login: String,
@@ -213,7 +224,8 @@ pub struct PullRequestReviewer {
 }
 
 /// A label on the PR or offered by its repository.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PullRequestLabel {
     /// The name.
     pub name: String,
@@ -293,7 +305,8 @@ pub struct PullRequestDetail {
     clippy::struct_excessive_bools,
     reason = "independent capability flags the host reports"
 )]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PullRequestCapabilities {
     /// Labels can be added and removed.
     pub label_editing: bool,
@@ -373,7 +386,8 @@ impl PullRequestCapabilities {
 }
 
 /// Why there is no PR to show, or that there is one.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum PullRequestAvailability {
     /// [`PullRequestInfo::pull_request`] is set.
     Ready,
@@ -403,7 +417,8 @@ pub enum PullRequestAvailability {
 }
 
 /// A checkout remote the workspace provider offers as its pull request base.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PullRequestBaseRemote {
     /// Git's local remote name.
     pub name: String,
@@ -414,13 +429,15 @@ pub struct PullRequestBaseRemote {
 }
 
 /// An account the provider's CLI is signed in as on the host.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PullRequestAccount {
     /// The login.
     pub login: String,
     /// The CLI's active account for the host.
     pub active: bool,
     /// The host's authentication check, when reported.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub state: Option<String>,
 }
 
@@ -470,15 +487,18 @@ pub struct PullRequestInfo {
 }
 
 /// A patch of the selected PR: the whole PR, one commit, or the changes since a commit.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PullRequestPatch {
     /// One unified diff; empty when there are no changes.
     pub patch: String,
     /// Why the host cannot diff it, already worded for the reader.
     pub unavailable: Option<String>,
     /// The head the patch was read at, when the host names it.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub head_sha: Option<String>,
     /// The base the patch was read at, when the host names it.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub base_sha: Option<String>,
 }
 

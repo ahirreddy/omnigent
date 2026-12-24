@@ -16,6 +16,7 @@ use crate::harness_accounts::{HarnessAccount, account_key, account_map, gateway_
 
 /// What a host reports for one harness in `configured_harnesses`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum HarnessAvailability {
     /// `true`.
     Ready,
@@ -30,7 +31,10 @@ pub enum HarnessAvailability {
     /// `"tmux-unavailable"`: otherwise ready, but the host has no usable tmux for its terminal.
     TmuxUnavailable,
     /// Any other value, as JSON text. Never ready.
-    Other(String),
+    Other {
+        /// The value as JSON text.
+        value: String,
+    },
 }
 
 impl HarnessAvailability {
@@ -45,9 +49,13 @@ impl HarnessAvailability {
                 "binary-missing" => Self::BinaryMissing,
                 "version-too-low" => Self::VersionTooLow,
                 "tmux-unavailable" => Self::TmuxUnavailable,
-                other => Self::Other(other.to_owned()),
+                other => Self::Other {
+                    value: other.to_owned(),
+                },
             },
-            other => Self::Other(other.to_string()),
+            other => Self::Other {
+                value: other.to_string(),
+            },
         }
     }
 
@@ -68,7 +76,7 @@ impl HarnessAvailability {
             Self::BinaryMissing | Self::NotConfigured => "Not installed",
             Self::VersionTooLow => "Outdated",
             Self::TmuxUnavailable => "Needs tmux",
-            Self::Other(_) => "Needs setup",
+            Self::Other { .. } => "Needs setup",
         }
         .to_owned()
     }
@@ -93,7 +101,8 @@ pub fn availability_map(
 }
 
 /// One server-authored setup step (`setup_steps[]`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SetupStep {
     /// `install`, `auth`, ...
     pub kind: String,
@@ -110,7 +119,8 @@ pub struct SetupStep {
 }
 
 /// One `GET /v1/harnesses` row.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct HarnessDefinition {
     /// Harness id.
     pub id: String,
@@ -295,6 +305,7 @@ impl SetupHost {
 
 /// Whether a step is done, still to do, or not something the host can tell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum SetupStepStatus {
     /// Done.
     Done,
@@ -306,6 +317,7 @@ pub enum SetupStepStatus {
 
 /// What the sheet offers for a step.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum SetupStepControl {
     /// Nothing (done, or nothing this app can do).
     None,
@@ -317,11 +329,15 @@ pub enum SetupStepControl {
         enabled: bool,
     },
     /// A command to copy and run on the host.
-    Command(String),
+    Command {
+        /// The command.
+        command: String,
+    },
 }
 
 /// A step resolved against a host.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ResolvedSetupStep {
     /// `install`, `auth`, ...
     pub kind: String,
@@ -502,7 +518,9 @@ pub fn setup_plan(
             } else {
                 step.command
                     .clone()
-                    .map_or(SetupStepControl::None, SetupStepControl::Command)
+                    .map_or(SetupStepControl::None, |command| {
+                        SetupStepControl::Command { command }
+                    })
             };
             ResolvedSetupStep {
                 detail: if done {
@@ -534,7 +552,8 @@ pub fn setup_plan(
 }
 
 /// A credential already on a host, offered for one-click adopt (non-secret).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct DetectedCredential {
     /// Provider family, e.g. `anthropic`.
     pub family: String,
@@ -562,6 +581,10 @@ impl DetectedCredential {
 
 /// The detected credential `harness` can adopt, never one of another family.
 #[must_use]
+#[cfg_attr(
+    feature = "uniffi",
+    uniffi::export(name = "adoptable_harness_credential")
+)]
 pub fn adoptable_credential(
     harness: &str,
     detected: &[DetectedCredential],
@@ -581,7 +604,9 @@ pub fn adoptable_credential(
 }
 
 /// A credential to write for a harness on a host.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "HarnessCredentialInput"))]
 pub enum CredentialInput {
     /// An API key.
     Key {

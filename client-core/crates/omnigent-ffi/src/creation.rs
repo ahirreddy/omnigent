@@ -6,6 +6,10 @@
 
 use omnigent_core::create as core_create;
 use omnigent_core::creation as core;
+pub use omnigent_core::creation::{
+    AgentPickerSection, CreationGit, CreationSelection, CreationWorkspace, HostDirectoryListing,
+    HostEntry, HostWorktree,
+};
 
 use crate::approval::ApprovalModeMenu;
 use crate::client::{ClientCore, MessageSent};
@@ -72,28 +76,6 @@ pub struct CreationAgent {
     /// The order within its section, lowest first.
     #[uniffi(default)]
     pub picker_rank: u32,
-}
-
-/// Where the new-session picker lists an agent, as the web groups it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum AgentPickerSection {
-    /// A native coding CLI or an ACP harness ("Harnesses").
-    Harness,
-    /// A built-in composed agent such as Polly ("Agents").
-    Agent,
-    /// A user-registered or uploaded agent ("Agents", under "Other…").
-    #[default]
-    Custom,
-}
-
-impl From<core::AgentPickerSection> for AgentPickerSection {
-    fn from(section: core::AgentPickerSection) -> Self {
-        match section {
-            core::AgentPickerSection::Harness => Self::Harness,
-            core::AgentPickerSection::Agent => Self::Agent,
-            core::AgentPickerSection::Custom => Self::Custom,
-        }
-    }
 }
 
 /// The hosts and agents a session can be created with.
@@ -189,100 +171,6 @@ pub struct SandboxTarget {
     pub workspaces: Vec<String>,
 }
 
-/// A directory offered as a session workspace.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct CreationWorkspace {
-    /// Absolute path.
-    pub path: String,
-    /// Display name.
-    pub name: String,
-}
-
-/// What the user chose in the new-session form.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct CreationSelection {
-    /// Host id.
-    pub host_id: String,
-    /// Agent id.
-    pub agent_id: String,
-    /// Workspace path, as typed.
-    pub workspace: String,
-    /// The model's wire value (`ModelChoice::value`), or `None` for the harness default.
-    pub model: Option<String>,
-    /// The reasoning effort, or `None` for the model default.
-    #[uniffi(default)]
-    pub reasoning_effort: Option<String>,
-    /// The approval mode to launch in (from `launch_approval_mode_menu`), or `None` for the
-    /// harness default.
-    #[uniffi(default)]
-    pub approval_mode: Option<String>,
-    /// A git worktree to create or start in; `None` starts in the workspace itself.
-    #[uniffi(default)]
-    pub git: Option<CreationGit>,
-    /// Start a Codex session in Plan mode (see `creation_starts_in_plan_mode`).
-    #[uniffi(default)]
-    pub plan_mode: bool,
-    /// The first-class project the session is filed in from its creation.
-    #[uniffi(default)]
-    pub project_id: Option<String>,
-    /// Smart Routing picks the model and effort each turn (see
-    /// `creation_offers_smart_routing`); the model and effort are not sent with it.
-    #[uniffi(default)]
-    pub smart_routing: bool,
-    /// Server-configured MCP services the session starts with (from `launch_mcp_services`).
-    #[uniffi(default)]
-    pub mcp_registry_services: Vec<String>,
-    /// The saved workflow the session runs, so it lists among the workflow's runs.
-    #[uniffi(default)]
-    pub workflow_id: Option<String>,
-}
-
-/// The `git` block of a new external-host session.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct CreationGit {
-    /// The branch: a new worktree's, or an existing worktree's.
-    pub branch_name: String,
-    /// What a new worktree branches from; `None` for the repository default.
-    #[uniffi(default)]
-    pub base_branch: Option<String>,
-    /// Start in an existing worktree instead of creating one.
-    #[uniffi(default)]
-    pub existing_worktree: bool,
-}
-
-/// One git worktree of a repository on a host.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct HostWorktree {
-    /// Absolute path.
-    pub path: String,
-    /// Checked-out branch; `None` when detached.
-    pub branch: Option<String>,
-    /// The repository's main worktree.
-    pub is_main: bool,
-}
-
-/// A directory on a host and the directories in it, for the folder browser.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct HostDirectoryListing {
-    /// The listed directory; `None` when the home was listed and held nothing.
-    pub path: Option<String>,
-    /// Its parent; `None` at `/`.
-    pub parent: Option<String>,
-    /// Directories in it.
-    pub directories: Vec<CreationWorkspace>,
-}
-
-/// A file or folder on a host, for the new-session `@` menu.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct HostEntry {
-    /// Absolute path.
-    pub path: String,
-    /// Display name.
-    pub name: String,
-    /// A folder rather than a file.
-    pub is_directory: bool,
-}
-
 /// What a successful `POST /v1/sessions` returned.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CreationReceipt {
@@ -349,7 +237,7 @@ impl From<core::CreationAgent> for CreationAgent {
             harness_label: agent.harness_label(),
             supports_creation: agent.supports_creation(),
             supports_model_preview: agent.supports_model_preview(),
-            picker_section: agent.picker_section().into(),
+            picker_section: agent.picker_section(),
             is_primary_harness: agent.is_primary_harness(),
             picker_rank: u32::try_from(agent.picker_rank()).unwrap_or(u32::MAX),
             id: agent.id,
@@ -400,7 +288,7 @@ impl From<core::CreationCatalog> for CreationCatalog {
             agent_detail: catalog.capabilities.agent_detail,
             smart_routing: catalog.capabilities.smart_routing,
             sibling_sessions: catalog.capabilities.sibling_sessions,
-            sibling_session_destinations: Some(catalog.capabilities.sibling_destinations.into()),
+            sibling_session_destinations: Some(catalog.capabilities.sibling_destinations),
             mcp_registry: catalog.capabilities.mcp_registry,
             automation_sandbox_notice: catalog.capabilities.automation_notice,
             default_agent_name: catalog.capabilities.default_agent_name,
@@ -434,10 +322,7 @@ impl From<CreationCatalog> for core::CreationCatalog {
                 agent_detail: catalog.agent_detail,
                 smart_routing: catalog.smart_routing,
                 sibling_sessions: catalog.sibling_sessions,
-                sibling_destinations: catalog
-                    .sibling_session_destinations
-                    .map(Into::into)
-                    .unwrap_or_default(),
+                sibling_destinations: catalog.sibling_session_destinations.unwrap_or_default(),
                 mcp_registry: catalog.mcp_registry,
                 automation_notice: catalog.automation_sandbox_notice,
                 restrict_to_agent_names: catalog.restrict_to_agent_names,
@@ -445,49 +330,6 @@ impl From<CreationCatalog> for core::CreationCatalog {
             },
         }
     }
-}
-
-impl From<CreationSelection> for core::CreationSelection {
-    fn from(selection: CreationSelection) -> Self {
-        Self {
-            host_id: selection.host_id,
-            agent_id: selection.agent_id,
-            workspace: selection.workspace,
-            model: selection.model,
-            reasoning_effort: selection.reasoning_effort,
-            approval_mode: selection.approval_mode,
-            git: selection.git.map(|git| core::CreationGit {
-                branch_name: git.branch_name,
-                base_branch: git.base_branch,
-                existing_worktree: git.existing_worktree,
-            }),
-            plan_mode: selection.plan_mode,
-            project_id: selection.project_id,
-            smart_routing: selection.smart_routing,
-            mcp_registry_services: selection.mcp_registry_services,
-            workflow_id: selection.workflow_id,
-        }
-    }
-}
-
-/// The MCP services a launch sends: the `selected` ids the registry still `offered`, in
-/// selection order. A service no longer offered stays remembered but is not sent.
-#[must_use]
-#[uniffi::export]
-pub fn launch_mcp_services(selected: Vec<String>, offered: Vec<String>) -> Vec<String> {
-    core::launch_mcp_services(&selected, &offered)
-}
-
-/// Why a launch with MCP services `selected` waits for the registry (loading, or unreadable);
-/// `None` lets it go.
-#[must_use]
-#[uniffi::export]
-pub fn launch_mcp_problem(
-    selected: Vec<String>,
-    registry_loading: bool,
-    registry_failed: bool,
-) -> Option<String> {
-    core::launch_mcp_problem(&selected, registry_loading, registry_failed)
 }
 
 impl From<core::CreationReceipt> for CreationReceipt {
@@ -568,7 +410,7 @@ pub fn harness_picker_notice(
     readiness: crate::configuration::HarnessReadiness,
     harness: String,
 ) -> Option<HarnessPickerNotice> {
-    core::HarnessReadiness::from(readiness)
+    readiness
         .picker_notice(&harness)
         .map(|(label, blocks_selection)| HarnessPickerNotice {
             label: label.to_owned(),
@@ -588,7 +430,7 @@ pub fn creation_validation_error(
     let models: Vec<omnigent_core::config::session::ModelChoice> =
         models.into_iter().map(Into::into).collect();
     core::CreationCatalog::from(catalog)
-        .validate(&selection.into(), &models)
+        .validate(&selection, &models)
         .err()
         .map(|error| error.to_string())
 }
@@ -615,13 +457,6 @@ pub fn creation_starts_in_plan_mode(catalog: CreationCatalog, agent_id: String) 
 #[uniffi::export]
 pub fn creation_offers_smart_routing(catalog: CreationCatalog, agent_id: String) -> bool {
     core::CreationCatalog::from(catalog).offers_smart_routing(&agent_id)
-}
-
-/// Whether `name` is a branch name a new worktree can use.
-#[must_use]
-#[uniffi::export]
-pub fn is_valid_branch_name(name: String) -> bool {
-    core::is_branch_name(&name)
 }
 
 /// The longest session title, in characters.
@@ -660,15 +495,6 @@ impl ClientCore {
         self.sessions()
             .creation_workspaces(&host_id)
             .await
-            .map(|workspaces| {
-                workspaces
-                    .into_iter()
-                    .map(|workspace| CreationWorkspace {
-                        path: workspace.path,
-                        name: workspace.name,
-                    })
-                    .collect()
-            })
             .map_err(CoreError::from)
     }
 
@@ -686,18 +512,6 @@ impl ClientCore {
         self.sessions()
             .host_directory(&host_id, path.as_deref())
             .await
-            .map(|listing| HostDirectoryListing {
-                path: listing.path,
-                parent: listing.parent,
-                directories: listing
-                    .directories
-                    .into_iter()
-                    .map(|workspace| CreationWorkspace {
-                        path: workspace.path,
-                        name: workspace.name,
-                    })
-                    .collect(),
-            })
             .map_err(CoreError::from)
     }
 
@@ -731,16 +545,6 @@ impl ClientCore {
         self.sessions()
             .host_entries(&host_id, &path)
             .await
-            .map(|entries| {
-                entries
-                    .into_iter()
-                    .map(|entry| HostEntry {
-                        path: entry.path,
-                        name: entry.name,
-                        is_directory: entry.is_directory,
-                    })
-                    .collect()
-            })
             .map_err(CoreError::from)
     }
 
@@ -758,16 +562,6 @@ impl ClientCore {
         self.sessions()
             .host_worktrees(&host_id, &path)
             .await
-            .map(|worktrees| {
-                worktrees
-                    .into_iter()
-                    .map(|worktree| HostWorktree {
-                        path: worktree.path,
-                        branch: worktree.branch,
-                        is_main: worktree.is_main,
-                    })
-                    .collect()
-            })
             .map_err(CoreError::from)
     }
 
@@ -824,7 +618,7 @@ impl ClientCore {
         title: String,
     ) -> Result<CreationReceipt, CoreError> {
         self.sessions()
-            .create_session(&selection.into(), &title)
+            .create_session(&selection, &title)
             .await
             .map(Into::into)
             .map_err(CoreError::from)
@@ -851,7 +645,7 @@ impl ClientCore {
             host_id: Some(self.random_host_id()?),
         };
         self.sessions()
-            .create_sandbox_session(&selection.into(), &target, &title)
+            .create_sandbox_session(&selection, &target, &title)
             .await
             .map(Into::into)
             .map_err(CoreError::from)
@@ -871,7 +665,7 @@ impl ClientCore {
         text: String,
     ) -> Result<CreationReceipt, CoreError> {
         self.sessions()
-            .create_session_for_message(&selection.into(), &title, &text)
+            .create_session_for_message(&selection, &title, &text)
             .await
             .map(Into::into)
             .map_err(CoreError::from)
@@ -892,7 +686,7 @@ impl ClientCore {
     ) -> Result<CreatedSession, CoreError> {
         let created = self
             .sessions()
-            .create_session_and_send(&selection.into(), &title, &text)
+            .create_session_and_send(&selection, &title, &text)
             .await
             .map_err(CoreError::from)?;
         if self.is_demo() && matches!(created.first_message, core_create::FirstMessage::Sent(_)) {

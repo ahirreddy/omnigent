@@ -1,4 +1,5 @@
 import Foundation
+import OmnigentCoreFFI
 public import OmnigentPlatform
 
 #if os(macOS)
@@ -241,4 +242,380 @@ private final class MarkdownCodePanel: NativeLayoutView {
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     control?.preferredSize(in: limit) ?? .zero
   }
+}
+
+/// Keeps the runs of a streaming document in place as its open block grows.
+final class NativeMarkdownContent: NativeLayoutView {
+  let memo = MarkdownRenderMemo()
+  private let observation = NativeObservation()
+  private var resolution: Task<Void, Never>?
+  private var typesetting: Task<Void, Never>?
+  private var ready: [RichBlockRequest: RenderedRichBlock] = [:]
+  private var requests: [RichBlockRequest] = []
+  private var check: LinkCheck?
+  private var context = NativeViewContext()
+  private var split = MessageTextSplit([], ramp: .init(body: TypeRamp.defaultBody))
+  private var source: String?
+  private var isStreaming = false
+  private var pieces: [Piece] = []
+  private var revision = 0
+
+  private struct LinkCheck: Equatable {
+    let links: ObjectIdentifier
+    let scope: WorkspaceFileLinks.Scope
+    let paths: [CitedPath]
+  }
+
+  private struct Piece {
+    var gap: CGFloat
+    var view: NativeView
+    var block: MarkdownBlock?
+    var open = false
+    var revision = 0
+  }
+
+  isolated deinit {
+    typesetting?.cancel()
+    resolution?.cancel()
+  }
+
+  func showCLI(_ spec: CLITextSpec, in context: NativeViewContext) {
+    observation.cancel()
+    checkLinks(nil, paths: [])
+    typeset([])
+    self.context = context
+    let cli = pieces.first?.view as? NativeCLIText ?? NativeCLIText(frame: .zero)
+    cli.show(spec, in: context)
+    install([Piece(gap: 0, view: cli)])
+  }
+
+  func show(
+    blocks: [MarkdownBlock], source: String?, previous: MarkdownBlock?,
+    isStreaming: Bool, sharesCodeWrapPreference: Bool = false, in context: NativeViewContext
+  ) {
+    self.source = source
+    self.context = context
+    self.isStreaming = isStreaming
+    revision &+= 1
+    let ramp = context.typeRamp
+    #if os(macOS)
+      // Keep regular messages selectable across code fences. Disclosure panels share wrap settings.
+      let separatesControls = sharesCodeWrapPreference
+    #else
+      let separatesControls = true
+    #endif
+    if let source, !isStreaming {
+      split = MessageTextSplits.shared.split(
+        source, ramp: ramp, separatesControls: separatesControls)
+    } else {
+      split = MessageTextSplit(blocks, ramp: ramp, separatesControls: separatesControls)
+    }
+    if let previous, let first = blocks.first, let piece = split.pieces.first {
+      split.pieces[0] = MessageTextPiece(
+        id: piece.id, gapAbove: ramp.spacing(above: first, after: previous),
+        content: piece.content, inlineMath: piece.inlineMath)
+    }
+    if let links = context.workspaceFileLinks {
+      self.context.openURL = links.openURLAction(fallback: context.openURL)
+    }
+    let last = split.pieces.last { piece in
+      if case .block(.videos) = piece.content { return false }
+      return true
+    }?.id
+    var math = [RichBlockRequest]()
+    for index in split.pieces.indices {
+      if isStreaming, index == last, case .text(let blocks) = split.pieces[index].content {
+        split.pieces[index].inlineMath = MarkdownBlock.inlineMath(in: blocks.dropLast())
+      }
+      for tex in split.pieces[index].inlineMath {
+        let request = RichBlockRequest(kind: .math(display: false, size: ramp.body), source: tex)
+        if !math.contains(request) { math.append(request) }
+      }
+    }
+    typeset(math)
+    observation.observe { [weak self] in self?.render(last: last) }
+  }
+
+  private func render(last: Int?) {
+    let links = isStreaming ? nil : context.workspaceFileLinks
+    checkLinks(links, paths: split.cited)
+    let linked = links.map { links in split.cited.map { links.link(for: $0) } } ?? []
+    let code = MessageCodeFont()
+    var rendered: [Piece] = []
+    for piece in split.pieces {
+      let previous = pieces.indices.contains(piece.id) ? pieces[piece.id] : nil
+      let open = isStreaming && piece.id == last
+      switch piece.content {
+      case .text(let blocks):
+        let run = MessageTextBlocksView(
+          source: source.map {
+            MessageTextSource(
+              text: $0, piece: piece.id,
+              separatesControls: split.separatesControls && split.pieces.count > 1)
+          },
+          blocks: blocks, linked: linked, math: readyMath(piece.inlineMath), code: code,
+          fillsWidth: context.markdownFillsWidth, isStreaming: isStreaming,
+          lastBlockIsOpen: open)
+        let view: BoundControl<MessageTextBlocksView>
+        if let retained = previous?.view as? BoundControl<MessageTextBlocksView> {
+          retained.apply(run, in: context)
+          view = retained
+        } else {
+          view = run.makeView(in: context)
+        }
+        #if os(macOS)
+          view.control.content?.wrappingChanged = { [weak self] in self?.invalidateMeasurement() }
+        #endif
+        rendered.append(Piece(gap: piece.gapAbove, view: view))
+      case .block(let block):
+        if let previous, previous.block == block, previous.open == open,
+          previous.revision == revision, !(previous.view is TableCardView)
+        {
+          rendered.append(previous)
+        } else {
+          let view = MarkdownBlockView(block: block)
+            .makeView(in: context.setting(\.markdownBlockIsOpen, open), reusing: previous?.view)
+          rendered.append(
+            Piece(
+              gap: piece.gapAbove, view: view, block: block, open: open, revision: revision))
+        }
+      }
+    }
+    install(rendered)
+  }
+
+  private func install(_ rendered: [Piece]) {
+    for (index, piece) in pieces.enumerated()
+    where !rendered.indices.contains(index) || rendered[index].view !== piece.view {
+      piece.view.removeFromSuperview()
+    }
+    for (index, piece) in rendered.enumerated()
+    where !pieces.indices.contains(index) || pieces[index].view !== piece.view {
+      #if os(macOS)
+        if let image = piece.view as? BoundControl<MacPullRequestImage> {
+          image.control.sizeChanged = { [weak self] in self?.invalidateMeasurement() }
+        }
+      #endif
+      addSubview(piece.view)
+    }
+    pieces = rendered
+    invalidateMeasurement()
+  }
+
+  private func checkLinks(_ links: WorkspaceFileLinks?, paths: [CitedPath]) {
+    let next = links.map { LinkCheck(links: ObjectIdentifier($0), scope: $0.scope, paths: paths) }
+    guard check != next else { return }
+    check = next
+    resolution?.cancel()
+    guard let links, !paths.isEmpty else { return }
+    resolution = Task { await links.check(paths) }
+  }
+
+  private func readyMath(_ spans: [String]) -> [String: RenderedRichBlock] {
+    var images: [String: RenderedRichBlock] = [:]
+    for tex in spans {
+      let request = RichBlockRequest(
+        kind: .math(display: false, size: context.typeRamp.body), source: tex)
+      images[tex] = ready[request] ?? RichBlockRenderer.shared.cached(request)
+    }
+    return images
+  }
+
+  private func typeset(_ math: [RichBlockRequest]) {
+    guard math != requests else { return }
+    requests = math
+    typesetting?.cancel()
+    ready = ready.filter { math.contains($0.key) }
+    let missing = math.filter { ready[$0] == nil && RichBlockRenderer.shared.cached($0) == nil }
+    guard !missing.isEmpty else { return }
+    typesetting = Task { [weak self] in
+      var completed: [RichBlockRequest: RenderedRichBlock] = [:]
+      for request in missing {
+        guard !Task.isCancelled else { return }
+        // Invalid TeX retains the Unicode text in the document.
+        completed[request] = try? await RichBlockRenderer.shared.render(request)
+      }
+      guard let self, !Task.isCancelled, !completed.isEmpty else { return }
+      ready.merge(completed) { _, new in new }
+      let last = split.pieces.last { piece in
+        if case .block(.videos) = piece.content { return false }
+        return true
+      }?.id
+      observation.observe { [weak self] in self?.render(last: last) }
+    }
+  }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    measure(width: limit.width, place: false)
+  }
+
+  override func arrange(in rect: CGRect) {
+    _ = measure(width: rect.width, place: true)
+  }
+
+  private func measure(width: CGFloat?, place: Bool) -> CGSize {
+    var size = CGSize.zero
+    let fillsWidth = context.markdownFillsWidth
+    for piece in pieces {
+      let content = piece.view.contentSizeThatFits(width: width)
+      size.height += piece.gap
+      if place {
+        let length = fillsWidth ? width ?? content.width : content.width
+        let origin = isLayoutRightToLeft ? (width ?? length) - length : 0
+        piece.view.place(
+          in: CGRect(x: origin, y: size.height, width: length, height: content.height))
+      }
+      size.width = max(size.width, content.width)
+      size.height += content.height
+    }
+    if fillsWidth, let width { size.width = width }
+    return size
+  }
+}
+
+/// One width proposal per nesting level, even for a list of block quotes with wide tables.
+final class MarkdownGutterLayout: NativeLayoutView {
+  enum Gutter { case baselineMarker, fullHeightRule }
+  let gutter: Gutter
+  let spacing: CGFloat
+  let marker: NativeView
+  let body: NativeView
+  private let baseline: CGFloat?
+
+  init(
+    gutter: Gutter, spacing: CGFloat, marker: NativeView, content: NativeView,
+    baseline: CGFloat? = nil
+  ) {
+    self.gutter = gutter
+    self.spacing = spacing
+    self.marker = marker
+    self.body = content
+    self.baseline = baseline
+    super.init(frame: .zero)
+    addSubview(marker)
+    addSubview(body)
+  }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    layoutContent(limit.width, placing: false)
+  }
+
+  override func arrange(in rect: CGRect) {
+    _ = layoutContent(rect.width, placing: true)
+  }
+
+  private func layoutContent(_ width: CGFloat?, placing: Bool) -> CGSize {
+    let rule = gutter == .fullHeightRule
+    let mark = rule ? CGSize(width: 3, height: 0) : marker.contentSizeThatFits()
+    let leading = mark.width + spacing
+    let proposal = width.map { max(0, $0 - leading) }
+    let content = body.contentSizeThatFits(width: proposal)
+    #if os(macOS)
+      let start = marker.firstBaselineOffsetFromTop
+    #else
+      let start = (marker as? UILabel)?.font.ascender ?? 0
+    #endif
+    let offset = rule ? 0 : (baseline ?? start) - start
+    let height = max(max(0, offset) + mark.height, max(0, -offset) + content.height)
+    if placing, let width, let proposal {
+      marker.place(
+        in: CGRect(
+          x: isLayoutRightToLeft ? width - mark.width : 0,
+          y: max(0, offset), width: mark.width, height: rule ? height : mark.height))
+      body.place(
+        in: CGRect(
+          x: isLayoutRightToLeft ? 0 : leading, y: max(0, -offset),
+          width: proposal, height: content.height))
+    }
+    return CGSize(width: leading + content.width, height: height)
+  }
+}
+
+/// A user's reply to Codex async questions (``Row/questionReplies``) as the text its prompt is
+/// drawn from. Each answer reads under its question, `↪ Re: <question>`, as the web shows it;
+/// the question is a small quoted line in the secondary color.
+///
+/// The text caches and prewarms key a message by one string and parse it again whenever they
+/// need its blocks, so a reply's text is a prefix no message starts with followed by its
+/// replies as JSON, and ``MarkdownParser`` reads it back into ``blocks(_:)``.
+nonisolated enum QuestionReplyMarkdown {
+  /// What starts a reply's text.
+  static let prefix = "\u{0}omnigent-question-reply\u{0}"
+  /// What the web puts before each question.
+  static let quotePrefix = "\u{21AA} Re: "
+
+  /// The text a reply's prompt is drawn from; `nil` for no replies.
+  static func text(_ replies: [QuestionReply]) -> String? {
+    guard !replies.isEmpty else { return nil }
+    let pairs = replies.map { [$0.question, $0.answer] }
+    let data: Data
+    do {
+      data = try JSONEncoder().encode(pairs)
+    } catch {
+      // Strings always encode; without the JSON the prompt draws as its plain text.
+      return nil
+    }
+    return String(bytes: data, encoding: .utf8).map { prefix + $0 }
+  }
+
+  /// The replies `text` holds; none unless it is a reply's text.
+  static func replies(in text: String) -> [QuestionReply] {
+    guard text.hasPrefix(prefix) else { return [] }
+    let json = Data(text.dropFirst(prefix.count).utf8)
+    let pairs: [[String?]]
+    do {
+      pairs = try JSONDecoder().decode([[String?]].self, from: json)
+    } catch {
+      // Only ``text(_:)`` writes the prefix; anything else after it is ordinary text.
+      return []
+    }
+    var replies: [QuestionReply] = []
+    for pair in pairs {
+      guard pair.count == 2, let answer = pair[1] else { return [] }
+      replies.append(QuestionReply(question: pair[0], answer: answer))
+    }
+    return replies
+  }
+
+  /// The blocks of `replies`: each question as a quoted line, then its answer's markdown.
+  static func blocks(_ replies: [QuestionReply]) -> [MarkdownBlock] {
+    replies.flatMap { reply -> [MarkdownBlock] in
+      let answer = MarkdownParser.parse(reply.answer)
+      guard let question = reply.question else { return answer }
+      return [.paragraph(quote(question))] + answer
+    }
+  }
+
+  /// `↪ Re: <question>`, marked as a reply's quoted question.
+  static func quote(_ question: String) -> AttributedString {
+    var quote = AttributedString(quotePrefix + question)
+    quote[QuestionReplyQuoteAttribute.self] = true
+    return quote
+  }
+}
+
+/// Marks a paragraph as a reply's quoted question, which draws small and secondary.
+nonisolated enum QuestionReplyQuoteAttribute: AttributedStringKey {
+  typealias Value = Bool
+  static let name = "omnigent.questionReplyQuote"
+}
+
+nonisolated extension AttributedString {
+  /// Whether it is a reply's quoted question (``QuestionReplyMarkdown/quote(_:)``).
+  var isQuestionReplyQuote: Bool {
+    runs.first?[QuestionReplyQuoteAttribute.self] == true
+  }
+}
+
+nonisolated extension TypeRamp {
+  /// A reply's quoted question, as a multiple of the body.
+  static let questionQuoteScale: CGFloat = 0.85
+  /// The gap between a reply's quoted question and its answer.
+  static let questionQuoteBelow: CGFloat = 4
+
+  /// A reply's quoted question's size.
+  var questionQuote: CGFloat { (body * Self.questionQuoteScale).rounded() }
+
+  /// A reply's quoted question's line height.
+  var questionQuoteLineHeight: CGFloat { Self.snapped(questionQuote * 1.25) }
 }

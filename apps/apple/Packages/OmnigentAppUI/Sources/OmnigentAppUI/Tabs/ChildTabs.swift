@@ -1,8 +1,18 @@
 import Foundation
+import OSLog
 import Observation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
-import OmnigentUIComponents
+public import OmnigentUIComponents
+import OmnigentWorkspaceUI
+import os
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 // A session's sub-agents and forked side chats show in tabs of that session's strip, beside its
 // chat, as the web shows them in the parent's panel. They never take the window as a session.
@@ -354,5 +364,499 @@ extension SessionTabGroups {
       ? .sideChatSession(parentID: ownerID, childID: childID)
       : .subagent(parentID: ownerID, childID: childID)
     return group.open(content, select: select, title: isSideChat ? nil : name)
+  }
+}
+
+// MARK: - Discover Side Chats
+
+/// Watches discovery without making live chat rendering depend on tab changes.
+struct SessionChatPage: PageContent {
+  let chat: ConversationContainer
+  let session: ServerSession
+  let ownerID: String
+  let source: String?
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let drop = SessionGridDropView(content: ChatSurface(frame: .zero))
+    update(drop, in: context)
+    return drop
+  }
+
+  func update(_ view: NativeView, in context: NativeViewContext) {
+    guard let drop = view as? SessionGridDropView, let view = drop.content as? ChatSurface else {
+      return
+    }
+    let target = chat.conversation.sessionID
+    drop.configure(account: session.tabs.gridAccount) { [tabs = session.tabs] added, edge in
+      tabs.gridSplit(added, beside: target, edge: edge)
+    }
+    if let existing = view.content, view.conversation === chat.conversation {
+      chat.update(existing, in: context)
+    } else {
+      view.conversation = chat.conversation
+      view.content = chat.makeView(in: context)
+    }
+    let discovery = DiscoverSideChats(
+      session: session, conversation: chat.conversation, ownerID: ownerID)
+    var background = context
+    if source != nil { background.isTabContentHidden = true }
+    if let host = view.discovery {
+      discovery.update(host, in: background)
+    } else if source == nil {
+      let host = discovery.makeView(in: background)
+      view.addSubview(host)
+      view.discovery = host
+    }
+  }
+
+  private final class ChatSurface: NativeSlot {
+    weak var conversation: ConversationStore?
+    weak var discovery: NativeView?
+
+    override func arrange(in rect: CGRect) {
+      content?.place(in: rect)
+    }
+  }
+}
+
+/// Loads an eligible parent’s side chats without subscribing its entire conversation view to
+/// changes in permissions or tab state.
+struct DiscoverSideChats: PageAdapter {
+  let session: ServerSession
+  let conversation: ConversationStore
+  let ownerID: String
+
+  private struct Scope: Hashable {
+    var server: ConnectedServer
+    var parentID: String
+    var ownerID: String
+  }
+
+  private var scope: Scope? {
+    guard session.tabs.page == .session(ownerID), let server = session.connection.connectedServer,
+      SessionToolsAdapter.offersSideChat(conversation)
+    else { return nil }
+    return Scope(server: server, parentID: conversation.sessionID, ownerID: ownerID)
+  }
+
+  var local: Void = ()
+  var identity: AnyHashable { TabPageOwner(session, conversation.sessionID, ownerID) }
+
+  func render(in page: PageAdapterContent<Self>) {
+    let scope = scope
+    page.load("side chats", key: scope) {
+      guard let scope, let group = session.tabs.groups[scope.ownerID],
+        let core = session.connection.core
+      else { return }
+      do {
+        let ids = try await core.listSideChats(sessionId: scope.parentID)
+        guard !Task.isCancelled, self.scope == scope, group === session.tabs.groups[scope.ownerID]
+        else { return }
+        group.restoreSideChats(ids, ownerID: scope.ownerID)
+      } catch {
+        if !Task.isCancelled {
+          Logger(subsystem: "ai.omnigent.app", category: "side-chats")
+            .debug("Side chat discovery failed: \(String(describing: error), privacy: .private)")
+        }
+      }
+    }
+  }
+}
+
+extension TabStore {
+  /// Restores at most one upstream page of side chats in the background. Explicitly closed tabs
+  /// stay closed, regardless of how far back they are in Reopen Closed Tab.
+  func restoreSideChats(_ ids: [String], ownerID: String) {
+    var known = Set(tabs.compactMap(\.content.conversationID)).union(dismissedSideChats)
+    var count = tabs.filter { if case .sideChatSession = $0.content { true } else { false } }.count
+    for id in ids where count < 20 && known.insert(id).inserted {
+      open(.sideChatSession(parentID: ownerID, childID: id), placement: .end, select: false)
+      count += 1
+    }
+  }
+}
+
+// MARK: - Linked Sessions
+
+// A deep link or a notification can name a sub-agent or a side chat. It opens as a tab of the
+// session it runs under, as the agent list opens it, never as a session of its own.
+
+/// Where a sub-agent or side chat shows: a tab in the strip of the top-level session it runs
+/// under.
+struct ChildPlacement: Equatable {
+  /// The top-level session whose strip it joins.
+  var ownerID: String
+  /// It opens as a side chat, "Side chat N".
+  var isSideChat: Bool
+  /// A sub-agent's name, as the agent list shows it.
+  var name: String?
+}
+
+extension ServerSession {
+  /// Shows the session a deep link or notification names, its chat in front. A sub-agent or
+  /// side chat opens or focuses its tab in the strip of the top-level session it runs under;
+  /// any other session shows with its own tabs.
+  /// - Parameter sessionID: The session the link names.
+  /// - Returns: The page that shows it, for the window's selection.
+  @discardableResult
+  public func showLinkedSession(_ sessionID: String) async -> SidebarDestination {
+    show(sessionID, placement: await childPlacement(of: sessionID))
+  }
+
+  private func show(_ sessionID: String, placement: ChildPlacement?) -> SidebarDestination {
+    guard let placement else {
+      tabs.showChat(sessionID)
+      return .session(sessionID)
+    }
+    tabs.openChild(
+      sessionID, in: placement.ownerID, isSideChat: placement.isSideChat, name: placement.name)
+    tabs.show(.session(placement.ownerID))
+    return .session(placement.ownerID)
+  }
+
+  /// Opens the linked conversation and its own workspace document, even in a parent's tab strip.
+  public func showLinkedFile(_ path: String, commentID: String?, in sessionID: String) async
+    -> SidebarDestination?
+  {
+    guard let account = connection.connectedServer?.accountId else { return nil }
+    let placement = await childPlacement(of: sessionID)
+    guard connection.connectedServer?.accountId == account else { return nil }
+    let destination = show(sessionID, placement: placement)
+    if case .session(let ownerID) = destination, SessionChromeState.isWindowHosted {
+      let chrome = tabs.chrome(ownerID)
+      chrome.linkedFileSessionID = ownerID == sessionID ? nil : sessionID
+      chrome.panel.choice = .open
+    }
+    if workspaces[sessionID] == nil { open(sessionID) }
+    if let workspace = workspaces[sessionID] {
+      Task { await workspace.open(.file(path: path, line: nil), commentID: commentID) }
+    }
+    return destination
+  }
+
+  /// Where `sessionID` shows when it runs under another session; `nil` for a top-level one. A
+  /// session this window knows nothing of is looked up in its agent tree.
+  func childPlacement(of sessionID: String) async -> ChildPlacement? {
+    if let known = knownPlacement(of: sessionID) { return known }
+    // A listed session with no known parent is a top-level one.
+    guard connection.sessionList.sessionWithoutActivity(sessionID) == nil,
+      let core = connection.core
+    else { return nil }
+    let tree: AgentTree
+    do {
+      tree = try await core.agentTree(sessionId: sessionID)
+    } catch {
+      // It still opens, as a session of its own.
+      Logger(subsystem: "ai.omnigent.app", category: "tabs").error(
+        "A linked session's parent is unknown: \(String(describing: error), privacy: .public)")
+      return nil
+    }
+    guard tree.rootId != sessionID else { return nil }
+    let node = tree.nodes.first { $0.sessionId == sessionID }
+    return ChildPlacement(
+      ownerID: tree.rootId, isSideChat: node?.isSideChat ?? false, name: node?.name)
+  }
+
+  /// `sessionID`'s place from what the open conversations and the session list know of it.
+  func knownPlacement(of sessionID: String) -> ChildPlacement? {
+    for (ownerID, group) in tabs.groups {
+      if let tab = group.tabs.first(where: { $0.content.discoverableChildID == sessionID }) {
+        if case .sideChatSession = tab.content {
+          return ChildPlacement(ownerID: ownerID, isSideChat: true, name: nil)
+        }
+        return ChildPlacement(ownerID: ownerID, isSideChat: false, name: tab.title)
+      }
+    }
+    let known = KnownChildren(openSessionIDs.compactMap(connection.openConversation))
+    let list = connection.sessionList
+    let connection = connection
+    let parent = { (id: String) -> String? in
+      if let parent = known.parents[id] ?? list.parent(of: id) { return parent }
+      let settings = connection.openConversation(id)?.header?.settings
+      return [settings?.parentId, settings?.sideChatSourceId].lazy.compactMap(\.self)
+        .first { !$0.isEmpty && $0 != id }
+    }
+    guard var ownerID = parent(sessionID) else { return nil }
+    // A bound on the walk, so a parent link that loops ends it.
+    for _ in 0..<32 {
+      guard let next = parent(ownerID), next != sessionID else { break }
+      ownerID = next
+    }
+    let settings = connection.openConversation(sessionID)?.header?.settings
+    return ChildPlacement(
+      ownerID: ownerID,
+      isSideChat: known.sideChats.contains(sessionID) || settings?.isSideChat == true,
+      name: known.names[sessionID])
+  }
+}
+
+// MARK: - Side Chat Tabs
+
+extension PendingSideChatView: PageContent {}
+
+/// The drafts of side chats whose first message has not created them yet, by tab. Not saved: a
+/// restored new side chat starts empty.
+@Observable
+final class SideChatDrafts {
+  struct Draft: Equatable {
+    var text = ""
+    var isStarting = false
+    var failure: String?
+    /// The first message, while the session's own agent forks the side chat for it.
+    var asked: String?
+    /// The agent has taken longer than ``ForkedSideChats/patience`` to report the fork.
+    var isLate = false
+    /// The model it starts on; `nil` keeps the session's.
+    var model: String?
+    /// The effort it starts on; `nil` keeps the session's.
+    var effort: String?
+
+    /// The side chat did not start: the message is back in the field, with the reason.
+    mutating func giveBack(_ reason: String) {
+      if let asked {
+        text = text.isEmpty ? asked : "\(asked)\n\n\(text)"
+      }
+      asked = nil
+      isStarting = false
+      isLate = false
+      failure = reason
+    }
+  }
+
+  private(set) var drafts: [String: Draft] = [:]
+
+  func draft(_ tabID: String) -> Draft { drafts[tabID] ?? Draft() }
+
+  func update(_ tabID: String, _ change: (inout Draft) -> Void) {
+    var draft = draft(tabID)
+    change(&draft)
+    if drafts[tabID] != draft { drafts[tabID] = draft }
+  }
+
+  func remove(_ tabID: String) {
+    if drafts[tabID] != nil { drafts[tabID] = nil }
+  }
+}
+
+/// Numbers a session's side chats in strip order, as the web's "Side chat 1", "Side chat 2".
+struct SideChatNumbers {
+  private var titles: [String: String] = [:]
+
+  init(_ tabs: [AppTab]) {
+    var counts: [String: Int] = [:]
+    for tab in tabs {
+      guard case .sideChatSession(let parentID, _) = tab.content else { continue }
+      let number = counts[parentID, default: 0] + 1
+      counts[parentID] = number
+      titles[tab.id] = "\(TabKind.sideChat.label) \(number)"
+    }
+  }
+
+  subscript(_ tabID: String) -> String? { titles[tabID] }
+}
+
+/// A new side chat's tab: its draft, until the first send creates the side chat and the tab
+/// shows it (web `startPendingSideChat`).
+struct PendingSideChatTab: PageAdapter {
+  let session: ServerSession
+  let tabID: String
+  let parentID: String
+  let fail: @MainActor (String) -> Void
+
+  var local: Void = ()
+  var identity: AnyHashable { TabPageOwner(session, parentID, tabID) }
+
+  func render(in page: PageAdapterContent<Self>) {
+    let drafts = session.sideChatDrafts
+    let draft = drafts.draft(tabID)
+    let tabID = tabID
+    page.show(
+      PendingSideChatView(
+        draft: NativeValue(
+          get: { drafts.draft(tabID).text },
+          set: { text in drafts.update(tabID) { $0.text = text } }),
+        parent: CreatingSession(
+          id: parentID,
+          title: session.connection.sessionList.sessionWithoutActivity(parentID)?.title),
+        isStarting: draft.isStarting, failure: draft.failure, asked: draft.asked,
+        isLate: draft.isLate,
+        send: { Self.start(session: session, tabID: tabID, parentID: parentID, fail: fail) },
+        dismissFailure: { drafts.update(tabID) { $0.failure = nil } },
+        openParent: { session.tabs.showChat($0) },
+        settings: session.connection.openConversation(parentID).flatMap { parent in
+          Self.settings(parent: parent, draft: draft) { change in drafts.update(tabID, change) }
+        }))
+  }
+
+  /// Sends the tab's draft as the side chat's first message, then shows the side chat in the
+  /// tab. Where the server forks it, a failure before it exists keeps the draft for another try
+  /// and an unsent first message waits in its composer. Where the session's own agent forks it,
+  /// the tab shows the question and waits its turn for the child the session reports.
+  static func start(
+    session: ServerSession, tabID: String, parentID: String,
+    fail: @escaping @MainActor (String) -> Void
+  ) {
+    let drafts = session.sideChatDrafts
+    let text = drafts.draft(tabID).text
+    guard !drafts.draft(tabID).isStarting,
+      !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    else { return }
+    guard let parent = session.connection.openConversation(parentID) else {
+      drafts.update(tabID) { $0.failure = "The conversation isn't open." }
+      return
+    }
+    let harness = parent.header?.settings?.harness
+    let asksAgent = sideChatStart(harness: harness, quote: nil).delivery == .sendToParent
+    drafts.update(tabID) {
+      $0.isStarting = true
+      $0.isLate = false
+      $0.failure = nil
+      if asksAgent {
+        $0.asked = text
+        $0.text = ""
+      }
+    }
+    // The fork is reported with nothing to pair it on, so the tab queues before the request.
+    let wait = asksAgent ? awaitFork(of: parent, session: session, tabID: tabID) : nil
+    let choice = drafts.draft(tabID)
+    Task {
+      let started: StartedSideChat
+      do throws(CoreError) {
+        started = try await parent.tools.startSideChat(
+          text: text, harness: harness, model: choice.model, effort: choice.effort)
+      } catch {
+        if let wait { session.forkedSideChats.cancel(wait, of: parentID) }
+        drafts.update(tabID) {
+          $0.giveBack("Couldn't start a side chat for this session: \(error.message)")
+        }
+        return
+      }
+      // An agent that was asked to fork reports the side chat itself: the queued wait shows it.
+      guard case .created(let created) = started else { return }
+      if case .failed(let error) = created.firstMessage {
+        parent.composer.seedDraft(text, forSession: created.sessionId)
+        fail("The side chat started, but its first message wasn't sent: \(error.message)")
+      }
+      drafts.remove(tabID)
+      session.tabs.replace(
+        tabID, with: .sideChatSession(parentID: parentID, childID: created.sessionId))
+    }
+  }
+
+  /// Queues the tab for the next child `parent` reports: the tab then shows that side chat,
+  /// however long the agent takes, and says so once it is late. A session that closes first
+  /// gives the question back with the reason.
+  private static func awaitFork(
+    of parent: ConversationStore, session: ServerSession, tabID: String
+  ) -> ForkedSideChats.WaitID {
+    let drafts = session.sideChatDrafts
+    let parentID = parent.sessionID
+    return session.forkedSideChats.awaitFork(
+      of: parent,
+      late: { drafts.update(tabID) { $0.isLate = true } },
+      gaveUp: {
+        drafts.update(tabID) {
+          $0.giveBack(
+            "The agent didn't report a side chat for this question. Check it is running, then send again."
+          )
+        }
+      },
+      forked: { childID in
+        // Words typed while waiting go to the side chat's composer.
+        let typed = drafts.draft(tabID).text
+        if !typed.isEmpty { parent.composer.seedDraft(typed, forSession: childID) }
+        drafts.remove(tabID)
+        session.tabs.bindSideChat(tabID, to: childID, of: parentID)
+      })
+  }
+}
+
+extension SessionTabGroups {
+  /// Shows the side chat `childID` in the new side chat's tab `tabID`. When another tab of the
+  /// strip already shows it, that one is selected and the new tab closes. A tab closed while it
+  /// waited leaves the side chat a tab of its own, behind the selected one.
+  func bindSideChat(_ tabID: String, to childID: String, of parentID: String) {
+    guard let (ownerID, _) = tab(tabID) else {
+      openChild(childID, in: parentID, isSideChat: true, name: nil, select: false)
+      return
+    }
+    let group = group(ownerID)
+    if let shown = group.tabs.first(where: { $0.content.conversationID == childID }) {
+      let wasSelected = group.selectedID == tabID
+      group.close(tabID)
+      if wasSelected { group.select(shown.id) }
+    } else {
+      group.replace(tabID, with: .sideChatSession(parentID: parentID, childID: childID))
+    }
+  }
+}
+
+extension WindowTabs {
+  /// Opens a new side chat of `sessionID` with `draft` in its composer, in the tab `id` when it
+  /// is open, else a new one. With `sendNow` (a typed `/side <question>`), the draft is sent.
+  func openPendingSideChat(
+    _ sessionID: String, draft: String, sendNow: Bool, replacing id: String? = nil
+  ) {
+    let content = AppTabContent.sideChatSession(parentID: sessionID, childID: nil)
+    guard let tab = show(content, in: sessionID, replacing: id) else { return }
+    session.sideChatDrafts.update(tab.id) { $0.text = draft }
+    if sendNow {
+      PendingSideChatTab.start(session: session, tabID: tab.id, parentID: sessionID, fail: fail)
+    }
+  }
+}
+
+// MARK: - Side Chat Settings
+
+/// A new side chat's model and effort, chosen before its first message (web `SideChatSettings`
+/// on a pending tab): the menus of the session it forks, with the tab's choice over them.
+extension PendingSideChatTab {
+  /// The settings; `nil` where the session's own agent forks the side chat, or the session
+  /// offers no model menu.
+  /// - Parameters:
+  ///   - parent: The session the side chat forks.
+  ///   - draft: The tab's draft, which holds the choice.
+  ///   - update: Changes the draft.
+  /// - Returns: The settings.
+  static func settings(
+    parent: ConversationStore, draft: SideChatDrafts.Draft,
+    update: @escaping @MainActor ((inout SideChatDrafts.Draft) -> Void) -> Void
+  ) -> PendingSideChatSettings? {
+    let harness = parent.header?.settings?.harness
+    guard sideChatStart(harness: harness, quote: nil).delivery == .forkThenSend else { return nil }
+    let inherited =
+      parent.composer.configuration == nil
+      ? parent.header?.settings.map(ComposerAdapter.configuration)
+      : ComposerAdapter.configuration(parent.composer)
+    guard var configuration = inherited, !configuration.modelOptions.isEmpty else { return nil }
+    configuration = choice(over: configuration, draft: draft)
+    let options = configuration.modelOptions
+    return PendingSideChatSettings(
+      configuration: configuration,
+      selectModel: { model in
+        update { draft in
+          draft.model = model
+          // An effort the new model doesn't take goes back to the model's own.
+          let efforts = options.first { $0.id == model }?.supportedReasoningEfforts ?? []
+          if let effort = draft.effort, !efforts.contains(effort) { draft.effort = nil }
+        }
+      },
+      selectEffort: { effort in update { $0.effort = effort } })
+  }
+
+  /// `configuration` with the tab's model and effort over the session's, and no harness or
+  /// Smart Routing choice: the side chat runs the session's agent.
+  static func choice(over configuration: ComposerConfiguration, draft: SideChatDrafts.Draft)
+    -> ComposerConfiguration
+  {
+    var configuration = configuration
+    configuration.harnessChoices = []
+    configuration.smartRouting = .unavailable
+    configuration.errorMessage = nil
+    configuration.busyReason = nil
+    configuration.isApplying = draft.isStarting
+    if let model = draft.model { configuration.selectedModelId = model }
+    if let effort = draft.effort { configuration.selectedEffort = effort }
+    return configuration
   }
 }

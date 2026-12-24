@@ -18,6 +18,8 @@ pub(super) use input::send_input;
 
 /// A page advertised by the current runner.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "ChromeBrowserPage"))]
 pub struct ChromePage {
     /// Opaque page identifier.
     pub id: String,
@@ -31,6 +33,8 @@ pub struct ChromePage {
 
 /// The host's page list and capabilities for this connection.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "ChromeBrowserState"))]
 pub struct ChromeState {
     /// Whether this runner understands new and close.
     pub tab_controls: bool,

@@ -1,0 +1,15 @@
+# UniFFI Swift binding configuration across workspace crates.
+# All crates compile into the single `OmnigentCoreFFI` Swift module and share the
+# combined `omnigent_ffiFFI` C modulemap, with distinct per-crate bridging headers.
+
+[defaults.bindings.swift]
+ffi_module_name = "omnigent_ffiFFI"
+
+[crates.omnigent_protocol.bindings.swift]
+ffi_module_filename = "omnigent_protocolFFI"
+
+[crates.omnigent_core.bindings.swift]
+ffi_module_filename = "omnigent_coreFFI"
+
+[crates.omnigent_ffi.bindings.swift]
+ffi_module_filename = "omnigent_ffiFFI"

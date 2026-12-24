@@ -38,7 +38,9 @@ fn identity(value: &str) -> Option<(&str, u64)> {
 }
 
 /// A provider-verified pull request summary, usable without opening the full detail.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "DiscoveredPullRequest"))]
 pub struct Candidate {
     /// Canonical provider URL.
     pub url: String,
@@ -71,7 +73,9 @@ impl Candidate {
 }
 
 /// Comparable statistics for one exact list entry.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "PullRequestListStat"))]
 pub struct Stats {
     /// Which provider URL was read.
     pub url: String,
@@ -86,7 +90,9 @@ pub struct Stats {
 }
 
 /// A reference or person the provider suggests at the Markdown caret.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "PullRequestEditorCompletion"))]
 pub struct Completion {
     /// Text inserted into Markdown, with its prefix.
     pub insert: String,

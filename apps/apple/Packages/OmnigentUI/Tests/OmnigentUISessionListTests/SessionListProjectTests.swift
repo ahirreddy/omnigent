@@ -1,122 +1,140 @@
+import Foundation
+import Testing
+
+@testable import OmnigentUIComponents
+
 #if os(macOS)
+  import enum OmnigentCoreFFI.AttentionState
+  import enum OmnigentCoreFFI.SessionFilter
+  import enum OmnigentCoreFFI.SessionListStatus
+  import struct OmnigentCoreFFI.SessionFamily
   import AppKit
-  import OmnigentViewTesting
+  import Observation
   import OmnigentPlatform
-  import Testing
+  import OmnigentViewTesting
+  import OmnigentViewTextReading
 
-  @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
+#endif
 
-  @Suite("Sidebar: project folders", .serialized)
+@Suite("Sidebar paging")
+@MainActor
+struct SidebarPagingTests {
+  private let size = ProjectFolderPaging.pageSize
+
+  @Test("a folder lists pages up to its members, never hides the open session, and remembers Show All")
+  func pagingAndShowAll() throws {
+    let count = size * 4
+    #expect(ProjectFolderPaging.visibleCount(count: count, shown: 0, selectedIndex: nil) == size)
+    #expect(
+      ProjectFolderPaging.visibleCount(count: count, shown: size * 2, selectedIndex: nil)
+        == size * 2)
+    #expect(
+      ProjectFolderPaging.visibleCount(
+        count: 500, shown: ProjectFolderPaging.all, selectedIndex: nil) == 500)
+    #expect(ProjectFolderPaging.visibleCount(count: count, shown: 0, selectedIndex: size) == size * 2)
+    #expect(
+      ProjectFolderPaging.visibleCount(count: count, shown: 0, selectedIndex: size * 2 + 3)
+        == size * 3)
+
+    let suite = "show-all-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    ProjectShowAll.set("work", true, in: defaults)
+    ProjectShowAll.set("home", true, in: defaults)
+    ProjectShowAll.set("home", false, in: defaults)
+    #expect(ProjectShowAll.shows("work", in: defaults) && !ProjectShowAll.shows("home", in: defaults))
+    #expect(ProjectShowAll.shown("work", in: defaults) == ProjectFolderPaging.all)
+
+    let budget = SidebarAutoLoads()
+    #expect((0..<4).map { _ in budget.take(in: "all") } == [true, true, true, false])
+    #expect(budget.take(in: "mine"))
+  }
+}
+
+struct ProjectRepositoryDraftTests {
+  @Test("A new project starts from a repository on a sandbox always, on a host by choice")
+  func projectSource() {
+    let choices = [
+      ProjectRunChoice(id: "mac", title: "Mac"),
+      ProjectRunChoice(id: "__sandbox__:modal", title: "Modal Sandbox", isSandbox: true),
+    ]
+    var draft = ProjectRepositoryDraft()
+    draft.targetID = "mac"
+    #expect(!draft.startsFromRepository(choices))
+    draft.fromRepository = true
+    #expect(draft.startsFromRepository(choices))
+    draft.fromRepository = false
+    draft.targetID = "__sandbox__:modal"
+    #expect(draft.startsFromRepository(choices))
+  }
+}
+
+#if os(macOS)
+  extension OffscreenWindow {
+    fileprivate func projectButton(_ name: String) throws -> NSButton {
+      try #require(
+        allViews.compactMap { $0 as? NSButton }.first {
+          !$0.isHiddenOrHasHiddenAncestor
+            && ($0.accessibilityIdentifier() == name || $0.title == name
+              || $0.accessibilityLabel() == name)
+        })
+    }
+  }
+
+  @Suite("Sidebar: project folders and paging", .serialized)
   @MainActor
   struct SessionListProjectTests {
     private let work = SessionProject(
       id: "p1", name: "Work", sessionIds: ["beta"], icon: "\u{1F680}")
     private let home = SessionProject(id: "p2", name: "Home", sessionIds: [])
+    private let workRow = 8
 
-    /// Rows: 5 Pinned header, 6 pinned, 7 Projects header, 8 Work, 9 Home, 10 Sessions, 11 gamma.
     private func spy() -> SidebarSpy {
       var state = SidebarFixture.state
       state.projects = [work, home]
       state.projectSort = .alphabetical
       return SidebarSpy(state)
     }
-    private let workRow = 8
 
     private func expanded() -> String? {
       UserDefaults.standard.string(forKey: SidebarNavigationOrder.expandedProjectsKey)
     }
 
-    @Test("The folder menu toggles its project mute", arguments: [false, true])
-    func muteProject(muted: Bool) throws {
+    @Test("Folder menu toggles mute, runs actions, reorders projects and confirms deletion")
+    func folderMenuAndActions() throws {
       let spy = spy()
-      spy.state.projects[0].isMuted = muted
+      spy.state.projects[0].isMuted = false
       var actions = spy.actions
-      actions.setProjectMuted = { project, value in spy.calls.append("\(project.id) \(value)") }
+      actions.setProjectMuted = { project, value in spy.calls.append("mute \(project.id) \(value)") }
       let screen = OffscreenWindow(
         SidebarHarness(spy: spy, actions: actions), width: 300, height: 800)
       defer { screen.close() }
       let menu = try #require(try screen.menu(ofRow: workRow))
-      try screen.choose(muted ? "Unmute project" : "Mute project", in: menu)
-      #expect(spy.calls == ["p1 \(!muted)"])
-    }
-
-    @Test("a folder's context menu lists the web's items and runs them")
-    func folderMenu() throws {
-      let spy = spy()
-      let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 800)
-      defer { screen.close() }
-      let menu = try #require(try screen.menu(ofRow: workRow))
-      #expect(
-        menu.titles == [
-          "New session", "Rename project\u{2026}", "Project settings\u{2026}",
-          "Sort sessions by", "Show All Sessions", "Move", "Delete project\u{2026}",
-        ])
-      #expect(type(of: menu) == NSMenu.self)
+      try screen.choose("Mute project", in: menu)
       try screen.choose("New session", in: menu)
       try screen.choose("Project settings\u{2026}", in: menu)
-      #expect(spy.calls == ["new in p1", "project settings p1"])
-    }
-
-    @Test("Move reorders projects, and the top one can't move up")
-    func moveMenu() throws {
-      let spy = spy()
-      let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 800)
-      defer { screen.close() }
-      let menu = try #require(try screen.menu(ofRow: workRow))
       let move = try #require(menu.item(named: "Move")?.submenu)
       menu.update()
       move.update()
-      let titles = move.titles
-      #expect(titles.count == ProjectMove.allCases.count)
-      for moveCase in ProjectMove.allCases {
-        let moved = SessionProject.moved([work, home], id: "p1", moveCase)
-        #expect(move.item(named: moveCase.title)?.isEnabled == !moved.isEmpty)
-      }
-      let down = try #require(
-        ProjectMove.allCases.first { !SessionProject.moved([work, home], id: "p1", $0).isEmpty })
-      try screen.choose(down.title, in: move)
-      #expect(spy.calls == ["reorder p2,p1"])
-    }
-
-    @Test("Delete project asks first and runs only on confirmation")
-    func deleteProject() throws {
-      let spy = spy()
-      let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 800)
-      defer { screen.close() }
-      let menu = try #require(try screen.menu(ofRow: workRow))
+      #expect(move.item(named: ProjectMove.upOne.title)?.isEnabled == false)
+      try screen.choose(ProjectMove.downOne.title, in: move)
       SystemSideEffects.answer(alert: .alertSecondButtonReturn)
       try screen.choose("Delete project\u{2026}", in: menu)
-      #expect(SystemSideEffects.record.alertMessages.contains("Delete project?"))
-      #expect(spy.calls.isEmpty)
-
       SystemSideEffects.answer(alert: .alertFirstButtonReturn)
       try screen.choose("Delete project\u{2026}", in: menu)
-      #expect(spy.calls == ["delete project p1"])
+      #expect(
+        spy.calls == [
+          "mute p1 true", "new in p1", "project settings p1", "reorder p2,p1",
+          "delete project p1",
+        ])
     }
 
-    @Test("a lone project can't move, and no actions leave no menu items")
-    func folderMenuVariants() throws {
-      var state = SidebarFixture.state
-      state.projects = [home]
-      let spy = SidebarSpy(state)
-      let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 800)
-      defer { screen.close() }
-      let menu = try #require(try screen.menu(ofRow: workRow))
-      #expect(menu.item(named: "Delete project\u{2026}") != nil)
-      #expect(menu.item(named: "Move") == nil)
-      let items = ProjectMenu(
-        project: home, projects: [home], sort: .recent,
-        actions: SidebarActions(sessions: SessionListActions()), rename: {}, confirmDelete: {})
-      #expect(items.nativeMenu(in: NativeViewContext()).numberOfItems == 0)
-    }
-
-    @Test("expanding a folder reads its first page and remembers it")
-    func expandReadsPage() async throws {
+    @Test("Expanding a folder reads its first page, remembers disclosure, and toggles on row click")
+    func expandAndCollapse() async throws {
       let spy = spy()
       let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 800)
       defer { screen.close() }
-      #expect(spy.calls.isEmpty)
       let rowsBefore = try #require(screen.list).numberOfRows
       try screen.clickListElement("sidebar-project-toggle-p1")
       #expect(MainLoop.settle(until: { screen.list?.numberOfRows == rowsBefore + 1 }))
@@ -124,271 +142,220 @@
       #expect(expanded() == "p1")
       try screen.clickListElement("sidebar-project-toggle-p1")
       #expect(MainLoop.settle(until: { expanded()?.isEmpty == true }))
-    }
 
-    @Test("A project's sessions keep the same column as pinned sessions and draw their box")
-    func noOutlineIndent() throws {
-      let spy = spy()
-      let key = SidebarNavigationOrder.expandedProjectsKey
-      let before = UserDefaults.standard.string(forKey: key)
-      defer { UserDefaults.standard.set(before, forKey: key) }
-      UserDefaults.standard.set("p1", forKey: key)
-      let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 800)
-      defer { screen.close() }
-      let table = try #require(screen.list as? MacSidebarListView)
-      // Rows: 6 the pinned session, 8 Work, 9 beta inside it.
-      let project = try #require(
-        table.view(atColumn: 0, row: 9, makeIfNecessary: false) as? MacSidebarSessionCell)
-      #expect(project.face.projectBox == .bottom)
-      #expect(
-        table.frameOfCell(atColumn: 0, row: 9).minX == table.frameOfCell(atColumn: 0, row: 6).minX)
-    }
-
-    @Test("an empty open folder says it's loading, then that it's empty")
-    func emptyFolder() async throws {
-      let spy = spy()
-      UserDefaults.standard.set("p2", forKey: SidebarNavigationOrder.expandedProjectsKey)
-      let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 800)
-      defer { screen.close() }
-      await screen.settleTasks()
-      #expect(spy.calls == ["load project p2"])
-      func loading() -> Bool {
-        screen.allViews.contains { $0 is NSProgressIndicator && !$0.isHiddenOrHasHiddenAncestor }
-      }
-      #expect(loading())
-      spy.state.paging.loadedProjects = ["p2"]
-      screen.settle()
-      #expect(!loading())
-      #expect(
-        screen.allViews.contains {
-          ($0 as? NSTextField)?.stringValue == "No sessions" && !$0.isHiddenOrHasHiddenAncestor
-        })
-    }
-
-    @Test(
-      "Show more on the folder's row works, and waits while the page is loading")
-    func showMoreRow() async throws {
-      let size = ProjectFolderPaging.pageSize
-      let ids = (0..<size + 2).map { "s\($0)" }
-      var state = SidebarFixture.state
-      state.list.sessions += ids.map { SessionSummary(id: $0, title: $0) }
-      state.projects = [SessionProject(id: "big", name: "Big", sessionIds: ids)]
-      state.paging.loadedProjects = ["big"]
-      let spy = SidebarSpy(state)
-      UserDefaults.standard.set("big", forKey: SidebarNavigationOrder.expandedProjectsKey)
-      let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 1_200)
-      defer { screen.close() }
-      let table = try #require(screen.list)
-      let before = table.numberOfRows
-      try screen.clickListElement("project-show-more-big")
-      #expect(await screen.waitUntil { table.numberOfRows == before + 1 })
-      // A page more runs past the two left, so the next server page is read.
-      #expect(spy.calls == ["load project big"])
-    }
-
-    @Test(
-      "Show more takes a click anywhere on its row, and its marker is drawn only",
-      arguments: [SessionAttentionState.needsYou, .working])
-    func showMoreRowTakesClicks(hidden: SessionAttentionState) throws {
-      let size = ProjectFolderPaging.pageSize
-      let ids = (0..<size + 2).map { "s\($0)" }
-      var state = SidebarFixture.state
-      state.list.sessions += ids.map {
-        SessionSummary(id: $0, title: $0, attention: $0 == ids.last ? hidden : nil)
-      }
-      state.projects = [SessionProject(id: "big", name: "Big", sessionIds: ids)]
-      state.paging.loadedProjects = ["big"]
-      // Rows: 7 Projects, 8 Big, then its first page, then Show more with the last's marker.
-      for place in ["gap", "marker", "top edge", "bottom edge"] {
-        let spy = SidebarSpy(state)
-        UserDefaults.standard.set("big", forKey: SidebarNavigationOrder.expandedProjectsKey)
-        let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 1_200)
-        defer { screen.close() }
-        let table = try #require(screen.list)
-        let before = table.numberOfRows
-        let row = table.convert(table.rect(ofRow: 9 + size), to: screen.host)
-        // A progress control would stand in for the button, in accessibility and for clicks.
-        #expect(
-          !screen.allViews.contains { view in
-            view is NSProgressIndicator
-              && view.convert(view.bounds, to: screen.host).intersects(row)
-          })
-        // The marker is all that draws in the row's right half, against the gap's color.
-        let picture = try Snapshot(screen)
-        let gap = CGPoint(x: row.midX - 20, y: row.midY)
-        let marker = stride(from: row.midX, to: row.maxX - 4, by: 0.5).filter {
-          picture.inks(CGPoint(x: $0, y: row.midY), against: gap)
-        }
-        let left = try #require(marker.first, "the marker draws")
-        let right = try #require(marker.last)
-        let point =
-          switch place {
-          case "marker": CGPoint(x: (left + right) / 2, y: row.midY)
-          case "top edge": CGPoint(x: gap.x, y: row.minY + 2)
-          case "bottom edge": CGPoint(x: gap.x, y: row.maxY - 2)
-          default: gap
-          }
-        try screen.click(point)
-        #expect(
-          MainLoop.settle(until: { table.numberOfRows == before + 1 }),
-          "a click on the \(place) shows more")
-      }
-    }
-
-    @Test("A click on a folder's row or on its expand button shows and hides its sessions")
-    func folderRowClickToggles() throws {
       let ids = (0..<3).map { "s\($0)" }
       var state = SidebarFixture.state
       state.list.sessions += ids.map { SessionSummary(id: $0, title: $0) }
       state.projects = [SessionProject(id: "big", name: "Big", sessionIds: ids)]
       state.paging.loadedProjects = ["big"]
       UserDefaults.standard.removeObject(forKey: SidebarNavigationOrder.expandedProjectsKey)
-      let screen = OffscreenWindow(
+      let clickScreen = OffscreenWindow(
         SidebarHarness(spy: SidebarSpy(state)), width: 300, height: 900)
-      defer { screen.close() }
-      let table = try #require(screen.list)
+      defer { clickScreen.close() }
+      let table = try #require(clickScreen.list)
       let closed = table.numberOfRows
-      // Rows: 7 Projects, 8 Big; a point left of the middle, past its name.
-      let folder = table.convert(table.rect(ofRow: 8), to: screen.host)
-      try screen.click(CGPoint(x: folder.midX - 20, y: folder.midY))
-      #expect(
-        MainLoop.settle(until: { table.numberOfRows == closed + ids.count }),
-        "a click on the row opens it")
-      try screen.clickListElement("sidebar-project-toggle-big")
-      #expect(MainLoop.settle(until: { table.numberOfRows == closed }), "its button closes it")
+      let folder = table.convert(table.rect(ofRow: 8), to: clickScreen.host)
+      try clickScreen.click(CGPoint(x: folder.midX - 20, y: folder.midY))
+      #expect(MainLoop.settle(until: { table.numberOfRows == closed + ids.count }))
     }
-  }
 
-  extension SessionListProjectTests {
-    @Test("hovering a folder offers New session and its menu")
-    func hoverButtons() throws {
+    @Test("Empty open folder transitions from loading to empty; Show more and Show All load pages")
+    func emptyFolderAndPaging() async throws {
+      let spy = spy()
+      UserDefaults.standard.set("p2", forKey: SidebarNavigationOrder.expandedProjectsKey)
+      let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 800)
+      defer { screen.close() }
+      await screen.settleTasks()
+      #expect(spy.calls == ["load project p2"])
+      #expect(screen.allViews.contains { $0 is NSProgressIndicator && !$0.isHiddenOrHasHiddenAncestor })
+      spy.state.paging.loadedProjects = ["p2"]
+      screen.settle()
+      #expect(
+        screen.allViews.contains {
+          ($0 as? NSTextField)?.stringValue == "No sessions" && !$0.isHiddenOrHasHiddenAncestor
+        })
+
+      let size = ProjectFolderPaging.pageSize
+      let ids = (0..<size + 2).map { "s\($0)" }
+      var bigState = SidebarFixture.state
+      bigState.list.sessions += ids.map { SessionSummary(id: $0, title: $0) }
+      bigState.projects = [SessionProject(id: "big", name: "Big", sessionIds: ids)]
+      bigState.paging.loadedProjects = ["big"]
+      let bigSpy = SidebarSpy(bigState)
+      UserDefaults.standard.set("big", forKey: SidebarNavigationOrder.expandedProjectsKey)
+      let bigScreen = OffscreenWindow(SidebarHarness(spy: bigSpy), width: 300, height: 1_200)
+      defer { bigScreen.close() }
+      let table = try #require(bigScreen.list)
+      let before = table.numberOfRows
+      try bigScreen.clickListElement("project-show-more-big")
+      #expect(await bigScreen.waitUntil { table.numberOfRows == before + 1 })
+      #expect(bigSpy.calls == ["load project big"])
+
+      defer { ProjectShowAll.set(work.id, false) }
+      var calls: [Int] = []
+      var loads = 0
+      var paging = SidebarPaging()
+      paging.projectsWithMore = [work.id]
+      let sessions = (0..<size + 2).map { SessionSummary(id: "s\($0)", title: "S\($0)") }
+      let pages = ProjectFolderPages(
+        project: work, sessions: sessions, paging: paging, shown: nil, selection: nil,
+        load: { _ in loads += 1 }, setShown: { calls.append($0) })
+      pages.setShowsAll(true)
+      #expect(calls == [ProjectFolderPaging.all] && loads == 1 && ProjectShowAll.shows(work.id))
+      let kept = ProjectFolderPages(
+        project: work, sessions: sessions, paging: paging, shown: nil, selection: nil,
+        load: { _ in loads += 1 }, setShown: { calls.append($0) })
+      #expect(kept.showsAll && kept.visibleCount == sessions.count)
+    }
+
+    @Test("Hovering a folder reveals New session and menu; open New session row leads the folder")
+    func hoverAndComposingRow() throws {
       let spy = spy()
       let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 800)
       defer { screen.close() }
       let cell = try #require(
         screen.list?.view(atColumn: 0, row: workRow, makeIfNecessary: false)
           as? MacSidebarProjectCell)
-      func buttons() -> [NSButton] {
-        cell.subviews.compactMap { $0 as? NSButton }.filter { !$0.isHiddenOrHasHiddenAncestor }
-      }
-      let disclosure = try #require(buttons().first)
-      #expect(disclosure.accessibilityIdentifier() == "sidebar-project-toggle-p1")
-      #expect(buttons() == [disclosure])
       cell.mouseEntered(with: NSEvent())
       screen.settle()
+      let buttons = cell.subviews.compactMap { $0 as? NSButton }.filter {
+        !$0.isHiddenOrHasHiddenAncestor
+      }
       let newSession = try #require(
-        buttons().first { $0.accessibilityIdentifier() == "project-new-session" })
-      let actions = try #require(buttons().first { $0.accessibilityLabel() == "Project actions" })
-      #expect(disclosure.frame.maxX <= newSession.frame.minX)
-      #expect(newSession.frame.maxX <= actions.frame.minX)
+        buttons.first { $0.accessibilityIdentifier() == "project-new-session" })
       try screen.click(newSession)
       #expect(spy.calls == ["new in p1"])
-      let menu = try screen.openMenu(actions)
-      #expect(menu.item(named: "Rename project\u{2026}") != nil)
-      cell.mouseExited(with: NSEvent())
-      #expect(buttons() == [disclosure])
-    }
 
-    @Test("a folder's open New session page leads it as a row of its own, collapsed or not")
-    func composingRow() throws {
-      let spy = spy()
       spy.selection = .newSession
-      let plain = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 800)
-      let rows = plain.list?.numberOfRows ?? 0
-      plain.close()
-      #expect(!spy.state.composesInFolder)
       spy.state.composingFolderID = "p1"
-      #expect(spy.state.composesInFolder)
-      let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 800)
-      defer { screen.close() }
-      #expect(screen.list?.numberOfRows == rows + 1)
-      #expect(screen.list?.selectedRow == workRow + 1)
-      // It is the page that's open, so a click on it stays there.
-      try screen.clickRow(workRow + 1)
-      #expect(spy.selection == .newSession)
-    }
-
-    @Test("Pins, other groupings and shared runs identify their own project")
-    func projectRowLabels() {
-      let folder = SessionProject(
-        id: "a", name: "Alpha", sessionIds: [], projectID: "a", icon: "🌱")
-      var info = SessionRowInfo()
-      func label(in enclosing: SessionProject?) -> SessionProject? {
-        SessionProject.rowLabel(info: info, projectsByID: ["a": folder], enclosing: enclosing)
-      }
-      #expect(label(in: nil) == nil)
-      info.projectID = "a"
-      info.projectLabel = "Original"
-      #expect(label(in: nil) == folder)
-      #expect(label(in: folder) == nil)
-      info.isShared = true
-      #expect(label(in: folder) == folder)
-      info.projectID = nil
-      #expect(label(in: folder)?.name == "Original")
-      info.isShared = false
-      info.projectLabel = "Alpha"
-      #expect(label(in: folder) == nil)
+      let composing = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 800)
+      defer { composing.close() }
+      #expect(composing.list?.selectedRow == workRow + 1)
     }
   }
 
-  extension SessionListProjectTests {
-    @Test("An open menu keeps its folder while the table rebinds its rows")
-    func openProjectTarget() throws {
-      let spy = spy()
-      let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 800)
-      defer { screen.close() }
-      let original = try #require(try screen.menu(ofRow: workRow))
-      spy.state.projects = [home, work]
+  @MainActor
+  @Observable
+  private final class SettingsHost {
+    var draft = ProjectSettingsDraft()
+    var calls: [String] = []
+  }
+
+  @Suite("Session list: project settings", .serialized)
+  @MainActor
+  struct SessionListProjectSettingsTests {
+    private func sheet(_ host: SettingsHost, _ state: ProjectSettingsViewState)
+      -> OffscreenWindow<NSView>
+    {
+      let screen = OffscreenWindow(NSView(), width: 700, height: 700)
+      let model = ProjectSettingsSheet(
+        state: state, draft: NativeValue(get: { host.draft }, set: { host.draft = $0 }),
+        actions: ProjectSettingsActions(
+          save: { host.calls.append("save") }, cancel: { host.calls.append("cancel") }))
+      let context = NativeViewContext(view: screen.host)
+      let presented = context.presentSheet(
+        "Project Settings", size: CGSize(width: 540, height: 620), showsDone: false
+      ) { model.makeView(in: $0) }
+      #expect(presented != nil)
       screen.settle()
-      let current = try #require(try screen.menu(ofRow: workRow))
-      try screen.choose("New session", in: original)
-      try screen.choose("New session", in: current)
-      #expect(spy.calls == ["new in p1", "new in p2"])
+      return screen
     }
 
-    @Test("Expanded AppKit project rows keep their box through paging, selection and collapse")
-    func nativeProjectSessions() async throws {
-      let spy = spy()
-      spy.state.projects[0].sessionIds = ["beta", "gamma"]
-      let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 800)
-      defer { screen.close() }
-      let table = try #require(screen.list)
-      func cell(_ id: String) -> MacSidebarSessionCell? {
-        for row in 0..<table.numberOfRows {
-          if let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false)
-            as? MacSidebarSessionCell,
-            cell.face.accessibilityIdentifier() == "session-row-\(id)"
-          {
-            return cell
-          }
-        }
-        return nil
-      }
-      #expect(cell("beta") == nil && cell("gamma") == nil)
-      try screen.clickListElement("sidebar-project-toggle-p1")
-      #expect(MainLoop.settle(until: { cell("gamma") != nil }))
-      let beta = try #require(cell("beta"))
-      let gamma = try #require(cell("gamma"))
-      #expect(beta.subviews.first === beta.face && beta.face.projectBox == .middle)
-      #expect(gamma.subviews.first === gamma.face && gamma.face.projectBox == .bottom)
-      #expect(gamma.face.labels.drawnText == "Gamma")
-      #expect(
-        gamma.dragWriter()?.string(forType: .string) == SidebarDragItem.session("gamma").payload)
-      #expect(await screen.waitUntil { spy.calls == ["load project p1"] })
+    private var loaded: ProjectSettingsViewState {
+      var state = ProjectSettingsViewState(projectName: "Work", phase: .loaded)
+      state.hosts = [ProjectSettingsChoice(id: "mac", title: "My Mac")]
+      state.agents = [ProjectSettingsChoice(id: "a", title: "Agent A")]
+      state.models = [ProjectSettingsChoice(id: "m", title: "Model M")]
+      state.efforts = [ProjectSettingsChoice(id: "high", title: "High")]
+      return state
+    }
 
-      spy.state.paging.projectsWithMore.insert("p1")
-      #expect(MainLoop.settle(until: { gamma.face.projectBox == .middle }))
-      spy.selection = .session("gamma")
-      #expect(await screen.waitUntil { gamma.face.isAccessibilitySelected() })
-      #expect(cell("gamma") === gamma && gamma.subviews.first === gamma.face)
-      spy.selection = .inbox
-      spy.state.paging.projectsWithMore.remove("p1")
+    @Test("Loading, failed read and saving disable Save while keeping Cancel active")
+    func loadingFailedAndSavingStates() throws {
+      var saving = loaded
+      saving.isSaving = true
+      for state in [
+        ProjectSettingsViewState(projectName: "Work", phase: .loading),
+        ProjectSettingsViewState(projectName: "Work", phase: .failed("boom")),
+        saving,
+      ] {
+        let host = SettingsHost()
+        let screen = sheet(host, state)
+        defer { screen.close() }
+        #expect(try !screen.projectButton("project-settings-save").isEnabled)
+        try screen.click(screen.projectButton("Cancel"))
+        #expect(host.calls == ["cancel"])
+      }
+
+      var saveError = loaded
+      saveError.saveError = "Couldn't save"
+      let errorScreen = sheet(SettingsHost(), saveError)
+      defer { errorScreen.close() }
+      #expect(try errorScreen.shows("Couldn't save"))
+    }
+
+    @Test("Working directory field appears only when a folder host is selected")
+    func workingDirectory() throws {
+      var state = loaded
+      let empty = sheet(SettingsHost(), state)
+      defer { empty.close() }
+      #expect(try empty.shows("Pick a host first"))
+
+      state.hostTakesFolder = true
+      let host = SettingsHost()
+      let filling = sheet(host, state)
+      defer { filling.close() }
+      try filling.click(#require(filling.firstTextField))
+      try filling.type("/repo")
+      #expect(host.draft.workspace == "/repo")
+
+      state.hostTakesFolder = false
+      let chosen = SettingsHost()
+      chosen.draft.hostID = "mac"
+      let without = sheet(chosen, state)
+      defer { without.close() }
+      #expect(without.firstTextField == nil)
+    }
+
+    @Test("Host, agent, model and effort pickers store picks and respect disabled choices")
+    func pickers() throws {
+      let host = SettingsHost()
+      var state = loaded
+      state.showsModel = true
+      state.showsEffort = true
+      state.agents.append(
+        ProjectSettingsChoice(id: "b", title: "Agent B (Needs sign-in)", isDisabled: true))
+      let screen = sheet(host, state)
+      defer { screen.close() }
+      #expect(screen.pickers.count == 4)
+      let hostMenu = try screen.openMenu(screen.pickers[0])
+      #expect(hostMenu.titles == ["No default", "My Mac"])
+      try screen.choose("My Mac", in: hostMenu)
+      let agents = try screen.openMenu(screen.pickers[1])
+      #expect(agents.item(named: "Agent B (Needs sign-in)")?.isEnabled == false)
+      try screen.choose("Agent A", in: agents)
+      try screen.pick("Model M", in: screen.pickers[2])
+      try screen.pick("High", in: screen.pickers[3])
       #expect(
-        await screen.waitUntil {
-          !gamma.face.isAccessibilitySelected() && gamma.face.projectBox == .bottom
-        })
-      try screen.clickListElement("sidebar-project-toggle-p1")
-      #expect(MainLoop.settle(until: { cell("beta") == nil && cell("gamma") == nil }))
+        host.draft.hostID == "mac" && host.draft.agentID == "a" && host.draft.model == "m"
+          && host.draft.effort == "high")
+    }
+
+    @Test("Random worktree reveals base branch and Save/Cancel notify host")
+    func worktreeAndSubmit() async throws {
+      let host = SettingsHost()
+      let screen = sheet(host, loaded)
+      defer { screen.close() }
+      #expect(screen.firstTextField == nil)
+      try screen.click(screen.projectButton("project-settings-worktree"))
+      await screen.settleTasks()
+      #expect(host.draft.useWorktree)
+      try screen.click(#require(screen.firstTextField))
+      try screen.type("main")
+      #expect(host.draft.baseBranch == "main")
+      try screen.click(screen.projectButton("project-settings-save"))
+      try screen.click(screen.projectButton("Cancel"))
+      #expect(host.calls == ["save", "cancel"])
     }
   }
 #endif

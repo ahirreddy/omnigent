@@ -4,67 +4,18 @@
 //! messages that run and save workflows and the steps' graph are computed there.
 
 use omnigent_core::session_journal as journal;
+pub use omnigent_core::workflows::graph::{StepEdge, StepNode, StepsLayout};
+pub use omnigent_core::workflows::proposal::{DescriptionEdit, DescriptionWrite, SourcePosition};
+pub use omnigent_core::workflows::runs::{PlanRunControl, RunState, RunStateKind};
 use omnigent_core::workflows::{self as core, graph, proposal, runs};
+pub use omnigent_core::workflows::{
+    RunProgress, RunSessionStatus, RunStarter, SavedWorkflow, SavedWorkflowRun, WorkflowPage,
+};
 
 use crate::automations::AutomationGrant;
 use crate::client::ClientCore;
 use crate::errors::CoreError;
 use crate::session_journal::{GraphRevision, JournalEntry, PlanStep, StepState, TaskAction};
-
-/// One of the caller's saved workflows, or one shared with them.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct SavedWorkflow {
-    /// Bare 32-character hex id.
-    pub id: String,
-    /// One line, unique among its owner's workflows.
-    pub name: String,
-    /// What it does and what a run needs.
-    pub description: String,
-    /// It has no saved plan and cannot run yet.
-    pub is_draft: bool,
-    /// Someone shared it with the caller, who may view, run and copy it.
-    pub shared_with_me: bool,
-    /// The owner's name, on one shared with the caller.
-    pub owner_display_name: Option<String>,
-    /// `false` when the server can't keep its grants.
-    pub shareable: bool,
-    /// When it was saved, in epoch seconds.
-    pub created_at: i64,
-    /// Its last write, in epoch seconds.
-    pub updated_at: i64,
-}
-
-impl From<core::SavedWorkflow> for SavedWorkflow {
-    fn from(workflow: core::SavedWorkflow) -> Self {
-        Self {
-            id: workflow.id,
-            name: workflow.name,
-            description: workflow.description,
-            is_draft: workflow.is_draft,
-            shared_with_me: workflow.shared_with_me,
-            owner_display_name: workflow.owner_display_name,
-            shareable: workflow.shareable,
-            created_at: workflow.created_at,
-            updated_at: workflow.updated_at,
-        }
-    }
-}
-
-impl From<SavedWorkflow> for core::SavedWorkflow {
-    fn from(workflow: SavedWorkflow) -> Self {
-        Self {
-            id: workflow.id,
-            name: workflow.name,
-            description: workflow.description,
-            is_draft: workflow.is_draft,
-            shared_with_me: workflow.shared_with_me,
-            owner_display_name: workflow.owner_display_name,
-            shareable: workflow.shareable,
-            created_at: workflow.created_at,
-            updated_at: workflow.updated_at,
-        }
-    }
-}
 
 /// A saved workflow with its steps.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
@@ -82,8 +33,8 @@ pub struct WorkflowDetail {
 impl From<core::WorkflowDetail> for WorkflowDetail {
     fn from(detail: core::WorkflowDetail) -> Self {
         Self {
-            workflow: detail.workflow.into(),
-            steps: detail.steps.into_iter().map(Into::into).collect(),
+            workflow: detail.workflow,
+            steps: detail.steps,
             planning_session_id: detail.planning_session_id,
             description_source: detail.description_source,
         }
@@ -93,65 +44,12 @@ impl From<core::WorkflowDetail> for WorkflowDetail {
 impl From<WorkflowDetail> for core::WorkflowDetail {
     fn from(detail: WorkflowDetail) -> Self {
         Self {
-            workflow: detail.workflow.into(),
-            steps: detail.steps.into_iter().map(Into::into).collect(),
+            workflow: detail.workflow,
+            steps: detail.steps,
             planning_session_id: detail.planning_session_id,
             description_source: detail.description_source,
         }
     }
-}
-
-/// One page of workflows.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct WorkflowPage {
-    /// The page's workflows.
-    pub workflows: Vec<SavedWorkflow>,
-    /// The cursor for the next page; `nil` on the last.
-    pub next_cursor: Option<String>,
-}
-
-impl From<core::WorkflowPage> for WorkflowPage {
-    fn from(page: core::WorkflowPage) -> Self {
-        Self {
-            workflows: page.workflows.into_iter().map(Into::into).collect(),
-            next_cursor: page.next_cursor,
-        }
-    }
-}
-
-/// A run's session status.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum RunSessionStatus {
-    /// Not working.
-    Idle,
-    /// Working.
-    Running,
-    /// Failed.
-    Failed,
-}
-
-/// Where a run's latest plan stands, counted by each step's newest status.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct RunProgress {
-    /// Steps in the plan.
-    pub total: u32,
-    /// Steps in progress.
-    pub started: u32,
-    /// Steps done.
-    pub done: u32,
-    /// Steps waiting for the user.
-    pub needs_input: u32,
-    /// Steps that failed.
-    pub failed: u32,
-}
-
-/// The session that started a workflow run.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct RunStarter {
-    /// Its id.
-    pub session_id: String,
-    /// Its title; empty when it has none yet.
-    pub title: String,
 }
 
 /// One run of a saved workflow: a session that started it.
@@ -217,28 +115,15 @@ impl From<core::WorkflowRun> for WorkflowRun {
             title: run.title,
             started_at: run.started_at,
             is_current: run.is_current,
-            session_status: match run.session_status {
-                core::RunSessionStatus::Idle => RunSessionStatus::Idle,
-                core::RunSessionStatus::Running => RunSessionStatus::Running,
-                core::RunSessionStatus::Failed => RunSessionStatus::Failed,
-            },
+            session_status: run.session_status,
             background_work_running: run.background_work_running,
             sandbox_launching: run.sandbox_launching,
             archived: run.archived,
-            progress: RunProgress {
-                total: run.progress.total,
-                started: run.progress.started,
-                done: run.progress.done,
-                needs_input: run.progress.needs_input,
-                failed: run.progress.failed,
-            },
-            steps: run.steps.into_iter().map(Into::into).collect(),
+            progress: run.progress,
+            steps: run.steps,
             statuses: run.statuses.into_iter().map(Into::into).collect(),
             workflow_name: run.workflow_name,
-            started_by: run.started_by.map(|starter| RunStarter {
-                session_id: starter.session_id,
-                title: starter.title,
-            }),
+            started_by: run.started_by,
             descendant_runs: run.descendant_runs.into_iter().map(Into::into).collect(),
             descendant_run_count: run.descendant_run_count,
             descendant_runs_cursor: run.descendant_runs_cursor,
@@ -257,28 +142,15 @@ impl From<WorkflowRun> for core::WorkflowRun {
             title: run.title,
             started_at: run.started_at,
             is_current: run.is_current,
-            session_status: match run.session_status {
-                RunSessionStatus::Idle => core::RunSessionStatus::Idle,
-                RunSessionStatus::Running => core::RunSessionStatus::Running,
-                RunSessionStatus::Failed => core::RunSessionStatus::Failed,
-            },
+            session_status: run.session_status,
             background_work_running: run.background_work_running,
             sandbox_launching: run.sandbox_launching,
             archived: run.archived,
-            progress: core::RunProgress {
-                total: run.progress.total,
-                started: run.progress.started,
-                done: run.progress.done,
-                needs_input: run.progress.needs_input,
-                failed: run.progress.failed,
-            },
-            steps: run.steps.into_iter().map(Into::into).collect(),
+            progress: run.progress,
+            steps: run.steps,
             statuses: run.statuses.into_iter().map(Into::into).collect(),
             workflow_name: run.workflow_name,
-            started_by: run.started_by.map(|starter| core::RunStarter {
-                session_id: starter.session_id,
-                title: starter.title,
-            }),
+            started_by: run.started_by,
             descendant_runs: run.descendant_runs.into_iter().map(Into::into).collect(),
             descendant_run_count: run.descendant_run_count,
             descendant_runs_cursor: run.descendant_runs_cursor,
@@ -305,65 +177,6 @@ impl From<core::WorkflowRunPage> for WorkflowRunPage {
     }
 }
 
-/// How a run's row looks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum RunStateKind {
-    /// A step waits for the user.
-    Waiting,
-    /// Every step finished.
-    Done,
-    /// The session works on it.
-    Running,
-    /// A step or the session failed.
-    Failed,
-    /// It stopped partway.
-    Stopped,
-}
-
-impl From<runs::RunStateKind> for RunStateKind {
-    fn from(kind: runs::RunStateKind) -> Self {
-        match kind {
-            runs::RunStateKind::Waiting => Self::Waiting,
-            runs::RunStateKind::Done => Self::Done,
-            runs::RunStateKind::Running => Self::Running,
-            runs::RunStateKind::Failed => Self::Failed,
-            runs::RunStateKind::Stopped => Self::Stopped,
-        }
-    }
-}
-
-impl From<RunStateKind> for runs::RunStateKind {
-    fn from(kind: RunStateKind) -> Self {
-        match kind {
-            RunStateKind::Waiting => Self::Waiting,
-            RunStateKind::Done => Self::Done,
-            RunStateKind::Running => Self::Running,
-            RunStateKind::Failed => Self::Failed,
-            RunStateKind::Stopped => Self::Stopped,
-        }
-    }
-}
-
-/// A run's state and its one line ("2 of 5 done").
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct RunState {
-    /// The kind, for its glyph.
-    pub kind: RunStateKind,
-    /// The line.
-    pub label: String,
-}
-
-/// What a plan's run button shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum PlanRunControl {
-    /// Continue the plan.
-    Play,
-    /// Stop the plan.
-    Stop,
-    /// Stop was asked; the run is winding down.
-    Stopping,
-}
-
 /// One of a run's steps, for its strip and its graph.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct RunStep {
@@ -381,31 +194,6 @@ pub struct RunStep {
     pub action: Option<TaskAction>,
     /// The menu item's title ("Run", "Continue", "Retry", "Stop").
     pub action_title: Option<String>,
-}
-
-/// A saved workflow's run read back from a message or an automation's instructions.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct SavedWorkflowRun {
-    /// The workflow's id.
-    pub id: String,
-    /// Its name when the message was written.
-    pub name: String,
-    /// The run's details; empty when there are none.
-    pub details: String,
-}
-
-/// Where the description's source proposal sits in the planning chat's journal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum SourcePosition {
-    /// Not placed yet.
-    Unknown,
-    /// It came from another planning chat.
-    Elsewhere,
-    /// Its position.
-    At {
-        /// The position.
-        position: i64,
-    },
 }
 
 /// The planning chat's latest proposal for a workflow.
@@ -427,7 +215,7 @@ impl From<proposal::PlanProposal> for PlanProposal {
     fn from(proposal: proposal::PlanProposal) -> Self {
         Self {
             entry_id: proposal.entry_id,
-            steps: proposal.steps.into_iter().map(Into::into).collect(),
+            steps: proposal.steps,
             proposed_description: proposal.proposed_description,
             new_description: proposal.new_description,
             has_changes: proposal.has_changes,
@@ -439,7 +227,7 @@ impl From<PlanProposal> for proposal::PlanProposal {
     fn from(proposal: PlanProposal) -> Self {
         Self {
             entry_id: proposal.entry_id,
-            steps: proposal.steps.into_iter().map(Into::into).collect(),
+            steps: proposal.steps,
             proposed_description: proposal.proposed_description,
             new_description: proposal.new_description,
             has_changes: proposal.has_changes,
@@ -447,123 +235,8 @@ impl From<PlanProposal> for proposal::PlanProposal {
     }
 }
 
-/// A description written with a plan, applied only while the stored one is still the expected.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct DescriptionWrite {
-    /// The description to store.
-    pub description: String,
-    /// The description the page showed.
-    pub expected_description: String,
-    /// The proposal it was saved from or kept over.
-    pub description_source: String,
-}
-
-/// What Save does with an edited description.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum DescriptionEdit {
-    /// It is blank.
-    Blank,
-    /// The current wording, unedited.
-    KeepCurrent,
-    /// The proposal's wording, unedited.
-    UseProposed,
-    /// Store this description.
-    Write {
-        /// The trimmed description.
-        description: String,
-    },
-}
-
-/// One step's box in the graph.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct StepNode {
-    /// The step's id.
-    pub id: String,
-    /// Its place in the workflow, from 1.
-    pub number: u32,
-    /// Its row, from 0.
-    pub row: u32,
-    /// Its left edge in half columns.
-    pub half_column: u32,
-}
-
-/// An arrow from a step to one that waits for it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct StepEdge {
-    /// The step waited for.
-    pub from: String,
-    /// The step that waits.
-    pub to: String,
-}
-
-/// The steps laid out top to bottom by dependency.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct StepsLayout {
-    /// One per step, in the workflow's order.
-    pub nodes: Vec<StepNode>,
-    /// The dependencies no other path already implies.
-    pub edges: Vec<StepEdge>,
-    /// How many rows.
-    pub rows: u32,
-    /// How many columns the widest row has.
-    pub columns: u32,
-}
-
-fn core_steps(steps: Vec<PlanStep>) -> Vec<journal::PlanStep> {
-    steps.into_iter().map(Into::into).collect()
-}
-
 fn core_entries(entries: Vec<JournalEntry>) -> Vec<journal::JournalEntry> {
     entries.into_iter().map(Into::into).collect()
-}
-
-/// The message that runs the workflow skill for `description`, `/` or `$` first.
-#[uniffi::export]
-#[must_use]
-pub fn workflow_message(
-    skill_prefix: String,
-    description: String,
-    review_plan_first: bool,
-) -> String {
-    core::workflow_message(&skill_prefix, &description, review_plan_first)
-}
-
-/// The message that runs one of the caller's saved workflows by id.
-#[uniffi::export]
-#[must_use]
-pub fn saved_workflow_message(
-    skill_prefix: String,
-    workflow_id: String,
-    workflow_name: String,
-    details: String,
-    review_plan_first: bool,
-) -> String {
-    core::saved_workflow_message(
-        &skill_prefix,
-        &workflow_id,
-        &workflow_name,
-        &details,
-        review_plan_first,
-    )
-}
-
-/// The message that saves the session's plan as a workflow named `name`.
-#[uniffi::export]
-#[must_use]
-pub fn save_workflow_message(skill_prefix: String, name: String) -> String {
-    core::save_workflow_message(&skill_prefix, &name)
-}
-
-/// The first message of a session that runs a saved workflow.
-#[uniffi::export]
-#[must_use]
-pub fn run_saved_workflow_prompt(
-    workflow_id: String,
-    workflow_name: String,
-    details: String,
-    review_plan_first: bool,
-) -> String {
-    core::run_saved_workflow_prompt(&workflow_id, &workflow_name, &details, review_plan_first)
 }
 
 /// The planning chat's first message for `workflow`.
@@ -571,53 +244,6 @@ pub fn run_saved_workflow_prompt(
 #[must_use]
 pub fn edit_workflow_plan_prompt(workflow: WorkflowDetail) -> String {
     core::edit_workflow_plan_prompt(&workflow.into())
-}
-
-/// The saved workflow a message runs, directly or inside a trigger's prompt.
-#[uniffi::export]
-#[must_use]
-pub fn parse_saved_workflow_message(text: String) -> Option<SavedWorkflowRun> {
-    core::parse_saved_workflow_message(&text).map(|run| SavedWorkflowRun {
-        id: run.id,
-        name: run.name,
-        details: run.details,
-    })
-}
-
-/// Whether an automation with `prompt` runs the saved workflow `workflow_id`.
-#[uniffi::export]
-#[must_use]
-pub fn prompt_runs_workflow(prompt: String, workflow_id: String) -> bool {
-    core::prompt_runs_workflow(&prompt, &workflow_id)
-}
-
-/// The workflows whose name or description contains `query`.
-#[uniffi::export]
-#[must_use]
-pub fn matching_workflows(workflows: Vec<SavedWorkflow>, query: String) -> Vec<SavedWorkflow> {
-    let workflows: Vec<core::SavedWorkflow> = workflows.into_iter().map(Into::into).collect();
-    core::matching_workflows(&workflows, &query)
-        .into_iter()
-        .map(Into::into)
-        .collect()
-}
-
-/// The workflows Run a workflow offers: saved plans whose name contains `query`.
-#[uniffi::export]
-#[must_use]
-pub fn runnable_workflows(workflows: Vec<SavedWorkflow>, query: String) -> Vec<SavedWorkflow> {
-    let workflows: Vec<core::SavedWorkflow> = workflows.into_iter().map(Into::into).collect();
-    core::runnable_workflows(&workflows, &query)
-        .into_iter()
-        .map(Into::into)
-        .collect()
-}
-
-/// Whether `name` is already one of the caller's workflows' names.
-#[uniffi::export]
-#[must_use]
-pub fn workflow_name_taken(taken: Vec<String>, name: String) -> bool {
-    core::workflow_name_taken(&taken, &name)
 }
 
 /// The session's turn, delegated work, background work, or its sandbox launch.
@@ -631,11 +257,7 @@ pub fn is_workflow_run_working(run: WorkflowRun) -> bool {
 #[uniffi::export]
 #[must_use]
 pub fn describe_workflow_run(run: WorkflowRun, session_working: bool) -> RunState {
-    let state = runs::describe_run(&run.into(), session_working);
-    RunState {
-        kind: state.kind.into(),
-        label: state.label,
-    }
+    runs::describe_run(&run.into(), session_working)
 }
 
 /// Each of the run's steps, where it stands and what its menu offers.
@@ -654,20 +276,12 @@ pub fn workflow_run_steps(
             id: item.step.id,
             number,
             name: item.step.name,
-            state: item.state.into(),
+            state: item.state,
             goal: item.step.goal,
-            action: action.map(Into::into),
+            action,
             action_title: action.map(|action| action.title().to_owned()),
         })
         .collect()
-}
-
-const fn control(control: runs::PlanRunControl) -> PlanRunControl {
-    match control {
-        runs::PlanRunControl::Play => PlanRunControl::Play,
-        runs::PlanRunControl::Stop => PlanRunControl::Stop,
-        runs::PlanRunControl::Stopping => PlanRunControl::Stopping,
-    }
 }
 
 /// The run button a run's row shows; `nil` for none.
@@ -679,7 +293,7 @@ pub fn workflow_run_control(
     stopping: bool,
     owned: bool,
 ) -> Option<PlanRunControl> {
-    runs::run_control(&run.into(), session_working, stopping, owned).map(control)
+    runs::run_control(&run.into(), session_working, stopping, owned)
 }
 
 /// The session a run names under "Started by"; none below the session that started it.
@@ -689,10 +303,7 @@ pub fn workflow_run_starter_shown(
     run: WorkflowRun,
     parent_session_id: Option<String>,
 ) -> Option<RunStarter> {
-    runs::run_starter_shown(&run.into(), parent_session_id.as_deref()).map(|starter| RunStarter {
-        session_id: starter.session_id,
-        title: starter.title,
-    })
+    runs::run_starter_shown(&run.into(), parent_session_id.as_deref())
 }
 
 /// A run's descendants from its first page and later pages, each run once.
@@ -712,20 +323,6 @@ pub fn merge_descendant_runs(run: WorkflowRun, more: Vec<WorkflowRun>) -> Vec<Wo
 pub fn descendant_runs_active(run: WorkflowRun, descendants: Vec<WorkflowRun>) -> bool {
     let descendants: Vec<core::WorkflowRun> = descendants.into_iter().map(Into::into).collect();
     runs::descendants_active(&run.into(), &descendants)
-}
-
-/// "Ran 3 workflows".
-#[uniffi::export]
-#[must_use]
-pub fn ran_workflows_label(count: u32) -> String {
-    runs::ran_workflows_label(count)
-}
-
-/// The step state a run's glyph borrows from the Tasks tab.
-#[uniffi::export]
-#[must_use]
-pub fn workflow_run_glyph_state(kind: RunStateKind) -> StepState {
-    runs::run_glyph_state(kind.into()).into()
 }
 
 /// The control the Tasks tab's plan shows over `entries`, the journal read.
@@ -749,7 +346,6 @@ pub fn plan_run_control(
         revision.as_ref(),
         stopping,
     )
-    .map(control)
 }
 
 /// The current plan's steps among `entries`; empty without a plan.
@@ -758,7 +354,7 @@ pub fn plan_run_control(
 pub fn journal_plan_steps(entries: Vec<JournalEntry>) -> Vec<PlanStep> {
     let entries = core_entries(entries);
     journal::current_plan(&entries)
-        .map(|plan| plan.steps.iter().cloned().map(Into::into).collect())
+        .map(|plan| plan.steps.clone())
         .unwrap_or_default()
 }
 
@@ -770,12 +366,8 @@ pub fn workflow_plan_proposal(
     entries: Vec<JournalEntry>,
     source_position: SourcePosition,
 ) -> Option<PlanProposal> {
-    let position = match source_position {
-        SourcePosition::Unknown => proposal::SourcePosition::Unknown,
-        SourcePosition::Elsewhere => proposal::SourcePosition::Elsewhere,
-        SourcePosition::At { position } => proposal::SourcePosition::At(position),
-    };
-    proposal::plan_proposal(&workflow.into(), &core_entries(entries), position).map(Into::into)
+    proposal::plan_proposal(&workflow.into(), &core_entries(entries), source_position)
+        .map(Into::into)
 }
 
 /// The entry to place with [`SourcePosition`], when the read journal doesn't hold it.
@@ -796,13 +388,7 @@ pub fn plan_save_description(
     proposal: PlanProposal,
     use_proposed: bool,
 ) -> Option<DescriptionWrite> {
-    proposal::plan_save_description(&workflow.into(), &proposal.into(), use_proposed).map(|write| {
-        DescriptionWrite {
-            description: write.description,
-            expected_description: write.expected_description,
-            description_source: write.description_source,
-        }
-    })
+    proposal::plan_save_description(&workflow.into(), &proposal.into(), use_proposed)
 }
 
 /// What saving an edited description does.
@@ -813,12 +399,7 @@ pub fn workflow_description_edit(
     current: String,
     proposed: Option<String>,
 ) -> DescriptionEdit {
-    match proposal::description_edit(&draft, &current, proposed.as_deref()) {
-        proposal::DescriptionEdit::Blank => DescriptionEdit::Blank,
-        proposal::DescriptionEdit::KeepCurrent => DescriptionEdit::KeepCurrent,
-        proposal::DescriptionEdit::UseProposed => DescriptionEdit::UseProposed,
-        proposal::DescriptionEdit::Write(description) => DescriptionEdit::Write { description },
-    }
+    proposal::description_edit(&draft, &current, proposed.as_deref())
 }
 
 /// What a harness types before a skill's name: `$` for Codex's own CLI, else `/`.
@@ -861,39 +442,7 @@ pub fn markdown_preview_text(markdown: String) -> String {
 #[uniffi::export]
 #[must_use]
 pub fn layout_workflow_steps(steps: Vec<PlanStep>) -> StepsLayout {
-    let layout = graph::layout_steps(&core_steps(steps));
-    StepsLayout {
-        nodes: layout
-            .nodes
-            .into_iter()
-            .map(|node| StepNode {
-                id: node.id,
-                number: node.number,
-                row: node.row,
-                half_column: node.half_column,
-            })
-            .collect(),
-        edges: layout
-            .edges
-            .into_iter()
-            .map(|edge| StepEdge {
-                from: edge.from,
-                to: edge.to,
-            })
-            .collect(),
-        rows: layout.rows,
-        columns: layout.columns,
-    }
-}
-
-fn grants(grants: Vec<omnigent_core::automations::AutomationGrant>) -> Vec<AutomationGrant> {
-    grants
-        .into_iter()
-        .map(|grant| AutomationGrant {
-            user_id: grant.user_id,
-            display_name: grant.display_name,
-        })
-        .collect()
+    graph::layout_steps(&steps)
 }
 
 #[uniffi::export]
@@ -907,7 +456,6 @@ impl ClientCore {
         self.sessions()
             .workflows(after.as_deref())
             .await
-            .map(Into::into)
             .map_err(CoreError::from)
     }
 
@@ -920,7 +468,6 @@ impl ClientCore {
         self.sessions()
             .shared_workflows(after.as_deref())
             .await
-            .map(Into::into)
             .map_err(CoreError::from)
     }
 
@@ -980,13 +527,8 @@ impl ClientCore {
         steps: Vec<PlanStep>,
         description: Option<DescriptionWrite>,
     ) -> Result<WorkflowDetail, CoreError> {
-        let description = description.map(|write| proposal::DescriptionWrite {
-            description: write.description,
-            expected_description: write.expected_description,
-            description_source: write.description_source,
-        });
         self.sessions()
-            .save_workflow_plan(&id, &core_steps(steps), description.as_ref())
+            .save_workflow_plan(&id, &steps, description.as_ref())
             .await
             .map(Into::into)
             .map_err(CoreError::from)
@@ -1101,7 +643,6 @@ impl ClientCore {
         self.sessions()
             .workflow_grants(&id)
             .await
-            .map(grants)
             .map_err(CoreError::from)
     }
 
@@ -1156,7 +697,3 @@ impl ClientCore {
             .map_err(CoreError::from)
     }
 }
-
-#[cfg(test)]
-#[path = "workflows_tests.rs"]
-mod tests;

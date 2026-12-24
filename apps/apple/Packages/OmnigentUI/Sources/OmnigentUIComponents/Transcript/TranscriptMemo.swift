@@ -1,4 +1,6 @@
 import Foundation
+import Observation
+import OmnigentCoreFFI
 import OmnigentPlatform
 import os
 
@@ -395,5 +397,516 @@ extension TranscriptView {
   /// The last settled assistant answer, whose actions stay visible while idle.
   static func lastAnswerID(_ rows: [Row]) -> String? {
     rows.last { $0.role == .assistant && !$0.isStreaming && !$0.text.isEmpty }?.id
+  }
+}
+
+// MARK: - TableRows
+
+/// One CLI block with its message decorations.
+nonisolated struct CLIBlockEntry: Hashable, Sendable, Identifiable {
+  let block: CLIBlock
+  let decorations: [String: MessageDecoration]
+
+  var id: String { block.id }
+}
+
+extension TranscriptLayoutMemo {
+  /// Settled CLI timestamp labels use the reader's local day and date formatting.
+  struct CLIFooterFormat: Equatable {
+    let calendar = Calendar.current
+    let locale = Locale.current
+    let day: Date
+
+    init(at date: Date) {
+      day = calendar.startOfDay(for: date)
+    }
+  }
+
+  /// The native list's rows. A token arriving in the open turn can reuse the exact settled
+  /// rows the list last displayed, including their decorations and content versions.
+  func tableRows(for state: ConversationViewState, isCLI: Bool, offersOlder: Bool)
+    -> TranscriptTableRows
+  {
+    func build(_ settled: TranscriptTableHistory.Rows, _ open: [TranscriptTableRow])
+      -> TranscriptTableRows
+    {
+      var history: TranscriptTableHistory?
+      if !settled.isEmpty {
+        if let cached = prefix?.tableHistory, cached.isCLI == isCLI {
+          history = cached.history
+        } else {
+          let made = TranscriptTableHistory(settled)
+          prefix?.tableHistory = (isCLI, made)
+          history = made
+        }
+      }
+      let header = TranscriptTableRow.header(
+        for: state, isCLI: isCLI, isEmpty: settled.isEmpty && open.isEmpty, offersOlder)
+      var tail = open
+      tail.append(TranscriptTableRow(.footer(TranscriptTableRow.footer(for: state, isCLI: isCLI))))
+      return TranscriptTableRows(
+        header: TranscriptTableRow(.header(header)), history: history, tail: tail)
+    }
+
+    refresh(state)
+    if isCLI {
+      let open = openBlocks(for: state).map { TranscriptTableRow(.block($0)) }
+      return build(.blocks(prefix?.blocks ?? []), open)
+    }
+    return build(
+      .segments(prefix?.entries ?? []), tailEntries.map { TranscriptTableRow(.segment($0)) })
+  }
+
+  /// Compare the retained messages in place. Iterating array slices copies each complete row.
+  nonisolated static func sameRows(_ currentRows: ArraySlice<Row>, _ previousRows: ArraySlice<Row>)
+    -> Bool
+  {
+    let current = currentRows.span
+    let previous = previousRows.span
+    guard current.count == previous.count else { return false }
+    if current.isIdentical(to: previous) { return true }
+    for index in current.indices where current[index] != previous[index] { return false }
+    return true
+  }
+
+  /// An older page can complete the previously partial first turn. Fold through its boundary,
+  /// retaining only whole turns whose rows, decorations and cross-turn tool pairings are unchanged.
+  func prependHistory(
+    _ state: ConversationViewState, split: Int, decorations: DecorationInputs,
+    tailResponses: Set<String>
+  ) -> Bool {
+    guard let previous = prefix, previous.decorations == decorations else { return false }
+    let added = split - previous.rows.count
+    guard added > 0, state.rows[added..<split].first?.id == previous.rows.first?.id,
+      Self.sameRows(state.rows[added..<split], previous.rows),
+      let firstUser = previous.rows.firstIndex(where: { $0.role == .user && !$0.isActivityOnly }),
+      let firstEntry = previous.entries.firstIndex(where: { $0.id == previous.rows[firstUser].id })
+    else { return false }
+    let earlier = state.rows[..<(added + firstUser)]
+    let retained = previous.rows[firstUser...]
+    let retainedResponses =
+      firstUser == 0 ? previous.responseIDs : Set(retained.compactMap(\.responseId))
+    let retainedCalls = firstUser == 0 ? previous.callIDs : Set(retained.compactMap(\.callId))
+    let earlierCalls = Set(earlier.compactMap(\.callId))
+    let earlierResponses = Set(earlier.compactMap(\.responseId))
+    let responses = retainedResponses.union(earlierResponses)
+    guard responses.isDisjoint(with: tailResponses),
+      retainedResponses.isDisjoint(with: earlierResponses),
+      retainedCalls.isDisjoint(with: earlierCalls)
+    else { return false }
+
+    let segments = toolRuns.segments(
+      for: Array(earlier), timestamps: state.timestamps,
+      isRunning: state.header.status == .running, closesLastTurn: true)
+    let leading = Self.entries(segments, state, decorations)
+    var extended = Prefix(
+      rows: state.rows[..<split], decorations: decorations,
+      responseIDs: responses, callIDs: retainedCalls.union(earlierCalls),
+      entries: leading + previous.entries[firstEntry...],
+      turns: Self.turns(leading[...]) + previous.turns)
+    if let known = previous.tableHistory {
+      if known.isCLI {
+        if let history = Self.prependCLIBlocks(
+          leading, before: previous.rows[firstUser].id, in: previous, state: state,
+          extended: &extended)
+        {
+          extended.tableHistory = (true, history)
+        }
+      } else {
+        extended.tableHistory = (
+          false,
+          TranscriptTableHistory(
+            .segments(extended.entries),
+            retained: .init(
+              identity: known.history.identity, oldStart: firstEntry, newStart: leading.count))
+        )
+      }
+    }
+    prefix = extended
+    return true
+  }
+
+  /// Join CLI blocks at a user turn so the preceding turn keeps its own elapsed-time footer.
+  private static func prependCLIBlocks(
+    _ leading: [SegmentEntry], before firstUserID: String, in previous: Prefix,
+    state: ConversationViewState, extended: inout Prefix
+  ) -> TranscriptTableHistory? {
+    let now = Date()
+    let format = CLIFooterFormat(at: now)
+    guard let history = previous.tableHistory?.history, previous.footerFormat == format,
+      let first = previous.blocks.firstIndex(where: {
+        if case .segment(let segment) = $0.block {
+          return segment.isUserMessage && segment.id == firstUserID
+        }
+        return false
+      })
+    else { return nil }
+    let added = cliBlocks(
+      leading[...], state: state, lastAnswerID: extended.decorations.lastAnswerID,
+      closesLastTurn: true, now: now)
+    extended.blocks = added + previous.blocks[first...]
+    extended.footerFormat = format
+    return TranscriptTableHistory(
+      .blocks(extended.blocks),
+      retained: .init(identity: history.identity, oldStart: first, newStart: added.count))
+  }
+}
+
+// MARK: - TranscriptRowsPacer
+
+/// Coalesces streamed changes, pauses hidden lists, and warms the first history page.
+@MainActor
+@Observable
+final class TranscriptRowsPacer {
+  typealias Rows = (rows: [Row], revision: UInt64)
+
+  /// The shortest time between two updates: 20 a second.
+  static let defaultInterval: Duration = .milliseconds(50)
+
+  /// Counts published updates; the transcript reads it to be told about the next one.
+  private(set) var published = 0
+  /// A first page of rows waits for its markdown; the transcript still says it is loading.
+  private(set) var isPreparing = false
+  /// Parses the rows' markdown in the background, ahead of their first render.
+  @ObservationIgnored private(set) var warmup = MarkdownWarmup()
+  @ObservationIgnored weak var nativeList: (any TranscriptRowsSubscriber)?
+  @ObservationIgnored private var hasPrepared = false
+  @ObservationIgnored private var latest: Rows = ([], 0)
+  @ObservationIgnored private var sessionID: String?
+  @ObservationIgnored private var observation = 0
+  @ObservationIgnored private var reader: LiveTranscriptRows?
+  @ObservationIgnored private(set) var isShown = true
+  @ObservationIgnored private var isStale = false
+  @ObservationIgnored private var isHeld = false
+  @ObservationIgnored private var lastPublished: ContinuousClock.Instant?
+  @ObservationIgnored private var pending: Task<Void, Never>?
+  @ObservationIgnored private let interval: Duration
+  @ObservationIgnored private let preparingLimit: Duration
+  @ObservationIgnored private let clock = ContinuousClock()
+
+  /// Creates a pacer.
+  /// - Parameters:
+  ///   - interval: The shortest time between two updates.
+  ///   - preparingLimit: The longest a first page of rows waits for its markdown.
+  init(interval: Duration = defaultInterval, preparingLimit: Duration = .milliseconds(400)) {
+    self.interval = interval
+    self.preparingLimit = preparingLimit
+  }
+
+  /// The rows to render. Call it from the transcript's body, which is then told about the next
+  /// update.
+  /// - Parameters:
+  ///   - reader: Reads the rows.
+  ///   - trackingPublications: Whether this read observes the next paced publication.
+  /// - Returns: The rows as of the last update.
+  func rows(from reader: LiveTranscriptRows, trackingPublications: Bool = true) -> Rows {
+    self.reader = reader
+    if lastPublished == nil {
+      latest = track(reader)
+      lastPublished = clock.now
+    }
+    if trackingPublications { _ = published }
+    return latest
+  }
+
+  /// The state with the live rows, when the transcript reads them itself.
+  func state(
+    _ state: ConversationViewState, reading liveRows: LiveTranscriptRows?,
+    trackingPublications: Bool = true
+  )
+    -> ConversationViewState
+  {
+    if sessionID != state.header.id {
+      if sessionID != nil { resetRows() }
+      sessionID = state.header.id
+    }
+    guard let liveRows else {
+      if reader != nil { resetRows() }
+      return state
+    }
+    var state = state
+    let live = rows(from: liveRows, trackingPublications: trackingPublications)
+    state.rows = live.rows
+    state.revision = live.revision
+    if isPreparing { state.isHydrating = true }
+    return state
+  }
+
+  /// A reused list may switch sessions while an older observation or warmup is still pending.
+  private func resetRows() {
+    pending?.cancel()
+    pending = nil
+    observation &+= 1
+    reader = nil
+    lastPublished = nil
+    latest = ([], 0)
+    warmup = MarkdownWarmup()
+    hasPrepared = false
+    if isPreparing { isPreparing = false }
+    isHeld = false
+    isStale = false
+  }
+
+  /// Says whether the transcript is on screen. A hidden one keeps the rows it last showed, and
+  /// takes what it missed when it shows again, without its body running for the change itself.
+  /// - Parameter isShown: The transcript is on screen.
+  func setShown(_ isShown: Bool) {
+    self.isShown = isShown
+    guard isShown, isStale || hasUnreadRevision else { return }
+    isStale = false
+    // A first page waits for its markdown wherever it starts from.
+    guard !latest.rows.isEmpty else {
+      schedule(after: .zero)
+      return
+    }
+    // In the pass that shows it: a later turn would draw the rows it hid with for a frame.
+    pending?.cancel()
+    publish()
+  }
+
+  /// Keeps the rows as they are until ``release()``: Jump to top reads the rest of the history
+  /// page by page, and the list lays it out once, not once per page above the reader.
+  func hold() {
+    isHeld = true
+  }
+
+  /// Ends ``hold()`` and shows what changed meanwhile, in this pass.
+  func release() {
+    guard isHeld else { return }
+    isHeld = false
+    guard isShown, isStale || hasUnreadRevision else { return }
+    isStale = false
+    pending?.cancel()
+    publish()
+  }
+
+  /// A completed older page can appear immediately while new output is still being paced.
+  func showCompletedPage(from reader: LiveTranscriptRows) {
+    guard isShown, !isHeld, let first = latest.rows.first?.id, let lastPublished,
+      clock.now - lastPublished < interval
+    else { return }
+    let page = reader.read()
+    let added = page.rows.count - latest.rows.count
+    guard page.revision != latest.revision, added > 0, page.rows.first?.id != first,
+      page.rows[added].id == first
+    else { return }
+    self.reader = reader
+    schedule(after: .zero)
+  }
+
+  /// The rows changed since the last update, whether or not the change's notice has run yet.
+  private var hasUnreadRevision: Bool {
+    guard let reader else { return false }
+    return reader.read().revision != latest.revision
+  }
+
+  /// Reads the rows and asks to hear about their next change.
+  private func track(_ reader: LiveTranscriptRows) -> Rows {
+    observation &+= 1
+    let current = observation
+    return withObservationTracking {
+      reader.read()
+    } onChange: { [weak self] in
+      Task { @MainActor in
+        guard let self, self.observation == current else { return }
+        self.rowsChanged()
+      }
+    }
+  }
+
+  private func rowsChanged() {
+    guard isShown, !isHeld else {
+      isStale = true
+      return
+    }
+    guard pending == nil else { return }
+    let elapsed = lastPublished.map { clock.now - $0 } ?? interval
+    schedule(after: max(.zero, interval - elapsed))
+  }
+
+  /// Publishes after `delay`, in place of any update already waiting.
+  func schedule(after delay: Duration) {
+    pending?.cancel()
+    pending = Task { [weak self] in
+      if delay > .zero {
+        do {
+          try await Task.sleep(for: Theme.Timing.pause(delay))
+        } catch {
+          // Cancelled by a newer schedule, which publishes instead.
+          return
+        }
+      }
+      if !Task.isCancelled { self?.publish() }
+    }
+  }
+
+  private func publish() {
+    pending = nil
+    guard let reader else { return }
+    guard isShown, !isHeld else {
+      isStale = true
+      return
+    }
+    if latest.rows.isEmpty, !hasPrepared, let ready = warmup.warm(reader.read().rows) {
+      hasPrepared = true
+      isPreparing = true
+      nativeList?.rowsDidChange()
+      let limit = preparingLimit
+      pending = Task { [weak self] in
+        await Self.wait(for: ready, atMost: limit)
+        guard let self, !Task.isCancelled else { return }
+        isPreparing = false
+        publish()
+      }
+      return
+    }
+    if isPreparing { isPreparing = false }
+    latest = track(reader)
+    lastPublished = clock.now
+    published += 1
+    nativeList?.rowsDidChange()
+    PerformanceSignposts.transcript.emitEvent("rows published")
+  }
+
+  /// Returns when `task` ends or `limit` passes, whichever comes first.
+  private static func wait(for task: Task<Void, Never>, atMost limit: Duration) async {
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      let once = ResumeOnce(continuation)
+      Task { @MainActor in
+        await task.value
+        once.resume()
+      }
+      Task { @MainActor in
+        try? await Task.sleep(for: Theme.Timing.pause(limit))
+        once.resume()
+      }
+    }
+  }
+}
+
+@MainActor
+protocol TranscriptRowsSubscriber: AnyObject {
+  func flushPendingRows()
+  func rowsDidChange()
+}
+
+/// Resumes a continuation the first time it is asked to.
+@MainActor
+private final class ResumeOnce {
+  private var continuation: CheckedContinuation<Void, Never>?
+
+  init(_ continuation: CheckedContinuation<Void, Never>) {
+    self.continuation = continuation
+  }
+
+  func resume() {
+    continuation?.resume()
+    continuation = nil
+  }
+}
+
+// MARK: - TranscriptDisclosures
+
+/// The reader's open and closed choices for the transcript's folds, by the id of what each
+/// fold opens. The table transcript keeps them here: its cells are reused for other rows, and a
+/// row shown again in another cell starts its views afresh. Each choice is observed on its own,
+/// so a fold the reader opens renders that fold alone.
+@MainActor
+@Observable
+final class TranscriptDisclosures {
+  /// One fold's choice.
+  @MainActor
+  @Observable
+  final class Choice {
+    // `nil` until the reader chooses: the fold follows its row (open while live, say).
+    // swiftlint:disable:next discouraged_optional_boolean
+    var isExpanded: Bool?
+  }
+
+  private enum ReasoningTime {
+    case started(Date)
+    case finished(TimeInterval)
+  }
+
+  @ObservationIgnored private var reasoning: [String: ReasoningTime] = [:]
+  @ObservationIgnored private var choices: [String: Choice] = [:]
+  /// Told after the reader opens or closes a fold, which changes its row's height.
+  @ObservationIgnored var changed: () -> Void = {}
+
+  /// The choice for `key`, made the first time it is asked for.
+  func choice(_ key: String) -> Choice {
+    if let choice = choices[key] { return choice }
+    let choice = Choice()
+    choices[key] = choice
+    return choice
+  }
+
+  /// The reader's choice for `key`, `nil` before they made one, without making a ``Choice``
+  /// to observe: for the table's AppKit cells, which read it for every row they show.
+  func madeChoice(_ key: String) -> Bool? {  // swiftlint:disable:this discouraged_optional_boolean
+    choices[key]?.isExpanded
+  }
+
+  /// A thought can start inside a Worked fold and finish in a different cell.
+  /// Only rows observed while streaming acquire a duration.
+  func reasoningDuration(_ row: Row) -> TimeInterval? {
+    switch (row.isStreaming, reasoning[row.id]) {
+    case (true, .started): return nil
+    case (true, _):
+      choices["reasoning-\(row.id)"]?.isExpanded = nil
+      reasoning[row.id] = .started(Date())
+      return nil
+    case (false, .started(let start)):
+      let duration = Date().timeIntervalSince(start)
+      reasoning[row.id] = .finished(duration)
+      return duration
+    case (false, .finished(let duration)): return duration
+    case (false, nil): return nil
+    }
+  }
+
+  /// Forgets every choice and timer when another session opens.
+  func reset() {
+    choices = [:]
+    reasoning = [:]
+  }
+}
+
+extension NativeViewContext {
+  /// Where the transcript keeps its folds' choices; `nil` keeps each in its view's state.
+  var transcriptDisclosures: TranscriptDisclosures? {
+    get { self[TranscriptDisclosuresOption.self] }
+    set { self[TranscriptDisclosuresOption.self] = newValue }
+  }
+
+  private enum TranscriptDisclosuresOption: NativeContextKey {
+    static let defaultValue: TranscriptDisclosures? = nil
+  }
+}
+
+/// Shares the transcript’s disclosure store, or owns one for a standalone detail.
+@MainActor struct RowDisclosure {
+  let store: TranscriptDisclosures
+  init(_ context: NativeViewContext = .init()) {
+    store = context.transcriptDisclosures ?? TranscriptDisclosures()
+  }
+
+  func isExpanded(_ key: String, default fallback: Bool = false) -> Bool {
+    store.choice(key).isExpanded ?? fallback
+  }
+
+  func choose(_ expanded: Bool, for key: String) {
+    store.choice(key).isExpanded = expanded
+    store.changed()
+  }
+
+  func forget(_ key: String) {
+    store.choice(key).isExpanded = nil
+    store.changed()
+  }
+
+  /// A binding to the fold `key`'s open state, closed until the reader opens it.
+  func binding(_ key: String) -> NativeValue<Bool> {
+    NativeValue(get: { isExpanded(key) }, set: { choose($0, for: key) })
   }
 }

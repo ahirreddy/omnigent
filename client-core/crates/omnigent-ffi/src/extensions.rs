@@ -1,107 +1,17 @@
 //! Server extensions: the catalog, bundle assets and session pages an extension page reads, and
 //! the host side of its bridge (documents, messages, permissions and method parameters).
 
+pub use omnigent_core::extension_reads::ExtensionAsset;
 use omnigent_core::extensions as core;
+pub use omnigent_core::extensions::{
+    Extension, ExtensionBundle, ExtensionIdentity, ExtensionNavigation, ExtensionNavigationEntry,
+    ExtensionPage, ExtensionSessionRow, SessionPageRequest as ExtensionSessionPageRequest,
+    SessionRows as ExtensionSessionRows, StorageWrite as ExtensionStorageWrite,
+};
 use serde_json::Value;
 
 use crate::client::ClientCore;
 use crate::errors::CoreError;
-
-/// One page an extension contributes, at `/extensions/<extension id>/<route>`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct ExtensionPage {
-    /// Id, unique within the extension.
-    pub id: String,
-    /// Title.
-    pub title: String,
-    /// The one path segment the page is at.
-    pub route: String,
-    /// The view its bundle renders.
-    pub view: String,
-}
-
-/// A sidebar entry an extension contributes.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct ExtensionNavigation {
-    /// Id.
-    pub id: String,
-    /// The row's label.
-    pub label: String,
-    /// The page it opens, by id.
-    pub page: String,
-    /// The web's icon name, if any.
-    pub icon: Option<String>,
-    /// Where it sorts among extension entries.
-    pub order: i64,
-}
-
-/// An extension's browser bundle.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct ExtensionBundle {
-    /// The content digest.
-    pub digest: String,
-    /// The script's path on the server.
-    pub script_url: String,
-    /// The stylesheet's path, when there is one.
-    pub style_url: Option<String>,
-}
-
-/// An installed, enabled extension.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct Extension {
-    /// Id; it always contains a dot.
-    pub id: String,
-    /// Name to show.
-    pub display_name: String,
-    /// Version.
-    pub version: String,
-    /// Declared permissions.
-    pub permissions: Vec<String>,
-    /// Pages.
-    pub pages: Vec<ExtensionPage>,
-    /// Sidebar entries, by order then id.
-    pub navigation: Vec<ExtensionNavigation>,
-    /// The browser bundle; `None` when its pages cannot start.
-    pub bundle: Option<ExtensionBundle>,
-}
-
-/// A sidebar entry with the page it opens.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct ExtensionNavigationEntry {
-    /// The extension.
-    pub extension_id: String,
-    /// The entry.
-    pub navigation: ExtensionNavigation,
-    /// The page it opens.
-    pub page: ExtensionPage,
-}
-
-/// Who a bridge message is for: one mount of one page.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct ExtensionIdentity {
-    /// The extension.
-    pub extension_id: String,
-    /// The page.
-    pub page_id: String,
-    /// The view.
-    pub view: String,
-    /// The mount's nonce, lowercase hex.
-    pub nonce: String,
-    /// The bridge version.
-    pub api_version: u32,
-}
-
-/// A bundle asset as read.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum ExtensionAsset {
-    /// The asset's text.
-    Loaded {
-        /// The text.
-        text: String,
-    },
-    /// The server no longer has this digest: read the catalog again.
-    Stale,
-}
 
 /// A message from an extension's page.
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
@@ -156,62 +66,6 @@ impl From<core::ExtensionHostError> for ExtensionHostFault {
     }
 }
 
-/// One session as an extension sees it.
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct ExtensionSessionRow {
-    /// Id.
-    pub id: String,
-    /// Title; `None` before the server names it.
-    pub title: Option<String>,
-    /// The title is the app's placeholder.
-    pub title_provisional: bool,
-    /// `idle`, `running`, `waiting` or `failed`.
-    pub status: String,
-    /// A finished turn the caller has not seen.
-    pub unread: bool,
-    /// Workspace.
-    pub workspace: Option<String>,
-    /// Git branch.
-    pub git_branch: Option<String>,
-    /// Project id.
-    pub project_id: Option<String>,
-    /// Created, as the server stamps it.
-    pub created_at: f64,
-    /// Last changed, as the server stamps it.
-    pub updated_at: f64,
-}
-
-/// A page of the server's session list.
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct ExtensionSessionRows {
-    /// The sessions; none marked unread yet.
-    pub rows: Vec<ExtensionSessionRow>,
-    /// More follow.
-    pub has_more: bool,
-    /// Where the next page starts, when the server says.
-    pub last_id: Option<String>,
-}
-
-/// Where a session page starts and how many sessions it has.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct ExtensionSessionPageRequest {
-    /// The cursor of the page before.
-    pub after: Option<String>,
-    /// 1 to 1,000.
-    pub limit: u32,
-}
-
-/// A value to store under a key.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct ExtensionStorageWrite {
-    /// The key.
-    pub key: String,
-    /// The value as JSON text.
-    pub json: String,
-    /// Its size in UTF-8 bytes.
-    pub size: u64,
-}
-
 /// A project as the app lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct ExtensionProjectRow {
@@ -221,134 +75,6 @@ pub struct ExtensionProjectRow {
     pub name: String,
     /// Icon.
     pub icon: Option<String>,
-}
-
-impl From<core::ExtensionPage> for ExtensionPage {
-    fn from(page: core::ExtensionPage) -> Self {
-        Self {
-            id: page.id,
-            title: page.title,
-            route: page.route,
-            view: page.view,
-        }
-    }
-}
-
-impl From<ExtensionPage> for core::ExtensionPage {
-    fn from(page: ExtensionPage) -> Self {
-        Self {
-            id: page.id,
-            title: page.title,
-            route: page.route,
-            view: page.view,
-        }
-    }
-}
-
-impl From<core::ExtensionNavigation> for ExtensionNavigation {
-    fn from(entry: core::ExtensionNavigation) -> Self {
-        Self {
-            id: entry.id,
-            label: entry.label,
-            page: entry.page,
-            icon: entry.icon,
-            order: entry.order,
-        }
-    }
-}
-
-impl From<ExtensionNavigation> for core::ExtensionNavigation {
-    fn from(entry: ExtensionNavigation) -> Self {
-        Self {
-            id: entry.id,
-            label: entry.label,
-            page: entry.page,
-            icon: entry.icon,
-            order: entry.order,
-        }
-    }
-}
-
-impl From<core::Extension> for Extension {
-    fn from(extension: core::Extension) -> Self {
-        Self {
-            id: extension.id,
-            display_name: extension.display_name,
-            version: extension.version,
-            permissions: extension.permissions,
-            pages: extension.pages.into_iter().map(Into::into).collect(),
-            navigation: extension.navigation.into_iter().map(Into::into).collect(),
-            bundle: extension.bundle.map(|bundle| ExtensionBundle {
-                digest: bundle.digest,
-                script_url: bundle.script_url,
-                style_url: bundle.style_url,
-            }),
-        }
-    }
-}
-
-impl From<Extension> for core::Extension {
-    fn from(extension: Extension) -> Self {
-        Self {
-            id: extension.id,
-            display_name: extension.display_name,
-            version: extension.version,
-            permissions: extension.permissions,
-            pages: extension.pages.into_iter().map(Into::into).collect(),
-            navigation: extension.navigation.into_iter().map(Into::into).collect(),
-            bundle: extension.bundle.map(|bundle| core::ExtensionBundle {
-                digest: bundle.digest,
-                script_url: bundle.script_url,
-                style_url: bundle.style_url,
-            }),
-        }
-    }
-}
-
-impl From<ExtensionIdentity> for core::ExtensionIdentity {
-    fn from(identity: ExtensionIdentity) -> Self {
-        Self {
-            extension_id: identity.extension_id,
-            page_id: identity.page_id,
-            view: identity.view,
-            nonce: identity.nonce,
-            api_version: identity.api_version,
-        }
-    }
-}
-
-impl From<core::ExtensionSessionRow> for ExtensionSessionRow {
-    fn from(row: core::ExtensionSessionRow) -> Self {
-        Self {
-            id: row.id,
-            title: row.title,
-            title_provisional: row.title_provisional,
-            status: row.status,
-            unread: row.unread,
-            workspace: row.workspace,
-            git_branch: row.git_branch,
-            project_id: row.project_id,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-        }
-    }
-}
-
-impl From<ExtensionSessionRow> for core::ExtensionSessionRow {
-    fn from(row: ExtensionSessionRow) -> Self {
-        Self {
-            id: row.id,
-            title: row.title,
-            title_provisional: row.title_provisional,
-            status: row.status,
-            unread: row.unread,
-            workspace: row.workspace,
-            git_branch: row.git_branch,
-            project_id: row.project_id,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-        }
-    }
 }
 
 /// `params_json` parsed; text that is not JSON is the same as no parameters, which every method
@@ -372,11 +98,7 @@ impl ClientCore {
     ///
     /// [`CoreError::Session`]: the read errors and `MalformedResponse`.
     pub async fn extensions(&self) -> Result<Vec<Extension>, CoreError> {
-        self.sessions()
-            .extensions()
-            .await
-            .map(|list| list.into_iter().map(Into::into).collect())
-            .map_err(CoreError::from)
+        self.sessions().extensions().await.map_err(CoreError::from)
     }
 
     /// Reads one of extension `extension_id`'s bundle assets.
@@ -390,16 +112,10 @@ impl ClientCore {
         extension_id: String,
         url: String,
     ) -> Result<ExtensionAsset, CoreError> {
-        use omnigent_core::extension_reads::ExtensionAsset as Read;
-        match self
-            .sessions()
+        self.sessions()
             .extension_asset(&extension_id, &url)
             .await
-            .map_err(CoreError::from)?
-        {
-            Read::Loaded(text) => Ok(ExtensionAsset::Loaded { text }),
-            Read::Stale => Ok(ExtensionAsset::Stale),
-        }
+            .map_err(CoreError::from)
     }
 
     /// A page of the caller's top-level, unarchived sessions for `sessions.listPage`.
@@ -411,37 +127,23 @@ impl ClientCore {
         &self,
         request: ExtensionSessionPageRequest,
     ) -> Result<ExtensionSessionRows, ExtensionHostFault> {
-        let request = core::SessionPageRequest {
-            after: request.after,
-            limit: request.limit,
-        };
-        let rows = self.sessions().extension_session_rows(&request).await?;
-        Ok(ExtensionSessionRows {
-            rows: rows.rows.into_iter().map(Into::into).collect(),
-            has_more: rows.has_more,
-            last_id: rows.last_id,
-        })
+        self.sessions()
+            .extension_session_rows(&request)
+            .await
+            .map_err(ExtensionHostFault::from)
     }
 }
 
 /// Every extension's sidebar entries, by order then id, each with its page.
 #[uniffi::export]
 pub fn extension_navigation_entries(extensions: Vec<Extension>) -> Vec<ExtensionNavigationEntry> {
-    let extensions: Vec<core::Extension> = extensions.into_iter().map(Into::into).collect();
     core::navigation_entries(&extensions)
-        .into_iter()
-        .map(|entry| ExtensionNavigationEntry {
-            extension_id: entry.extension_id,
-            navigation: entry.navigation.into(),
-            page: entry.page.into(),
-        })
-        .collect()
 }
 
 /// The bundle's sandboxed document for one mount.
 #[uniffi::export]
 pub fn extension_document(script: String, styles: String, identity: ExtensionIdentity) -> String {
-    core::build_extension_document(&script, &styles, &identity.into())
+    core::build_extension_document(&script, &styles, &identity)
 }
 
 /// The native page framing `document`, with the relay to the app.
@@ -453,7 +155,7 @@ pub fn extension_host_page(document: String, title: String, nonce: String) -> St
 /// The message in `text` when it is a well-formed message for `identity`.
 #[uniffi::export]
 pub fn extension_inbound(text: String, identity: ExtensionIdentity) -> Option<ExtensionInbound> {
-    let message = core::parse_inbound(&text, &identity.into())?;
+    let message = core::parse_inbound(&text, &identity)?;
     Some(match message {
         core::ExtensionInbound::Ready => ExtensionInbound::Ready,
         core::ExtensionInbound::Incompatible { sdk_api_version } => {
@@ -482,7 +184,7 @@ pub fn extension_granted_methods(permissions: Vec<String>) -> Vec<String> {
 /// `init` for the mount.
 #[uniffi::export]
 pub fn extension_init_message(identity: ExtensionIdentity, capabilities: Vec<String>) -> String {
-    core::init_message(&identity.into(), &capabilities)
+    core::init_message(&identity, &capabilities)
 }
 
 /// The answer to a request with `result_json`, or `ResponseTooLarge`.
@@ -493,7 +195,6 @@ pub fn extension_response_message(
     method: String,
     result_json: String,
 ) -> String {
-    let identity = identity.into();
     match result_value(&result_json) {
         Ok(result) => core::response_message(&identity, &request_id, &method, &result),
         Err(ExtensionHostFault::Failed { code, message }) => {
@@ -510,7 +211,7 @@ pub fn extension_error_message(
     code: String,
     message: String,
 ) -> String {
-    core::error_response_message(&identity.into(), &request_id, &code, &message)
+    core::error_response_message(&identity, &request_id, &code, &message)
 }
 
 /// An event for subscribers; `None` when it is over the budget or `value_json` is not JSON.
@@ -521,13 +222,13 @@ pub fn extension_event_message(
     value_json: String,
 ) -> Option<String> {
     let value: Value = serde_json::from_str(&value_json).ok()?;
-    core::event_message(&identity.into(), &event, &value)
+    core::event_message(&identity, &event, &value)
 }
 
 /// `dispose` for the mount.
 #[uniffi::export]
 pub fn extension_dispose_message(identity: ExtensionIdentity) -> String {
-    core::dispose_message(&identity.into())
+    core::dispose_message(&identity)
 }
 
 /// `navigation.openPage`: the route of the page it names among `pages`.
@@ -540,7 +241,6 @@ pub fn extension_page_route(
     params_json: Option<String>,
     pages: Vec<ExtensionPage>,
 ) -> Result<String, ExtensionHostFault> {
-    let pages: Vec<core::ExtensionPage> = pages.into_iter().map(Into::into).collect();
     Ok(core::page_route_param(
         parsed(params_json.as_deref()).as_ref(),
         &pages,
@@ -618,12 +318,9 @@ pub fn extension_storage_key(params_json: Option<String>) -> Result<String, Exte
 pub fn extension_storage_write(
     params_json: Option<String>,
 ) -> Result<ExtensionStorageWrite, ExtensionHostFault> {
-    let write = core::storage_write_param(parsed(params_json.as_deref()).as_ref())?;
-    Ok(ExtensionStorageWrite {
-        key: write.key,
-        json: write.json,
-        size: write.size,
-    })
+    Ok(core::storage_write_param(
+        parsed(params_json.as_deref()).as_ref(),
+    )?)
 }
 
 /// `sessions.listPage` and `sessions.getCached`: the page asked for.
@@ -635,11 +332,9 @@ pub fn extension_storage_write(
 pub fn extension_session_page_request(
     params_json: Option<String>,
 ) -> Result<ExtensionSessionPageRequest, ExtensionHostFault> {
-    let request = core::session_page_request(parsed(params_json.as_deref()).as_ref())?;
-    Ok(ExtensionSessionPageRequest {
-        after: request.after,
-        limit: request.limit,
-    })
+    Ok(core::session_page_request(
+        parsed(params_json.as_deref()).as_ref(),
+    )?)
 }
 
 /// `sessions.listPage`'s answer as JSON.
@@ -651,18 +346,12 @@ pub fn extension_session_page_request(
 pub fn extension_session_page_result(
     page: ExtensionSessionRows,
 ) -> Result<String, ExtensionHostFault> {
-    let page = core::SessionRows {
-        rows: page.rows.into_iter().map(Into::into).collect(),
-        has_more: page.has_more,
-        last_id: page.last_id,
-    };
     Ok(core::session_page_result(&page)?.to_string())
 }
 
 /// `sessions.getCached`'s answer as JSON: the first `limit` rows, or `null`.
 #[uniffi::export]
 pub fn extension_cached_sessions_result(rows: Vec<ExtensionSessionRow>, limit: u32) -> String {
-    let rows: Vec<core::ExtensionSessionRow> = rows.into_iter().map(Into::into).collect();
     core::cached_sessions_result(&rows, limit).to_string()
 }
 
@@ -709,7 +398,3 @@ pub fn extension_pull_request_result(
 pub fn extension_theme_result(dark: bool) -> String {
     core::theme_result(dark).to_string()
 }
-
-#[cfg(test)]
-#[path = "extensions_tests.rs"]
-mod tests;

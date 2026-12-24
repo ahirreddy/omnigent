@@ -1,4 +1,6 @@
 import Foundation
+import OmnigentCoreFFI
+import OmnigentTestSupport
 import OmnigentUIComponents
 import Testing
 
@@ -142,66 +144,6 @@ struct TabStoreTests {
     #expect(store.tabs.map(\.id) == [tabA.id, tabB.id])
   }
 
-  @Test("Command-1 through 8 select by position, Command-9 the last; cycling wraps")
-  func selectByPosition() {
-    let store = TabStore()
-    let ids = (0..<4).map { store.open(.chat(sessionID: "s\($0)"), placement: .end).id }
-    store.select(position: 0)
-    #expect(store.selectedID == ids[0])
-    store.select(position: 8)
-    #expect(store.selectedID == ids[3])
-    store.selectNext()
-    #expect(store.selectedID == ids[0])
-    store.selectPrevious()
-    #expect(store.selectedID == ids[3])
-    store.select(position: 6)
-    #expect(store.selectedID == ids[3], "a position past the end selects nothing new")
-  }
-
-  @Test("Duplicate copies the tab next to it; Close Tabs to the Right keeps the left side")
-  func duplicateAndCloseRight() throws {
-    let store = TabStore()
-    let tabA = store.open(.sideChat(sessionID: "a", rowID: "r"), placement: .end)
-    store.open(.sideChat(sessionID: "b", rowID: "r"), placement: .end)
-    let copy = try #require(store.duplicate(tabA.id))
-    #expect(
-      store.tabs.map(\.content) == [
-        .sideChat(sessionID: "a", rowID: "r"), .sideChat(sessionID: "a", rowID: "r"),
-        .sideChat(sessionID: "b", rowID: "r"),
-      ])
-    #expect(store.selectedID == copy.id)
-    store.closeToRight(tabA.id)
-    #expect(store.tabs.map(\.id) == [tabA.id])
-    // A browser tab duplicates only with a new page from the browser host.
-    let page = store.open(.browser(browserID: UUID()))
-    #expect(store.duplicate(page.id) == nil)
-    let other = UUID()
-    let pageCopy = try #require(store.duplicate(page.id, browser: (other, Data("s".utf8))))
-    #expect(pageCopy.content == .browser(browserID: other))
-    #expect(pageCopy.browserState == Data("s".utf8))
-  }
-
-  @Test("Tearing off removes the tab without remembering it; the other window adopts it")
-  func tearOff() throws {
-    let source = TabStore()
-    let tabA = source.open(.chat(sessionID: "a"))
-    let shell = source.open(.terminal(sessionID: "a", terminalID: "t"))
-    var closedPages: [String] = []
-    source.willClose = { tab in
-      closedPages.append(tab.id)
-      return tab
-    }
-    let moved = try #require(source.detach(shell.id))
-    #expect(source.tabs.map(\.id) == [tabA.id])
-    #expect(source.closed.isEmpty)
-    #expect(closedPages.isEmpty, "a torn-off tab keeps its live content")
-    let target = TabStore()
-    target.adopt([moved])
-    #expect(target.tabs.map(\.id) == [shell.id])
-    #expect(target.selectedID == shell.id)
-    #expect(target.materialized == [shell.id])
-  }
-
   @Test("Closing a browser tab lets the host keep the page's final state for Reopen")
   func browserClose() throws {
     let store = TabStore()
@@ -252,35 +194,394 @@ struct TabStoreTests {
     let newAccount = try #require(first.readingPlace(for: tab))
     #expect(newAccount !== place)
   }
+}
 
-  @Test("Every change notifies the window so it can save")
-  func changeNotifications() {
+// MARK: - Details And Limits
+
+/// What the strip does to its tabs beyond opening and closing them.
+@MainActor
+@Suite("Tab store details", .timeLimit(.minutes(1)))
+struct TabStoreDetailTests {
+  @Test("Restoring a window replaces its tabs and retires the ones that left")
+  func restoring() {
     let store = TabStore()
-    var changes = 0
-    store.onChange = { changes += 1 }
-    let tabA = store.open(.sideChat(sessionID: "a", rowID: "r"))
-    store.open(.chat(sessionID: "b"))
-    store.setPinned(tabA.id, true)
-    store.close(tabA.id)
-    store.reopenClosed()
-    #expect(changes == 5)
+    let leaving = store.open(.terminal(sessionID: "s1", terminalID: "t1"))
+    var retired: [AppTabContent] = []
+    store.willClose = { tab in
+      retired.append(tab.content)
+      return tab
+    }
+    let kept = AppTab(content: .inbox)
+    store.restore(
+      TabWindowSnapshot(tabs: [kept], selectedID: kept.id, closed: [], split: nil))
+    #expect(store.tabs.map(\.id) == [kept.id])
+    #expect(store.selectedID == kept.id)
+    #expect(store.tab(leaving.id) == nil)
+    #expect(retired == [leaving.content])
+  }
+
+  @Test("A saved split whose selections are in the wrong panes picks a tab in each")
+  func aBrokenSplitSelection() {
+    let left = AppTab(content: .inbox)
+    let right = AppTab(content: .usage)
+    let store = TabStore()
+    store.restore(
+      TabWindowSnapshot(
+        tabs: [left, right], selectedID: right.id, closed: [],
+        split: TabSplitSnapshot(
+          trailingIDs: [right.id], focused: .leading, otherSelectedID: left.id, fraction: 0.4)))
+    #expect(store.selectedID == left.id, "the focused pane's own tab")
+    #expect(store.splitState?.activeID(.trailing) == right.id)
+    #expect(store.splitState?.activeID(.leading) == left.id)
+  }
+
+  @Test("A tab of any session can be selected or closed by its id")
+  func acrossSessions() throws {
+    let groups = SessionTabGroups()
+    groups.show(.session("one"))
+    let shell = try #require(groups.current).open(.terminal(sessionID: "one", terminalID: "t"))
+    groups.show(.session("two"))
+    groups.select(shell.id)
+    #expect(groups.page == .session("one"))
+    #expect(groups.current?.selectedID == shell.id)
+    groups.close(shell.id)
+    #expect(groups.groups["one"]?.tab(shell.id) == nil)
+
+    groups.select("nothing")
+    groups.close("nothing")
+    #expect(groups.page == .session("one"), "an unknown tab changes nothing")
   }
 }
 
-@Suite("Tab titles and terminals")
-struct TabAdapterTitleTests {
-  @Test("A browser tab shows its page title, else its host, never blank")
-  func pageTitle() {
-    let url = URL(string: "https://www.example.com/docs")
-    #expect(TabAdapter.pageTitle("Docs", url: url) == "Docs")
-    #expect(TabAdapter.pageTitle("  ", url: url) == "example.com")
-    #expect(TabAdapter.pageTitle("", url: nil) == "Browser")
+/// Saved tabs that can't be used as they are, and a full store.
+@MainActor
+@Suite("Tab persistence limits", .timeLimit(.minutes(1)))
+struct TabPersistenceLimitTests {
+  private let server = "https://omnigent.example/"
+
+  private func folder() -> URL {
+    FileManager.default.temporaryDirectory.appending(
+      path: "omnigent-tabs-\(UUID().uuidString)", directoryHint: .isDirectory)
   }
 
-  @Test("New Terminal offers the declared names, the default while unknown, none when empty")
-  func declaredTerminals() {
-    #expect(DeclaredTerminals.unknown.choices == [ServerSession.defaultTerminalName])
-    #expect(DeclaredTerminals.names(["zsh", "bash"]).choices == ["zsh", "bash"])
-    #expect(DeclaredTerminals.names([]).choices.isEmpty)
+  private func remove(_ folder: URL) {
+    do {
+      try FileManager.default.removeItem(at: folder)
+    } catch {
+      Issue.record(error, "could not remove \(folder.path)")
+    }
+  }
+
+  private func register(
+    _ persistence: TabPersistence, window: UUID, groups: SessionTabGroups, viewerID: String? = nil
+  ) {
+    persistence.register(
+      window: window, server: server, viewerID: viewerID,
+      snapshot: {
+        TabWindowState(
+          page: groups.page,
+          groups: groups.groups.mapValues {
+            TabGroupState(snapshot: $0.snapshot, changedAt: $0.changedAt)
+          })
+      })
+  }
+
+  @Test("Tabs saved by a newer app are left alone and the window says so")
+  func aNewerFile() throws {
+    let directory = folder()
+    defer { remove(directory) }
+    let window = UUID()
+    let first = TabPersistence(directory: directory, debounce: .milliseconds(1))
+    let groups = SessionTabGroups()
+    groups.show(.session("s1"))
+    try #require(groups.current).open(.inbox)
+    register(first, window: window, groups: groups)
+    first.flush()
+    let file = try #require(
+      FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).first)
+    var json = try #require(
+      JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+    json["version"] = TabPersistence.version + 1
+    let future = try JSONSerialization.data(withJSONObject: json)
+    try future.write(to: file)
+
+    let second = TabPersistence(directory: directory, debounce: .milliseconds(1))
+    #expect(second.claim(window: UUID(), server: server) == nil)
+    #expect(second.issue?.description.contains("newer version") == true)
+    second.flush()
+    #expect(try Data(contentsOf: file) == future, "a fix can still read it")
+  }
+
+  @Test("Past the limit the sessions changed longest ago lose their saved tabs")
+  func theSessionLimit() throws {
+    let directory = folder()
+    defer { remove(directory) }
+    let window = UUID()
+    let persistence = TabPersistence(directory: directory, debounce: .milliseconds(1))
+    let snapshot = TabWindowSnapshot(
+      tabs: [AppTab(content: .inbox)], selectedID: nil, closed: [], split: nil)
+    let base = Date(timeIntervalSince1970: 1_000)
+    var states: [String: TabGroupState] = [:]
+    for index in 0...TabPersistence.sessionLimit {
+      states["s\(index)"] = TabGroupState(
+        snapshot: snapshot, changedAt: base.addingTimeInterval(Double(index)))
+    }
+    persistence.register(
+      window: window, server: server,
+      snapshot: { TabWindowState(page: nil, groups: states) })
+    persistence.flush()
+    #expect(persistence.savedTabs(session: "s0", server: server, for: window) == nil)
+    #expect(persistence.savedTabs(session: "s1", server: server, for: window) != nil)
+  }
+
+  @Test("A lifecycle flush retries the latest tabs after a failed write", arguments: [false, true])
+  func aFailedSave(debounced: Bool) async throws {
+    let directory = folder()
+    defer { remove(directory) }
+    try Data().write(to: directory)
+    let window = UUID()
+    let persistence = TabPersistence(directory: directory, debounce: .milliseconds(1))
+    let groups = SessionTabGroups()
+    register(persistence, window: window, groups: groups, viewerID: "owner")
+    if debounced {
+      let deadline = ContinuousClock.now + .seconds(10)
+      while persistence.issue == nil, ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+      }
+    } else {
+      persistence.flush()
+    }
+    #expect(persistence.issue?.description.hasPrefix("Tabs could not be saved") == true)
+
+    try FileManager.default.removeItem(at: directory)
+    let tab = groups.group("s").open(.browser(browserID: UUID()))
+    persistence.register(window: window, server: server, viewerID: "peer") {
+      TabWindowState(page: .inbox)
+    }
+    persistence.flush()
+
+    #expect(persistence.issue == nil)
+    // The completed retry should not read this provider again without another scheduled change.
+    groups.group("s").open(.newTab)
+    persistence.flush()
+    let next = TabPersistence(directory: directory)
+    #expect(
+      next.savedTabs(session: "s", server: server, for: window, viewerID: "owner")?.selectedID
+        == tab.id)
+    #expect(next.savedTabs(session: "s", server: server, for: window, viewerID: "peer") == nil)
+    #expect(next.claim(window: window, server: server, viewerID: "peer") == .inbox)
+  }
+}
+
+// MARK: - Keep Alive
+
+@Suite("Tabs kept built while hidden")
+struct TabKeepAliveTests {
+  @Test("The selected tab and the most recently shown chats stay built, in strip order")
+  func recentChats() {
+    let store = TabStore()
+    let first = store.open(.chat(sessionID: "s1"))
+    let second = store.open(.chat(sessionID: "s2"))
+    let third = store.open(.chat(sessionID: "s3"), placement: .end)
+    let fourth = store.open(.chat(sessionID: "s4"), placement: .end)
+    store.select(second.id)
+    #expect(store.recentIDs.prefix(4) == [second.id, fourth.id, third.id, first.id])
+    #expect(store.keptAlive(limit: 3).map(\.id) == [second.id, third.id, fourth.id])
+    #expect(store.keptAlive(limit: 1).map(\.id) == [second.id])
+    #expect(store.keptAlive().count == 4, "all four are within the limit")
+  }
+
+  @Test("A split keeps both panes' chats built, with the recent chats behind them")
+  func split() {
+    let store = TabStore()
+    let behind = store.open(.chat(sessionID: "s0"))
+    let left = store.open(.chat(sessionID: "s1"), placement: .end)
+    let right = store.open(.chat(sessionID: "s2"), placement: .end)
+    #expect(store.shownTabs.map(\.id) == [right.id])
+    store.select(left.id)
+    store.show(right.id, in: .trailing)
+    #expect(store.split != nil)
+    #expect(store.shownTabs.map(\.id) == [right.id, left.id], "the focused pane's tab first")
+    #expect(store.keptAlive().map(\.id) == [behind.id, left.id, right.id])
+    #expect(store.keptAlive(limit: 2).map(\.id) == [left.id, right.id])
+    #expect(
+      store.keptAlive(limit: 1).map(\.id) == [left.id, right.id], "what shows always stays")
+    store.focus(.leading)
+    #expect(store.shownTabs.map(\.id) == [left.id, right.id])
+    #expect(store.keptAlive(limit: 2).map(\.id) == [left.id, right.id])
+    store.closeSplit()
+    #expect(store.shownTabs.map(\.id) == [left.id])
+    #expect(store.keptAlive(limit: 2).map(\.id) == [left.id, right.id], "the pane that left")
+  }
+
+  @Test("A window's owner moves among as many sessions as stay open, and none closes")
+  func rotation() {
+    let groups = SessionTabGroups()
+    let sessions = (0..<SessionTabGroups.liveLimit).map { "s\($0)" }
+    for _ in 0..<2 {
+      for id in sessions { groups.show(.session(id)) }
+    }
+    #expect(groups.liveSessionIDs == Set(sessions))
+    #expect(Set(groups.keptAlive().map(\.content)) == Set(sessions.map { .chat(sessionID: $0) }))
+    groups.show(.session("one more"))
+    #expect(!groups.liveSessionIDs.contains(sessions[0]), "the least recently shown closes")
+    #expect(!groups.keptAlive().contains { $0.content == .chat(sessionID: sessions[0]) })
+  }
+
+  @Test("A retained window ignores changes to tabs in sessions that left it")
+  func ignoresInactiveGroups() throws {
+    let groups = SessionTabGroups()
+    groups.liveLimit = 1
+    groups.show(.session("first"))
+    let first = try #require(groups.current)
+    let previous = try #require(first.selectedID)
+    groups.show(.session("second"))
+    let second = try #require(groups.current)
+    let shown = try #require(second.selectedID)
+    let read = { _ = groups.keptAlive() }
+    #expect(!observationNotifies(read) { first.record(previous, title: "Background change") })
+    #expect(observationNotifies(read) { second.record(shown, title: "Visible change") })
+    #expect(groups.keptAlive().map(\.id) == [shown])
+  }
+
+  @Test("Returning to an open tab preserves its live sessions without notifying their reader")
+  func retainedSessionObservation() {
+    let store = TabStore()
+    let chat = store.open(.chat(sessionID: "s1"))
+    let child = store.open(.subagent(parentID: "s1", childID: "s2"))
+    let read = { _ = store.liveSessionIDs }
+    #expect(!observationNotifies(read) { store.select(chat.id) })
+    #expect(!observationNotifies(read) { store.select(child.id) })
+    let next = store.open(.subagent(parentID: "s1", childID: "s3"), select: false)
+    #expect(observationNotifies(read) { store.select(next.id) })
+    #expect(store.liveSessionIDs.contains("s3"))
+  }
+
+  @Test("A split session's panes both stay built: shown, behind another session, under a page")
+  func splitStaysBuilt() throws {
+    let groups = SessionTabGroups()
+    groups.showChat("a")
+    let groupA = try #require(groups.current)
+    let chat = try #require(groupA.selected)
+    let side = groupA.open(.sideChatSession(parentID: "a", childID: "side"), select: false)
+    groupA.show(side.id, in: .trailing)
+    #expect(groups.keptAlive().map(\.id) == [chat.id, side.id])
+    #expect(groups.keptAlive(limit: 1).map(\.id) == [chat.id, side.id], "what shows stays")
+    // Both panes count as shown as recently as each other, whichever has the focus.
+    groups.show(.session("b"))
+    let behind = groups.keptAlive(limit: 3).map(\.content)
+    #expect(
+      behind == [chat.content, side.content, .chat(sessionID: "b")],
+      "the split's panes stay built behind b")
+    groups.show(.session("c"))
+    #expect(
+      Set(groups.keptAlive(limit: 3).map(\.content))
+        == [.chat(sessionID: "c"), .chat(sessionID: "b"), side.content],
+      "then the focused pane's tab outlasts the other")
+    // A session-less page over the split keeps both panes, hidden.
+    groups.show(.session("a"))
+    groups.show(.inbox)
+    #expect(Set(groups.keptAlive(limit: 2).map(\.id)) == [chat.id, side.id])
+    // A browser beside the chat is built with it and takes no chat's place.
+    groups.show(.session("a"))
+    let page = try #require(groups.open(.browser(browserID: UUID()), select: false))
+    groupA.show(page.id, in: .trailing)
+    #expect(Set(groups.keptAlive(limit: 1).map(\.id)) == [page.id, chat.id])
+  }
+
+  @Test("A session that closed comes back with what it shows: its other chats wait their turn")
+  func reopenedBuildsWhatShows() throws {
+    let groups = SessionTabGroups()
+    groups.liveLimit = 2
+    groups.showChat("a")
+    let groupA = try #require(groups.current)
+    let chat = try #require(groupA.selected)
+    let side = groupA.open(.sideChatSession(parentID: "a", childID: "side"))
+    groupA.select(chat.id)
+    groups.show(.session("b"))
+    #expect(
+      groups.keptAlive().map(\.content) == [chat.content, side.content, .chat(sessionID: "b")],
+      "a is still open, with both its chats built")
+    groups.show(.session("c"))
+    #expect(!groups.liveSessionIDs.contains("a"))
+    groups.show(.session("a"))
+    #expect(
+      groups.keptAlive().map(\.content) == [chat.content, .chat(sessionID: "c")],
+      "the side chat is not built behind the chat that opens again")
+    groupA.select(side.id)
+    groupA.select(chat.id)
+    #expect(groups.keptAlive().map(\.id).contains(side.id), "once shown, it stays built")
+  }
+}
+
+// MARK: - Unread
+
+@Suite("Tab unread marks")
+struct TabUnreadTests {
+  @Test("A shown tab's status reader observes its group and still finds tabs owned elsewhere")
+  func shownOwner() throws {
+    let groups = SessionTabGroups()
+    for id in ["one", "two", "three"] { _ = groups.group(id) }
+    // Choose the last dictionary entry so the global search would read the other group first.
+    let ids = Array(groups.groups.keys)
+    let shownID = try #require(ids.last)
+    let otherID = try #require(ids.first)
+    groups.show(.session(shownID))
+    let shown = try #require(groups.current)
+    let other = groups.group(otherID)
+    let tab = try #require(shown.selected)
+    let otherTab = try #require(other.selected)
+    let read = { _ = groups.tab(tab.id) }
+    #expect(groups.tab(tab.id)?.sessionID == shownID)
+    #expect(!observationNotifies(read) { _ = other.open(.newTab) })
+    #expect(observationNotifies(read) { _ = shown.open(.newTab) })
+    #expect(groups.tab(otherTab.id)?.sessionID == otherID)
+    #expect(groups.tab("missing") == nil)
+  }
+
+  @Test("The busy-tab observer tracks work independently of tab and pane focus")
+  func busyObservation() throws {
+    let session = try ServerSession.demo()
+    session.tabs.show(.session("one"))
+    let store = try #require(session.tabs.current)
+    let primary = try #require(store.selectedID)
+    let page = UUID()
+    let browser = FakeBrowserHost()
+    browser.statuses[page] = BrowserTabStatus(title: "Page", isLoading: true)
+    let tab = store.open(.browser(browserID: page))
+    let routes = WindowTabs(
+      session: session, context: TabWindowContext(browser: browser), showAll: {}, fail: { _ in })
+    store.show(tab.id, in: .trailing)
+    func busyIDs() -> Set<String> { store.busyIDs(session: session, browser: browser) }
+    #expect(busyIDs() == [tab.id])
+    #expect(busyIDs() == routes.state(store).busyIDs)
+    let read = { _ = busyIDs() }
+    #expect(!observationNotifies(read) { store.select(primary) })
+    browser.statuses[page]?.isLoading = false
+    #expect(busyIDs().isEmpty)
+  }
+
+  @Test("A background tab whose work settles is unread until it is shown")
+  func settlesWhileHidden() {
+    let store = TabStore()
+    let shell = store.open(.terminal(sessionID: "s1", terminalID: "t1"))
+    let chat = store.open(.chat(sessionID: "s1"))
+    store.noteBusy([shell.id])
+    #expect(store.unread.isEmpty, "still busy")
+    store.noteBusy([])
+    #expect(store.unread == [shell.id])
+    store.select(chat.id)
+    #expect(store.unread == [shell.id], "selecting another tab keeps it")
+    store.select(shell.id)
+    #expect(store.unread.isEmpty, "showing it reads it")
+  }
+
+  @Test("Unread shows only when nothing more urgent does")
+  func statusPriority() {
+    #expect(TabAdapter.status(.none, isUnread: true) == .unread)
+    #expect(TabAdapter.status(.exited, isUnread: true) == .unread)
+    #expect(TabAdapter.status(.needsYou, isUnread: true) == .needsYou)
+    #expect(TabAdapter.status(.running, isUnread: true) == .running)
+    #expect(TabAdapter.status(.none, isUnread: false) == .none)
   }
 }

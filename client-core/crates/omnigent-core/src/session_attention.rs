@@ -30,6 +30,7 @@ use crate::client::sessions::{SessionSummary, SummaryStatus};
 /// Why a session needs (or does not need) the user, most urgent first. The derived order is the
 /// precedence: a smaller value wins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum AttentionState {
     /// Pending decisions the caller can answer, or a prompt in the agent's terminal.
     NeedsYou,
@@ -46,6 +47,7 @@ pub enum AttentionState {
 
 /// One session's attention.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SessionAttention {
     /// The state.
     pub state: AttentionState,
@@ -86,6 +88,7 @@ impl SessionAttention {
 
 /// Totals across sessions (see the module docs for what each counts).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct AttentionTotals {
     /// Sessions in Needs you, archived or not.
     pub sessions_needing_you: u32,

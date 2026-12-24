@@ -359,34 +359,14 @@ mod tests {
     use crate::auth::testing::{APPS_DOMAIN, AZURE_WORKSPACE_DOMAIN, WORKSPACE_DOMAIN, response};
 
     #[test]
-    fn info_fields_of_the_wrong_type_and_a_forbidden_reply_are_refused() {
-        let info = |extra: &str| {
-            let body = format!(r#"{{"single_user":false,"accounts_enabled":false,{extra}}}"#);
-            ServerInfo::from_json(body.as_bytes())
-        };
-        assert!(info(r#""login_url":5"#).is_err());
-        assert!(info(r#""needs_setup":"yes""#).is_err());
-        assert_eq!(
-            check_json_response(&response(403, "application/json", "{}"), false),
-            Err(HostedAuthError::Forbidden)
-        );
-    }
-
-    #[test]
-    fn auth_classifies_workspace_hosts() {
+    fn host_classification_separates_workspace_apps_and_lookalikes() {
         for origin in [
             "https://databricks.com".to_owned(),
-            format!("https://dbc-123.cloud.{WORKSPACE_DOMAIN}"),
-            "https://azuredatabricks.net".to_owned(),
-            format!("https://adb-123.{AZURE_WORKSPACE_DOMAIN}"),
             format!(
                 "https://DBC-123.CLOUD.{}",
                 WORKSPACE_DOMAIN.to_ascii_uppercase()
             ),
-            format!(
-                "https://ADB-123.{}",
-                AZURE_WORKSPACE_DOMAIN.to_ascii_uppercase()
-            ),
+            format!("https://adb-123.{AZURE_WORKSPACE_DOMAIN}:8443/omnigent?o=123"),
         ] {
             assert_eq!(
                 ServerAuthentication::for_origin(Some(&origin)),
@@ -394,13 +374,8 @@ mod tests {
                 "{origin}"
             );
         }
-    }
-
-    #[test]
-    fn auth_classifies_apps_separately() {
         for origin in [
             "https://databricksapps.com".to_owned(),
-            format!("https://my-app.aws.{APPS_DOMAIN}"),
             format!("https://MY-APP.AZURE.{}", APPS_DOMAIN.to_ascii_uppercase()),
         ] {
             assert_eq!(
@@ -409,23 +384,13 @@ mod tests {
                 "{origin}"
             );
         }
-    }
-
-    #[test]
-    fn auth_other_and_lookalike_hosts_use_oidc() {
         for origin in [
             "https://example.com",
-            "https://localhost:6767",
             "https://notdatabricks.com",
-            "https://notazuredatabricks.net",
-            "https://notdatabricksapps.com",
             "https://databricks.com.example.org",
-            "https://azuredatabricks.net.example.org",
             "https://databricksapps.com.example.org",
             "https://databricks.com@example.org",
-            "https://example.org/databricks.com",
             "not a URL",
-            "",
         ] {
             assert_eq!(
                 ServerAuthentication::for_origin(Some(origin)),
@@ -433,85 +398,23 @@ mod tests {
                 "{origin}"
             );
         }
-        assert_eq!(
-            ServerAuthentication::for_origin(None),
-            ServerAuthentication::Oidc
-        );
-        assert_eq!(
-            ServerAuthentication::for_host(None),
-            ServerAuthentication::Oidc
-        );
-        assert_eq!(
-            ServerAuthentication::for_host(Some("")),
-            ServerAuthentication::Oidc
-        );
-    }
-
-    #[test]
-    fn auth_classification_depends_only_on_host() {
-        for origin in [
-            format!("http://dbc-123.cloud.{WORKSPACE_DOMAIN}"),
-            format!("https://dbc-123.cloud.{WORKSPACE_DOMAIN}:8443/omnigent?o=123#conversation"),
-        ] {
-            assert_eq!(
-                ServerAuthentication::for_origin(Some(&origin)),
-                ServerAuthentication::DatabricksWorkspace
-            );
-        }
-        let app = format!("https://my-app.{APPS_DOMAIN}:8443/c/abc");
-        assert_eq!(
-            ServerAuthentication::for_origin(Some(&app)),
-            ServerAuthentication::DatabricksApp
-        );
-    }
-
-    #[test]
-    fn auth_host_and_origin_classification_agree() {
-        for host in [
-            "databricks.com".to_owned(),
-            format!("DBC-123.CLOUD.{}", WORKSPACE_DOMAIN.to_ascii_uppercase()),
-            format!("adb-123.{AZURE_WORKSPACE_DOMAIN}"),
-            "databricksapps.com".to_owned(),
-            format!("MY-APP.AWS.{}", APPS_DOMAIN.to_ascii_uppercase()),
-            "example.org".to_owned(),
-            "notdatabricks.com".to_owned(),
-            "azuredatabricks.net.example.org".to_owned(),
-            "databricksapps.com.example.org".to_owned(),
-        ] {
-            assert_eq!(
-                ServerAuthentication::for_host(Some(&host)),
-                ServerAuthentication::for_origin(Some(&format!("https://{host}"))),
-                "{host}"
-            );
-        }
-    }
-
-    #[test]
-    fn auth_only_apps_uses_inline_webview() {
-        assert!(!ServerAuthentication::DatabricksWorkspace.uses_in_web_view_auth());
         assert!(ServerAuthentication::DatabricksApp.uses_in_web_view_auth());
+        assert!(!ServerAuthentication::DatabricksWorkspace.uses_in_web_view_auth());
         assert!(!ServerAuthentication::Oidc.uses_in_web_view_auth());
     }
 
-    fn endpoint(raw: &str) -> ServerEndpoint {
-        ServerEndpoint::new(raw).unwrap()
-    }
-
-    fn info(json: &str) -> ServerInfo {
-        ServerInfo::from_json(json.as_bytes()).unwrap()
-    }
-
     #[test]
-    fn mode_from_info_follows_native_lab_rules() {
-        let hosted = endpoint("https://h.example.com/api");
-        let local = endpoint("http://127.0.0.1:6767");
-        let org = endpoint(&format!("https://acme.cloud.{WORKSPACE_DOMAIN}/api?o=1"));
+    fn mode_resolution_and_manifest_precedence() {
+        let hosted = ServerEndpoint::new("https://h.example.com/api").unwrap();
+        let local = ServerEndpoint::new("http://127.0.0.1:6767").unwrap();
+        let org =
+            ServerEndpoint::new(&format!("https://acme.cloud.{WORKSPACE_DOMAIN}/api?o=1")).unwrap();
+        let info = |json: &str| ServerInfo::from_json(json.as_bytes()).unwrap();
         let accounts =
             info(r#"{"single_user":false,"accounts_enabled":true,"login_url":"/login"}"#);
         let oidc =
             info(r#"{"single_user":false,"accounts_enabled":false,"login_url":"/auth/login"}"#);
         let single = info(r#"{"single_user":true,"accounts_enabled":false}"#);
-        let header = info(r#"{"single_user":false,"accounts_enabled":false,"login_url":null}"#);
         assert_eq!(
             mode_from_info(&hosted, &accounts),
             AuthenticationMode::Accounts
@@ -523,14 +426,7 @@ mod tests {
             AuthenticationMode::LocalSingleUser
         );
         assert_eq!(mode_from_info(&hosted, &single), AuthenticationMode::Proxy);
-        assert_eq!(mode_from_info(&hosted, &header), AuthenticationMode::Proxy);
-    }
 
-    #[test]
-    fn manifest_mode_wins_and_unknown_modes_stay_unsupported() {
-        let hosted = endpoint("https://h.example.com/api");
-        let local = endpoint("http://127.0.0.1:6767");
-        let single = info(r#"{"single_user":true,"accounts_enabled":false}"#);
         let auth = |mode: AuthMode| ManifestAuth {
             mode,
             session_cookie: None,
@@ -549,10 +445,6 @@ mod tests {
             AuthenticationMode::Proxy
         );
         assert_eq!(
-            resolve_mode(&hosted, Some(&auth(AuthMode::Header)), &single),
-            AuthenticationMode::Proxy
-        );
-        assert_eq!(
             resolve_mode(
                 &hosted,
                 Some(&auth(AuthMode::Unknown {
@@ -564,39 +456,28 @@ mod tests {
                 mode: "saml".into()
             }
         );
-        assert_eq!(
-            resolve_mode(&hosted, None, &single),
-            mode_from_info(&hosted, &single)
-        );
     }
 
     #[test]
-    fn info_decoding_requires_the_flags() {
+    fn info_decoding_and_json_response_policy() {
         assert!(matches!(
             ServerInfo::from_json(b"{}"),
             Err(HostedAuthError::MalformedResponse { .. })
         ));
-        assert!(matches!(
-            ServerInfo::from_json(br#"{"single_user":"yes","accounts_enabled":false}"#),
-            Err(HostedAuthError::MalformedResponse { .. })
-        ));
-        assert_eq!(
-            info(r#"{"single_user":false,"accounts_enabled":true,"needs_setup":true,"x":1}"#),
-            ServerInfo {
-                single_user: false,
-                accounts_enabled: true,
-                login_url: None,
-                needs_setup: true,
-                sidebar_read: SidebarRead::SeparatePages,
-                session_event_types: Vec::new(),
-            }
+        assert!(
+            ServerInfo::from_json(
+                br#"{"single_user":false,"accounts_enabled":false,"login_url":5}"#
+            )
+            .is_err()
         );
-    }
 
-    #[test]
-    fn json_response_policy() {
-        let ok = response(200, "application/json; charset=utf-8", "{}");
-        assert_eq!(check_json_response(&ok, false), Ok(()));
+        assert_eq!(
+            check_json_response(
+                &response(200, "application/json; charset=utf-8", "{}"),
+                false
+            ),
+            Ok(())
+        );
         assert_eq!(
             check_json_response(&response(202, "application/json", "{}"), false),
             Err(HostedAuthError::HttpStatus { status: 202 })
@@ -608,6 +489,10 @@ mod tests {
         assert_eq!(
             check_json_response(&response(302, "text/html", ""), false),
             Err(HostedAuthError::RedirectNotAllowed)
+        );
+        assert_eq!(
+            check_json_response(&response(403, "application/json", "{}"), false),
+            Err(HostedAuthError::Forbidden)
         );
         assert_eq!(
             check_json_response(

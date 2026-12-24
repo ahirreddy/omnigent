@@ -23,6 +23,8 @@ use crate::client::json::{as_object, opt_array, opt_bool, opt_object, opt_str, o
 
 /// What a filesystem entry is.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "WorkspaceEntryKind"))]
 pub enum EntryKind {
     /// A regular file.
     File,
@@ -33,7 +35,10 @@ pub enum EntryKind {
     /// A socket, device or other special file.
     Other,
     /// A type newer than this client.
-    Unknown(String),
+    Unknown {
+        /// The type as sent.
+        value: String,
+    },
 }
 
 impl EntryKind {
@@ -43,7 +48,9 @@ impl EntryKind {
             "directory" => Self::Directory,
             "symlink" => Self::Symlink,
             "other" => Self::Other,
-            other => Self::Unknown(other.to_owned()),
+            other => Self::Unknown {
+                value: other.to_owned(),
+            },
         }
     }
 
@@ -55,7 +62,8 @@ impl EntryKind {
 }
 
 /// One file or directory.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct WorkspaceEntry {
     /// Environment-root-relative path.
     pub path: WorkspacePath,
@@ -94,7 +102,9 @@ fn compare_for_tree(left: &WorkspaceEntry, right: &WorkspaceEntry) -> Ordering {
 }
 
 /// One page of a directory listing.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "WorkspaceDirectoryPage"))]
 pub struct DirectoryPage {
     /// The directory listed.
     pub directory: WorkspacePath,
@@ -113,7 +123,9 @@ impl DirectoryPage {
 }
 
 /// Matching entries from a path search.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "WorkspacePathSearchResult"))]
 pub struct PathSearchResult {
     /// The directory searched.
     pub directory: WorkspacePath,
@@ -127,6 +139,8 @@ pub struct PathSearchResult {
 
 /// How a file changed this session.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "WorkspaceChangeStatus"))]
 pub enum ChangeStatus {
     /// New this session.
     Created,
@@ -135,7 +149,10 @@ pub enum ChangeStatus {
     /// Removed.
     Deleted,
     /// A status newer than this client.
-    Unknown(String),
+    Unknown {
+        /// The status as sent.
+        value: String,
+    },
 }
 
 impl ChangeStatus {
@@ -144,13 +161,17 @@ impl ChangeStatus {
             "created" | "added" => Self::Created,
             "modified" => Self::Modified,
             "deleted" => Self::Deleted,
-            other => Self::Unknown(other.to_owned()),
+            other => Self::Unknown {
+                value: other.to_owned(),
+            },
         }
     }
 }
 
 /// One changed file.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "WorkspaceChangedFile"))]
 pub struct ChangedFileEntry {
     /// Environment-root-relative path.
     pub path: WorkspacePath,
@@ -183,7 +204,7 @@ impl ChangesList {
         for entry in &self.entries {
             match entry.status {
                 ChangeStatus::Created => totals.created += 1,
-                ChangeStatus::Modified | ChangeStatus::Unknown(_) => totals.modified += 1,
+                ChangeStatus::Modified | ChangeStatus::Unknown { .. } => totals.modified += 1,
                 ChangeStatus::Deleted => totals.deleted += 1,
             }
             totals.lines_added = totals
@@ -206,7 +227,9 @@ impl ChangesList {
 }
 
 /// Summary counts for a [`ChangesList`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "WorkspaceChangeTotals"))]
 pub struct ChangeTotals {
     /// Created files.
     pub created: u64,
@@ -409,7 +432,9 @@ fn changed_entry(value: &Value) -> Result<ChangedFileEntry, String> {
         return Err("a change names the environment root".to_owned());
     }
     let status = opt_str(object, "status")?.map_or_else(
-        || ChangeStatus::Unknown(String::new()),
+        || ChangeStatus::Unknown {
+            value: String::new(),
+        },
         |status| ChangeStatus::parse(&status),
     );
     Ok(ChangedFileEntry {
@@ -654,11 +679,15 @@ mod tests {
         .unwrap();
         assert_eq!(
             listed.entries[0].status,
-            ChangeStatus::Unknown(String::new())
+            ChangeStatus::Unknown {
+                value: String::new()
+            }
         );
         assert_eq!(
             listed.entries[1].status,
-            ChangeStatus::Unknown("conflicted".to_owned())
+            ChangeStatus::Unknown {
+                value: "conflicted".to_owned()
+            }
         );
     }
 
@@ -729,7 +758,12 @@ mod tests {
         assert!(entry(&absolute, &WorkspacePath::root(), Rooting::Listing).is_err());
         let unknown = serde_json::json!({"path": "x", "type": "fifo", "name": ""});
         let decoded = entry(&unknown, &WorkspacePath::root(), Rooting::Listing).unwrap();
-        assert_eq!(decoded.kind, EntryKind::Unknown("fifo".into()));
+        assert_eq!(
+            decoded.kind,
+            EntryKind::Unknown {
+                value: "fifo".into()
+            }
+        );
         assert_eq!(decoded.name, "x");
     }
 

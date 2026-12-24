@@ -402,6 +402,7 @@ impl<'a> UrlParts<'a> {
 
 /// Which shell's deep-link rules to apply. See the module docs for the differences.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum DeepLinkPolicy {
     /// The macOS desktop app (and the Electron shell it replaces): home links, the CLI
     /// acknowledgment, and a minimal session-id check.
@@ -457,6 +458,7 @@ impl From<ServerOriginError> for DeepLinkError {
 
 /// Where inside a server a deep link points.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum DeepLinkRoute {
     /// The server home, `omnigent://host` or `omnigent://host/`.
     Home,

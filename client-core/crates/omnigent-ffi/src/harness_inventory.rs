@@ -1,35 +1,16 @@
 //! A harness's MCP servers, skills and plugins on a host, for its Settings page. The rules are
 //! `omnigent_core::harness_inventory`.
 
-use omnigent_core::harness_inventory::{
-    self as core, InventoryRead, McpRow, McpSwitch, PluginRow, SkillContent, SkillRow,
+use omnigent_core::harness_inventory::{self as core, McpRow, McpSwitch, PluginRow};
+pub use omnigent_core::harness_inventory::{
+    InventoryRead as InventoryReadState, SkillContent as SkillContentRecord,
+    SkillRow as InventorySkill,
 };
 
 use omnigent_core::mcp_tools as mcp;
 
 use crate::client::ClientCore;
 use crate::errors::CoreError;
-
-/// How one of the inventory's reads went.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum InventoryReadState {
-    /// It answered.
-    Loaded,
-    /// It failed.
-    Failed,
-    /// The host is too old to answer.
-    Unsupported,
-}
-
-impl From<InventoryRead> for InventoryReadState {
-    fn from(read: InventoryRead) -> Self {
-        match read {
-            InventoryRead::Loaded => Self::Loaded,
-            InventoryRead::Failed => Self::Failed,
-            InventoryRead::Unsupported => Self::Unsupported,
-        }
-    }
-}
 
 /// An MCP server row.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
@@ -166,30 +147,6 @@ impl From<mcp::McpToolsRead> for McpToolsRead {
     }
 }
 
-/// A skill row.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct InventorySkill {
-    /// The name its page asks for.
-    pub name: String,
-    /// The name it shows.
-    pub title: String,
-    /// What it does.
-    pub description: String,
-    /// A plugin skill's id, for its page.
-    pub source_id: Option<String>,
-}
-
-impl From<SkillRow> for InventorySkill {
-    fn from(row: SkillRow) -> Self {
-        Self {
-            name: row.name,
-            title: row.title,
-            description: row.description,
-            source_id: row.source_id,
-        }
-    }
-}
-
 /// A plugin row, with its page's lists.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct InventoryPlugin {
@@ -218,7 +175,7 @@ impl From<PluginRow> for InventoryPlugin {
             name: row.name,
             detail: row.detail,
             description: row.description,
-            skills: row.skills.into_iter().map(Into::into).collect(),
+            skills: row.skills,
             mcp_servers: row.mcp_servers.into_iter().map(Into::into).collect(),
             skills_notice: row.skills_notice,
             mcp_notice: row.mcp_notice,
@@ -243,43 +200,12 @@ pub struct HarnessInventoryRecord {
     pub plugins_read: InventoryReadState,
 }
 
-/// A skill's contents.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct SkillContentRecord {
-    /// The name asked for.
-    pub name: String,
-    /// What it does.
-    pub description: String,
-    /// `SKILL.md` without its frontmatter, as Markdown.
-    pub content: String,
-    /// Cut at the host's 256 KiB limit.
-    pub truncated: bool,
-}
-
-impl From<SkillContent> for SkillContentRecord {
-    fn from(content: SkillContent) -> Self {
-        Self {
-            name: content.name,
-            description: content.description,
-            content: content.content,
-            truncated: content.truncated,
-        }
-    }
-}
-
 /// The inventory family of a native harness (`claude`, `codex`, `cursor`, `pi`), or `None`
 /// for a harness whose page lists none.
 #[must_use]
 #[uniffi::export]
 pub fn harness_inventory_family(harness: String) -> Option<String> {
     core::inventory_family(&harness).map(str::to_owned)
-}
-
-/// Whether a family's skills open a page with their contents.
-#[must_use]
-#[uniffi::export]
-pub fn harness_skill_pages_open(family: String) -> bool {
-    core::skill_pages_open(&family)
 }
 
 #[uniffi::export]
@@ -306,11 +232,11 @@ impl ClientCore {
                 .into_iter()
                 .map(Into::into)
                 .collect(),
-            skills: read.inventory.skills.into_iter().map(Into::into).collect(),
+            skills: read.inventory.skills,
             plugins: read.inventory.plugins.into_iter().map(Into::into).collect(),
-            mcp_read: read.mcp_servers.into(),
-            skills_read: read.skills.into(),
-            plugins_read: read.plugins.into(),
+            mcp_read: read.mcp_servers,
+            skills_read: read.skills,
+            plugins_read: read.plugins,
         })
     }
 
@@ -375,7 +301,6 @@ impl ClientCore {
         self.sessions()
             .host_skill_content(&host_id, &harness, &name, source_id.as_deref())
             .await
-            .map(Into::into)
             .map_err(CoreError::from)
     }
 }

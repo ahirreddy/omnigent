@@ -29,6 +29,8 @@ use crate::sandbox_state::SandboxLaunch;
 
 /// The status a session list shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "SessionListStatus"))]
 pub enum SummaryStatus {
     /// Idle (including failed; see [`SessionSummary::failure_message`]).
     Idle,

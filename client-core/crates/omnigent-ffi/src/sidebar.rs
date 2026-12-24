@@ -154,7 +154,7 @@ impl ClientCore {
         project: ProjectSummary,
     ) -> Result<ProjectSettings, CoreError> {
         self.sessions()
-            .project_settings(&project.into())
+            .project_settings(&project)
             .await
             .map(Into::into)
             .map_err(CoreError::from)
@@ -174,9 +174,8 @@ impl ClientCore {
         always_use_worktree: bool,
     ) -> Result<ProjectSummary, CoreError> {
         self.sessions()
-            .save_project_settings(&project.into(), &settings.into(), always_use_worktree)
+            .save_project_settings(&project, &settings.into(), always_use_worktree)
             .await
-            .map(Into::into)
             .map_err(CoreError::from)
     }
 
@@ -190,14 +189,11 @@ impl ClientCore {
         project: ProjectSummary,
         muted: bool,
     ) -> Result<ProjectSummary, CoreError> {
-        let project = self
-            .sessions()
-            .set_project_muted(&project.into(), muted)
-            .await?;
+        let project = self.sessions().set_project_muted(&project, muted).await?;
         self.post(crate::engine::Msg::List(
             crate::list_driver::ListMsg::RefreshProjects,
         ));
-        Ok(project.into())
+        Ok(project)
     }
 
     /// Sets or clears `project`'s emoji icon.
@@ -211,9 +207,8 @@ impl ClientCore {
         icon: Option<String>,
     ) -> Result<ProjectSummary, CoreError> {
         self.sessions()
-            .set_project_icon(&project.into(), icon.as_deref())
+            .set_project_icon(&project, icon.as_deref())
             .await
-            .map(Into::into)
             .map_err(CoreError::from)
     }
 
@@ -309,12 +304,9 @@ impl ClientCore {
         &self,
         projects: Vec<ProjectSummary>,
     ) -> Result<Vec<ProjectSummary>, CoreError> {
-        let projects: Vec<_> = projects.into_iter().map(Into::into).collect();
         let saved = self.sessions().save_project_order(&projects).await;
         self.events_published().await;
-        saved
-            .map(|saved| saved.into_iter().map(Into::into).collect())
-            .map_err(CoreError::from)
+        saved.map_err(CoreError::from)
     }
 
     /// The server's hosts.

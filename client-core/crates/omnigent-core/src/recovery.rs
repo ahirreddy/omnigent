@@ -5,6 +5,7 @@ use crate::reducer::{Activity, ActivityKind};
 
 /// What Retry does for a failed turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum FailureRecovery {
     /// The runner is healthy and only the model call failed: ask it to continue.
     Continue,

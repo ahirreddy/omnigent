@@ -1321,8 +1321,7 @@ impl ClientCore {
     pub fn load_project_folder(&self, project: crate::sessions::ProjectSummary, next: bool) {
         self.inner
             .post(Msg::List(crate::list_driver::ListMsg::LoadFolder(
-                project.into(),
-                next,
+                project, next,
             )));
     }
 

@@ -1,10 +1,11 @@
 import Foundation
+public import OmnigentCoreFFI
 public import OmnigentPlatform
 
 #if os(macOS)
-  import AppKit
+  public import AppKit
 #else
-  import UIKit
+  public import UIKit
 #endif
 
 // What a decision card offers and how it reads in one line. Shared by the full card, the
@@ -374,5 +375,306 @@ enum DecisionPayloadSize {
   private static func previewText(_ card: DecisionCard) -> String? {
     let rest = DecisionSummary.paragraphs(card.detail).dropFirst()
     return rest.isEmpty ? nil : rest.joined(separator: "\n\n")
+  }
+}
+
+// The widening choices a request's own permission updates add: the updates it suggests, and
+// the modes approving its plan may switch to.
+
+extension PermissionChoice {
+  /// Approving the plan into `mode`. The plain approval already keeps asking before edits.
+  static func planChoice(_ mode: PermissionMode) -> Self? {
+    switch mode {
+    case .auto:
+      Self(
+        response: .approvePlanMode(mode: mode),
+        label: "Approve and use auto mode for this session", systemImage: "bolt")
+    case .acceptEdits:
+      Self(
+        response: .approvePlanMode(mode: mode),
+        label: "Approve and accept all edits for this session",
+        systemImage: "pencil.and.list.clipboard")
+    case .bypassPermissions:
+      Self(
+        response: .approvePlanMode(mode: mode),
+        label: "Approve and bypass permissions for this session",
+        systemImage: "exclamationmark.shield")
+    case .default, .plan, .dontAsk:
+      nil
+    }
+  }
+
+  /// The request's suggested updates, applied together, each named.
+  static func suggestionChoices(_ permissions: PermissionOptions) -> [Self] {
+    let suggestions = permissions.suggestions
+    guard !suggestions.isEmpty else { return [] }
+    let labels = suggestions.map(\.label)
+    let label =
+      labels.count == 1
+      ? "Approve and \(labels[0].prefix(1).lowercased())\(labels[0].dropFirst())"
+      : "Approve and apply: \(labels.joined(separator: "; "))"
+    return [
+      Self(
+        response: .approveSuggestions, label: label,
+        systemImage: suggestions.contains(where: \.persists) ? "infinity" : "checkmark.seal")
+    ]
+  }
+}
+
+/// Codex command policy and Codex or Antigravity persistence, and how a long command prefix reads
+/// in a menu.
+extension PermissionChoice {
+  /// What a menu item shows: one line on the Mac; the whole rule on iPhone and iPad, whose menus
+  /// wrap and have no tooltip (as the web's touch layout).
+  var menuTitle: String {
+    #if os(macOS)
+      shortLabel ?? label
+    #else
+      label
+    #endif
+  }
+
+  /// A command prefix kept to one short line: whitespace runs (a heredoc's newlines included)
+  /// become one space, and past `limit` characters it ends in an ellipsis.
+  static func oneLinePrefix(_ prefix: String, limit: Int = 40) -> String {
+    let line = prefix.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    return line.count > limit ? String(line.prefix(limit - 1)) + "\u{2026}" : line
+  }
+
+  /// Codex command policy and Codex or Antigravity persistence.
+  static func commandChoices(_ permissions: PermissionOptions) -> [Self] {
+    var choices: [Self] = []
+    if let policy = permissions.execPolicyAmendment, !policy.isEmpty {
+      let prefix = policy.joined(separator: " ")
+      let approve = "Approve and don\u{2019}t ask again for commands starting with "
+      choices.append(
+        Self(
+          response: .approveCommandPolicy(policy: policy), label: approve + prefix,
+          systemImage: "terminal", shortLabel: approve + oneLinePrefix(prefix)))
+    }
+    let pattern = permissions.antigravity?.alwaysAllowPattern
+    if permissions.offersPersist(.session) {
+      choices.append(
+        Self(
+          response: .approvePersist(mode: .session),
+          label: pattern.map { "Allow commands starting with \($0) for this session" }
+            ?? "Approve this tool for this session",
+          systemImage: "clock",
+          shortLabel: pattern.map {
+            "Allow commands starting with \(oneLinePrefix($0)) for this session"
+          }))
+    }
+    if permissions.offersPersist(.always) {
+      choices.append(
+        Self(
+          response: .approvePersist(mode: .always),
+          label: pattern.map { "Always allow commands starting with \($0)" }
+            ?? "Always allow this tool",
+          systemImage: "infinity",
+          shortLabel: pattern.map { "Always allow commands starting with \(oneLinePrefix($0))" }))
+    }
+    return choices
+  }
+}
+
+/// The web's title for a question card: a workflow question names its task; otherwise the
+/// asking harness. An MCP server's form keeps the plain title, since the server asks, not the
+/// agent.
+enum DecisionQuestionTitle {
+  /// Harness prefixes of a question's policy or phase, and the web's title for each.
+  private static let harnessTitles: [(prefix: String, title: String)] = [
+    ("agy_", "Antigravity needs your input"), ("codex_", "Codex needs input"),
+    ("cursor_", "Cursor has questions"), ("pi_", "Pi needs your input"),
+    ("devin_", "Devin needs your input"), ("opencode_", "OpenCode has questions"),
+    ("claude_", "Claude has questions"),
+  ]
+
+  /// The web's title for any card: its kind's, or the question's.
+  static func cardTitle(for card: DecisionCard) -> String {
+    if card.permissions.plan != nil { return "Plan review" }
+    if card.permissions.command != nil { return "Command approval" }
+    switch card.kind {
+    case .approval: return DecisionSummary.isGeneric(card.title) ? "Approval required" : card.title
+    case .choice: return "Choose an option"
+    case .form: return DecisionSummary.isGeneric(card.title) ? title(for: card) : card.title
+    case .externalPage, .unsupported: return card.title
+    }
+  }
+
+  /// Whether `card`'s form holds an agent's or a workflow's questions rather than an MCP
+  /// server's fields.
+  static func asksQuestions(_ card: DecisionCard) -> Bool {
+    let phase = card.phase ?? ""
+    let names = [card.policyName ?? "", phase]
+    if names.contains(where: { $0.hasSuffix("_mcp_elicitation") }) { return false }
+    if phase == "workflow_request_input" { return true }
+    return harnessTitles.contains { entry in names.contains { $0.hasPrefix(entry.prefix) } }
+  }
+
+  /// The title for `card`, a question or form.
+  static func title(for card: DecisionCard) -> String {
+    let phase = card.phase ?? ""
+    if phase == "workflow_request_input", let message = card.message { return message }
+    if phase.hasSuffix("_mcp_elicitation") { return "Questions" }
+    let names = [card.policyName ?? "", phase]
+    return harnessTitles.first { entry in names.contains { $0.hasPrefix(entry.prefix) } }?
+      .title ?? "Questions"
+  }
+}
+
+struct DecisionRequesterLine {
+  let card: DecisionCard
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    guard card.isMirrored else { return NativeSlot(frame: .zero) }
+    let label = Self.label(for: card)
+    if let open = context.conversationActions.openChild ?? context.conversationActions.openSession {
+      return ContentAction(label, in: context) { open(card.targetSessionId) }.named(
+        "\(context.decisionIDPrefix)decision-requester-\(card.id)")
+    }
+    return contentLabel(label, font: context.font(.caption1), color: .secondaryText)
+  }
+
+  static func label(for card: DecisionCard) -> String {
+    let name = card.requesterName?.trimmingCharacters(in: .whitespacesAndNewlines)
+    return name.flatMap { $0.isEmpty ? nil : "Requested by sub-agent \($0)" }
+      ?? "Requested by a sub-agent"
+  }
+}
+
+/// The current conversation can open a typed handoff request in its own tab.
+public struct DecisionBrowserAction: Sendable {
+  let open: @MainActor @Sendable (String) -> Void
+
+  /// Opens a request by its elicitation id.
+  public init(_ open: @escaping @MainActor @Sendable (String) -> Void) { self.open = open }
+}
+
+extension NativeViewContext {
+  /// Opens the pending request's existing browser tab in the current app.
+  public var openDecisionBrowser: DecisionBrowserAction? {
+    get { self[OpenDecisionBrowserOption.self] }
+    set { self[OpenDecisionBrowserOption.self] = newValue }
+  }
+
+  private enum OpenDecisionBrowserOption: NativeContextKey {
+    static let defaultValue: DecisionBrowserAction? = nil
+  }
+}
+
+struct BrowserHandoffControls {
+  let card: DecisionCard
+  let canRespond: Bool
+  let act: (DecisionResponse) -> Void
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let row = FlowLayout(spacing: Theme.Spacing.small)
+    let idPrefix = context.decisionIDPrefix
+    if let open = context.openDecisionBrowser {
+      row.addSubview(
+        ContentAction("Open Browser", in: context) { open.open(card.id) }
+          .named("\(idPrefix)handoff-open-\(card.id)"))
+    }
+    let enabled = context.setting(\.isEnabled, context.isEnabled && canRespond)
+    row.addSubview(
+      ContentAction("Done", in: enabled) { act(.approve) }
+        .named("\(idPrefix)approval-approve-\(card.id)"))
+    row.addSubview(
+      ContentAction("I Can’t", in: enabled) { act(.decline) }
+        .named("\(idPrefix)approval-decline-\(card.id)"))
+    return row
+  }
+}
+
+/// Where an approval link's request stands, as the web's `/approve/<session>/<request>` page.
+nonisolated public enum ApprovalLinkState: Hashable, Sendable {
+  /// Being read.
+  case loading
+  /// Waiting for an answer, with where the answer stands.
+  case pending(DecisionCard, DecisionPhase)
+  /// No longer waiting: answered, timed out, cancelled, or unknown.
+  case resolved
+  /// Answered here: approved, or rejected.
+  case submitted(approved: Bool)
+  /// The request could not be read, with why.
+  case failed(String)
+}
+
+/// One approval request opened from a link, answered on its own: the web's approve page drawn
+/// as a sheet around the chat's own approval card.
+public struct ApprovalLinkView {
+  let state: ApprovalLinkState
+  let respond: @MainActor (DecisionResponse) -> Void
+  let openSession: (@MainActor () -> Void)?
+  let done: @MainActor () -> Void
+
+  /// Creates the view.
+  /// - Parameters:
+  ///   - state: Where the request stands.
+  ///   - respond: Answers the request.
+  ///   - openSession: Opens the request's session, where it shows in the chat.
+  ///   - done: Closes the sheet.
+  public init(
+    state: ApprovalLinkState, respond: @escaping @MainActor (DecisionResponse) -> Void,
+    openSession: (@MainActor () -> Void)?, done: @escaping @MainActor () -> Void
+  ) {
+    self.state = state
+    self.respond = respond
+    self.openSession = openSession
+    self.done = done
+  }
+
+  /// The sheet: buttons along the bottom on the Mac, in the navigation bar on iPhone and iPad.
+  public func makeView(in context: NativeViewContext) -> NativeView {
+    let stack = NativeStack(spacing: Theme.Spacing.large, insets: .init(Theme.Spacing.large))
+    let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+    if let openSession {
+      row.append(
+        ContentAction("Open Session", in: context, action: openSession).named(
+          "approval-link-open-session"))
+    }
+    row.appendSpace()
+    let close = ContentAction("Done", in: context, action: done).named("approval-link-done")
+    row.append(close)
+    #if os(macOS)
+      close.keyEquivalent = "\u{1B}"
+      stack.append(content(in: context), share: 1)
+      stack.append(row)
+    #else
+      stack.append(row)
+      stack.append(content(in: context), share: 1)
+    #endif
+    return stack.named("approval-link")
+  }
+
+  private func content(in context: NativeViewContext) -> NativeView {
+    switch state {
+    case .loading: return LoadingCaptionView(title: "Loading elicitation…")
+    case .pending(let card, let phase):
+      let decision = DecisionCardView(card: card, phase: phase, respond: { respond($0) })
+      return NativeScrollPane(content: decision.makeView(in: context))
+    case .resolved:
+      return NativeStack(
+        spacing: Theme.Spacing.small,
+        views: [
+          contentCaption("Elicitation resolved", symbol: "checkmark.circle", in: context),
+          contentLabel(
+            "This approval request is no longer pending. It may have been resolved, timed out, or cancelled.",
+            font: context.font(.body)),
+        ])
+    case .submitted(let approved):
+      return contentCaption(
+        approved ? "Approved" : "Rejected",
+        symbol: approved ? "checkmark.circle.fill" : "xmark.circle.fill", in: context,
+        color: (approved ? Theme.success : Theme.failure).resolve(in: context)
+      )
+      .named("approval-link-submitted")
+    case .failed(let message):
+      return NativeStack(
+        spacing: Theme.Spacing.small,
+        views: [
+          contentCaption("Error", symbol: "exclamationmark.triangle", in: context),
+          contentLabel(message, font: context.font(.body), selectable: true),
+        ])
+    }
   }
 }

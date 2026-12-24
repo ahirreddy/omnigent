@@ -1,3 +1,6 @@
+import Foundation
+public import Observation
+import OmnigentCoreFFI
 public import OmnigentPlatform
 
 #if os(macOS)
@@ -5,6 +8,99 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
+
+/// The dock's choices, kept out of the view so they can be tested.
+struct DecisionDockModel {
+  /// Rows shown before "Show N more".
+  static let compactLimit = 3
+  /// On a phone: one actionable request and the count.
+  static let phoneCompactLimit = 1
+
+  let state: ConversationViewState
+  let selectedID: String?
+  let isExpanded: Bool
+  let layoutWidth: LayoutWidth
+  /// The inline cards on screen; the dock leaves those to the transcript.
+  var inline = InlineDecisionVisibility()
+
+  /// Every card, unanswered first, so a pending card is always on top. The iPhone sheet lists
+  /// these.
+  var cards: [DecisionCard] {
+    state.decisions.filter { !$0.answered } + state.decisions.filter(\.answered)
+  }
+
+  /// The cards the dock answers: every card except those on screen inline.
+  var dockCards: [DecisionCard] { cards.filter { !inline.onScreen.contains($0.id) } }
+
+  /// Pending cards answered inline right now.
+  var aboveCount: Int { cards.count { inline.onScreen.contains($0.id) } }
+
+  var compactLimit: Int { layoutWidth == .compact ? Self.phoneCompactLimit : Self.compactLimit }
+
+  var compactCards: [DecisionCard] { Array(dockCards.prefix(compactLimit)) }
+
+  var hiddenCount: Int { max(0, dockCards.count - compactLimit) }
+
+  /// The selected dock card, else the first pending one.
+  var selected: DecisionCard? {
+    dockCards.first { $0.id == selectedID } ?? dockCards.first
+  }
+
+  var headline: String {
+    let pending = state.pendingDecisions.count
+    if pending == cards.count {
+      return "\(pending) \(pending == 1 ? "request needs" : "requests need") you"
+    }
+    return "\(pending) of \(cards.count) requests \(pending == 1 ? "needs" : "need") you"
+  }
+
+  /// The headline, plus how many are answered above when the dock lists the rest.
+  var dockHeadline: String {
+    aboveCount == 0 ? headline : "\(headline) \u{00B7} \(aboveCount) above"
+  }
+
+  /// The agent, or "Subagent" for a card mirrored from a child session.
+  func context(for card: DecisionCard) -> String? {
+    if let child = SubagentGroup.context(for: card, in: state) { return child }
+    return state.header.settings.map { HarnessAppearance(harness: $0.harness).label }
+  }
+
+  func canRespond(_ card: DecisionCard, hasResponder: Bool) -> Bool {
+    guard hasResponder, !state.header.readOnly else { return false }
+    switch state.phase(of: card) {
+    case .pending, .failed: return true
+    case .resolving, .answered: return false
+    }
+  }
+
+  /// The one Approve that answers Command-Return, on whichever surface shows it: the selected
+  /// approval when the dock is expanded, else the first pending approval whose Approve is in
+  /// view, inline or in a dock row. Plan reviews never take it.
+  var shortcutTarget: DecisionShortcutTarget? {
+    if isExpanded, let selected, isPlainApproval(selected) {
+      return DecisionShortcutTarget(cardID: selected.id, surface: .dock)
+    }
+    for card in cards where isPlainApproval(card) {
+      if inline.onScreen.contains(card.id) {
+        if inline.approvable.contains(card.id) {
+          return DecisionShortcutTarget(cardID: card.id, surface: .inline)
+        }
+      } else if !isExpanded, DecisionSummary(card).answersInline,
+        compactCards.contains(where: { $0.id == card.id })
+      {
+        return DecisionShortcutTarget(cardID: card.id, surface: .dock)
+      }
+    }
+    return nil
+  }
+
+  var shortcutCardID: String? { shortcutTarget?.cardID }
+
+  private func isPlainApproval(_ card: DecisionCard) -> Bool {
+    guard case .approval = card.kind, card.permissions.plan == nil else { return false }
+    return canRespond(card, hasResponder: true)
+  }
+}
 
 /// Pending and just-answered decision cards, docked above the composer so they can never be
 /// scrolled out of view. The cards also stay inline in the transcript; while a card is on screen
@@ -334,5 +430,375 @@ extension DecisionDockModel {
       validate: actions.validateForm.map { validate in { validate(card, $0) } },
       draft: values.decisionDrafts?.binding(card.id)
     ).makeView(in: values)
+  }
+}
+
+// One decision surface at a time. A pending request is answered from its inline card while that
+// card is on screen, and from the dock otherwise; the dock then shows it as one summary line.
+
+/// Where a pending request's actions are shown.
+nonisolated enum DecisionSurface: Hashable, Sendable {
+  /// The card inline in the transcript (or a sub-agent group's row).
+  case inline
+  /// The dock above the composer (or its iPhone sheet).
+  case dock
+}
+
+/// The one Approve that answers Command-Return, and the surface that shows it.
+nonisolated struct DecisionShortcutTarget: Hashable, Sendable {
+  let cardID: String
+  let surface: DecisionSurface
+}
+
+/// An inline card's frame and the part of its scroll view that isn't under a bar (the dock and
+/// composer inset the scroll view), in the card's own coordinates.
+nonisolated struct InlineDecisionPlacement: Hashable, Sendable {
+  var card: CGRect
+  var viewport: CGRect
+}
+
+/// The inline cards on screen, as the dock and the shortcut need them.
+nonisolated struct InlineDecisionVisibility: Hashable, Sendable {
+  var onScreen: Set<String> = []
+  /// The on-screen cards whose inline surface shows Approve.
+  var approvable: Set<String> = []
+
+  /// Whether a card counts as on screen. It enters once half of it (or half the viewport, for a
+  /// card taller than that) is visible, and leaves below a fifth, so the dock resizing as a card
+  /// crosses the line never makes it flicker. A sliver never counts (``minimumVisible``): over a
+  /// short viewport the dock collapsing would scroll the card away and bring it back, without end.
+  /// - Parameters:
+  ///   - placement: The card and its viewport.
+  ///   - wasOnScreen: The card counted as on screen before this change.
+  /// - Returns: Whether it is on screen now.
+  static func isOnScreen(_ placement: InlineDecisionPlacement, wasOnScreen: Bool) -> Bool {
+    let top = placement.viewport.minY
+    let bottom = placement.viewport.maxY
+    guard bottom > top, placement.card.height > 0 else { return false }
+    let visible = min(placement.card.maxY, bottom) - max(placement.card.minY, top)
+    guard visible > 0 else { return false }
+    let fraction = wasOnScreen ? 0.2 : 0.5
+    let sliver = min(placement.card.height, wasOnScreen ? minimumVisible / 4 : minimumVisible)
+    return visible >= max(min(placement.card.height, bottom - top) * fraction, sliver)
+  }
+
+  /// Points of a card that must show before it counts as on screen: its title and a row of
+  /// actions. A quarter as many keep it there.
+  static let minimumVisible: CGFloat = 88
+}
+
+/// Tracks which inline decision cards are on screen for one conversation. Each card decides for
+/// itself as layout places it; the dock reads ``visibility``, which takes the cards' answers
+/// once the main thread is back at its run loop. A dock resizing inside the layout pass that
+/// placed the cards would move them and be answered again, without that pass ever ending.
+@Observable
+public final class DecisionSurfaces {
+  private(set) var visibility = InlineDecisionVisibility()
+  /// The cards' latest answers, which layout may change many times before it is done.
+  @ObservationIgnored private var reported = InlineDecisionVisibility()
+  @ObservationIgnored private var awaitsLayoutEnd = false
+
+  /// Creates an empty tracker.
+  public init() {}
+
+  /// Records whether an inline card is on screen, and whether it shows Approve when it is.
+  func report(_ cardID: String, isOnScreen: Bool, showsApprove: Bool) {
+    if isOnScreen {
+      reported.onScreen.insert(cardID)
+    } else {
+      reported.onScreen.remove(cardID)
+    }
+    if isOnScreen, showsApprove {
+      reported.approvable.insert(cardID)
+    } else {
+      reported.approvable.remove(cardID)
+    }
+    guard reported != visibility, !awaitsLayoutEnd else { return }
+    awaitsLayoutEnd = true
+    MainRunLoop.perform { [weak self] in
+      MainActor.assumeIsolated { self?.layoutEnded() }
+    }
+  }
+
+  /// Shows the dock what the cards last answered: layout is done placing them.
+  func layoutEnded() {
+    awaitsLayoutEnd = false
+    guard reported != visibility else { return }
+    #if DEBUG
+      LoopProbe.record(
+        "decision visibility", tag: probeTag, "on screen \(reported.onScreen.sorted())")
+    #endif
+    visibility = reported
+  }
+
+  #if DEBUG
+    /// A short tag for this conversation in loop reports.
+    private var probeTag: Int {
+      Int(UInt(bitPattern: ObjectIdentifier(self).hashValue) % 10_000)
+    }
+  #endif
+}
+
+extension NativeViewContext {
+  private enum SurfacesKey: NativeContextKey {
+    static let defaultValue: DecisionSurfaces? = nil
+  }
+  /// Coordinates inline and docked requests so only one surface handles each approval.
+  public var decisionSurfaces: DecisionSurfaces? {
+    get { self[SurfacesKey.self] }
+    set { self[SurfacesKey.self] = newValue }
+  }
+
+  func decisionApproveShortcut(
+    _ target: DecisionShortcutTarget?, on surface: DecisionSurface, owner: CommandReturnOwner?
+  ) -> NativeViewContext {
+    decisionApproveShortcut(target?.cardID, isLive: owner != .send && target?.surface == surface)
+  }
+}
+
+/// Compare in the table row’s coordinate system so scrolling needs no re-layout of the card.
+final class InlineDecisionReporter: NativeSlot {
+  private let cardID: String
+  private let showsApprove: Bool
+  private let surfaces: DecisionSurfaces?
+  private let viewport: TranscriptTableViewport?
+  private let observation = NativeObservation()
+  private var isOnScreen = false
+
+  init(_ card: NativeView, id: String, showsApprove: Bool, in context: NativeViewContext) {
+    cardID = id
+    self.showsApprove = showsApprove
+    surfaces = context.decisionSurfaces
+    viewport = context.transcriptTableViewport
+    super.init(frame: .zero)
+    content = card
+    attachmentDidChange = { [weak self] attached in
+      guard let self else { return }
+      if attached {
+        self.observation.observe { [weak self] in self?.report() }
+      } else {
+        self.observation.cancel()
+        self.publish(false)
+      }
+    }
+  }
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  override func arrange(in rect: CGRect) {
+    super.arrange(in: rect)
+    report()
+  }
+
+  private func report() {
+    guard contentIsAttached, surfaces != nil else { return }
+    let visible = viewport?.footer
+    var ancestor = contentParent
+    while let parent = ancestor {
+      if let visible, parent is TranscriptPieceSlot {
+        publish(
+          InlineDecisionVisibility.isOnScreen(
+            .init(card: convert(bounds, to: parent), viewport: visible), wasOnScreen: isOnScreen))
+        return
+      }
+      #if os(macOS)
+        let isScroll = parent is NSClipView
+      #else
+        let isScroll = parent is UIScrollView
+      #endif
+      if isScroll {
+        publish(
+          InlineDecisionVisibility.isOnScreen(
+            .init(card: convert(bounds, to: parent), viewport: parent.bounds),
+            wasOnScreen: isOnScreen))
+        return
+      }
+      ancestor = parent.contentParent
+    }
+    publish(false)
+  }
+
+  private func publish(_ visible: Bool) {
+    guard visible != isOnScreen else { return }
+    isOnScreen = visible
+    surfaces?.report(cardID, isOnScreen: visible, showsApprove: showsApprove)
+  }
+}
+
+struct DecisionSheet {
+  let state: ConversationViewState
+  let actions: ConversationActions
+  @NativeValue var path: [String]
+  let close: @MainActor () -> Void
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let sheet = DecisionSheetControl(
+      state: state, actions: actions, selection: path.last, close: close, in: context)
+    sheet.onSelect = { selected in path = selected.map { [$0] } ?? [] }
+    return sheet
+  }
+}
+
+final class DecisionSheetControl: NativeSlot {
+  var onSelect: ((String?) -> Void)?
+  private var state: ConversationViewState
+  private var actions: ConversationActions
+  private var selection: String?
+  private let close: @MainActor () -> Void
+  private var values: NativeViewContext
+
+  init(
+    state: ConversationViewState, actions: ConversationActions, selection: String?,
+    close: @escaping @MainActor () -> Void, in context: NativeViewContext
+  ) {
+    self.state = state
+    self.actions = actions
+    self.selection = selection
+    self.close = close
+    values = context.setting(\.decisionIDPrefix, "sheet-")
+    values.decisionDrafts = context.decisionDrafts ?? DecisionDrafts()
+    super.init(frame: .zero)
+    values.presentationAnchor = self
+    identify("decision-sheet")
+    showSelection()
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func refresh(state: ConversationViewState, actions: ConversationActions) {
+    self.state = state
+    self.actions = actions
+    let pending = state.pendingDecisions
+    if pending.isEmpty {
+      close()
+      return
+    }
+    if let selection, !pending.contains(where: { $0.id == selection }) {
+      select(nil)
+    } else {
+      showSelection()
+    }
+  }
+
+  private func select(_ id: String?) {
+    selection = id
+    onSelect?(id)
+    showSelection()
+  }
+
+  private func showSelection() {
+    let model = DecisionDockModel(
+      state: state, selectedID: selection, isExpanded: true, layoutWidth: .compact)
+    let stack = NativeStack(spacing: Theme.Spacing.small)
+    let header = NativeStack(
+      .horizontal, spacing: Theme.Spacing.small,
+      insets: .init(horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.small))
+    if selection != nil {
+      header.append(
+        ContentAction("Requests", symbol: "chevron.backward", in: values) { [weak self] in
+          self?.select(nil)
+        }.named("decision-sheet-back"))
+    }
+    let card = model.cards.first { $0.id == selection }
+    let title = card.map { DecisionSummary($0).plain } ?? "Requests"
+    header.append(contentLabel(title, font: values.font(.headline), lines: 1), share: 1)
+    header.append(ContentAction("Done", in: values, action: close).named("decision-sheet-done"))
+    stack.append(header)
+    if selection == nil {
+      stack.append(requestList(model), share: 1)
+    } else if let card {
+      let section = NativeStack(
+        insets: .init(Theme.Spacing.compactGutter),
+        views: [model.fullCard(card, actions: actions, in: values)])
+      stack.append(NativeScrollPane(content: section), share: 1)
+    } else {
+      stack.append(
+        contentCaption(
+          "Request answered. This request is no longer waiting for you.",
+          symbol: "checkmark.circle", in: values))
+    }
+    #if os(iOS)
+      if values.transcriptAppearance.isCLI {
+        stack.backgroundColor = values.cliPalette.canvas.color
+      }
+    #endif
+    content = stack
+  }
+
+  private func requestList(_ model: DecisionDockModel) -> NativeView {
+    #if os(iOS)
+      return MobileDecisionRequestList(cards: model.cards, model: model, selected: nil, sheet: true)
+      { [weak self] in
+        self?.select($0)
+      }.makeView(in: values)
+    #else
+      let list = NativeStack(spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium))
+      for card in model.cards {
+        let row = DecisionSummaryRow(
+          card: card, phase: state.phase(of: card), context: model.context(for: card),
+          canRespond: false, showsActions: false, act: { _ in },
+          open: { [weak self] in self?.select(card.id) })
+        list.append(row.makeView(in: values))
+      }
+      return NativeScrollPane(content: list)
+    #endif
+  }
+}
+
+/// A large request on a phone, full screen: the whole payload unfolded, a button to switch
+/// code between wrapping and scrolling sideways, and the card's own actions.
+struct DecisionReviewScreen {
+  let card: DecisionCard
+  let phase: DecisionPhase
+  let isReadOnly: Bool
+  let context: String?
+  let respond: ((DecisionResponse) -> Void)?
+  let validate: (([String: ElicitationValue]) -> DecisionFormProblem?)?
+  let draft: NativeValue<FormDraft>
+  let close: () -> Void
+
+  func makeView(in values: NativeViewContext) -> NativeView {
+    let stack = NativeStack(
+      spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.compactGutter))
+    stack.backdrop = ThemeBackdrop(.canvas, in: values)
+    var wraps = true
+    let cardView = NativeSlot(frame: .zero)
+    let header = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+    let toggle = NativeSlot(frame: .zero)
+    header.append(ContentAction("Done", in: values) { close() }.named("decision-review-done"))
+    header.append(
+      contentLabel(DecisionSummary(card).plain, font: values.font(.headline), lines: 1), share: 1)
+    header.append(toggle)
+    stack.append(header)
+    stack.append(NativeScrollPane(content: cardView), share: 1)
+    func refresh() {
+      let environment = values.setting(\.decisionIDPrefix, "review-")
+        .setting(\.decisionCodeLayout, .fullScreen(wraps: wraps))
+      cardView.content = DecisionCardView(
+        card: card, phase: phase, isReadOnly: isReadOnly,
+        context: context, respond: respond, validate: validate, draft: draft
+      ).makeView(in: environment)
+    }
+    let button = ContentAction(
+      "Scroll long lines", symbol: "arrow.left.and.right.text.vertical",
+      iconOnly: true, in: values
+    ) {}
+    button.invoke = { [weak button] in
+      wraps.toggle()
+      let title = wraps ? "Scroll long lines sideways" : "Wrap long lines"
+      let symbol = wraps ? "arrow.left.and.right.text.vertical" : "text.append"
+      button?.explain(title)
+      button?.describeContent(title)
+      #if os(macOS)
+        button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+      #else
+        button?.configuration?.image = UIImage(systemName: symbol)
+      #endif
+      refresh()
+    }
+    toggle.content = button.named("decision-review-wrap")
+    refresh()
+    return stack.named("decision-review")
   }
 }

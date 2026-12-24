@@ -1,5 +1,7 @@
 #if os(macOS)
   import AppKit
+  import Foundation
+  import OmnigentCoreFFI
   import OmnigentPlatform
 
   final class MacSidebarProjectCell: NSTableCellView {
@@ -382,6 +384,204 @@
         }.joined(separator: ", "))
       needsLayout = true
       needsDisplay = true
+    }
+  }
+
+  // MARK: - MacSidebarProjectActivity
+
+  /// Disclosure moves the same hidden-session activity between the project and its Show more row.
+  @MainActor final class MacSidebarProjectActivity {
+    private final class Entry {
+      weak var cell: NSView?
+      let activity = SidebarHiddenActivity()
+    }
+    private var entries: [String: Entry] = [:]
+
+    func show(
+      _ hidden: SidebarHiddenMarker?, projectID: String?, in cell: NSView,
+      apply: @escaping (SidebarMarker?) -> Void
+    ) {
+      guard let projectID, let hidden, !hidden.sessions.isEmpty, hidden.live != nil else {
+        end(projectID, in: cell)
+        apply(hidden?.marker)
+        return
+      }
+      let entry: Entry
+      if let existing = entries[projectID] {
+        entry = existing
+      } else {
+        entry = Entry()
+        entries[projectID] = entry
+      }
+      if entry.cell !== cell {
+        entry.activity.detach()
+        entry.cell = cell
+      }
+      entry.activity.show(hidden, apply: apply)
+    }
+
+    func startIfNeeded(_ projectID: String?, in cell: NSView) {
+      guard let projectID, let entry = entries[projectID], entry.cell === cell else { return }
+      entry.activity.startIfNeeded()
+    }
+
+    func end(_ projectID: String?, in cell: NSView) {
+      guard let projectID, let entry = entries[projectID], entry.cell === cell else { return }
+      entry.activity.detach()
+      entry.cell = nil
+      // AppKit installs the other visible row during layout. Drop offscreen projects after that pass.
+      MainRunLoop.performAfterDisplay { [weak self, weak entry] in
+        MainActor.assumeIsolated {
+          guard let self, let entry, entry.cell == nil, self.entries[projectID] === entry else {
+            return
+          }
+          self.entries.removeValue(forKey: projectID)
+        }
+      }
+    }
+  }
+
+  // MARK: - MacSidebarProjectBackground
+
+  extension SidebarProjectSource {
+    func drawBackground(
+      in bounds: CGRect, environment: NativeViewContext, hovered: Bool, targeted: Bool
+    ) {
+      guard let context = NSGraphicsContext.current?.cgContext else { return }
+      box.draw(in: bounds, context: context)
+      let inset = SidebarBoxMetrics.rowInset
+      let top = SidebarBoxMetrics.gap + SidebarBoxMetrics.padding
+      let bottom = box.closes ? top : 1
+      let rect = CGRect(
+        x: inset, y: top, width: max(0, bounds.width - 2 * inset),
+        height: max(0, bounds.height - top - bottom))
+      let shape = NSBezierPath(
+        roundedRect: rect, xRadius: Theme.Radius.small, yRadius: Theme.Radius.small)
+      let selected = opensBoard && pages.isBoardShown
+      if selected {
+        let fill = environment.appearsActive ? Theme.selection : ThemeColor.primary.opacity(0.08)
+        fill.resolve(in: environment).setFill()
+        shape.fill()
+      }
+      if hovered && opensBoard {
+        ThemeColor.hover.resolve(in: environment).setFill()
+        shape.fill()
+      }
+      if targeted || (selected && environment.colorSchemeContrast == .increased) {
+        ThemeColor.border.resolve(in: environment).setStroke()
+        shape.lineWidth = targeted ? 1.5 : 1
+        shape.stroke()
+      }
+    }
+  }
+
+  // MARK: - MacSidebarProjectIcons
+
+  @MainActor final class MacSidebarProjectIcons {
+    let folder = NSImageView()
+    private(set) var emoji: NSTextField?
+    private(set) var muted: NSImageView?
+
+    init() {
+      folder.setAccessibilityElement(false)
+      folder.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
+    }
+
+    func show(
+      _ project: SessionProject, font: NSFont, environment: NativeViewContext, in parent: NSView
+    ) {
+      folder.isHidden = project.icon != nil
+      folder.contentTintColor = ThemeColor.controlTint.resolve(in: environment)
+      if let icon = project.icon {
+        let label = emoji ?? NSTextField(labelWithString: "")
+        if emoji == nil {
+          emoji = label
+          label.alignment = .center
+          label.setAccessibilityElement(false)
+          parent.addSubview(label)
+        }
+        if label.font != font { label.font = font }
+        if label.stringValue != icon { label.stringValue = icon }
+      }
+      emoji?.isHidden = project.icon == nil
+      if project.isMuted, muted == nil {
+        let image = NSImageView()
+        image.image = NSImage(systemSymbolName: "bell.slash", accessibilityDescription: nil)
+        image.contentTintColor = .secondaryLabelColor
+        image.setAccessibilityElement(false)
+        parent.addSubview(image)
+        muted = image
+      }
+      muted?.isHidden = !project.isMuted
+    }
+  }
+
+  // MARK: - MacSidebarProjectMenu
+
+  extension ProjectMenu {
+    func nativeMenu(in environment: NativeViewContext) -> NSMenu {
+      let menu = NSMenu.sidebarMenu()
+      let enabled = environment.isEnabled
+      func localized(_ title: String) -> String {
+        String(localized: String.LocalizationValue(title), locale: environment.locale)
+      }
+      for command in commands {
+        menu.sidebarAction(
+          localized(command.title), symbol: command.symbol, enabled: enabled,
+          perform: command.run)
+      }
+      if let sortPicker {
+        menu.sidebarSubmenu(localized(sortPicker.title), enabled: enabled).addSidebarChoices(
+          SessionGroupSort.allCases.map { ($0, $0.title) }, selection: sortPicker.selection,
+          enabled: enabled)
+      }
+      if let showAll {
+        menu.sidebarAction(
+          localized("Show All Sessions"), checked: showAll.wrappedValue,
+          enabled: enabled
+        ) { showAll.wrappedValue.toggle() }
+      }
+      if let moveMenu {
+        let move = menu.sidebarSubmenu(
+          localized(moveMenu.title), symbol: "arrow.up.arrow.down",
+          enabled: enabled)
+        let items = moveMenu.items()
+        for choice in ProjectMove.allCases {
+          let moved = items.moved(moveMenu.id, choice)
+          move.sidebarAction(choice.title, enabled: enabled && !moved.isEmpty) {
+            moveMenu.save(moved)
+          }
+        }
+      }
+      if let deleteCommand {
+        if menu.numberOfItems > 0 { menu.addItem(.separator()) }
+        let title = localized(deleteCommand.title)
+        let item = menu.sidebarAction(
+          title, symbol: deleteCommand.symbol, enabled: enabled,
+          perform: deleteCommand.run)
+        item.attributedTitle = NSAttributedString(
+          string: title,
+          attributes: [.foregroundColor: NSColor.systemRed])
+      }
+      return menu
+    }
+  }
+
+  // MARK: - MacSidebarProjectSource
+
+  @MainActor final class MacSidebarProjectRow {
+    struct Closed: Equatable {
+      let id: String
+      let composes: Bool
+      let opensBoard: Bool
+      let selected: Bool
+    }
+    let closed: Closed?
+    let source: () -> SidebarProjectSource
+
+    init(closed: Closed?, source: @escaping () -> SidebarProjectSource) {
+      self.closed = closed
+      self.source = source
     }
   }
 #endif

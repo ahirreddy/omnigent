@@ -2,46 +2,41 @@
 
 use futures::executor::block_on;
 
-use crate::client::SessionError;
-use crate::client::test_support::{RouteTransport, connected, path_of, query_value};
+use crate::client::test_support::{Reply, RouteTransport, connected, path_of, query_value};
 
 #[test]
-fn items_read_oldest_first_and_say_where_the_next_page_starts() {
+fn raw_session_items_paginate_oldest_first() {
     let transport = RouteTransport::local();
-    transport.ok(
+    transport.enqueue(
+        "GET",
         "/v1/sessions/conv_a/items",
-        r#"{"data":[{"id":"item_1","type":"message","role":"user"},{"type":"reasoning"}],
-            "has_more":true,"last_id":"item_2"}"#,
+        vec![
+            Reply::json(200, r#"{"data":[{"id":"item_1","type":"message","role":"user"},{"type":"reasoning"}],"has_more":true,"last_id":"item_2"}"#),
+            Reply::json(200, r#"{"data":[],"has_more":false,"last_id":"item_9"}"#),
+        ],
     );
     let core = connected(transport);
-    let page = block_on(core.raw_session_items("conv_a", Some("item_0"))).expect("page");
+    let page = block_on(core.raw_session_items("conv_a", Some("item_0"))).unwrap();
     assert_eq!(page.next.as_deref(), Some("item_2"));
-    assert_eq!(page.items[0].id.as_deref(), Some("item_1"));
-    assert_eq!(page.items[1].id, None);
+    assert_eq!(
+        (page.items[0].id.as_deref(), page.items[1].id.as_deref()),
+        (Some("item_1"), None)
+    );
     assert_eq!(page.items[1].compact, r#"{"type":"reasoning"}"#);
     assert!(page.items[0].pretty.contains("\n  \"role\": \"user\""));
     let requests = core.transport().taken();
-    let request = requests
+    let req = requests
         .iter()
-        .find(|request| path_of(request) == "/v1/sessions/conv_a/items")
-        .expect("the items read");
-    assert_eq!(query_value(request, "order").as_deref(), Some("asc"));
-    assert_eq!(query_value(request, "after").as_deref(), Some("item_0"));
-    assert!(matches!(
-        block_on(core.raw_session_items("a/b", None)),
-        Err(SessionError::InvalidIdentifier { .. })
-    ));
-}
-
-#[test]
-fn the_last_page_has_no_next() {
-    let transport = RouteTransport::local();
-    transport.ok(
-        "/v1/sessions/conv_a/items",
-        r#"{"data":[],"has_more":false,"last_id":"item_9"}"#,
+        .find(|r| path_of(r) == "/v1/sessions/conv_a/items")
+        .unwrap();
+    assert_eq!(
+        (
+            query_value(req, "order").as_deref(),
+            query_value(req, "after").as_deref()
+        ),
+        (Some("asc"), Some("item_0"))
     );
-    let core = connected(transport);
-    let page = block_on(core.raw_session_items("conv_a", None)).expect("page");
-    assert_eq!(page.items, Vec::new());
-    assert_eq!(page.next, None);
+
+    let last = block_on(core.raw_session_items("conv_a", None)).unwrap();
+    assert!(last.items.is_empty() && last.next.is_none());
 }

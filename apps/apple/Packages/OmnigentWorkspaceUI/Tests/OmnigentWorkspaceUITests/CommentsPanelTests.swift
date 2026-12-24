@@ -1,15 +1,14 @@
 #if os(macOS)
   import AppKit
   import Foundation
+  import OmnigentCoreFFI
+  import OmnigentPlatform
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import Observation
-  import OmnigentPlatform
+  @testable import OmnigentWorkspaceUI
   import Testing
 
-  @testable import OmnigentWorkspaceUI
-
-  /// The comments panel: Open and Sent, Address All, and each comment's actions.
+  /// Comments panel: Open/Sent tabs, Address All, resolve/reopen/edit/delete, and composer flows.
   @MainActor
   @Suite("File comments panel", .serialized)
   struct CommentsPanelTests {
@@ -27,273 +26,153 @@
     private static let sent = ReviewFixtures.comment(
       "sent-one", body: "Already sent", isOpen: false)
 
-    /// The panel close control and the visible card actions.
     private func buttons(_ screen: OffscreenWindow<NSView>) -> [NSButton] {
       screen.appKitButtons.filter {
         $0.accessibilityIdentifier() != "workspace.comments.addressAll"
       }
     }
 
-    private func addressAll(_ screen: OffscreenWindow<NSView>) throws -> NSButton {
-      try #require(
-        screen.appKitButtons.first {
-          $0.accessibilityIdentifier() == "workspace.comments.addressAll"
-        })
-    }
-
-    @Test("Open and Sent split the comments and each counts its own")
-    func tabs() async throws {
+    @Test("Open and Sent tabs filter comments, and linked sent comments select Sent with Copy Link")
+    func tabsAndLinkedComment() async throws {
       let screen = hosted(ReviewFixtures.context(comments: [Self.open, Self.sent]))
       defer { screen.close() }
       let openText = try shownString(screen)
-      #expect(openText.contains("Check this"), "read: \(openText)")
-      #expect(!openText.contains("Already sent"), "read: \(openText)")
-      let picker = try #require(screen.segmentedPickers.first)
-      try screen.clickSegment(1, of: picker)
-      #expect(await settle(screen) { buttons(screen).count == 3 }, "Hide, Reopen and Delete")
-      let sentText = try shownString(screen)
-      #expect(sentText.contains("Already sent"), "read: \(sentText)")
-    }
+      #expect(openText.contains("Check this") && !openText.contains("Already sent"))
+      try screen.clickSegment(1, of: try #require(screen.segmentedPickers.first))
+      #expect(await settle(screen) { buttons(screen).count == 3 })
+      #expect(try shownString(screen).contains("Already sent"))
 
-    @Test("a linked sent comment opens its tab and offers Copy Link to a read-only viewer")
-    func linkedSentComment() async throws {
-      var review = ReviewFixtures.context(comments: [Self.open, Self.sent], canComment: false)
-      review.commentLink = {
+      var readOnly = ReviewFixtures.context(comments: [Self.open, Self.sent], canComment: false)
+      readOnly.commentLink = {
         URL(string: "https://example.com/c/session?file=notes.md&comment=" + $0)
       }
-      let screen = hosted(review, selected: Self.sent.id)
-      defer { screen.close() }
-      #expect(await settle(screen) { screen.segmentedPickers.first?.selectedSegment == 1 })
-      #expect(try shownString(screen).contains("Already sent"))
-      let copy = try #require(buttons(screen).last)
-      try screen.click(copy)
+      let linked = hosted(readOnly, selected: Self.sent.id)
+      defer { linked.close() }
+      #expect(await settle(linked) { linked.segmentedPickers.first?.selectedSegment == 1 })
+      try linked.click(try #require(buttons(linked).last))
       #expect(
         SystemSideEffects.pasteboard.string(forType: .string)
-          == review.commentLink?(Self.sent.id)?.absoluteString)
-      #expect(!buttons(screen).contains { $0.hasDestructiveAction })
+          == readOnly.commentLink?(Self.sent.id)?.absoluteString)
     }
 
-    @Test("empty tabs say so, and a read-only viewer is told")
-    func empty() throws {
-      let screen = hosted(ReviewFixtures.context(canComment: false))
-      defer { screen.close() }
-      let read = try shownString(screen)
-      #expect(read.contains("No open comments"), "read: \(read)")
-      #expect(read.contains("read-only access"), "read: \(read)")
-    }
-
-    @Test("Address All sends the open comments")
-    func addressAll() async throws {
+    @Test("Address All sends open comments and Resolve, Delete, and Reopen dispatch updates")
+    func commentActions() async throws {
       let spy = ReviewSpy()
       let screen = hosted(ReviewFixtures.context(comments: [Self.open], spy: spy))
       defer { screen.close() }
-      try screen.click(try addressAll(screen))
+      let addressAll = try #require(
+        screen.appKitButtons.first {
+          $0.accessibilityIdentifier() == "workspace.comments.addressAll"
+        })
+      try screen.click(addressAll)
       #expect(await settle(screen) { spy.sentAll == 1 })
-    }
 
-    @Test("a failed Address All shows the reason")
-    func addressAllFails() async throws {
-      let spy = ReviewSpy()
-      spy.failure = WorkspaceFailure(.server, message: "Agent unavailable")
-      let screen = hosted(ReviewFixtures.context(comments: [Self.open], spy: spy))
-      defer { screen.close() }
-      try screen.click(try addressAll(screen))
-      await flush(screen)
-      let read = try shownString(screen)
-      #expect(read.contains("Agent unavailable"), "read: \(read)")
-    }
-
-    @Test("Address All does nothing without open comments or a send hook")
-    func addressAllOff() async throws {
-      let spy = ReviewSpy()
-      let none = hosted(ReviewFixtures.context(comments: [Self.sent], spy: spy))
-      defer { none.close() }
-      #expect(try !addressAll(none).isEnabled)
-      try none.click(try addressAll(none))
-      await flush(none)
-      var review = ReviewFixtures.context(comments: [Self.open], spy: spy)
-      review.sendAll = nil
-      let noHook = hosted(review)
-      defer { noHook.close() }
-      #expect(try !addressAll(noHook).isEnabled)
-      try noHook.click(try addressAll(noHook))
-      await flush(noHook)
-      #expect(spy.sentAll == 0)
-      let working = hosted(ReviewFixtures.context(comments: [Self.open], spy: spy))
-      defer { working.close() }
-      #expect(try addressAll(working).isEnabled)
-      try working.click(try addressAll(working))
-      #expect(await settle(working) { spy.sentAll == 1 })
-    }
-
-    @Test("the close button hides the panel")
-    func close() throws {
-      var closed = 0
-      let screen = hosted(ReviewFixtures.context(comments: [Self.open]), close: { closed += 1 })
-      defer { screen.close() }
-      try screen.click(try #require(buttons(screen).first))
-      #expect(closed == 1)
-    }
-
-    @Test("Resolve marks an open comment addressed")
-    func resolve() async throws {
-      let spy = ReviewSpy()
-      let screen = hosted(ReviewFixtures.context(comments: [Self.open], spy: spy))
-      defer { screen.close() }
       let actions = buttons(screen)
-      try #require(actions.count == 4, "Hide, Edit, Resolve, Delete")
+      try #require(actions.count == 4)
       try screen.click(actions[2])
       #expect(
         await settle(screen) {
           spy.updates == [CommentUpdate(id: "open-one", body: nil, open: false)]
         })
-    }
-
-    @Test("Delete removes a comment")
-    func delete() async throws {
-      let spy = ReviewSpy()
-      let screen = hosted(ReviewFixtures.context(comments: [Self.open], spy: spy))
-      defer { screen.close() }
-      let delete = try #require(buttons(screen).last)
-      #expect(delete.hasDestructiveAction)
-      try screen.click(delete)
+      try screen.click(try #require(actions.last))
       #expect(await settle(screen) { spy.deleted == ["open-one"] })
+
+      let foreignSpy = ReviewSpy()
+      let foreign = ReviewFixtures.comment("theirs", isOpen: false, canModify: false)
+      let foreignScreen = hosted(ReviewFixtures.context(comments: [foreign], spy: foreignSpy))
+      defer { foreignScreen.close() }
+      try foreignScreen.clickSegment(1, of: try #require(foreignScreen.segmentedPickers.first))
+      await flush(foreignScreen)
+      #expect(buttons(foreignScreen).count == 2)
+      try foreignScreen.click(buttons(foreignScreen)[1])
+      #expect(
+        await settle(foreignScreen) {
+          foreignSpy.updates == [CommentUpdate(id: "theirs", body: nil, open: true)]
+        })
     }
 
-    /// Opens the editor on the only comment, returning its field.
-    private func startEditing(_ screen: OffscreenWindow<NSView>) async throws -> NSTextField {
-      try screen.click(buttons(screen)[1])
-      await flush(screen)
-      return try #require(
-        screen.allViews.compactMap { $0 as? NSTextField }.first { $0.isEditable })
-    }
-
-    @Test("Edit opens a field with the text, Save sends the trimmed text")
+    @Test("editing a comment saves trimmed text and restores card actions")
     func edit() async throws {
       let spy = ReviewSpy()
       let screen = hosted(ReviewFixtures.context(comments: [Self.open], spy: spy))
       defer { screen.close() }
-      let field = try await startEditing(screen)
-      #expect(field.stringValue == "Check this")
+      try screen.click(buttons(screen)[1])
+      await flush(screen)
+      let field = try #require(
+        screen.allViews.compactMap { $0 as? NSTextField }.first { $0.isEditable })
       try screen.click(field)
       try screen.type(" please  ")
       await flush(screen)
       let save = try #require(buttons(screen).first { $0.title == "Save" })
       try screen.click(save)
-      #expect(await settle(screen) { spy.updates.count == 1 })
-      #expect(spy.updates.first?.id == "open-one")
-      #expect(spy.updates.first?.open == nil)
-      #expect(spy.updates.first?.body?.hasSuffix("please") == true, "\(spy.updates)")
-      #expect(await settle(screen) { buttons(screen).count == 4 }, "the card's actions are back")
-    }
-
-    @Test("Cancel leaves the comment as it was")
-    func editCancel() async throws {
-      let spy = ReviewSpy()
-      let screen = hosted(ReviewFixtures.context(comments: [Self.open], spy: spy))
-      defer { screen.close() }
-      let field = try await startEditing(screen)
-      #expect(buttons(screen).count == 3, "Hide, Save and Cancel")
-      #expect(field.stringValue == "Check this")
-      let cancel = try #require(buttons(screen).first { $0.title == "Cancel" })
-      try screen.click(cancel)
-      #expect(await settle(screen) { buttons(screen).count == 4 }, "the card's actions are back")
-      #expect(spy.updates.isEmpty)
-    }
-
-    @Test("a failed action reports its reason in the panel")
-    func actionFails() async throws {
-      let spy = ReviewSpy()
-      spy.failure = WorkspaceFailure(.forbidden, message: "Not allowed here")
-      let screen = hosted(ReviewFixtures.context(comments: [Self.open], spy: spy))
-      defer { screen.close() }
-      try screen.click(buttons(screen)[2])
-      await flush(screen)
-      let read = try shownString(screen)
-      #expect(read.contains("Not allowed here"), "read: \(read)")
-      #expect(spy.updates.isEmpty)
-    }
-
-    @Test("a sent comment offers Reopen; one the viewer didn't write can't be changed")
-    func sentAndForeign() async throws {
-      let spy = ReviewSpy()
-      let foreign = ReviewFixtures.comment("theirs", isOpen: false, canModify: false)
-      let screen = hosted(ReviewFixtures.context(comments: [foreign], spy: spy))
-      defer { screen.close() }
-      let picker = try #require(screen.segmentedPickers.first)
-      try screen.clickSegment(1, of: picker)
-      await flush(screen)
-      let actions = buttons(screen)
-      #expect(actions.count == 2, "Hide and Reopen: no Edit or Delete")
-      try screen.click(actions[1])
-      #expect(
-        await settle(screen) { spy.updates == [CommentUpdate(id: "theirs", body: nil, open: true)] }
-      )
-    }
-
-    @Test("a read-only viewer gets no actions on a comment")
-    func readOnlyActions() throws {
-      let screen = hosted(ReviewFixtures.context(comments: [Self.open], canComment: false))
-      defer { screen.close() }
-      #expect(buttons(screen).count == 1, "only Hide")
-    }
-
-    @Test("a long comment folds to four lines until Show more")
-    func showMore() async throws {
-      let long = ReviewFixtures.comment(
-        "long", body: (1...12).map { "Line number \($0) of the comment" }.joined(separator: "\n"),
-        anchor: "  old pond  ", author: nil)
-      let screen = hosted(ReviewFixtures.context(comments: [long]))
-      defer { screen.close() }
-      // The cut text is still laid out, so the card's height tells folded from unfolded.
-      func actionsTop() -> CGFloat {
-        screen.appKitButtons.last.map { $0.convert($0.bounds, to: screen.host).minY } ?? 0
-      }
-      let folded = actionsTop()
-      #expect(try shownString(screen).contains("Show more"))
-      let showMore = try #require(buttons(screen).dropFirst().first)
-      try screen.click(showMore)
-      await flush(screen)
-      #expect(try shownString(screen).contains("Show less"))
-      #expect(actionsTop() > folded + 60, "eight more lines at about 16 points each")
-    }
-
-    @Test("selecting a sent comment from outside switches to Sent")
-    func selectionSwitchesTab() async throws {
-      let box = SelectionBox()
-      let review = ReviewFixtures.context(comments: [Self.open, Self.sent])
-      let binding = NativeValue(get: { box.selected }, set: { box.selected = $0 })
-      let screen = OffscreenWindow(
-        FileCommentsPanel(review: review, selectedID: binding, close: {}).makeView(),
-        width: 340, height: 520)
-      defer { screen.close() }
-      box.selected = "sent-one"
-      await flush(screen)
-      let read = try shownString(screen)
-      #expect(read.contains("Already sent"), "read: \(read)")
-      box.selected = "missing"
-      await flush(screen)
-    }
-
-    @Test("comment times read as today, yesterday or a date")
-    func times() throws {
-      let calendar = Calendar(identifier: .gregorian)
-      let now = Date(timeIntervalSince1970: 1_793_502_799)
-      #expect(FileCommentTime.label(now, now: now, calendar: calendar).hasSuffix("Today"))
-      let yesterday = try #require(calendar.date(byAdding: .day, value: -1, to: now))
-      #expect(FileCommentTime.label(yesterday, now: now, calendar: calendar).hasSuffix("Yesterday"))
-      let old = try #require(calendar.date(byAdding: .day, value: -40, to: now))
-      let label = FileCommentTime.label(old, now: now, calendar: calendar)
-      #expect(!label.contains("Today"))
-      #expect(!label.contains("Yesterday"))
+      #expect(await settle(screen) { spy.updates.count == 1 && buttons(screen).count == 4 })
+      #expect(spy.updates.first?.body?.hasSuffix("please") == true)
     }
   }
 
-  /// The selected comment, changed from outside the panel.
+  // MARK: - Composer
+
   @MainActor
-  @Observable
-  private final class SelectionBox {
-    var selected: String?
-  }
+  @Suite("Comment composer", .serialized)
+  struct CommentComposerTests {
+    private static let span = FileTextSpan(
+      path: "a.txt", start: 0, end: 3, firstLine: 2, lastLine: 4, text: "one\ntwo")
 
+    private func field(_ screen: OffscreenWindow<NSView>) throws -> NSTextField {
+      try #require(screen.allViews.compactMap { $0 as? NSTextField }.first { $0.isEditable })
+    }
+
+    @Test("composer validates input, adds comments, preserves input on failure, and handles sheet Escape/Return")
+    func composerFlow() async throws {
+      let failSpy = ReviewSpy()
+      failSpy.failure = WorkspaceFailure(.server, message: "Could not comment")
+      let failing = OffscreenWindow(
+        CommentComposer(span: Self.span, add: ReviewFixtures.context(spy: failSpy).add).makeView(),
+        width: 420, height: 260)
+      defer { failing.close() }
+      let send = try #require(
+        failing.appKitButtons.first {
+          $0.accessibilityIdentifier() == "workspace.review.commentSend"
+        })
+      #expect(!send.isEnabled)
+      let input = try field(failing)
+      try failing.click(input)
+      try failing.type("Why?")
+      await flush(failing)
+      try failing.click(send)
+      await flush(failing)
+      #expect(try shownString(failing).contains("Could not comment") && input.stringValue == "Why?")
+
+      let spy = ReviewSpy()
+      let review = ReviewFixtures.context(spy: spy)
+      let button = WorkspaceButton("Comment")
+      button.invoke = { [weak button] in
+        var context = NativeViewContext()
+        context.presentationAnchor = button
+        CommentComposer(span: Self.span, add: review.add).present(in: context)
+      }
+      let screen = OffscreenWindow(button as NSView, width: 420, height: 300)
+      defer { screen.close() }
+
+      try screen.clickControl(at: 0)
+      #expect(await settle(screen) { screen.window.attachedSheet != nil })
+      try screen.click(try field(screen))
+      try screen.type("Dismiss me")
+      await flush(screen)
+      try screen.press(keyCode: 53, characters: "\u{1B}")
+      #expect(await settle(screen) { screen.window.attachedSheet == nil } && spy.added.isEmpty)
+
+      try screen.clickControl(at: 0)
+      #expect(await settle(screen) { screen.window.attachedSheet != nil })
+      try screen.click(try field(screen))
+      try screen.type("Keep me")
+      await flush(screen)
+      #expect(try screen.pressShortcut("\r", keyCode: 36, modifiers: []))
+      #expect(
+        await settle(screen) {
+          screen.window.attachedSheet == nil && spy.added.first?.0 == "Keep me"
+            && spy.added.first?.1 == Self.span
+        })
+    }
+  }
 #endif

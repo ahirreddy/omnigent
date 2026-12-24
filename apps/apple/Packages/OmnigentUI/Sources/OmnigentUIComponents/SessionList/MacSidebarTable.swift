@@ -1,7 +1,8 @@
-import OmnigentPlatform
-
 #if os(macOS)
   import AppKit
+  import Darwin
+  import OmnigentPlatform
+  import os
 
   /// The table owns row identity and selection.
   struct MacSidebarTable: NativeControlConfiguration {
@@ -376,4 +377,369 @@ import OmnigentPlatform
     }
   }
 
+  // MARK: - MacSidebarListView+Scroll
+
+  extension MacSidebarListView {
+    func updateRows(from old: [MacSidebarTable.RowID], to new: [MacSidebarTable.RowID]) {
+      guard !old.isEmpty else {
+        reloadData()
+        return
+      }
+      let changes = MacTableRowChanges(from: old, to: new)
+      let anchor = scrollAnchor(in: old, changes: changes)
+      guard let anchor, let index = new.firstIndex(of: anchor.id),
+        let scrollView = enclosingScrollView
+      else {
+        changes.apply(to: self)
+        return
+      }
+      let clip = scrollView.contentView
+      func targetBounds() -> NSRect {
+        var target = clip.bounds
+        target.origin.y = rect(ofRow: index).minY + anchor.offset
+        return target
+      }
+      // AppKit prepares cells at the clip's current offset when it finishes the batch.
+      changes.apply(to: self) { clip.scroll(to: targetBounds().origin) }
+      let origin = clip.constrainBoundsRect(targetBounds()).origin
+      if origin != clip.bounds.origin {
+        clip.scroll(to: origin)
+      }
+      scrollView.reflectScrolledClipView(clip)
+    }
+
+    private struct Anchor {
+      let id: MacSidebarTable.RowID
+      let offset: CGFloat
+    }
+
+    private func scrollAnchor(in old: [MacSidebarTable.RowID], changes: MacTableRowChanges)
+      -> Anchor?
+    {
+      let visible = visibleRect
+      guard visible.minY > bounds.minY, visible.height > 0 else { return nil }
+      let shown = rows(in: visible)
+      let first = shown.location
+      guard old.indices.contains(first), shown.length > 0,
+        (changes.removed.first ?? .max) <= first || (changes.inserted.first ?? .max) <= first
+      else { return nil }
+      let end = min(old.count, NSMaxRange(shown))
+      if let kept = (first..<end).first(where: { !changes.removed.contains($0) }) {
+        return Anchor(id: old[kept], offset: visible.minY - rect(ofRow: kept).minY)
+      }
+      // The entire viewport folded away. Put its surviving family or section head at the top.
+      guard let range = changes.removed.rangeView.first(where: { $0.contains(first) }) else {
+        return nil
+      }
+      let neighbor = range.lowerBound > 0 ? range.lowerBound - 1 : range.upperBound
+      return old.indices.contains(neighbor) ? Anchor(id: old[neighbor], offset: 0) : nil
+    }
+  }
+
+  // MARK: - MacSidebarOutline
+
+  /// AppKit can identify and select an offscreen session without constructing its two row faces.
+  struct MacSidebarOutline {
+    typealias Row = MacSidebarTable.Row
+    private(set) var ids: [MacSidebarTable.RowID] = []
+    private(set) var destinations: [SidebarDestination?] = []
+    private var sections: [(start: Int, row: @MainActor (Int) -> Row)] = []
+    private var sectionAtRow: [Int] = []
+
+    init(_ rows: [Row] = []) { append(rows) }
+
+    @MainActor var rows: LazyMapCollection<Range<Int>, Row> { ids.indices.lazy.map { self[$0] } }
+
+    @MainActor subscript(index: Int) -> Row {
+      let section = sections[sectionAtRow[index]]
+      return section.row(index - section.start)
+    }
+
+    mutating func append(_ rows: [Row]) {
+      append(rows, id: { $0.id }, destination: { $0.destination }, row: { $0 })
+    }
+
+    mutating func append<Element>(
+      _ entries: [Element], id: (Element) -> MacSidebarTable.RowID,
+      destination: (Element) -> SidebarDestination?, row: @escaping @MainActor (Element) -> Row
+    ) {
+      guard !entries.isEmpty else { return }
+      sectionAtRow.append(contentsOf: repeatElement(sections.count, count: entries.count))
+      sections.append((ids.count, { row(entries[$0]) }))
+      for entry in entries {
+        ids.append(id(entry))
+        destinations.append(destination(entry))
+      }
+    }
+  }
+
+  // MARK: - MacSidebarSessionUpdates
+
+  /// Inputs to a session row that can change when its enclosing sidebar updates.
+  struct MacSidebarSessionInputs: Equatable {
+    var state: SidebarViewState
+    var selection: SidebarDestination?
+    struct Actions: Equatable {
+      let rowSource: ObjectIdentifier?
+      let canCollapseFamily: Bool
+      let canCreateInProject: Bool
+
+      init(_ actions: SidebarActions) {
+        rowSource = actions.live.map { ObjectIdentifier($0.rowSource) }
+        canCollapseFamily = actions.setFamilyCollapsed != nil
+        canCreateInProject = actions.newSessionInProject != nil
+      }
+    }
+
+    let actions: Actions
+    let bulk: SidebarBulkSelection
+    let editingID: String?
+    let harness: HarnessIconStyle
+    let search: String
+  }
+
+  /// Identify the session bindings that need to change when the sidebar updates.
+  struct MacSidebarSessionUpdates {
+    enum Changes {
+      case all
+      case familyDisclosure
+      case navigation(from: SidebarDestination?, to: SidebarDestination?)
+
+      func updatingMembership(_ changed: Bool) -> Self {
+        if changed, case .navigation = self { return .all }
+        return self
+      }
+
+      @MainActor func includes(
+        _ index: Int, in outline: MacSidebarOutline, cell: MacSidebarSessionCell
+      ) -> Bool {
+        switch self {
+        case .all: true
+        case .familyDisclosure: !cell.retainsStandaloneSession(outline.ids[index])
+        case .navigation(let old, let new):
+          old != new && (old == outline.destinations[index] || new == outline.destinations[index])
+        }
+      }
+    }
+
+    private struct Appearance: Equatable {
+      let theme: OmnigentTheme
+      let scheme: InterfaceScheme
+      let contrast: InterfaceContrast
+      let scale: CGFloat
+      let locale: Locale
+      let direction: InterfaceDirection
+      let size: InterfaceTextSize
+      let weight: InterfaceTextWeight?
+      let voiceOver: Bool
+      let reduceMotion: Bool
+      let appearsActive: Bool
+      let windowIsActive: Bool
+      let enabled: Bool
+      let quickActions: Bool
+    }
+
+    private var inputs: MacSidebarSessionInputs?
+    private var appearance: Appearance?
+    private(set) var closedProjectRevision = 0
+
+    mutating func affected(
+      _ next: MacSidebarSessionInputs?, environment: NativeViewContext, quickActions: Bool
+    ) -> Changes {
+      let style = Appearance(
+        theme: environment.omnigentTheme, scheme: environment.colorScheme,
+        contrast: environment.colorSchemeContrast, scale: environment.displayScale,
+        locale: environment.locale, direction: environment.layoutDirection,
+        size: environment.dynamicTypeSize, weight: environment.legibilityWeight,
+        voiceOver: environment.accessibilityVoiceOverEnabled,
+        reduceMotion: environment.accessibilityReduceMotion,
+        appearsActive: environment.appearsActive, windowIsActive: environment.windowIsActive,
+        enabled: environment.isEnabled, quickActions: quickActions)
+      defer {
+        inputs = next
+        appearance = style
+      }
+      guard let next, var previous = inputs, style == appearance else {
+        closedProjectRevision &+= 1
+        return .all
+      }
+      // Closed folders display their project, member activity and create action.
+      if previous.state.list != next.state.list || previous.state.projects != next.state.projects
+        || previous.state.rowInfo != next.state.rowInfo
+        || previous.actions.rowSource != next.actions.rowSource
+        || previous.actions.canCreateInProject != next.actions.canCreateInProject
+      {
+        closedProjectRevision &+= 1
+      }
+      if previous.state.collapsedFamilies != next.state.collapsedFamilies {
+        previous.state.collapsedFamilies = next.state.collapsedFamilies
+        return previous == next ? .familyDisclosure : .all
+      }
+      let old = previous.selection
+      // Environment updates may repeat the same snapshot. Idle rows can pick up new
+      // action closures on interaction, just as they do on selection changes.
+      previous.selection = next.selection
+      previous.state.inboxCount = next.state.inboxCount
+      guard previous == next else { return .all }
+      return .navigation(from: old, to: next.selection)
+    }
+  }
+
+  extension MacSidebarTable.Coordinator {
+    func configureSession(
+      _ cell: MacSidebarSessionCell, at index: Int, in table: NSTableView,
+      affected: MacSidebarSessionUpdates.Changes = .all
+    ) {
+      if !affected.includes(index, in: outline, cell: cell), cell.canDeferBinding {
+        guard cell.bindBeforeInteraction == nil else { return }
+        cell.bindBeforeInteraction = { [weak self, weak table, weak cell] in
+          guard let self, let table, let cell else { return }
+          let current = table.row(for: cell)
+          guard self.outline.ids.indices.contains(current) else { return }
+          self.configureSession(cell, at: current, in: table)
+        }
+        return
+      }
+      let row = outline[index]
+      guard let source = row.session?() else { return }
+      cell.quickActions = quickActions
+      cell.show(source, id: row.id, environment: environment)
+      guard ageTimer == nil else { return }
+      ageTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak table] _ in
+        MainActor.assumeIsolated {
+          guard let table, unsafe table.window?.occlusionState.contains(.visible) == true else {
+            return
+          }
+          table.enumerateAvailableRowViews { view, _ in
+            (view.view(atColumn: 0) as? MacSidebarSessionCell)?.tick()
+          }
+        }
+      }
+      ageTimer?.tolerance = 5
+    }
+
+  }
+
+  // MARK: - MacSidebarTitleField
+
+  final class MacSidebarTitleField: NSTextField, NSTextFieldDelegate {
+    let sessionID: String
+    private var rename: InlineRename?
+
+    init(sessionID: String, rename: InlineRename) {
+      self.sessionID = sessionID
+      self.rename = rename
+      super.init(frame: .zero)
+      isBordered = false
+      drawsBackground = false
+      focusRingType = .none
+      usesSingleLineMode = true
+      font = .preferredFont(forTextStyle: .callout)
+      placeholderString = "Title"
+      stringValue = rename.text.wrappedValue
+      setAccessibilityElement(true)
+      setAccessibilityLabel("Title")
+      setAccessibilityIdentifier("session-row-rename-field")
+      delegate = self
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    func update(_ value: InlineRename) {
+      guard rename != nil else { return }
+      rename = value
+      if currentEditor() == nil, stringValue != value.text.wrappedValue {
+        stringValue = value.text.wrappedValue
+      }
+    }
+
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      guard unsafe window != nil else { return }
+      // Finish the table's double-click tracking before transferring keyboard focus.
+      RunLoop.main.perform(inModes: [.default]) { [weak self] in
+        MainActor.assumeIsolated {
+          // Refocusing an active field editor ends the rename before the user can save.
+          guard let self, self.rename != nil, self.currentEditor() == nil,
+            let window = unsafe self.window
+          else { return }
+          window.makeFirstResponder(self)
+        }
+      }
+    }
+
+    func retire() {
+      rename = nil
+      delegate = nil
+      removeFromSuperview()
+    }
+
+    func controlTextDidChange(_ notification: Notification) {
+      rename?.text.wrappedValue = stringValue
+    }
+
+    func controlTextDidEndEditing(_ notification: Notification) {
+      finish(text: stringValue, cancel: false)
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool
+    {
+      let cancel = selector == #selector(NSResponder.cancelOperation(_:))
+      guard !textView.hasMarkedText(),
+        cancel || selector == #selector(NSResponder.insertNewline(_:))
+      else {
+        return false
+      }
+      finish(text: textView.string, cancel: cancel)
+      var parent = unsafe superview
+      while let view = parent {
+        if let table = view as? NSTableView {
+          unsafe window?.makeFirstResponder(table)
+          break
+        }
+        parent = unsafe view.superview
+      }
+      return true
+    }
+
+    private func finish(text: String, cancel: Bool) {
+      guard let value = rename else { return }
+      rename = nil
+      if cancel {
+        value.cancel()
+      } else {
+        value.text.wrappedValue = text
+        value.commit()
+      }
+    }
+  }
+
+  // MARK: - SidebarRowShownSignpost
+
+  /// Marks the frames that show the sidebar's rows: "sidebar rows shown" among the sidebar's
+  /// load signposts (subsystem `ai.omnigent.performance`, category `sidebar`), with the list's
+  /// row count and the main thread's CPU time, each time the count has doubled. The list adds
+  /// its row views a pass after the sidebar builds its rows, so this is when rows are on screen.
+  @MainActor
+  enum SidebarRowShownSignpost {
+    private nonisolated static let logger = Logger(
+      subsystem: "ai.omnigent.performance", category: "sidebar")
+    private nonisolated static let signposter = OSSignposter(logger: logger)
+    private static var markedRows = 0
+
+    /// A row's view is in a list of `rows` rows; marks the frame it draws in when that is twice
+    /// the rows last marked.
+    static func rowsShown(_ rows: Int) {
+      guard rows >= max(1, markedRows * 2) else { return }
+      markedRows = rows
+      MainRunLoop.performAfterDisplay {
+        let cpu = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) / 1_000_000
+        // Keep the startup milestone available when no Instruments session was attached.
+        logger.notice(
+          "Sidebar displayed rows=\(rows, privacy: .public) main_cpu_ms=\(cpu, privacy: .public)")
+        signposter.emitEvent("sidebar rows shown", "rows=\(rows) cpu=\(cpu)")
+      }
+    }
+  }
 #endif

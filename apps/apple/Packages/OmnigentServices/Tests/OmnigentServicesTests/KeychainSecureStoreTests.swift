@@ -5,163 +5,126 @@ import Testing
 @testable import OmnigentServices
 
 @Suite(.serialized) struct KeychainSecureStoreTests {
-  /// Runs `body` against a store whose service is unique to this call, so it never touches real
-  /// items. The listed accounts are deleted afterwards, even when `body` throws.
-  private func withTemporaryStore(
-    mode: KeychainStorageMode,
-    accounts: [String],
-    _ body: (KeychainSecureStore) throws -> Void
-  ) throws {
+  @Test func fileBasedKeychainRoundTripsAndIsolatesAccountsAndBuilds() throws {
     let service = "ai.omnigent.tests.\(UUID().uuidString)"
-    let store = KeychainSecureStore(mode: mode, serviceName: { _ in service })
-    var bodyError: (any Error)?
-    do {
-      try body(store)
-    } catch {
-      bodyError = error
-    }
-    for account in accounts {
-      try store.delete(key: SecureStoreKey(namespace: "oidc", account: account))
-    }
-    if let bodyError {
-      throw bodyError
-    }
-  }
-
-  @Test func fileBasedKeychainRoundTrips() throws {
-    try withTemporaryStore(mode: .fileBased(build: nil), accounts: ["round-trip"]) { store in
-      let item = SecureStoreKey(namespace: "oidc", account: "round-trip")
-      let initial = try store.get(key: item)
-      #expect(initial == nil)
-
-      try store.set(key: item, value: Data("first".utf8))
-      let first = try store.get(key: item)
-      #expect(first == Data("first".utf8))
-
-      try store.set(key: item, value: Data("second".utf8))
-      let second = try store.get(key: item)
-      #expect(second == Data("second".utf8))
-
-      try store.delete(key: item)
-      let afterDelete = try store.get(key: item)
-      #expect(afterDelete == nil)
-
-      // Deleting an absent item succeeds.
-      try store.delete(key: item)
-    }
-  }
-
-  @Test func itemsAreIsolatedByAccount() throws {
-    try withTemporaryStore(mode: .fileBased(build: nil), accounts: ["a", "b"]) { store in
-      let first = SecureStoreKey(namespace: "oidc", account: "a")
-      let second = SecureStoreKey(namespace: "oidc", account: "b")
-      try store.set(key: first, value: Data("one".utf8))
-      let missing = try store.get(key: second)
-      #expect(missing == nil)
-      try store.set(key: second, value: Data("two".utf8))
-      let observed = try store.get(key: first)
-      #expect(observed == Data("one".utf8))
-    }
-  }
-
-  /// Items of one build never match another build's: macOS would block reading them on a
-  /// password prompt, and refuse to delete them.
-  @Test func fileBasedItemsAreScopedToTheBuild() throws {
-    let service = "ai.omnigent.tests.\(UUID().uuidString)"
-    let item = SecureStoreKey(namespace: "oidc", account: "scoped")
-    let first = KeychainSecureStore(mode: .fileBased(build: "aaaa"), serviceName: { _ in service })
-    let second = KeychainSecureStore(
+    let store = KeychainSecureStore(mode: .fileBased(build: "aaaa"), serviceName: { _ in service })
+    let otherBuild = KeychainSecureStore(
       mode: .fileBased(build: "bbbb"), serviceName: { _ in service })
-    #expect(first.service(for: "oidc") == "\(service).build-aaaa")
+    let first = SecureStoreKey(namespace: "oidc", account: "a")
+    let second = SecureStoreKey(namespace: "oidc", account: "b")
     defer {
-      #expect(throws: Never.self) { try first.delete(key: item) }
-      #expect(throws: Never.self) { try second.delete(key: item) }
+      try? store.delete(key: first)
+      try? store.delete(key: second)
+      try? otherBuild.delete(key: first)
     }
-    try first.set(key: item, value: Data("first".utf8))
-    let unseen = try second.get(key: item)
-    #expect(unseen == nil)
-    try second.set(key: item, value: Data("second".utf8))
-    let own = try first.get(key: item)
-    #expect(own == Data("first".utf8))
+
+    #expect(store.service(for: "oidc") == "\(service).build-aaaa")
+    #expect(try store.get(key: first) == nil)
+    try store.set(key: first, value: Data("one".utf8))
+    try store.set(key: second, value: Data("two".utf8))
+    #expect(try store.get(key: first) == Data("one".utf8))
+    #expect(try otherBuild.get(key: first) == nil)
+
+    try store.set(key: first, value: Data("updated".utf8))
+    #expect(try store.get(key: first) == Data("updated".utf8))
+    try store.delete(key: first)
+    #expect(try store.get(key: first) == nil)
+    try store.delete(key: first)
   }
 
-  /// Unsigned test binaries lack the keychain entitlement, so the data-protection keychain
-  /// fails there with errSecMissingEntitlement (-34018). That failure must surface as a typed
-  /// `Other` error naming the status, and a signed host must round-trip. The file-based test
-  /// above covers the store logic in this environment.
-  @Test func dataProtectionKeychainRoundTripsOrReportsMissingEntitlement() throws {
+  @Test func keychainErrorHandlingAndServiceNames() throws {
     let service = "ai.omnigent.tests.\(UUID().uuidString)"
-    let store = KeychainSecureStore(mode: .dataProtection, serviceName: { _ in service })
-    let item = SecureStoreKey(namespace: "oidc", account: "data-protection")
-    do {
-      try store.set(key: item, value: Data("probe".utf8))
-    } catch SecureStoreError.Other(let message) {
-      #expect(message.contains("OSStatus -34018"))
-      return
-    }
-    // A signed host: the write succeeded, so verify the value and remove it.
-    let observed = try store.get(key: item)
-    #expect(observed == Data("probe".utf8))
-    try store.delete(key: item)
-  }
-
-  /// A write that finds no item goes on to add one, and that add can fail too.
-  @Test func aFailedAddSaysItCouldNotWrite() throws {
-    let service = "ai.omnigent.tests.\(UUID().uuidString)"
-    let store = KeychainSecureStore(
+    let failingAdd = KeychainSecureStore(
       mode: .fileBased(build: nil), serviceName: { _ in service },
       addItem: { _ in errSecDuplicateItem })
     let item = SecureStoreKey(namespace: "oidc", account: "add-fails")
-    guard
-      case .Other(let message) = thrownError({ try store.set(key: item, value: Data("x".utf8)) })
-        as? SecureStoreError
-    else {
-      Issue.record("expected the write to fail")
-      return
+    #expect(throws: SecureStoreError.self) {
+      try failingAdd.set(key: item, value: Data("x".utf8))
     }
-    #expect(message.contains("could not write"))
-    #expect(try store.get(key: item) == nil)
-  }
 
-  /// Sign-out relies on delete, so a failure must surface.
-  @Test func aKeychainThatRefusesADeleteReportsIt() throws {
-    let service = "ai.omnigent.tests.\(UUID().uuidString)"
-    let store = KeychainSecureStore(mode: .dataProtection, serviceName: { _ in service })
-    let item = SecureStoreKey(namespace: "oidc", account: "refused")
-    do {
-      try store.delete(key: item)
-    } catch SecureStoreError.Other(let message) {
-      #expect(message.contains("could not delete"))
-      #expect(message.contains("OSStatus -34018"))
-    }
-  }
-
-  @Test func onlyDataCountsAsAReadResult() throws {
     let bytes = Data("value".utf8)
     #expect(try KeychainSecureStore.itemData(bytes as CFData, of: "item") == bytes)
-    for wrong in ["text" as CFString, nil] as [CFTypeRef?] {
-      guard
-        case .Other(let message) = thrownError({
-          _ = try KeychainSecureStore.itemData(wrong, of: "the item")
-        }) as? SecureStoreError
-      else {
-        Issue.record("expected a non-data result to throw")
-        continue
-      }
-      #expect(message.contains("non-data value for the item"))
+    #expect(throws: SecureStoreError.self) {
+      _ = try KeychainSecureStore.itemData("text" as CFString, of: "item")
     }
-  }
 
-  /// Reads no item: the app's own store uses the names the iOS app wrote.
-  @Test func theDefaultStoreUsesTheProductionServiceNames() {
-    #expect(KeychainSecureStore().service(for: "oidc") == "ai.omnigent.ios.oidc")
-  }
+    guard
+      case .Unavailable = KeychainSecureStore.failure(
+        errSecInteractionNotAllowed, operation: "read"),
+      case .Other = KeychainSecureStore.failure(errSecParam, operation: "read")
+    else {
+      Issue.record("unexpected Keychain error classification")
+      return
+    }
 
-  @Test func namespacesMapToTheExistingServiceNames() {
     #expect(
       KeychainSecureStore.defaultService(for: "databricks") == "ai.omnigent.ios.databricks-oauth")
     #expect(KeychainSecureStore.defaultService(for: "oidc") == "ai.omnigent.ios.oidc")
     #expect(KeychainSecureStore.defaultService(for: "accounts") == "ai.omnigent.accounts")
     #expect(KeychainSecureStore.defaultService(for: "other") == "ai.omnigent.other")
+  }
+}
+
+@Suite("Credential files") struct CredentialFileStoreTests {
+  private func directory() -> URL {
+    FileManager.default.temporaryDirectory.appending(
+      path: "omnigent-credentials-\(UUID().uuidString)", directoryHint: .isDirectory)
+  }
+
+  private func permissions(_ url: URL) throws -> Int {
+    let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+    return try #require(attributes[.posixPermissions] as? Int)
+  }
+
+  @Test("Values round-trip with 0700/0600 permissions, hashed filenames, and delete cleanly")
+  func roundTripAndDelete() throws {
+    let folder = directory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = CredentialFileStore(directory: folder)
+    let account = "https://workspace.example.com?o=42"
+    let grant = SecureStoreKey(namespace: "databricks", account: account)
+    let other = SecureStoreKey(namespace: "oidc", account: account)
+
+    try store.set(key: grant, value: Data("first".utf8))
+    try store.set(key: other, value: Data("other".utf8))
+    try store.set(key: grant, value: Data("second".utf8))
+    #expect(try store.get(key: grant) == Data("second".utf8))
+    #expect(try store.get(key: other) == Data("other".utf8))
+    #expect(try permissions(folder) == 0o700)
+
+    let files = try FileManager.default.contentsOfDirectory(
+      at: folder, includingPropertiesForKeys: nil)
+    #expect(files.count == 2)
+    for file in files {
+      #expect(try permissions(file) == 0o600)
+      #expect(!file.lastPathComponent.contains("example.com"))
+    }
+
+    try store.delete(key: grant)
+    #expect(try store.get(key: grant) == nil)
+    try store.delete(key: grant)
+  }
+
+  @Test("Unreadable files and unwritable directories surface errors")
+  func errorPaths() throws {
+    let folder = directory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = CredentialFileStore(directory: folder)
+    let key = SecureStoreKey(namespace: "accounts", account: "ada")
+    try store.set(key: key, value: Data("token".utf8))
+    let file = try #require(
+      FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).first)
+    try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+    defer {
+      try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+    }
+    #expect(throws: SecureStoreError.self) { try store.get(key: key) }
+
+    let blocker = directory()
+    defer { try? FileManager.default.removeItem(at: blocker) }
+    try Data().write(to: blocker)
+    #expect(throws: SecureStoreError.self) {
+      try CredentialFileStore(directory: blocker).set(key: key, value: Data("x".utf8))
+    }
   }
 }

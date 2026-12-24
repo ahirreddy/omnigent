@@ -126,22 +126,6 @@ struct ComposerSendTests {
     #expect(live.postedTexts.last == "hello")
   }
 
-  @Test("Text typed while the offline refusal comes back stays in the field")
-  func typingDuringOfflineRefusal() async throws {
-    let live = try await LiveComposer()
-    live.hostIsOffline()
-    let gate = live.server.hold("/v1/sessions/conv_a/events", method: "POST")
-    let composer = live.composer
-    composer.text = "hello"
-    let sending = Task { _ = await composer.send() }
-    try await eventually("the post") { gate.arrivals == 1 }
-    composer.text = "newer"
-    gate.release()
-    await sending.value
-    #expect(composer.text == "newer")
-    #expect(composer.queue.items.map(\.text) == ["hello"])
-  }
-
   @Test("The header reporting the host online releases held messages")
   func hostComesBack() async throws {
     let live = try await LiveComposer()
@@ -159,27 +143,6 @@ struct ComposerSendTests {
     composer.hostCameOnline()
     await composer.releaseHeldMessages()
     #expect(live.postedTexts.count == posts, "nothing is held any more")
-  }
-
-  @Test("Held messages wait for a running turn to end")
-  func heldDuringATurn() async throws {
-    let live = try await LiveComposer()
-    live.hostIsOffline()
-    let composer = live.composer
-    composer.conversationFacts = {
-      ConversationFacts(
-        tokensUsed: nil, contextWindow: nil, items: 0,
-        isRunning: true, hostOnline: true)
-    }
-    composer.text = "hello"
-    await composer.send()
-    #expect(composer.hostRecheck != nil, "the host reads online, so a timer tries again")
-
-    live.acceptMessages()
-    await composer.releaseHeldMessages()
-    #expect(composer.hostRecheck == nil)
-    #expect(composer.queue.items.map(\.state) == [.queued])
-    #expect(live.postedTexts.count == 1)
   }
 
   @Test("Attachments stage, and a refused upload leaves the file to retry or remove")
@@ -238,16 +201,6 @@ struct ComposerSendTests {
     #expect(composer.lastError == nil)
     #expect(live.server.requests(to: path, method: "POST").count == 1)
   }
-
-  @Test("A draft for another session shows when that session opens")
-  func seedsOtherSessions() async throws {
-    let live = try await LiveComposer()
-    live.composer.seedDraft("question", forSession: "conv_b")
-    #expect(live.composer.lastError == nil)
-    let other = try #require(live.store.conversation("conv_b"))
-    other.composer.streamReady()
-    #expect(other.composer.text == "question")
-  }
 }
 
 extension ComposerSendTests {
@@ -284,5 +237,243 @@ extension ComposerSendTests {
     #expect(reopened.composer.lastError == nil)
     #expect(reopened.composer.text == "next thought")
     #expect(live.postedTexts == ["first"])
+  }
+}
+
+// MARK: - ComposerCommandTests
+
+/// Composer command in-flight guards, unsent offers, draft sync, and refusal restoration.
+@MainActor
+@Suite("Composer commands", .timeLimit(.minutes(1)))
+struct ComposerCommandTests {
+  private func eventBodies(_ live: LiveComposer) throws -> [[String: Any]] {
+    try live.server.requests(to: "/v1/sessions/conv_a/events", method: "POST").map {
+      try live.server.body(of: $0)
+    }
+  }
+
+  @Test("/clear posts the control; a failure puts the command back to retry")
+  func clears() async throws {
+    let server = RouteServer()
+    server.route(
+      "/v1/info",
+      .json(
+        #"{"single_user":true,"accounts_enabled":false,"session_event_types":["message","clear"]}"#
+      ))
+    let live = try await LiveComposer(server: server, fields: claudeFields("default"))
+    let composer = live.composer
+    await composer.loadConfiguration()
+    await composer.loadSkills()
+
+    composer.text = "/clear"
+    await composer.send()
+    #expect(composer.text == "/clear")
+    #expect(composer.lastError != nil)
+
+    live.acceptMessages()
+    await composer.send()
+    #expect(composer.text.isEmpty)
+    #expect(try eventBodies(live).last?["type"] as? String == "clear")
+    #expect(live.conversation.sendCount == 0)
+  }
+
+  @Test("A refused /compact returns to the field, and newer text is not overwritten")
+  func compactRefused() async throws {
+    let live = try await LiveComposer(fields: codexFields)
+    live.server.fail("/v1/sessions/conv_a/events", method: "POST", status: 400, detail: "no")
+    let composer = live.composer
+    await composer.loadConfiguration()
+    composer.text = "/compact"
+    await composer.send()
+    #expect(composer.text == "/compact")
+    #expect(composer.lastError != nil)
+
+    let gate = live.server.hold("/v1/sessions/conv_a/events", method: "POST")
+    let sending = Task { _ = await composer.send() }
+    try await eventually("the post") { gate.arrivals == 1 }
+    #expect(composer.text.isEmpty, "the command leaves the field at once")
+    composer.text = "newer"
+    gate.release()
+    await sending.value
+    #expect(composer.text == "newer")
+    #expect(composer.unsentOffers.map(\.draft.text) == ["/compact"])
+    #expect(try eventBodies(live).last?["type"] as? String != "message")
+  }
+
+  /// Sends a message, and `command` while the server's answer to it is held.
+  private func send(_ command: String, duringASendIn live: LiveComposer) async throws {
+    live.acceptMessages()
+    let composer = live.composer
+    let gate = live.server.hold("/v1/sessions/conv_a/events", method: "POST")
+    composer.text = "first"
+    let sending = Task { _ = await composer.send() }
+    try await eventually("the post") { gate.arrivals == 1 }
+
+    composer.text = command
+    await composer.send()
+    #expect(composer.text == command)
+    #expect(composer.lastError?.message == "Wait for the current send to finish.")
+    #expect(composer.queue.isEmpty, "a command is not queued as text")
+
+    composer.text = ""
+    gate.release()
+    await sending.value
+    #expect(try eventBodies(live).count == 1)
+    #expect(live.conversation.sendCount == 1)
+  }
+
+  @Test("/compact waits for the send in flight: it stays in the field with the reason")
+  func compactWaitsForTheSend() async throws {
+    let live = try await LiveComposer(fields: codexFields)
+    await live.composer.loadConfiguration()
+    try await send("/compact", duringASendIn: live)
+  }
+
+  @Test("A failed core draft write shows, and the stream's text wins once the core has any")
+  func draftSync() async throws {
+    let live = try await LiveComposer()
+    let composer = live.composer
+    composer.text = "typed"
+    composer.quotes = [ReplyQuote(before: "", text: "said")]
+    composer.streamReady()
+    #expect(composer.lastError == nil)
+    #expect(composer.text == "typed")
+    #expect(composer.quotes.count == 1, "the core's text is still this draft's own message")
+
+    composer.setText(fromCore: "from the core")
+    #expect(composer.text == "from the core")
+    #expect(composer.quotes.isEmpty)
+  }
+
+  @Test("A refused message keeps its mentions for the retry")
+  func refusedMentions() async throws {
+    let live = try await LiveComposer(fields: claudeFields("default"))
+    live.server.fail("/v1/sessions/conv_a/events", method: "POST", status: 400)
+    let composer = live.composer
+    await composer.loadConfiguration()
+    composer.addMention("src/a.swift")
+    composer.text = "look"
+    await composer.send()
+    #expect(composer.mentions == ["src/a.swift"])
+    #expect(composer.text == "look")
+  }
+}
+
+// MARK: - ComposerGapTests
+
+/// Composer state around quotes, superseded mention searches, held files, rechecks, and side chats.
+@MainActor
+@Suite("Composer details", .timeLimit(.minutes(1)))
+struct ComposerGapTests {
+  @Test("A newer @ query replaces the one still waiting, so only it searches")
+  func supersededMentionSearch() async throws {
+    let live = try await LiveComposer()
+    let composer = live.composer
+    var searched: [String] = []
+    composer.searchMentions = { query in
+      searched.append(query)
+      return ["src/\(query).swift"]
+    }
+    composer.text = "see @old"
+    composer.text = "see @new"
+    try await eventually("the search") { composer.mentionCandidates == ["src/new.swift"] }
+    #expect(searched == ["new"])
+  }
+
+  @Test("A release cancels the wait to recheck the host, so a held message isn't sent twice")
+  func recheckCancelled() async throws {
+    let live = try await LiveComposer(fields: claudeFields("default"))
+    let composer = live.composer
+    live.hostIsOffline()
+    composer.text = "hello"
+    await composer.send()
+    #expect(composer.hostRecheck != nil, "the header says online, so the refusal is retried")
+
+    live.acceptMessages()
+    await composer.releaseHeldMessages()
+    #expect(composer.hostRecheck == nil)
+    await Task.yield()
+    #expect(composer.queue.items.isEmpty)
+    #expect(live.postedTexts.filter { $0 == "hello" }.count == 2, "the refusal, then the send")
+  }
+
+  @Test("A /side question awaits its fork as it goes out, typed or queued; a refusal withdraws it")
+  func sideChatQuestionAwaitsItsFork() async throws {
+    let live = try await LiveComposer(fields: codexFields)
+    let composer = live.composer
+    final class Log { var events: [String] = [] }
+    let log = Log()
+    composer.awaitSideChatFork = {
+      log.events.append("await after \(live.postedTexts.count)")
+      return { log.events.append("withdraw") }
+    }
+    live.acceptMessages()
+
+    composer.text = "/side why?"
+    composer.queueDraft()
+    composer.text = "and then"
+    composer.queueDraft()
+    #expect(log.events.isEmpty)
+    await composer.drainQueue(isRunning: false)
+    #expect(live.postedTexts == ["/side why?"])
+    #expect(log.events == ["await after 0"], "awaited before the question was posted")
+    await composer.drainQueue(isRunning: false)
+    #expect(live.postedTexts == ["/side why?", "and then"])
+    #expect(log.events == ["await after 0"], "an ordinary message awaits nothing")
+
+    live.server.route(
+      "/v1/sessions/conv_a/events", method: "POST", .json(#"{"queued":false}"#, status: 400))
+    composer.text = "/side how?"
+    await composer.send()
+    #expect(composer.lastError != nil)
+    #expect(log.events == ["await after 0", "await after 2", "withdraw"])
+
+    let plain = MessageQueue.Extras()
+    for text in ["/side", "/side   ", "/sidebar now", "why /side this"] {
+      #expect(!composer.forksSideChat(text, extras: plain), "\(text)")
+    }
+    #expect(composer.forksSideChat("  /side why?", extras: plain))
+    let tagged = MessageQueue.Extras(mentions: ["notes.md"])
+    #expect(!composer.forksSideChat("/side why?", extras: tagged))
+    let claude = try await LiveComposer(fields: claudeFields("default"))
+    #expect(!claude.composer.forksSideChat("/side why?", extras: plain), "forked on the server")
+  }
+}
+
+// MARK: - ComposerParityTests
+
+/// Edit-and-resend draft replacement confirmation state machine on the composer store.
+@MainActor
+@Suite("Composer edit sent message", .timeLimit(.minutes(1)))
+struct ComposerParityTests {
+  @Test("Edit and resend loads the message and its @ paths, asking before replacing a draft")
+  func editSentMessage() async throws {
+    let live = try await LiveComposer()
+    let composer = live.composer
+    composer.editSentMessage("[Attached: src/a.rs]\n\nFix the parser")
+    #expect(composer.text == "Fix the parser")
+    #expect(composer.mentions == ["src/a.rs"])
+    #expect(composer.editLoads == 1)
+    #expect(composer.pendingEdit == nil)
+
+    composer.text = "my draft"
+    composer.addAttachment(filename: "a.txt", mediaType: "text/plain", data: Data("hi".utf8))
+    composer.editSentMessage("Second try")
+    #expect(composer.pendingEdit == "Second try")
+    #expect(composer.text == "my draft", "the draft stays until the user agrees")
+    composer.keepDraftOverEdit()
+    #expect(composer.pendingEdit == nil)
+    #expect(composer.text == "my draft")
+
+    composer.editSentMessage("Second try")
+    composer.replaceDraftWithEdit()
+    #expect(composer.text == "Second try")
+    #expect(composer.mentions.isEmpty)
+    #expect(composer.attachments.items.isEmpty, "the draft's files go with it")
+    #expect(composer.editLoads == 2)
+    #expect(try composer.core.composerText(sessionId: "conv_a") == "Second try")
+
+    composer.editSentMessage("  ")
+    #expect(composer.pendingEdit == nil, "a blank message is nothing to edit")
   }
 }

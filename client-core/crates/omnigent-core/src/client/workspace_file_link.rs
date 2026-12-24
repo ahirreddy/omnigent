@@ -10,12 +10,19 @@ use crate::http::{HttpHeader, HttpTransport};
 use crate::workspace::WorkspacePath;
 
 /// The action a GitHub-backed workspace can offer in its file viewer.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum WorkspaceFileLink {
     /// The pushed revision and repository-relative file.
-    Available(String),
+    Available {
+        /// HTTPS URL in the push repository.
+        url: String,
+    },
     /// The repository is known but does not have an unambiguous pushed branch.
-    Unavailable(String),
+    Unavailable {
+        /// Why the file has no remote destination.
+        reason: String,
+    },
 }
 
 #[derive(Deserialize, Default)]
@@ -88,7 +95,9 @@ impl Context {
                 return None;
             }
             if push.tracking_sha.is_empty() {
-                return Some(WorkspaceFileLink::Unavailable(push_first.into()));
+                return Some(WorkspaceFileLink::Unavailable {
+                    reason: push_first.into(),
+                });
             }
             let revision = if push.tracking_sha == self.head_sha {
                 &self.head_sha
@@ -109,7 +118,9 @@ impl Context {
                 .extend([push.owner.as_str(), push.repo.as_str(), "blob"])
                 .extend(revision.split('/'))
                 .extend(path.split('/'));
-            return Some(WorkspaceFileLink::Available(url.to_string()));
+            return Some(WorkspaceFileLink::Available {
+                url: url.to_string(),
+            });
         }
         if !self.remotes.iter().any(|remote| github(&remote.host)) {
             return None;
@@ -121,7 +132,9 @@ impl Context {
         } else {
             push_first
         };
-        Some(WorkspaceFileLink::Unavailable(reason.into()))
+        Some(WorkspaceFileLink::Unavailable {
+            reason: reason.into(),
+        })
     }
 }
 
@@ -222,9 +235,9 @@ mod tests {
         );
         assert_eq!(
             block_on(core.workspace_file_link("conv_a", "src/file")),
-            Ok(Some(WorkspaceFileLink::Available(
-                "https://github.com/team/repo/blob/abc/src/file".into()
-            )))
+            Ok(Some(WorkspaceFileLink::Available {
+                url: "https://github.com/team/repo/blob/abc/src/file".into(),
+            }))
         );
         let writes = core.transport().writes();
         assert_eq!(writes.len(), 1);
@@ -247,16 +260,16 @@ mod tests {
         assert_eq!(context.link("file #1", &[]), None);
         assert_eq!(
             context.link("file #1", &known),
-            Some(WorkspaceFileLink::Available(
-                "https://code.example.com/team/project/blob/abc/sub/file%20%231".into()
-            ))
+            Some(WorkspaceFileLink::Available {
+                url: "https://code.example.com/team/project/blob/abc/sub/file%20%231".into(),
+            })
         );
         context.head_sha = "def".into();
         assert_eq!(
             context.link("file", &known),
-            Some(WorkspaceFileLink::Available(
-                "https://code.example.com/team/project/blob/topic/sub/sub/file".into()
-            ))
+            Some(WorkspaceFileLink::Available {
+                url: "https://code.example.com/team/project/blob/topic/sub/sub/file".into(),
+            })
         );
         for path in ["/file", "a//file", "a/../file", "~user/file", "C:/file"] {
             assert_eq!(context.link(path, &known), None);
@@ -273,16 +286,16 @@ mod tests {
         .unwrap();
         assert_eq!(
             context.link("file", &[]),
-            Some(WorkspaceFileLink::Unavailable(
-                "Check out a branch to open the file in GitHub.".into()
-            ))
+            Some(WorkspaceFileLink::Unavailable {
+                reason: "Check out a branch to open the file in GitHub.".into(),
+            })
         );
         context.branch = "topic".into();
         assert_eq!(
             context.link("file", &[]),
-            Some(WorkspaceFileLink::Unavailable(
-                "Push this branch to open the file in GitHub.".into()
-            ))
+            Some(WorkspaceFileLink::Unavailable {
+                reason: "Push this branch to open the file in GitHub.".into(),
+            })
         );
         context.problem = json!("REPOSITORY_CONTEXT_PROBLEM_REPOSITORY_CHANGING");
         assert_eq!(context.link("file", &[]), None);

@@ -6,6 +6,7 @@
 
 use omnigent_core::creation as creation_core;
 use omnigent_core::nested_creation as core;
+pub use omnigent_core::nested_creation::{NestedHostChoices, NestedRequest};
 
 use crate::client::ClientCore;
 use crate::configuration::ModelChoice;
@@ -14,39 +15,6 @@ use crate::creation::{
 };
 use crate::errors::CoreError;
 use crate::sessions::SessionSummary;
-
-/// What the Add nested agent composer offers.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct NestedHostChoices {
-    /// The hosts it may start on, in the catalog's order: ordinary hosts and the source's own
-    /// sandbox host, or only the source's host unless the policy is `any_host`.
-    pub host_ids: Vec<String>,
-    /// "New sandbox" rows are offered.
-    pub offers_new_sandbox: bool,
-    /// "Connect a host" is offered.
-    pub offers_connect_host: bool,
-}
-
-/// The sibling fields of one nested create.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct NestedRequest {
-    /// The session the new one starts beside.
-    pub source_id: String,
-    /// The source's host: its sandbox may be reused, and the policy always allows it.
-    pub source_host_id: Option<String>,
-    /// A fresh token for the `omnigent.client_create_token` label.
-    pub client_token: String,
-}
-
-impl From<NestedRequest> for core::NestedRequest {
-    fn from(request: NestedRequest) -> Self {
-        Self {
-            source_id: request.source_id,
-            source_host_id: request.source_host_id,
-            client_token: request.client_token,
-        }
-    }
-}
 
 /// The parent's equivalent permission mode offered by this agent at this destination.
 #[must_use]
@@ -73,15 +41,10 @@ pub fn nested_host_choices(
     catalog: CreationCatalog,
     source_host_id: Option<String>,
 ) -> NestedHostChoices {
-    let choices = core::NestedHostChoices::new(
+    NestedHostChoices::new(
         &creation_core::CreationCatalog::from(catalog),
         source_host_id.as_deref(),
-    );
-    NestedHostChoices {
-        host_ids: choices.host_ids,
-        offers_new_sandbox: choices.offers_new_sandbox,
-        offers_connect_host: choices.offers_connect_host,
-    }
+    )
 }
 
 /// Why `agent_id` cannot start as a nested agent on `host_id`, or `None` when it can; the
@@ -114,7 +77,7 @@ pub fn nested_creation_validation_error(
     let models: Vec<omnigent_core::config::session::ModelChoice> =
         models.into_iter().map(Into::into).collect();
     creation_core::CreationCatalog::from(catalog)
-        .validate_nested(&selection.into(), &models, source_host_id.as_deref())
+        .validate_nested(&selection, &models, source_host_id.as_deref())
         .err()
         .map(|error| error.to_string())
 }
@@ -151,12 +114,7 @@ impl ClientCore {
         first_message: Option<String>,
     ) -> Result<CreationReceipt, CoreError> {
         self.sessions()
-            .create_nested_session(
-                &selection.into(),
-                &request.into(),
-                &title,
-                first_message.as_deref(),
-            )
+            .create_nested_session(&selection, &request, &title, first_message.as_deref())
             .await
             .map(Into::into)
             .map_err(CoreError::from)
@@ -176,7 +134,7 @@ impl ClientCore {
         text: String,
     ) -> Result<CreatedSession, CoreError> {
         self.sessions()
-            .create_nested_session_and_send(&selection.into(), &request.into(), &title, &text)
+            .create_nested_session_and_send(&selection, &request, &title, &text)
             .await
             .map(Into::into)
             .map_err(CoreError::from)
@@ -202,7 +160,7 @@ impl ClientCore {
             host_id: Some(self.random_host_id()?),
         };
         self.sessions()
-            .create_nested_sandbox_session(&selection.into(), &target, &request.into(), &title)
+            .create_nested_sandbox_session(&selection, &target, &request, &title)
             .await
             .map(Into::into)
             .map_err(CoreError::from)

@@ -45,6 +45,9 @@ pub enum PathError {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct WorkspacePath(String);
 
+#[cfg(feature = "uniffi")]
+uniffi::custom_newtype!(WorkspacePath, String);
+
 impl WorkspacePath {
     /// The environment root.
     #[must_use]

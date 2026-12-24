@@ -1,12 +1,14 @@
-import Foundation
+public import Foundation
 import OmnigentCoreFFI
-import OmnigentPlatform
-import OmnigentStores
+public import OmnigentPlatform
 import OmnigentUIComponents
+import OmnigentWorkspaceUI
 
 #if os(macOS)
-  import AppKit
+  public import AppKit
+  public import OmnigentStores
 #else
+  import OmnigentStores
   import UIKit
 #endif
 
@@ -345,3 +347,323 @@ extension NewSessionContainer {
     form.nestedChoices(creation)?.offersConnectHost ?? (form.nested == nil)
   }
 }
+
+// MARK: - Extras
+
+/// Connects this Mac as a host for a server ("Use this machine"). The app sets it where the
+/// edition can run the CLI; it returns a status line for the Connect a Host sheet.
+public struct UseThisMachineAction: Sendable {
+  private let run: @MainActor @Sendable (URL) async -> String?
+
+  /// Creates the action.
+  /// - Parameter run: Starts hosting for the server URL; returns a status line.
+  public init(_ run: @escaping @MainActor @Sendable (URL) async -> String?) {
+    self.run = run
+  }
+
+  /// Starts hosting for `serverURL`.
+  @MainActor public func callAsFunction(_ serverURL: URL) async -> String? {
+    await run(serverURL)
+  }
+}
+
+extension NativeViewContext {
+  /// Connects this Mac as a host; unavailable where the edition cannot.
+  public var useThisMachine: UseThisMachineAction? {
+    get { self[LocalHostKey.self] }
+    set { self[LocalHostKey.self] = newValue }
+  }
+
+  private enum LocalHostKey: NativeContextKey {
+    static let defaultValue: UseThisMachineAction? = nil
+  }
+}
+
+extension NewSessionContainer {
+  /// "Import your recent sessions" while the server has none: the Settings window's Import pane
+  /// for this server, or the server's web import page where there is no Settings window.
+  func importSessions(
+    _ openURL: @escaping @MainActor (URL) -> Void, _ openSettingsAt: OpenSettingsDestinationAction?
+  )
+    -> (@MainActor () -> Void)?
+  {
+    let list = connection.sessionList
+    guard list.isLoaded, list.sessionsByID.isEmpty else { return nil }
+    if let openSettingsAt {
+      let server = connection.supervisedServerURL ?? serverURLText
+      return { openSettingsAt(.server(url: server, pane: .importSessions)) }
+    }
+    guard let url = URL(string: serverURLText)?.appending(path: "settings/import") else {
+      return nil
+    }
+    return { openURL(url) }
+  }
+
+  func connectHostSheet(
+    _ form: NewSessionForm, _ creation: CreationStore,
+    _ local: (@MainActor () async -> String?)?, close: @escaping @MainActor () -> Void
+  ) -> ConnectHostSheet {
+    ConnectHostSheet(
+      serverURL: serverURLText, useThisMachine: local,
+      sshConnected: { id in
+        Task {
+          await form.reloadCatalog(creation)
+          guard
+            creation.catalog.value?.hosts.contains(where: { $0.hostId == id && $0.isAvailable })
+              == true
+          else { return }
+          form.chooseHost(id, creation)
+          close()
+        }
+      }, close: close)
+  }
+
+  /// The server URL a new host connects to.
+  var serverURLText: String {
+    connection.connectedServer?.baseUrl ?? ""
+  }
+}
+
+extension NewSessionContainer {
+  func presentSetup(_ creation: CreationStore) {
+    guard let harness = form.setupHarness(creation),
+      let store = local.harnessSetup ?? connection.harnessSetup()
+    else { return }
+    local.harnessSetup = store
+    Task { await store.load() }
+    let target = HarnessSetupTarget(harness: harness, hostID: form.selection.hostId)
+    let screen = HarnessSetupContainer(store: store, target: target) { local.page?.dismissSheet() }
+    local.page?.present(
+      screen, id: target, title: "Set Up Harness", size: CGSize(width: 640, height: 560)
+    ) { Task { await form.reloadCatalog(creation) } }
+  }
+
+  func presentAgent(_ creation: CreationStore) {
+    guard let store = local.customAgents else { return }
+    let screen = CreateAgentContainer(
+      store: store, allowsImport: creation.catalog.value?.agentInstall == true,
+      created: agentCreated(creation),
+      drafted: { draft in
+        local.page?.dismissSheet()
+        form.adoptPendingAgent(draft)
+      }, cancel: { local.page?.dismissSheet() })
+    local.page?.present(
+      screen, id: "create-agent", title: "Create Custom Agent",
+      size: CGSize(width: 600, height: 600), onDismiss: {})
+  }
+
+  func importBundleFile(_ creation: CreationStore) {
+    guard let context = local.page?.context else { return }
+    importAgentBundle(in: context, store: local.customAgents) { agent in
+      Task { await form.agentInstalled(agent, creation) }
+    }
+  }
+
+  func presentHost(_ creation: CreationStore) {
+    guard let context = local.page?.context else { return }
+    var useThisMachine: (@MainActor () async -> String?)?
+    if let use = context.useThisMachine, let url = URL(string: serverURLText) {
+      useThisMachine = { await use(url) }
+    }
+    let sheet = connectHostSheet(form, creation, useThisMachine) { [weak local] in
+      local?.hostSheet?.dismiss()
+    }
+    local.hostSheet = context.presentSheet(
+      "Connect a Host", size: CGSize(width: 600, height: 540), showsDone: false,
+      onDismiss: { [weak local, form] in
+        local?.hostSheet = nil
+        Task { await form.reloadCatalog(creation) }
+      }, content: { sheet.makeView(in: $0) })
+  }
+}
+
+// MARK: - Lifecycle
+
+/// A mounted composer keeps the same form and draft as the surrounding window refreshes.
+final class NewSessionLifecycle: NSObject {
+  let form: NewSessionForm
+  let draft = NativeValue.local("")
+  let preferences = NativeValue.local(StoredComposerPreferences.stored())
+  weak var page: PageAdapterContent<NewSessionContainer>?
+  var previousDraft = ""
+  var creation: CreationStore?
+  var harnessSetup: HarnessSetupStore?
+  var customAgents: CustomAgentsStore?
+  var launch: LaunchCompletionsStore?
+  var hostSheet: NativeSheet?
+
+  private var preferenceReader: ComposerPreferencesReader?
+  private lazy var alwaysUseWorktree = StoredPreference(
+    GitPreferences.alwaysUseWorktreeKey, default: false, store: form.preferences)
+  private var waitingForSignIn = false
+  private var priorWorktreeDefault = false
+  private var priorWorktrees: CreationLoad<[HostWorktree]>?
+  private var priorCatalog: CreationLoad<OmnigentCoreFFI.CreationCatalog>?
+  private var phase: OmnigentStores.CreationPhase = .editing
+
+  init(form: NewSessionForm) {
+    self.form = form
+    super.init()
+    #if os(macOS)
+      let active = NSApplication.didBecomeActiveNotification
+    #else
+      let active = UIApplication.didBecomeActiveNotification
+    #endif
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(refreshServices), name: active, object: nil)
+  }
+
+  deinit { NotificationCenter.default.removeObserver(self) }
+
+  func attach(
+    _ page: PageAdapterContent<NewSessionContainer>, creation: CreationStore,
+    connection: ConnectionStore
+  ) {
+    self.page = page
+    self.creation = creation
+    phase = creation.phase
+    priorCatalog = creation.catalog
+    customAgents = connection.customAgents()
+    launch = connection.launchCompletions()
+    form.sandboxes = connection.sandboxes()
+    preferenceReader = ComposerPreferencesReader(
+      preferences: preferences, defaults: page.context.settingsDefaults)
+  }
+
+  func detach() {
+    waitingForSignIn = false
+    hostSheet?.dismiss()
+    hostSheet = nil
+    creation?.composingProject = nil
+    creation = nil
+    preferenceReader = nil
+    priorWorktrees = nil
+    page = nil
+  }
+
+  func refresh(
+    _ creation: CreationStore, connection: ConnectionStore,
+    in page: PageAdapterContent<NewSessionContainer>
+  ) {
+    if priorCatalog != creation.catalog {
+      priorCatalog = creation.catalog
+      form.enforceNestedPolicy(creation)
+    }
+    let project = form.nested == nil ? form.project : nil
+    if creation.composingProject != project { creation.composingProject = project }
+    if let next = creation.pendingProject, form.nested == nil {
+      creation.pendingProject = nil
+      Task { await form.applyProject(next, creation) }
+    }
+    if priorWorktrees != creation.worktrees || priorWorktreeDefault != alwaysUseWorktree.value {
+      priorWorktrees = creation.worktrees
+      priorWorktreeDefault = alwaysUseWorktree.value
+      form.seedWorktree(creation)
+    }
+    let list = connection.sessionList
+    page.load("host", key: form.needsHost(creation)) { [form] in
+      await form.waitForHost(creation)
+    }
+    page.load("folder", key: form.folderSeedTrigger(creation, list: list)) { [form] in
+      await form.seedFolder(creation, list: list)
+    }
+    let request = form.skillsRequest(creation)
+    page.load("skills", key: request) { [launch] in
+      await launch?.loadSkills(request.target, unavailable: request.unavailable)
+    }
+    guard form.isSandbox, let sandboxes = form.sandboxes else { return }
+    page.load("sandbox", key: form.sandbox.provider ?? "") { [form] in
+      await form.sandbox.load(creation.catalog.value, sandboxes: sandboxes)
+      await form.defaultSandboxProfile(creation.catalog.value)
+    }
+    page.load("profile", key: form.sandboxProfileCheck(creation)) { [form] in
+      await form.sandbox.checkChosenProfile(creation.catalog.value, sandboxes: sandboxes)
+    }
+  }
+
+  func handleCompletion(
+    _ creation: CreationStore, list: SessionListStore,
+    opened: @MainActor (String) -> Void, unfinished: (@MainActor (String) -> Void)?
+  ) {
+    guard phase != creation.phase else { return }
+    phase = creation.phase
+    if case .failed = phase {
+      form.nestedCreateFailed(creation)
+      if form.isSandbox { Task { await form.reloadSandboxChoices(creation) } }
+    }
+    guard case .created(let sessionID, let firstMessageError) = phase else { return }
+    form.nestedCreated(sessionID, creation)
+    form.fileInLabelProject(sessionID, list: list)
+    guard firstMessageError == nil || unfinished != nil else { return }
+    creation.reset()
+    form.name = ""
+    if firstMessageError == nil { opened(sessionID) } else { unfinished?(sessionID) }
+  }
+
+  /// Sign-in completes outside the app. Read the registry once on return.
+  func signIn(_ url: URL) {
+    waitingForSignIn = true
+    page?.context.openURL(url)
+  }
+
+  @objc private func refreshServices() {
+    guard waitingForSignIn else { return }
+    waitingForSignIn = false
+    Task { [creation] in await creation?.loadMcpServices() }
+  }
+}
+
+// MARK: - Floating New Agent View
+
+#if os(macOS)
+  /// The floating New Agent panel's content (the desktop app's `/compose/floating`): the New
+  /// Session composer as the panel's whole content, offering only this Mac and new sandboxes.
+  /// Command-Return starts the session (shown beside Send; Return adds a line); `opened`
+  /// receives it once its first message is on its way, and a start that fails keeps the prompt
+  /// here with the reason.
+  public struct FloatingNewAgentView {
+    private let connection: ConnectionStore
+    private let opened: @MainActor (String) -> Void
+    private let claimsEscape: @MainActor (Bool) -> Void
+
+    /// Creates the panel's content.
+    /// - Parameters:
+    ///   - connection: The server the session starts on.
+    ///   - claimsEscape: Told whether the composer answers Escape itself (its completion list
+    ///     is open), so the panel leaves Escape to it.
+    ///   - opened: Receives the started session's id.
+    public init(
+      connection: ConnectionStore, claimsEscape: @escaping @MainActor (Bool) -> Void = { _ in },
+      opened: @escaping @MainActor (String) -> Void
+    ) {
+      self.connection = connection
+      self.claimsEscape = claimsEscape
+      self.opened = opened
+    }
+
+    private var composer: NewSessionContainer {
+      NewSessionContainer(
+        connection: connection, open: opened, isFloating: true, onlyThisMachine: true)
+    }
+
+    private func panelContext(_ context: NativeViewContext) -> NativeViewContext {
+      var child = context
+      child.composerFillsWindow = true
+      child.composerClaimsEscape = claimsEscape
+      return child
+    }
+
+    /// The composer's top inset clears the panel's Close button.
+    public func makeView(in context: NativeViewContext = .init()) -> NSView {
+      let stack = NativeStack(insets: .init(top: 24, leading: 12, bottom: 12, trailing: 12))
+      stack.identify("floating-new-agent")
+      stack.append(composer.makeView(in: panelContext(context)), share: 1)
+      return stack
+    }
+
+    /// Refreshes the panel while retaining its draft and first responder.
+    public func update(_ view: NSView, in context: NativeViewContext) {
+      if let content = view.subviews.first { composer.update(content, in: panelContext(context)) }
+    }
+  }
+#endif

@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use omnigent_core::fork as core;
+pub use omnigent_core::fork::{ForkHost, ForkStart};
 use omnigent_core::sessions::SessionSummary as CoreSummary;
 
 use crate::client::ClientCore;
@@ -12,18 +13,6 @@ use crate::configuration::{ModelChoice, SessionConfiguration};
 use crate::creation::{CreationAgent, CreationCatalog, CreationReceipt};
 use crate::errors::CoreError;
 use crate::sessions::SessionSummary;
-
-/// Where to start a fork: a directory on a host.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct ForkStart {
-    /// The host.
-    pub host_id: String,
-    /// Absolute directory on the host.
-    pub workspace: String,
-    /// A new git worktree branch to start in; `None` starts in the directory itself.
-    #[uniffi(default)]
-    pub branch: Option<String>,
-}
 
 /// A fork onto a new sandbox the server provisions.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
@@ -35,17 +24,6 @@ pub struct ForkSandbox {
     /// The profile to launch with.
     #[uniffi(default)]
     pub profile: Option<crate::sandbox::SandboxProfile>,
-}
-
-/// A host the fork sheet offers.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct ForkHost {
-    /// Host id.
-    pub host_id: String,
-    /// Display name.
-    pub name: String,
-    /// Why the copy cannot start there, or `None` when it can.
-    pub unavailable_reason: Option<String>,
 }
 
 /// What to fork.
@@ -179,10 +157,9 @@ impl From<ForkRequest> for core::ForkRequest {
                     launch_approval_args(wrapper.as_deref(), mode)
                 }
             }),
-            start: request.start.map(|start| core::ForkStart {
-                host_id: start.host_id,
-                workspace: start.workspace,
-                branch: start.branch.filter(|branch| !branch.trim().is_empty()),
+            start: request.start.map(|mut start| {
+                start.branch = start.branch.filter(|branch| !branch.trim().is_empty());
+                start
             }),
             sandbox: request.sandbox.map(|sandbox| core::ForkSandbox {
                 provider: sandbox.provider,
@@ -227,15 +204,7 @@ impl From<core::ForkPlan> for ForkPlan {
             directory: plan.directory,
             host_id: plan.host_id,
             start_unavailable_reason: plan.start_unavailable_reason,
-            hosts: plan
-                .hosts
-                .into_iter()
-                .map(|host| ForkHost {
-                    host_id: host.host_id,
-                    name: host.name,
-                    unavailable_reason: host.unavailable_reason,
-                })
-                .collect(),
+            hosts: plan.hosts,
             offers_sandbox: plan.offers_sandbox,
             is_coding: plan.is_coding,
             source_sandbox_provider: plan.source_sandbox_provider,

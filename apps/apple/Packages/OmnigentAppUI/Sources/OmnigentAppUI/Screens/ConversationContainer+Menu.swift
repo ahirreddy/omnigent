@@ -194,9 +194,7 @@ extension ConversationContainer {
     state.browserTarget = BrowserTargetAdapter.state(panel, isShared: state.isShared)
     if let terminals { state.terminal = TerminalAdapter.status(terminals.terminals.harness) }
     state.terminalKeepsPanes = keptTerminalSplit(isRegularWidth: isRegularWidth) != nil
-    state.agentInfo = conversation.agentInfo.map {
-      OmnigentUIComponents.AgentInfo(name: $0.name, tools: $0.tools, policies: $0.policies)
-    }
+    state.agentInfo = conversation.agentInfo
     return state
   }
 
@@ -396,5 +394,364 @@ extension ConversationContainer {
     Task {
       if !(await opener.open(url)) { failures.append("Could not open \(url.absoluteString).") }
     }
+  }
+}
+
+// MARK: - Mode & Panel Routes
+
+/// A chat with tabs remembers its Chat/Terminal choice in the window.
+@Observable
+final class ConversationModeRoute {
+  private var stored: SessionViewMode = .chat
+  /// The window's memory of the choice; `nil` without tabs.
+  @ObservationIgnored var remembered: SessionViewChoice?
+
+  /// The mode the screen shows.
+  var mode: SessionViewMode {
+    get { remembered.map { $0.mode ?? .chat } ?? stored }
+    set {
+      if let remembered {
+        if remembered.mode != newValue { remembered.mode = newValue }
+      } else if stored != newValue {
+        stored = newValue
+      }
+    }
+  }
+
+  /// The screen's binding.
+  /// - Parameters:
+  ///   - remembered: The window's memory of the choice; `nil` without tabs.
+  ///   - source: This object’s binding, whose `mode` projection compares equal.
+  /// - Returns: The binding.
+  func mode(
+    _ remembered: SessionViewChoice?, _ source: NativeValue<ConversationModeRoute>
+  ) -> NativeValue<SessionViewMode> {
+    self.remembered = remembered
+    return source.mode
+  }
+}
+
+/// Whether a conversation's right panel shows, for a key-path binding (`$route.isShown`) that
+/// compares equal across updates, so the screen re-renders only when the panel changes.
+@Observable
+final class ConversationPanelRoute {
+  /// The chat's own choice; `nil` until it shows or hides the panel.
+  var choice: WorkspacePanelDefault? {
+    didSet {
+      if choice != oldValue { savePanel() }
+    }
+  }
+  @ObservationIgnored private var storage: (defaults: UserDefaults, key: String)?
+  @ObservationIgnored var preferredWidth: CGFloat? {
+    didSet {
+      if preferredWidth != oldValue { savePanel() }
+    }
+  }
+
+  /// A visited session keeps its panel even if another chat changes the new-chat default.
+  func remember(
+    sessionID: String, account: TabRestorationBinding.Scope, defaults: UserDefaults
+  ) {
+    guard storage == nil else { return }
+    let scope = TabPersistence.key(account.server, viewerID: account.viewerID)
+    let key = "omnigent:workspace-panel:\(scope):\(sessionID)"
+    let saved = defaults.dictionary(forKey: key)
+    if let width = saved?["width"] as? Double, width.isFinite, width > 0 {
+      preferredWidth = width
+    }
+    if choice == nil, let shown = saved?["shown"] as? Bool {
+      choice = shown ? .open : .collapsed
+    }
+    storage = (defaults, key)
+    if (saved?["shown"] as? Bool) != isShown { savePanel() }
+  }
+
+  private func savePanel() {
+    guard let storage else { return }
+    var record: [String: Any] = ["shown": isShown]
+    if let preferredWidth { record["width"] = Double(preferredWidth) }
+    storage.defaults.set(record, forKey: storage.key)
+  }
+
+  /// Whether the panel shows before the chat chooses.
+  private(set) var showsByDefault = false
+
+  /// Whether the panel shows; showing or hiding it records the chat's choice. A write that
+  /// changes nothing (a panel presentation syncing its binding) records none.
+  var isShown: Bool {
+    get { choice.map { $0 == .open } ?? showsByDefault }
+    set {
+      guard newValue != isShown else { return }
+      choice = newValue ? .open : .collapsed
+    }
+  }
+
+  /// The screen's binding, after updating what shows before the chat chooses (only a change is
+  /// written, so the first render already has the right default).
+  /// - Parameters:
+  ///   - preference: The stored default (Settings).
+  ///   - isSheet: The panel is a sheet (compact width), where it starts closed.
+  ///   - source: This object’s binding, whose `isShown` projection compares equal.
+  /// - Returns: The binding.
+  func isShown(
+    default preference: WorkspacePanelDefault, isSheet: Bool,
+    _ source: NativeValue<ConversationPanelRoute>
+  ) -> NativeValue<Bool> {
+    startsShown(preference.showsPanel(isSheet: isSheet))
+    return source.isShown
+  }
+
+  /// Sets whether the panel shows before the chat chooses; only a change is written.
+  /// - Parameter shows: Whether it shows.
+  func startsShown(_ shows: Bool) {
+    if storage == nil, showsByDefault != shows { showsByDefault = shows }
+  }
+}
+
+// MARK: - Panel Effects
+
+/// The shell owns these reads on Mac, the conversation on iOS.
+final class ConversationPanelEffects {
+  private let reader = WorkspacePanelReader()
+  private let defaults = WorkspacePanelDefaults()
+  private let files = ChangedFilesFollower()
+  private let workspaces = NativeObservation()
+  private let turns = NativeObservation()
+  private let browser = ConversationRead<ObjectIdentifier>()
+  private var wasRunning = false
+  private weak var store: ConversationStore?
+
+  func update(_ chat: ConversationContainer?, kept: SessionChromeState? = nil) {
+    if store !== chat?.conversation { stop() }
+    guard let chat else { return }
+    store = chat.conversation
+    let choice =
+      kept?.panelChoice
+      ?? NativeValue<WorkspacePanelDefault?>(
+        get: { chat.local.panelRoute.choice }, set: { chat.local.panelRoute.choice = $0 })
+    reader.update(chat: chat, kept: kept)
+    workspaces.bind {
+      chat.showsWorkspaceFiles
+    } update: { [weak self] showsFiles in
+      guard let self else { return }
+      let workspace = showsFiles ? chat.workspace : nil
+      defaults.update(
+        workspace: kept == nil ? workspace : chat.workspace, choice: choice,
+        defaults: chat.context.settingsDefaults)
+      files.update(revision: chat.changedFilesRevision, workspace: workspace)
+    }
+    browser.update(chat.panel.map(ObjectIdentifier.init)) { _ in
+      if let kept, kept.shareStore == nil { kept.shareStore = chat.makeShareStore?() }
+      await chat.panel?.loadBrowserTarget()
+    }
+    turns.bind {
+      chat.conversation.isRunning
+    } update: { [weak self] running in
+      guard let self else { return }
+      if wasRunning, !running {
+        if chat.showsWorkspaceFiles { Task { await chat.panel?.refreshPullRequestsIfShown() } }
+        Task { await chat.panel?.loadBrowserTarget() }
+      }
+      wasRunning = running
+    }
+  }
+
+  func stop() {
+    reader.stop()
+    files.stop()
+    defaults.stop()
+    workspaces.cancel()
+    browser.stop()
+    turns.cancel()
+    wasRunning = false
+    store = nil
+  }
+}
+
+// MARK: - Composer Preferences Reader
+
+/// The composer's stored preferences, as the screen that builds a composer holds them.
+nonisolated struct StoredComposerPreferences: Equatable {
+  /// Return inserts a newline and Command-Return sends.
+  var submitWithCommandReturn: Bool
+  /// A message sent mid-turn goes into the running turn.
+  var alwaysSteer: Bool
+
+  /// The stored values, for a screen's first render.
+  @MainActor
+  static func stored(in defaults: UserDefaults = .standard) -> Self {
+    Self(
+      submitWithCommandReturn: defaults.bool(
+        forKey: ComposerPreferences.submitWithCommandReturnKey),
+      alwaysSteer: defaults.object(forKey: ComposerPreferences.alwaysSteerKey) as? Bool ?? true)
+  }
+}
+
+/// Only the two relevant settings can invalidate a mounted composer.
+@MainActor
+final class ComposerPreferencesReader {
+  private let monitor = SettingsDefaultsMonitor()
+
+  init(preferences: NativeValue<StoredComposerPreferences>, defaults: UserDefaults = .standard) {
+    func refresh() {
+      let stored = StoredComposerPreferences.stored(in: defaults)
+      if preferences.value != stored { preferences.value = stored }
+    }
+    monitor.watch(defaults, action: refresh)
+    refresh()
+  }
+}
+
+// MARK: - Composer Text Source
+
+/// Only the editor observes draft text. Streaming changes don't replace its input.
+@Observable
+final class ComposerTextSource {
+  @ObservationIgnored private var composer: ComposerStore?
+
+  /// The draft.
+  var text: String {
+    get { composer?.text ?? "" }
+    set {
+      if composer?.text != newValue { composer?.text = newValue }
+    }
+  }
+
+  /// The draft for the screen, without reading the text here.
+  /// - Parameters:
+  ///   - composer: The conversation's composer.
+  ///   - source: This object’s binding, whose `text` projection compares equal.
+  /// - Returns: The draft.
+  func draft(_ composer: ComposerStore, _ source: NativeValue<ComposerTextSource>) -> ComposerDraft
+  {
+    self.composer = composer
+    return ComposerDraft { source.text }
+  }
+}
+
+// MARK: - Changed Files Follower
+
+/// File revisions refresh the workspace independently of the transcript.
+final class ChangedFilesFollower {
+  private let changes = NativeObservation()
+  private let refresh = ConversationRead<Int>()
+  private weak var current: WorkspaceBrowserModel?
+  private var previous: Int?
+
+  func update(revision: @escaping @MainActor () -> Int, workspace: WorkspaceBrowserModel?) {
+    if workspace !== current { stop() }
+    guard let workspace else { return }
+    current = workspace
+    changes.bind(revision) { [weak self] value in
+      guard let self else { return }
+      defer { previous = value }
+      if let previous, previous != value {
+        refresh.update(value) { _ in await workspace.changedFilesInvalidated() }
+      }
+    }
+  }
+
+  func stop() {
+    changes.cancel()
+    refresh.stop()
+    previous = nil
+    current = nil
+  }
+}
+
+// MARK: - Perf Conversation Hooks
+
+#if DEBUG
+  /// The shown conversation's measurement hooks (docs/performance.md): the right panel's tabs
+  /// (`ai.omnigent.perf.panel.<tab>`, `panel.close`), a browser tab (`browser`), and a new side
+  /// chat, empty (`sidechat.open`) or asking a question at once (`sidechat.ask`).
+  struct PerfConversationHooks {
+    /// Shows the right panel on a tab, or hides it (`nil`). A closure, not bindings: a binding
+    /// reads its value as it is made, so the chat would render as the window's panel changes.
+    let showPanel: @MainActor (InspectorTab?) -> Void
+    let openBrowser: (@MainActor () -> Void)?
+    var openSideChat: (@MainActor (String, Bool) -> Void)?
+
+    /// The hooks a shown conversation answers.
+    static var names: [String] {
+      ["panel.close", "browser", "sidechat.open", "sidechat.ask"]
+        + InspectorTab.allCases.map { "panel.\($0.rawValue)" }
+    }
+
+    static func showingPanel(
+      window: SessionChromeState?, ownPanel: NativeValue<Bool>, ownTab: NativeValue<InspectorTab>
+    ) -> @MainActor (InspectorTab?) -> Void {
+      { tab in
+        if let window {
+          if let tab { window.inspectorTab = tab }
+          window.panel.isShown = tab != nil
+        } else {
+          if let tab { ownTab.wrappedValue = tab }
+          ownPanel.wrappedValue = tab != nil
+        }
+      }
+    }
+
+    /// Does what `hook` measures.
+    func perform(_ hook: String) {
+      switch hook {
+      case "panel.close": showPanel(nil)
+      case "browser": openBrowser?()
+      case "sidechat.open": openSideChat?("", false)
+      case "sidechat.ask": openSideChat?("What does a side chat see?", true)
+      default:
+        guard let tab = InspectorTab(rawValue: String(hook.dropFirst("panel.".count))) else {
+          return
+        }
+        showPanel(tab)
+      }
+    }
+  }
+#endif
+
+// MARK: - Chat Pull Request Info Reader
+
+/// Observes transcript changes independently of the rest of the screen until a PR reference appears.
+struct ChatPullRequestInfoReader {
+  let conversation: ConversationStore
+  let panel: SessionPanelStore?
+
+  var needsInfo: Bool {
+    guard let panel, panel.referenceInfo == nil else { return false }
+    if ComposerAdapter.quickAnswer(conversation)?.answer.contains("#") == true { return true }
+    return conversation.displayRows.reversed().contains {
+      ($0.role == .assistant || $0.role == .user) && $0.text.contains("#")
+    }
+  }
+
+}
+
+extension PullRequestAdapter {
+  static func chatReferences(_ panel: SessionPanelStore?) -> ChatPullRequestReferences {
+    let linked = panel?.pullRequests.value?.pullRequests ?? panel?.referenceInfo?.linked ?? []
+    return ChatPullRequestReferences(
+      workspaceHost: panel?.referenceInfo?.workspaceHost,
+      links: linked.filter(\.hashReferences).map { ($0.number, $0.url) })
+  }
+}
+
+final class ChatPullRequestEnvironment {
+  private let changes = NativeObservation()
+  private let loading = ConversationRead<ObjectIdentifier>()
+
+  func update(panel: SessionPanelStore?, conversation: ConversationStore) {
+    let reader = ChatPullRequestInfoReader(conversation: conversation, panel: panel)
+    changes.bind {
+      reader.needsInfo
+    } update: { [weak self] needed in
+      self?.loading.update(needed ? panel.map(ObjectIdentifier.init) : nil) { _ in
+        await panel?.loadChatReferenceInfo()
+      }
+    }
+  }
+
+  func stop() {
+    changes.cancel()
+    loading.stop()
   }
 }

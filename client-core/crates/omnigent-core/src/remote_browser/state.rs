@@ -179,6 +179,8 @@ impl TabState {
 
 /// A decoded custom cursor image.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "RemoteCursorImage"))]
 pub struct CursorImage {
     /// PNG bytes.
     pub png: Vec<u8>,

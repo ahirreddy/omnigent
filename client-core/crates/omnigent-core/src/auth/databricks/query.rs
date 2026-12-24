@@ -70,36 +70,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lowercase_and_uppercase_escapes_decode_alike() {
-        let parsed = items("low=a%2bb&up=a%2Bb").unwrap();
-        assert_eq!(parsed[0].value.as_deref(), Some("a+b"));
-        assert_eq!(parsed[1].value.as_deref(), Some("a+b"));
-    }
-
-    #[test]
-    fn decodes_like_url_components() {
-        let parsed = items("code=code%2Bvalue&plus=a+b&bare&empty=&o=1=2").unwrap();
+    fn query_items_decode_escapes_and_reject_malformed() {
+        let parsed = items("code=code%2bvalue&up=a%2Bb&plus=a+b&bare&empty=&o=1=2").unwrap();
         let pairs: Vec<_> = parsed
             .iter()
-            .map(|item| (item.name.as_str(), item.value.as_deref()))
+            .map(|i| (i.name.as_str(), i.value.as_deref()))
             .collect();
         assert_eq!(
             pairs,
             vec![
                 ("code", Some("code+value")),
+                ("up", Some("a+b")),
                 ("plus", Some("a+b")),
                 ("bare", None),
                 ("empty", Some("")),
-                ("o", Some("1=2")),
+                ("o", Some("1=2"))
             ]
         );
         assert_eq!(values(&parsed, "bare"), vec![None]);
-    }
-
-    #[test]
-    fn rejects_bad_escapes() {
-        assert_eq!(items("a=%ZZ"), None);
-        assert_eq!(items("a=%C3"), None);
-        assert_eq!(items("a=%"), None);
+        for bad in ["a=%ZZ", "a=%C3", "a=%"] {
+            assert_eq!(items(bad), None, "{bad}");
+        }
     }
 }

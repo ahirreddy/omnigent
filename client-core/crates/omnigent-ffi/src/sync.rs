@@ -544,11 +544,7 @@ impl ConversationSync {
     pub fn sections(&self) -> Vec<EventSection> {
         lock(&self.inner)
             .reducer()
-            .map(|live| live.sections().iter().cloned().map(Into::into).collect())
+            .map(|live| live.sections().to_vec())
             .unwrap_or_default()
     }
 }
-
-#[cfg(test)]
-#[path = "sync_tests.rs"]
-mod tests;

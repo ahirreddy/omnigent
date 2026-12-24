@@ -260,6 +260,166 @@
     func stopRendering() {}
   }
 
+  /// Mouse buttons, motion and scrolling.
+  extension TerminalSurfaceNSView {
+    override func updateTrackingAreas() {
+      if let trackingArea { removeTrackingArea(trackingArea) }
+      let area = NSTrackingArea(
+        rect: bounds,
+        options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+        owner: self, userInfo: nil)
+      addTrackingArea(area)
+      trackingArea = area
+      super.updateTrackingAreas()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+      unsafe window?.makeFirstResponder(self)
+      button(GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_LEFT, event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+      button(GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_LEFT, event)
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+      guard let surface = unsafe controller?.surface else { return }
+      // A program that captures the mouse gets the click; otherwise show the edit menu.
+      if unsafe ghostty_surface_mouse_captured(surface) {
+        button(GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_RIGHT, event)
+      } else {
+        // coverage:off AppKit's edit menu popup; the flow testContextMenuPastesIntoTheShell
+        super.rightMouseDown(with: event)
+        // coverage:on
+      }
+    }
+
+    override func rightMouseUp(with event: NSEvent) {
+      button(GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_RIGHT, event)
+    }
+
+    override func otherMouseDown(with event: NSEvent) {
+      button(GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_MIDDLE, event)
+    }
+
+    override func otherMouseUp(with event: NSEvent) {
+      button(GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_MIDDLE, event)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+      guard let surface = unsafe controller?.surface else { return }
+      let point = convert(event.locationInWindow, from: nil)
+      unsafe ghostty_surface_mouse_pos(
+        surface, point.x, frame.height - point.y, ghosttyMods(event.modifierFlags))
+    }
+
+    override func mouseDragged(with event: NSEvent) { mouseMoved(with: event) }
+    override func rightMouseDragged(with event: NSEvent) { mouseMoved(with: event) }
+    override func otherMouseDragged(with event: NSEvent) { mouseMoved(with: event) }
+
+    override func scrollWheel(with event: NSEvent) {
+      guard let surface = unsafe controller?.surface else { return }
+      var deltaX = event.scrollingDeltaX
+      var deltaY = event.scrollingDeltaY
+      let precise = event.hasPreciseScrollingDeltas
+      if precise {
+        // Ghostty's macOS app doubles precise deltas; it reads better at terminal line heights.
+        deltaX *= 2
+        deltaY *= 2
+      }
+      var mods: Int32 = precise ? 1 : 0
+      mods |= Int32(momentum(event.momentumPhase)) << 1
+      unsafe ghostty_surface_mouse_scroll(surface, deltaX, deltaY, mods)
+    }
+
+    func button(
+      _ state: ghostty_input_mouse_state_e, _ button: ghostty_input_mouse_button_e, _ event: NSEvent
+    ) {
+      guard let surface = unsafe controller?.surface else { return }
+      mouseMoved(with: event)
+      unsafe ghostty_surface_mouse_button(surface, state, button, ghosttyMods(event.modifierFlags))
+    }
+
+    func momentum(_ phase: NSEvent.Phase) -> UInt32 {
+      switch phase {
+      case .began: GHOSTTY_MOUSE_MOMENTUM_BEGAN.rawValue
+      case .stationary: GHOSTTY_MOUSE_MOMENTUM_STATIONARY.rawValue
+      case .changed: GHOSTTY_MOUSE_MOMENTUM_CHANGED.rawValue
+      case .ended: GHOSTTY_MOUSE_MOMENTUM_ENDED.rawValue
+      case .cancelled: GHOSTTY_MOUSE_MOMENTUM_CANCELLED.rawValue
+      case .mayBegin: GHOSTTY_MOUSE_MOMENTUM_MAY_BEGIN.rawValue
+      default: GHOSTTY_MOUSE_MOMENTUM_NONE.rawValue
+      }
+    }
+  }
+
+  /// IME support: marked text becomes Ghostty preedit; committed text is typed.
+  extension TerminalSurfaceNSView: NSTextInputClient {
+    func insertText(_ string: Any, replacementRange: NSRange) {
+      let text: String
+      if let attributed = string as? NSAttributedString {
+        text = attributed.string
+      } else if let plain = string as? String {
+        text = plain
+      } else {
+        return
+      }
+      unmarkText()
+      if interpretingKeyDown {
+        keyText.append(text)
+      } else {
+        controller?.type(text)
+      }
+    }
+
+    func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+      if let attributed = string as? NSAttributedString {
+        markedText = NSMutableAttributedString(attributedString: attributed)
+      } else if let plain = string as? String {
+        markedText = NSMutableAttributedString(string: plain)
+      }
+      if !interpretingKeyDown { syncPreedit(clearIfNeeded: true) }
+    }
+
+    func unmarkText() {
+      guard markedText.length > 0 else { return }
+      markedText.mutableString.setString("")
+      syncPreedit(clearIfNeeded: true)
+    }
+
+    func selectedRange() -> NSRange { NSRange(location: NSNotFound, length: 0) }
+
+    func markedRange() -> NSRange {
+      markedText.length > 0
+        ? NSRange(location: 0, length: markedText.length) : NSRange(location: NSNotFound, length: 0)
+    }
+
+    func hasMarkedText() -> Bool { markedText.length > 0 }
+
+    func attributedSubstring(
+      forProposedRange range: NSRange, actualRange: NSRangePointer?
+    ) -> NSAttributedString? { nil }
+
+    func validAttributesForMarkedText() -> [NSAttributedString.Key] { [] }
+
+    func characterIndex(for point: NSPoint) -> Int { 0 }
+
+    func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+      guard let surface = unsafe controller?.surface, let window = unsafe window else {
+        return .zero
+      }
+      var originX = 0.0
+      var originY = 0.0
+      var width = 0.0
+      var height = 0.0
+      unsafe ghostty_surface_ime_point(surface, &originX, &originY, &width, &height)
+      // Ghostty reports a top-left origin in view points; AppKit wants screen coordinates.
+      let viewRect = NSRect(
+        x: originX, y: frame.height - originY, width: width, height: max(height, 1))
+      return window.convertToScreen(convert(viewRect, to: nil))
+    }
+  }
+
   /// Ghostty modifier bits for AppKit flags.
   func ghosttyMods(_ flags: NSEvent.ModifierFlags) -> ghostty_input_mods_e {
     var mods = GHOSTTY_MODS_NONE.rawValue

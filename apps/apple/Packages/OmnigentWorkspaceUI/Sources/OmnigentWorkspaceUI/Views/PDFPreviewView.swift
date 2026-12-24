@@ -1,5 +1,9 @@
+import ModelIO
+import OmnigentCoreFFI
 import OmnigentPlatform
 import PDFKit
+import SceneKit
+import SceneKit.ModelIO
 
 #if os(macOS)
   import AppKit
@@ -226,5 +230,273 @@ final class PreviewZoomButtons {
     reset.isEnabled = enabled && scale != 1
     decrease.isEnabled = enabled && scale > minimum
     increase.isEnabled = enabled && scale < maximum
+  }
+}
+
+// MARK: - Comment Marks
+
+/// A saved comment's place on a PDF, as a highlight over the text it is on.
+struct PDFCommentMark: Hashable {
+  let commentID: String
+  let mark: PdfMark
+  let isSelected: Bool
+}
+
+/// The PDF's text selection and comment highlights, kept on a `PDFView` (the web's PDF text
+/// layer and comment layer): a selection becomes a span to comment on, and a highlight's click
+/// selects its comment. Highlights are drawn over the pages, never written into the file.
+@MainActor
+final class PDFCommentCoordinator {
+  /// Told the selected text as a span, or `nil` when nothing is selected.
+  var selected: (FileTextSpan?) -> Void = { _ in }
+  /// Told a clicked highlight's comment.
+  var opened: (String) -> Void = { _ in }
+  var path = ""
+  private var drawn: [PDFCommentMark: [PDFAnnotation]] = [:]
+  private var observers: [any NSObjectProtocol] = []
+
+  isolated deinit {
+    for observer in observers { NotificationCenter.default.removeObserver(observer) }
+  }
+
+  /// Watches `view` for selections and highlight clicks.
+  func observe(_ view: PDFView) {
+    let center = NotificationCenter.default
+    let selectionChanged: @Sendable (Notification) -> Void = { [weak self, weak view] _ in
+      MainActor.assumeIsolated {
+        guard let self, let view else { return }
+        self.selected(Self.span(view.currentSelection, in: view.document, path: self.path))
+      }
+    }
+    let annotationHit: @Sendable (Notification) -> Void = { [weak self] note in
+      let id = (note.userInfo?["PDFAnnotationHit"] as? PDFAnnotation)?.userName
+      MainActor.assumeIsolated {
+        if let id, id.hasPrefix(Self.markPrefix) {
+          self?.opened(String(id.dropFirst(Self.markPrefix.count)))
+        }
+      }
+    }
+    observers = [
+      center.addObserver(
+        forName: .PDFViewSelectionChanged, object: view, queue: .main, using: selectionChanged),
+      center.addObserver(
+        forName: .PDFViewAnnotationHit, object: view, queue: .main, using: annotationHit),
+    ]
+  }
+
+  /// Draws `marks` over `document`, replacing the ones drawn before.
+  func draw(_ marks: [PDFCommentMark], on document: PDFDocument) {
+    let wanted = Set(marks)
+    for (mark, annotations) in drawn where !wanted.contains(mark) {
+      for annotation in annotations { annotation.page?.removeAnnotation(annotation) }
+      drawn[mark] = nil
+    }
+    for mark in marks where drawn[mark] == nil {
+      guard let page = document.page(at: mark.mark.page - 1) else { continue }
+      let box = page.bounds(for: .cropBox)
+      drawn[mark] = mark.mark.rects.map { rect in
+        let annotation = PDFAnnotation(
+          bounds: Self.pageRect(rect, in: box), forType: .highlight, withProperties: nil)
+        annotation.color = Self.highlight(selected: mark.isSelected)
+        annotation.userName = Self.markPrefix + mark.commentID
+        page.addAnnotation(annotation)
+        return annotation
+      }
+    }
+  }
+
+  private static let markPrefix = "omnigent.comment."
+
+  #if os(macOS)
+    private static func highlight(selected: Bool) -> NSColor {
+      NSColor.systemYellow.withAlphaComponent(selected ? 0.6 : 0.3)
+    }
+  #else
+    private static func highlight(selected: Bool) -> UIColor {
+      UIColor.systemYellow.withAlphaComponent(selected ? 0.6 : 0.3)
+    }
+  #endif
+
+  /// `rect`, as fractions from the page's top left, in the page's own coordinates.
+  static func pageRect(_ rect: CGRect, in box: CGRect) -> CGRect {
+    CGRect(
+      x: box.minX + rect.minX * box.width, y: box.maxY - rect.maxY * box.height,
+      width: rect.width * box.width, height: rect.height * box.height)
+  }
+
+  /// `bounds` on the page as fractions from its top left, as the web stores them.
+  static func fraction(_ bounds: CGRect, in box: CGRect) -> CGRect? {
+    guard box.width > 0, box.height > 0, bounds.width > 0, bounds.height > 0 else { return nil }
+    return CGRect(
+      x: (bounds.minX - box.minX) / box.width, y: (box.maxY - bounds.maxY) / box.height,
+      width: bounds.width / box.width, height: bounds.height / box.height)
+  }
+
+  /// The selection's text and lines on its first page; `nil` for a blank selection.
+  static func span(_ selection: PDFSelection?, in document: PDFDocument?, path: String)
+    -> FileTextSpan?
+  {
+    guard let selection, let document, let page = selection.pages.first,
+      let text = selection.string,
+      !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    else { return nil }
+    let box = page.bounds(for: .cropBox)
+    let rects = selection.selectionsByLine().compactMap { line in
+      line.pages.contains(page) ? fraction(line.bounds(for: page), in: box) : nil
+    }
+    guard !rects.isEmpty else { return nil }
+    let mark = PdfMark(page: document.index(for: page) + 1, rects: rects)
+    return .pdf(text, mark: mark, path: path)
+  }
+}
+
+// MARK: - 3D Model Preview
+
+/// A 3D model in an interactive view (the web's `ModelViewer`): drag to orbit, scroll or pinch
+/// to zoom, lit and framed by the system. STL carries no material, so it gets a plain one.
+struct ModelPreviewView: WorkspaceScreen {
+  let format: ModelFormat
+  let data: Data
+  let truncated: Bool
+
+  func makeView() -> NativeView {
+    let view = ModelPane(frame: .zero)
+    update(view)
+    return view
+  }
+
+  func update(_ view: NativeView, context: NativeViewContext?) {
+    guard let pane = view as? ModelPane else { return }
+    pane.bind(context) { [weak pane] in pane?.show(self) }
+  }
+
+  /// What a model the server cut shows, as a PDF's does.
+  static let truncatedMessage = "3D model is too large to preview (truncated by the server)."
+
+  /// The file extension Model I/O reads the format by.
+  static func fileExtension(_ format: ModelFormat) -> String {
+    switch format {
+    case .stl: "stl"
+    case .threeMf: "3mf"
+    case .obj: "obj"
+    }
+  }
+
+  /// Whether this device's Model I/O reads the format.
+  static func canRead(_ format: ModelFormat) -> Bool {
+    MDLAsset.canImportFileExtension(fileExtension(format))
+  }
+
+  /// The model as a scene, read through a temporary file, as Model I/O reads by name.
+  static func scene(_ data: Data, format: ModelFormat) -> SCNScene? {
+    let url = FileManager.default.temporaryDirectory
+      .appending(path: "omnigent-model-\(UUID().uuidString).\(fileExtension(format))")
+    defer { try? FileManager.default.removeItem(at: url) }
+    guard (try? data.write(to: url)) != nil else { return nil }
+    let asset = MDLAsset(url: url)
+    // Model I/O reads what it cannot parse as an empty asset.
+    guard asset.count >= 1 else { return nil }
+    asset.loadTextures()
+    let scene = SCNScene(mdlAsset: asset)
+    if format == .stl {
+      for node in meshes(in: scene) { node.geometry?.materials = [plainMaterial()] }
+    }
+    return scene
+  }
+
+  /// The scene's nodes that draw geometry.
+  static func meshes(in scene: SCNScene) -> [SCNNode] {
+    var pending = [scene.rootNode]
+    var meshes: [SCNNode] = []
+    while let node = pending.popLast() {
+      if node.geometry != nil { meshes.append(node) }
+      pending += node.childNodes
+    }
+    return meshes
+  }
+
+  private static func plainMaterial() -> SCNMaterial {
+    let material = SCNMaterial()
+    material.lightingModel = .physicallyBased
+    material.metalness.contents = 0.1
+    material.roughness.contents = 0.6
+    #if os(macOS)
+      material.diffuse.contents = NSColor.systemGray
+    #else
+      material.diffuse.contents = UIColor.systemGray
+    #endif
+    return material
+  }
+}
+
+/// SceneKit's view: system lighting, the camera framing the model, orbit and zoom by hand.
+private final class ModelPane: WorkspaceSurface {
+  private let note = WorkspaceLabel(secondary: true)
+  private let progress = LoadingCaptionView(title: "Loading 3D model\u{2026}")
+  private var sceneView: SCNView?
+  private var pending: Task<Void, Never>?
+  private var previous: ModelPreviewView?
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    note.align(.center)
+    note.identify("workspace.model.note")
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+  isolated deinit { pending?.cancel() }
+
+  func show(_ model: ModelPreviewView) {
+    guard
+      previous?.data != model.data || previous?.format != model.format
+        || previous?.truncated != model.truncated
+    else { return }
+    previous = model
+    pending?.cancel()
+    sceneView?.removeFromSuperview()
+    sceneView = nil
+    progress.removeFromSuperview()
+    note.removeFromSuperview()
+    if model.truncated {
+      failure(ModelPreviewView.truncatedMessage)
+    } else if !ModelPreviewView.canRead(model.format) {
+      failure("This 3D format can\u{2019}t be previewed here. Download the file to open it.")
+    } else {
+      addSubview(progress)
+      pending = Task { [weak self] in
+        guard !Task.isCancelled, let self else { return }
+        progress.removeFromSuperview()
+        guard let scene = ModelPreviewView.scene(model.data, format: model.format) else {
+          failure("Unable to render this 3D model.")
+          return
+        }
+        let view = SCNView()
+        view.scene = scene
+        view.autoenablesDefaultLighting = true
+        view.allowsCameraControl = true
+        view.backgroundColor = .clear
+        view.antialiasingMode = .multisampling4X
+        view.identify("workspace.model", label: "3D model")
+        sceneView = view
+        addSubview(view)
+        requestLayout()
+      }
+    }
+  }
+
+  private func failure(_ message: String) {
+    note.value = message
+    addSubview(note)
+    requestLayout()
+  }
+
+  override func placeContents() {
+    progress.place(in: bounds)
+    sceneView?.place(in: bounds)
+    let width = max(1, bounds.width - 48)
+    let height = note.height(for: width)
+    note.place(x: 24, y: (bounds.height - height) / 2, width: width, height: height)
   }
 }

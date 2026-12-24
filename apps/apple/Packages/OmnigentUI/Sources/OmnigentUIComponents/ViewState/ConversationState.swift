@@ -1,4 +1,5 @@
 public import Foundation
+public import OmnigentCoreFFI
 
 /// Everything the conversation surface renders for one session: the core's
 /// `ConversationSnapshot` plus the sections and decision cards the store publishes.
@@ -279,23 +280,15 @@ nonisolated public struct PullRequestSummary: Hashable, Sendable, Identifiable {
 }
 
 /// The agent's tools and policies, shown by the header's Info popover.
-nonisolated public struct AgentInfo: Hashable, Sendable {
-  /// The agent's name.
-  public var name: String
-  /// Tool names.
-  public var tools: [String]
-  /// Policy names.
-  public var policies: [String]
+public typealias AgentInfo = OmnigentCoreFFI.AgentInfo
 
-  /// Creates agent info.
+nonisolated extension OmnigentCoreFFI.AgentInfo {
+  /// Creates agent info without policies.
   /// - Parameters:
   ///   - name: Name.
   ///   - tools: Tools.
-  ///   - policies: Policies.
-  public init(name: String, tools: [String] = [], policies: [String] = []) {
-    self.name = name
-    self.tools = tools
-    self.policies = policies
+  public init(name: String, tools: [String] = []) {
+    self.init(name: name, tools: tools, policies: [])
   }
 }
 
@@ -396,5 +389,483 @@ public struct ConversationActions {
     self.messageURL = messageURL
     self.resume = resume
     self.share = share
+  }
+}
+
+// MARK: - SessionState
+
+// Optional booleans mirror the core's `Option<bool>`: `nil` means the server has not reported
+// the value, which the UI shows as "Unknown", never as false.
+// swiftlint:disable discouraged_optional_boolean
+
+/// The session's turn status.
+public typealias TurnStatus = OmnigentCoreFFI.TurnStatus
+
+nonisolated extension OmnigentCoreFFI.TurnStatus: @retroactive CaseIterable {
+  /// All turn statuses.
+  public static let allCases: [Self] = [.idle, .running, .needsResponse]
+
+  /// Stable string key matching the wire status name.
+  public var rawValue: String {
+    switch self {
+    case .idle: "idle"
+    case .running: "running"
+    case .needsResponse: "needsResponse"
+    }
+  }
+}
+
+/// A configuration value that tells "not reported" from an explicit harness default.
+public typealias ReportedValue = OmnigentCoreFFI.ReportedValue
+
+nonisolated extension OmnigentCoreFFI.ReportedValue {
+  /// Identity initializer for callers converting from the core record.
+  public init(_ value: Self) {
+    self = value
+  }
+
+  /// The value, when one was reported.
+  public var reportedValue: String? {
+    if case .value(let value) = self { return value }
+    return nil
+  }
+}
+
+nonisolated extension OmnigentCoreFFI.ModelOption: @retroactive Identifiable {
+  /// The label a picker shows.
+  public var label: String { displayName ?? model ?? id }
+}
+
+nonisolated extension Array where Element == OmnigentCoreFFI.ModelOption {
+  /// Resolves a harness-reported model string against the picker rows.
+  public func option(reported model: String?) -> Element? {
+    guard let model, !isEmpty,
+      let index = reportedModelOptionIndex(
+        report: model, ids: map(\.id), models: map(\.model)),
+      let position = Int(exactly: index), indices.contains(position)
+    else { return nil }
+    return self[position]
+  }
+}
+
+/// One native model-picker row, backed by the core's ``OmnigentCoreFFI/ModelOption`` plus the
+/// catalog id used when the picker submits the provider-facing value.
+nonisolated public struct ModelOption: Hashable, Sendable, Identifiable {
+  /// The core model option record.
+  public var core: OmnigentCoreFFI.ModelOption
+  /// The catalog id, when the picker submits the provider-facing value.
+  public var catalogID: String?
+
+  /// Model id.
+  public var id: String {
+    get { core.id }
+    set { core.id = newValue }
+  }
+  /// Provider model name.
+  public var model: String? {
+    get { core.model }
+    set { core.model = newValue }
+  }
+  /// Display name; fall back to `id`.
+  public var displayName: String? {
+    get { core.displayName }
+    set { core.displayName = newValue }
+  }
+  /// Default reasoning effort.
+  public var defaultReasoningEffort: String? {
+    get { core.defaultReasoningEffort }
+    set { core.defaultReasoningEffort = newValue }
+  }
+  /// Supported reasoning efforts.
+  public var supportedReasoningEfforts: [String] {
+    get { core.supportedReasoningEfforts }
+    set { core.supportedReasoningEfforts = newValue }
+  }
+  /// The default model.
+  public var isDefault: Bool {
+    get { core.isDefault }
+    set { core.isDefault = newValue }
+  }
+  /// Hidden from the picker.
+  public var hidden: Bool {
+    get { core.hidden }
+    set { core.hidden = newValue }
+  }
+
+  /// Wraps a core model option directly.
+  public init(_ core: OmnigentCoreFFI.ModelOption) {
+    self.core = core
+  }
+
+  /// Wraps a core model option with its catalog id.
+  public init(_ core: OmnigentCoreFFI.ModelOption, catalogID: String?) {
+    self.core = core
+    self.catalogID = catalogID
+  }
+
+  /// Creates a model option.
+  /// - Parameters:
+  ///   - id: Model id.
+  ///   - model: Provider model name.
+  ///   - displayName: Display name.
+  ///   - defaultReasoningEffort: Default effort.
+  ///   - supportedReasoningEfforts: Supported efforts.
+  ///   - isDefault: The default model.
+  ///   - hidden: Hidden from the picker.
+  public init(
+    id: String, model: String? = nil, displayName: String? = nil,
+    defaultReasoningEffort: String? = nil, supportedReasoningEfforts: [String] = [],
+    isDefault: Bool = false, hidden: Bool = false
+  ) {
+    core = OmnigentCoreFFI.ModelOption(
+      id: id, model: model, displayName: displayName,
+      defaultReasoningEffort: defaultReasoningEffort,
+      supportedReasoningEfforts: supportedReasoningEfforts, isDefault: isDefault, hidden: hidden)
+  }
+
+  /// The label a picker shows.
+  public var label: String { core.label }
+}
+
+nonisolated extension Array where Element == OmnigentUIComponents.ModelOption {
+  /// Resolves a harness-reported model string against the picker rows.
+  public func option(reported model: String?) -> Element? {
+    guard let model, !isEmpty,
+      let index = reportedModelOptionIndex(
+        report: model, ids: map { $0.catalogID ?? $0.id }, models: map(\.model)),
+      let position = Int(exactly: index), indices.contains(position)
+    else { return nil }
+    return self[position]
+  }
+}
+
+/// The session's harness, model and execution settings, as last reported.
+public typealias SessionSettings = OmnigentCoreFFI.SessionSettings
+
+nonisolated extension OmnigentCoreFFI.SessionSettings {
+  /// Identity initializer for callers converting from the core record.
+  public init(_ settings: Self) {
+    self = settings
+  }
+
+  /// Creates settings with UI defaults.
+  /// - Parameters:
+  ///   - agentId: Agent id.
+  ///   - harness: Harness id.
+  ///   - wrapper: Wrapper label.
+  ///   - modelOverride: Model override.
+  ///   - baseModel: Base model.
+  ///   - reasoningEffort: Reasoning effort.
+  ///   - modelOptions: Model picker rows.
+  ///   - hostId: Host id.
+  ///   - hostOnline: Host online.
+  ///   - runnerOnline: Runner online.
+  ///   - runnerBound: Runner bound.
+  ///   - parentId: Parent session.
+  ///   - sideChatSourceId: The session a side chat was forked from.
+  ///   - routingMode: Routing mode.
+  public init(
+    agentId: String? = nil, harness: String? = nil, wrapper: String? = nil,
+    modelOverride: ReportedValue = .notReported, baseModel: String? = nil,
+    reasoningEffort: ReportedValue = .notReported,
+    modelOptions: [OmnigentUIComponents.ModelOption] = [],
+    hostId: String? = nil, hostOnline: Bool? = nil, runnerOnline: Bool? = nil,
+    runnerBound: Bool? = nil, parentId: String? = nil,
+    sideChatSourceId: String? = nil, routingMode: String? = nil
+  ) {
+    self.init(
+      agentId: agentId, harness: harness, wrapper: wrapper, modelOverride: modelOverride,
+      baseModel: baseModel, reasoningEffort: reasoningEffort, reportedReasoningEffort: nil,
+      modelOptions: modelOptions.map(\.core), hostId: hostId, hostOnline: hostOnline,
+      runnerOnline: runnerOnline, runnerBound: runnerBound, hostResumable: nil,
+      parentId: parentId, sideChatSourceId: sideChatSourceId, routingMode: routingMode,
+      sideChatAllowed: nil, sandboxProfile: nil, isSideChat: false, closed: false)
+  }
+
+  /// The terminal model's picker label, or its raw report if it has no matching row.
+  public var terminalModelLabel: String? {
+    guard usesHarnessModelReport(harness: harness, wrapper: wrapper) else { return nil }
+    return modelOptions.option(reported: baseModel)?.label ?? baseModel ?? "Model not reported"
+  }
+
+  /// The model label: the terminal report when active, else the override, else the base model,
+  /// else "Default model".
+  public var modelLabel: String {
+    if let terminalModelLabel { return terminalModelLabel }
+    if let value = modelOverride.reportedValue {
+      return modelOptions.first { $0.id == value || $0.model == value }?.label ?? value
+    }
+    return baseModel ?? "Default model"
+  }
+}
+
+/// Session metadata shown with the conversation.
+public typealias SessionHeader = OmnigentCoreFFI.SessionHeader
+
+nonisolated extension OmnigentCoreFFI.SessionHeader: @retroactive Identifiable {
+  /// Identity initializer for callers converting from the core record.
+  public init(_ header: Self) {
+    self = header
+  }
+
+  /// Creates an unarchived header with UI defaults.
+  /// - Parameters:
+  ///   - id: Session id.
+  ///   - title: Title.
+  ///   - status: Turn status.
+  ///   - readOnly: Read only.
+  ///   - permissionLevel: Permission level.
+  ///   - failureMessage: Last failure.
+  ///   - settings: Settings.
+  public init(
+    id: String, title: String, status: TurnStatus = .idle, readOnly: Bool = false,
+    permissionLevel: Int64? = nil, failureMessage: String? = nil,
+    settings: SessionSettings? = nil
+  ) {
+    self.init(
+      goalObservation: nil, id: id, title: title, status: status, readOnly: readOnly,
+      archived: false, workspaceFilesAllowed: nil, permissionLevel: permissionLevel,
+      failureMessage: failureMessage, settings: settings, isPlaceholder: false, sandboxLaunch: nil)
+  }
+}
+
+/// One session-metadata section (usage, plan, children, changed files, ...).
+public typealias EventSection = OmnigentCoreFFI.EventSection
+
+nonisolated extension OmnigentCoreFFI.EventSection: @retroactive Identifiable {
+  /// Creates a section without a linked session.
+  /// - Parameters:
+  ///   - id: Stable id.
+  ///   - title: Heading.
+  ///   - summary: One line.
+  ///   - details: Detail blocks.
+  public init(id: String, title: String, summary: String, details: [DetailSection] = []) {
+    self.init(id: id, title: title, summary: summary, details: details, sessionId: nil)
+  }
+
+  /// Creates a section with a linked session and no detail blocks.
+  /// - Parameters:
+  ///   - id: Stable id.
+  ///   - title: Heading.
+  ///   - summary: One line.
+  ///   - sessionId: Linked session.
+  public init(id: String, title: String, summary: String, sessionId: String?) {
+    self.init(id: id, title: title, summary: summary, details: [], sessionId: sessionId)
+  }
+}
+
+// swiftlint:enable discouraged_optional_boolean
+
+// MARK: - CreationState
+
+/// What a host reports for one harness in `configured_harnesses` (the core's `HarnessReadiness`).
+public typealias HarnessReadiness = OmnigentCoreFFI.HarnessReadiness
+
+/// One `GET /v1/hosts` row (the core's `CreationHost`).
+public typealias CreationHost = OmnigentCoreFFI.CreationHost
+
+/// One `GET /v1/agents` row (the core's `CreationAgent`).
+public typealias CreationAgent = OmnigentCoreFFI.CreationAgent
+
+/// A directory offered as a session workspace (the core's `CreationWorkspace`).
+public typealias CreationWorkspace = OmnigentCoreFFI.CreationWorkspace
+
+/// What the user chose in the new-session form (the core's `CreationSelection`).
+public typealias CreationSelection = OmnigentCoreFFI.CreationSelection
+
+/// The hosts and agents a session can be created with (the core's `CreationCatalog`).
+public typealias CreationCatalog = OmnigentCoreFFI.CreationCatalog
+
+nonisolated extension CreationHost: @retroactive Identifiable {
+  /// The host id.
+  public var id: String { hostId }
+
+  /// Creates a host row, deriving availability from its status and sandbox provider.
+  public init(hostId: String, name: String, status: String, sandboxProvider: String? = nil) {
+    self.init(
+      hostId: hostId, name: name, status: status, sandboxProvider: sandboxProvider,
+      configuredHarnesses: nil, isAvailable: status == "online" && sandboxProvider == nil)
+  }
+
+  /// Creates a host row with per-harness readiness keyed by harness id.
+  public init(
+    hostId: String, name: String, status: String, sandboxProvider: String? = nil,
+    configuredHarnesses: [String: HarnessReadiness]
+  ) {
+    self.init(
+      hostId: hostId, name: name, status: status, sandboxProvider: sandboxProvider,
+      configuredHarnesses: configuredHarnesses.map {
+        HarnessStatus(harness: $0.key, readiness: $0.value)
+      },
+      isAvailable: status == "online" && sandboxProvider == nil)
+  }
+}
+
+nonisolated extension CreationAgent: @retroactive Identifiable {
+  /// Creates an agent row with default picker metadata.
+  public init(id: String, name: String, harness: String? = nil, description: String? = nil) {
+    self.init(
+      id: id, name: name, harness: harness, description: description, pickerSection: .agent)
+  }
+}
+
+nonisolated extension CreationWorkspace: @retroactive Identifiable {
+  /// The path.
+  public var id: String { path }
+}
+
+nonisolated extension CreationSelection {
+  /// Creates an empty selection.
+  public init() {
+    self.init(hostId: "", agentId: "", workspace: "", model: nil)
+  }
+
+  /// Creates a selection naming only an agent.
+  public init(agentId: String) {
+    self.init(hostId: "", agentId: agentId, workspace: "", model: nil)
+  }
+
+  /// Creates a selection naming only a model.
+  public init(model: String?) {
+    self.init(hostId: "", agentId: "", workspace: "", model: model)
+  }
+
+  /// Creates a selection for a host and agent.
+  public init(hostId: String, agentId: String) {
+    self.init(hostId: hostId, agentId: agentId, workspace: "", model: nil)
+  }
+
+  /// Creates a selection for a host, agent and workspace.
+  public init(hostId: String, agentId: String, workspace: String) {
+    self.init(hostId: hostId, agentId: agentId, workspace: workspace, model: nil)
+  }
+
+  /// Creates a selection for a host, workspace and model.
+  public init(hostId: String, workspace: String, model: String?) {
+    self.init(hostId: hostId, agentId: "", workspace: workspace, model: model)
+  }
+}
+
+nonisolated extension CreationCatalog {
+  /// Creates an empty catalog.
+  public init() {
+    self.init(hosts: [], agents: [])
+  }
+
+  /// Creates a catalog with only hosts.
+  public init(hosts: [CreationHost]) {
+    self.init(hosts: hosts, agents: [])
+  }
+
+  /// Creates a catalog with only agents.
+  public init(agents: [CreationAgent]) {
+    self.init(hosts: [], agents: agents)
+  }
+}
+
+/// A load that may be in flight or failed.
+nonisolated public enum LoadPhase<Value: Hashable & Sendable>: Hashable, Sendable {
+  /// Not requested yet.
+  case idle
+  /// Loading.
+  case loading
+  /// Loaded.
+  case loaded(Value)
+  /// Failed; the message says why.
+  case failed(message: String)
+
+  /// The loaded value.
+  public var value: Value? {
+    if case .loaded(let value) = self { return value }
+    return nil
+  }
+
+  /// Loading is in flight.
+  public var isLoading: Bool { self == .loading }
+
+  /// The failure message.
+  public var errorMessage: String? {
+    if case .failed(let message) = self { return message }
+    return nil
+  }
+}
+
+/// Where a creation request stands.
+nonisolated public enum CreationPhase: Hashable, Sendable {
+  /// Editing.
+  case editing
+  /// The request is in flight.
+  case creating
+  /// The server rejected it and created nothing.
+  case failed(message: String)
+  /// The server may have created it, but confirmation was lost. Never retried automatically.
+  case uncertain(message: String)
+}
+
+/// What the new-session sheet renders.
+nonisolated public struct NewSessionViewState: Hashable, Sendable {
+  /// Hosts and agents.
+  public var catalog: LoadPhase<CreationCatalog>
+  /// Folders offered on the selected host.
+  public var workspaces: LoadPhase<[CreationWorkspace]>
+  /// Models the selected host advertises for the selected agent.
+  public var models: LoadPhase<[ModelOption]>
+  /// The request state.
+  public var phase: CreationPhase
+
+  /// Creates sheet state.
+  /// - Parameters:
+  ///   - catalog: Hosts and agents.
+  ///   - workspaces: Offered folders.
+  ///   - models: Advertised models.
+  ///   - phase: Request state.
+  public init(
+    catalog: LoadPhase<CreationCatalog> = .idle, workspaces: LoadPhase<[CreationWorkspace]> = .idle,
+    models: LoadPhase<[ModelOption]> = .idle, phase: CreationPhase = .editing
+  ) {
+    self.catalog = catalog
+    self.workspaces = workspaces
+    self.models = models
+    self.phase = phase
+  }
+}
+
+/// New-session sheet actions.
+public struct NewSessionActions {
+  /// Why `selection` cannot be created (the core's `CreationCatalog::validate`), or `nil`.
+  public var unavailableReason: @MainActor (CreationSelection) -> String?
+  /// The host or agent changed: load folders and models for it.
+  public var selectionChanged: (@MainActor (CreationSelection) -> Void)?
+  /// Create the session. `title` and `firstMessage` may be empty.
+  public var create: @MainActor (CreationSelection, _ title: String, _ firstMessage: String) -> Void
+  /// Reload the catalog after a failure.
+  public var reload: (@MainActor () -> Void)?
+  /// The user checked Sessions after an uncertain creation; allow another.
+  public var acknowledgeUncertain: (@MainActor () -> Void)?
+  /// Close the sheet.
+  public var cancel: @MainActor () -> Void
+
+  /// Creates actions.
+  /// - Parameters:
+  ///   - unavailableReason: Core validation.
+  ///   - selectionChanged: Selection changed.
+  ///   - create: Create.
+  ///   - reload: Reload the catalog.
+  ///   - acknowledgeUncertain: Allow another creation.
+  ///   - cancel: Close.
+  public init(
+    unavailableReason: @escaping @MainActor (CreationSelection) -> String?,
+    selectionChanged: (@MainActor (CreationSelection) -> Void)? = nil,
+    create:
+      @escaping @MainActor (CreationSelection, _ title: String, _ firstMessage: String) -> Void,
+    reload: (@MainActor () -> Void)? = nil, acknowledgeUncertain: (@MainActor () -> Void)? = nil,
+    cancel: @escaping @MainActor () -> Void
+  ) {
+    self.unavailableReason = unavailableReason
+    self.selectionChanged = selectionChanged
+    self.create = create
+    self.reload = reload
+    self.acknowledgeUncertain = acknowledgeUncertain
+    self.cancel = cancel
   }
 }

@@ -1,5 +1,8 @@
 #if os(iOS)
+  import AVFoundation
+  import Observation
   import OmnigentPlatform
+  import Speech
   import UIKit
 
   struct TouchComposerTextEditor: NativeControlConfiguration {
@@ -171,5 +174,252 @@
         styledText = draft
       }
     }
+  }
+
+  extension TouchComposerTextEditor {
+    final class Input: UITextView {
+      weak var owner: Coordinator?
+      let measurement = ComposerDraftMeasurement()
+      private let placeholderLabel = UILabel()
+      private var placeholderStyle: ComposerDraftStyle?
+      private var marking = false
+      private var handled: Set<UIKeyboardHIDUsage> = []
+
+      var composing: Bool { marking || markedTextRange != nil }
+
+      func installPlaceholder() {
+        placeholderLabel.numberOfLines = 0
+        placeholderLabel.isAccessibilityElement = false
+        placeholderLabel.isUserInteractionEnabled = false
+        addSubview(placeholderLabel)
+      }
+
+      func setPlaceholder(_ text: String, style: ComposerDraftStyle) {
+        if placeholderLabel.text != text || placeholderStyle != style {
+          placeholderStyle = style
+          let paragraph = NSMutableParagraphStyle()
+          paragraph.lineSpacing = style.leading
+          placeholderLabel.attributedText = NSAttributedString(
+            string: text,
+            attributes: [
+              .font: style.nativeFont,
+              .foregroundColor: style.cli?.placeholder.platformColor ?? UIColor.secondaryLabel,
+              .paragraphStyle: paragraph,
+            ])
+          setNeedsLayout()
+        }
+        updatePlaceholderVisibility()
+      }
+
+      func updatePlaceholderVisibility() {
+        let hidden = textStorage.length > 0
+        guard placeholderLabel.isHidden != hidden else { return }
+        placeholderLabel.isHidden = hidden
+        if !hidden { setNeedsLayout() }
+      }
+
+      override func layoutSubviews() {
+        super.layoutSubviews()
+        guard !placeholderLabel.isHidden else { return }
+        let inset = textContainerInset
+        let margin = textContainer.lineFragmentPadding
+        let width = max(0, bounds.width - inset.left - inset.right - 2 * margin)
+        let alignment: NSTextAlignment =
+          effectiveUserInterfaceLayoutDirection == .rightToLeft ? .right : .left
+        if placeholderLabel.textAlignment != alignment {
+          placeholderLabel.textAlignment = alignment
+        }
+        let size = placeholderLabel.sizeThatFits(
+          CGSize(width: width, height: .greatestFiniteMagnitude))
+        placeholderLabel.frame = CGRect(
+          x: inset.left + margin, y: inset.top, width: width, height: size.height)
+      }
+
+      override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { owner?.syncFocus(self) }
+      }
+
+      @discardableResult
+      override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned { handled.removeAll() }
+        return resigned
+      }
+
+      override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+        marking = true
+        super.setMarkedText(markedText, selectedRange: selectedRange)
+        marking = false
+        updatePlaceholderVisibility()
+        invalidateIntrinsicContentSize()
+        if !composing { owner?.textViewDidChange(self) }
+      }
+
+      override func unmarkText() {
+        super.unmarkText()
+        owner?.textViewDidChange(self)
+      }
+
+      func handle(_ code: UIKeyboardHIDUsage, flags: UIKeyModifierFlags) -> Bool {
+        guard isEditable, !composing, let owner, let key = Self.keys[code] else { return false }
+        var modifiers: ShortcutModifiers = []
+        if flags.contains(.shift) { modifiers.insert(.shift) }
+        if flags.contains(.alternate) { modifiers.insert(.option) }
+        if flags.contains(.command) { modifiers.insert(.command) }
+        if flags.contains(.control) { modifiers.insert(.control) }
+        let edge = key == .upArrow ? 0 : textStorage.length
+        let atBoundary = selectedRange.length == 0 && selectedRange.location == edge
+        return owner.parent.shortcut(key, modifiers, atBoundary, undoManager) == .handled
+      }
+
+      private static let keys: [UIKeyboardHIDUsage: ShortcutKey] = [
+        .keyboardReturnOrEnter: .return, .keypadEnter: .return, .keyboardTab: .tab,
+        .keyboardUpArrow: .upArrow, .keyboardDownArrow: .downArrow,
+        .keyboardDeleteOrBackspace: .delete, .keyboardEscape: .escape,
+      ]
+
+      override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let unhandled = presses.filter { press in
+          guard let key = press.key else { return true }
+          if handled.contains(key.keyCode) { return false }
+          guard handle(key.keyCode, flags: key.modifierFlags) else { return true }
+          handled.insert(key.keyCode)
+          return false
+        }
+        if !unhandled.isEmpty { super.pressesBegan(unhandled, with: event) }
+      }
+
+      override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let unhandled = finish(presses)
+        if !unhandled.isEmpty { super.pressesEnded(unhandled, with: event) }
+      }
+
+      override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let unhandled = finish(presses)
+        if !unhandled.isEmpty { super.pressesCancelled(unhandled, with: event) }
+      }
+
+      private func finish(_ presses: Set<UIPress>) -> Set<UIPress> {
+        presses.filter { press in
+          guard let code = press.key?.keyCode else { return true }
+          return handled.remove(code) == nil
+        }
+      }
+    }
+  }
+
+  /// Dictation into the composer on iPhone and iPad, where apps cannot start the keyboard's own:
+  /// the microphone through on-device speech recognition, the words appended to the draft as
+  /// they are recognized. Mic (or ⌥⌘V) starts it and again stops it.
+  @Observable
+  final class SpeechDictation {
+    /// The app's one dictation: there is one microphone.
+    static let shared = SpeechDictation()
+
+    /// Listening now.
+    private(set) var isListening = false
+    @ObservationIgnored private var engine: AVAudioEngine?
+    @ObservationIgnored private var request: SFSpeechAudioBufferRecognitionRequest?
+    @ObservationIgnored private var task: SFSpeechRecognitionTask?
+
+    // coverage:off the microphone and speech recognizer, by consent; iOS flow backlog: dictate
+    /// Starts listening, or stops when already listening.
+    /// - Parameter update: Receives the words recognized so far.
+    /// - Returns: Why dictation could not start, or `nil`.
+    func toggle(update: @escaping @MainActor (String) -> Void) async -> String? {
+      if isListening {
+        stop()
+        return nil
+      }
+      guard await Self.authorized() else {
+        return "Allow Omnigent to use the microphone and speech recognition in Settings to dictate."
+      }
+      guard let recognizer = SFSpeechRecognizer(), recognizer.isAvailable else {
+        return "Dictation is unavailable right now."
+      }
+      do {
+        try start(recognizer, update: update)
+        return nil
+      } catch {
+        stop()
+        return "Dictation could not start: \(error.localizedDescription)"
+      }
+    }
+
+    private func start(
+      _ recognizer: SFSpeechRecognizer, update: @escaping @MainActor (String) -> Void
+    ) throws {
+      let session = AVAudioSession.sharedInstance()
+      try session.setCategory(.record, mode: .measurement, options: .duckOthers)
+      try session.setActive(true, options: .notifyOthersOnDeactivation)
+      let engine = AVAudioEngine()
+      let request = SFSpeechAudioBufferRecognitionRequest()
+      request.shouldReportPartialResults = true
+      let input = engine.inputNode
+      let format = input.outputFormat(forBus: 0)
+      input.installTap(onBus: 0, bufferSize: 1024, format: format, block: Self.tap(request))
+      engine.prepare()
+      try engine.start()
+      self.engine = engine
+      self.request = request
+      isListening = true
+      task = recognizer.recognitionTask(with: request) { [weak self] result, error in
+        let text = result?.bestTranscription.formattedString
+        let finished = error != nil || result?.isFinal == true
+        Task { @MainActor in
+          if let text { update(text) }
+          if finished { self?.stop() }
+        }
+      }
+    }
+    // coverage:on
+
+    /// Stops listening and releases the microphone.
+    func stop() {
+      engine?.stop()
+      engine?.inputNode.removeTap(onBus: 0)
+      request?.endAudio()
+      task?.finish()
+      engine = nil
+      request = nil
+      task = nil
+      if isListening { isListening = false }
+      do {
+        try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+      } catch {
+        // coverage:off another app holding the audio session, on a device that is playing
+        // Another app's audio keeps the session; nothing to undo here.
+        return
+        // coverage:on
+      }
+    }
+
+    /// `words` after the draft that was there when dictation started.
+    static func appending(_ words: String, to base: String) -> String {
+      guard !base.isEmpty, base.last?.isWhitespace == false else { return base + words }
+      return base + " " + words
+    }
+
+    // coverage:off the audio thread's tap and consent prompts; iOS flow backlog: dictate
+    /// The microphone tap, which runs on the audio thread, so it must not be main-actor
+    /// isolated.
+    nonisolated private static func tap(
+      _ request: SFSpeechAudioBufferRecognitionRequest
+    ) -> AVAudioNodeTapBlock {
+      { buffer, _ in request.append(buffer) }
+    }
+
+    private static func authorized() async -> Bool {
+      let speech = await withCheckedContinuation { continuation in
+        // The system answers on a queue of its own.
+        SFSpeechRecognizer.requestAuthorization { @Sendable status in
+          continuation.resume(returning: status)
+        }
+      }
+      guard speech == .authorized else { return false }
+      return await AVAudioApplication.requestRecordPermission()
+    }
+    // coverage:on
   }
 #endif

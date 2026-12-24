@@ -1,8 +1,84 @@
-import OmnigentPlatform
-
 #if os(iOS)
   import Foundation
+  import OmnigentCoreFFI
+  import OmnigentPlatform
   import UIKit
+
+  nonisolated enum MobileInboxSection: Hashable, Sendable {
+    case date(String)
+    case paging
+  }
+  nonisolated enum MobileInboxEntry: Hashable, Sendable {
+    case summary(String)
+    case detail(String)
+    case reply(String)
+    case approval(String)
+    case paging
+
+    @MainActor static func detail(for item: InboxItem, reviewed: [String: String]) -> Self {
+      if let decision = item.decision, reviewed[item.id] != decision.id,
+        item.inlineApproval != nil
+      {
+        return .approval(item.id)
+      }
+      if item.hasReplyDetail { return .reply(item.id) }
+      return .detail(item.id)
+    }
+  }
+
+  extension MobileInboxEntry {
+    var reuseIdentifier: String {
+      switch self {
+      case .summary: "summary"
+      case .reply: "reply"
+      case .approval: "approval"
+      case .paging: "paging"
+      case .detail: "detail"
+      }
+    }
+    var itemID: String? {
+      switch self {
+      case .summary(let id), .detail(let id), .reply(let id), .approval(let id): id
+      case .paging: nil
+      }
+    }
+  }
+
+  extension InboxItem {
+    @MainActor var inlineApproval: DecisionSummary? {
+      guard let card = decision, case .approval = card.kind, !card.isMirrored, !card.needsBrowser,
+        isUnresolved
+      else { return nil }
+      switch phase {
+      case .pending, .failed:
+        let summary = DecisionSummary(card)
+        return summary.answersInline ? summary : nil
+      case .resolving, .answered: return nil
+      }
+    }
+  }
+
+  extension InboxFeed {
+    func snapshot(reviewed: [String: String]) -> NSDiffableDataSourceSnapshot<
+      MobileInboxSection, MobileInboxEntry
+    > {
+      var snapshot = NSDiffableDataSourceSnapshot<MobileInboxSection, MobileInboxEntry>()
+      for group in groups {
+        let section = MobileInboxSection.date(group.title)
+        snapshot.appendSections([section])
+        let rows = group.items.flatMap { item -> [MobileInboxEntry] in
+          expanded.contains(item.id)
+            ? [.summary(item.id), .detail(for: item, reviewed: reviewed)] : [.summary(item.id)]
+        }
+        snapshot.appendItems(rows, toSection: section)
+      }
+      if !paging.isEmpty {
+        snapshot.appendSections([.paging])
+        snapshot.appendItems([.paging], toSection: .paging)
+      }
+      return snapshot
+    }
+  }
 
   extension InboxFeed: NativeControlConfiguration {
     typealias Coordinator = Void
@@ -371,5 +447,94 @@ import OmnigentPlatform
           }
         })
     }
+  }
+
+  extension MobileInboxTable {
+    func options(for item: InboxItem) -> [InboxItemAction] {
+      guard let actions else { return [] }
+      return InboxItemAction.options(for: item, actions: actions)
+    }
+
+    @discardableResult func perform(_ option: InboxItemAction, id: String) -> Bool {
+      guard let actions, let item = item(id), options(for: item).contains(option) else {
+        return false
+      }
+      option.perform(on: item, actions: actions)
+      return true
+    }
+
+    func menu(at path: IndexPath) -> UIContextMenuConfiguration? {
+      guard let item = item(at: path) else { return nil }
+      let id = item.id
+      let options = options(for: item).filter { $0 != .approve }
+      guard !options.isEmpty else { return nil }
+      return UIContextMenuConfiguration(actionProvider: { [weak self] _ in
+        UIMenu(
+          children: options.map { option in
+            UIAction(
+              title: option.title(for: item), image: UIImage(systemName: option.symbol),
+              attributes: option == .open && item.reply == .sending ? .disabled : []
+            ) { _ in
+              self?.perform(option, id: id)
+            }
+          })
+      })
+    }
+
+    func swipe(at path: IndexPath, leading: Bool) -> UISwipeActionsConfiguration? {
+      guard let item = item(at: path) else { return nil }
+      let id = item.id
+      let actions = options(for: item).filter { leading ? $0 != .markRead : $0 == .markRead }
+      guard !actions.isEmpty else { return nil }
+      let result = UISwipeActionsConfiguration(
+        actions: actions.map { option in
+          let title = option.swipeTitle
+          let action = UIContextualAction(style: .normal, title: title) { [weak self] _, _, done in
+            done(self?.perform(option, id: id) == true)
+          }
+          action.image = UIImage(systemName: option.symbol)
+          if option == .approve { action.backgroundColor = accent }
+          return action
+        })
+      result.performsFirstActionWithFullSwipe = !leading
+      return result
+    }
+
+  }
+
+  extension MobileInboxTable {
+    func updateFocus(_ request: Int) {
+      if feed?.focusRequest != request, request > 0, view.window != nil {
+        becomeFirstResponder()
+      }
+    }
+
+    override var canBecomeFirstResponder: Bool { true }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+      guard isFirstResponder, let feed, let key = presses.first?.key else {
+        super.pressesBegan(presses, with: event)
+        return
+      }
+      if key.keyCode == .keyboardReturnOrEnter, key.modifierFlags == .command,
+        let id = feed.selection, feed.expanded.contains(id), let item = item(id),
+        item.inlineApproval != nil, item.approvesDirectly, let decision = item.decision,
+        let respond = feed.actions.respond
+      {
+        respond(decision, .approve)
+        return
+      }
+      let shortcuts: [UIKeyboardHIDUsage: InboxNavigationKey] = [
+        .keyboardJ: .next, .keyboardDownArrow: .next, .keyboardK: .previous,
+        .keyboardUpArrow: .previous,
+        .keyboardSlash: .search, .keyboardE: .primary, .keyboardReturnOrEnter: .open,
+      ]
+      if key.modifierFlags.isEmpty, let command = shortcuts[key.keyCode] {
+        feed.navigate?(command)
+      } else {
+        super.pressesBegan(presses, with: event)
+      }
+    }
+
   }
 #endif

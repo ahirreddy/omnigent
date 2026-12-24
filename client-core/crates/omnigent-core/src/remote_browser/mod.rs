@@ -24,6 +24,8 @@ pub mod viewport;
 
 /// Which protocol to use when opening a remote browser.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "RemoteBrowserBackend"))]
 pub enum BrowserBackend {
     /// A session's headless Chrome with a live JPEG stream.
     Chrome,

@@ -26,6 +26,7 @@ pub const REWIND_PROMPT_PAGE_SIZE: u32 = 200;
 
 /// One of a session's prompts, as the `/rewind` picker lists it.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RewindPrompt {
     /// The prompt's item id.
     pub item_id: String,
@@ -37,6 +38,7 @@ pub struct RewindPrompt {
 
 /// A batch of prompts, newest first.
 #[derive(Debug, Clone, Default, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RewindPrompts {
     /// The prompts.
     pub prompts: Vec<RewindPrompt>,
@@ -46,6 +48,7 @@ pub struct RewindPrompts {
 
 /// A file the chosen prompt attached, as the rewound session holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RewindAttachment {
     /// An `input_image` rather than an `input_file`.
     pub is_image: bool,
@@ -61,6 +64,7 @@ pub struct RewindAttachment {
 
 /// What a rewind returned.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Rewound {
     /// The new session that continues from just before the prompt.
     pub session_id: String,
@@ -71,6 +75,7 @@ pub struct Rewound {
     /// Some attachments could not be restored; the user attaches them again.
     pub attachments_incomplete: bool,
     /// The originating connection generation and account scope, for restoring this result.
+    #[cfg_attr(feature = "uniffi", uniffi(default = ""))]
     pub connection_scope: String,
 }
 
@@ -387,6 +392,7 @@ impl<T: HttpTransport> ClientCore<T> {
 
 /// What [`ClientCore::restore_rewound_prompt`] put back.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RestoredPrompt {
     /// The prompt's text went into the composer; `false` when a draft was already there.
     pub text_restored: bool,
@@ -396,6 +402,7 @@ pub struct RestoredPrompt {
 
 /// An attachment of a rewound prompt that is not in the new composer.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct UnrestoredAttachment {
     /// Its name.
     pub filename: String,

@@ -90,20 +90,4 @@
       addSubview(view)
     }
   }
-
-  @MainActor
-  func confirmationButton(_ title: String, action: @escaping () -> Void) -> EventButton {
-    let button = EventButton(title)
-    button.performAction = { sender in
-      guard let parent = unsafe sender.window else { return }
-      let alert = NSAlert()
-      alert.messageText = "Sure?"
-      alert.addButton(withTitle: "Do it")
-      alert.addButton(withTitle: "Cancel")
-      alert.beginSheetModal(for: parent) { response in
-        if response == .alertFirstButtonReturn { action() }
-      }
-    }
-    return button
-  }
 #endif

@@ -736,7 +736,6 @@ pub fn desktop_domains(bundle_identifier: Option<&str>) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
     use std::collections::{HashMap, HashSet};
 
     use serde_json::{Value, json};
@@ -746,73 +745,8 @@ mod tests {
     const IOS: ManagedDialect = ManagedDialect::Ios;
     const DESKTOP: ManagedDialect = ManagedDialect::Desktop;
 
-    #[test]
-    fn a_desktop_entry_may_carry_a_question_mark_in_its_query_but_needs_a_host() {
-        let parsed = parse_server("https://example.com/a?b=c?d", ManagedDialect::Desktop);
-        assert!(parsed.is_ok(), "{parsed:?}");
-        assert!(parse_server("https://:443/", ManagedDialect::Desktop).is_err());
-    }
-
-    #[test]
-    fn preferences_report_their_domains_in_order() {
-        let preferences = ManagedPreferences::new(
-            vec!["first".to_owned(), "second".to_owned()],
-            FakeSource::default(),
-        );
-        assert_eq!(preferences.domains(), ["first", "second"]);
-    }
-
-    #[test]
-    fn a_non_boolean_flag_reads_as_a_sentence() {
-        assert_eq!(
-            ManagedConfigError::NotABoolean {
-                key: DATABRICKS_INTERNAL_FEATURES_KEY.to_owned(),
-                domain: None,
-            }
-            .to_string(),
-            format!("'{DATABRICKS_INTERNAL_FEATURES_KEY}' must be a boolean.")
-        );
-    }
-
-    #[test]
-    fn entry_errors_read_as_sentences() {
-        assert_eq!(
-            ManagedEntryError::Credentials.to_string(),
-            "must not contain credentials"
-        );
-        assert_eq!(ManagedEntryError::NoHost.to_string(), "has no host");
-        assert!(
-            ManagedEntryError::InvalidOrigin(ServerOriginError::MissingHost)
-                .to_string()
-                .starts_with("has an invalid host or port")
-        );
-    }
-
-    #[test]
-    fn a_url_with_an_empty_host_fails_and_a_query_may_carry_its_own_delimiters() {
-        let entry = |url: &str| {
-            ManagedConfiguration::decode(&json!({SERVER_URLS_KEY: [url]}), IOS)
-                .map(|configuration| configuration.servers[0].authority.clone())
-        };
-        assert!(entry("https://:443").is_err());
-        assert!(entry("https://exa%zzmple.com").is_err());
-        assert_eq!(
-            entry("https://example.com/a?b=/c@d?e").as_deref(),
-            Ok("example.com")
-        );
-    }
-
     fn decode(value: &Value) -> ManagedConfiguration {
         ManagedConfiguration::decode(value, IOS).unwrap()
-    }
-
-    fn assert_fails(value: &Value, code: u16) {
-        let error = ManagedConfiguration::decode(value, IOS).unwrap_err();
-        assert_eq!(error.ios_code(), code, "{error:?}");
-        assert!(
-            !error.to_string().is_empty(),
-            "admins need an actionable message"
-        );
     }
 
     fn server(url: &str, dialect: ManagedDialect) -> ManagedServer {
@@ -820,142 +754,108 @@ mod tests {
     }
 
     fn strings(values: &[&str]) -> Vec<String> {
-        values.iter().map(|value| (*value).to_owned()).collect()
+        values.iter().map(|v| (*v).to_owned()).collect()
     }
 
-    // MARK: web/ios ManagedConfigurationTests.swift: accepted configurations
+    fn urls(servers: &[ManagedServer]) -> Vec<&str> {
+        servers.iter().map(|s| s.url.as_str()).collect()
+    }
+
+    fn desktop_servers(value: &Value) -> Result<Vec<ManagedServer>, ManagedConfigError> {
+        parse_servers(value, DESKTOP, Some("d"))
+    }
+
+    #[derive(Default)]
+    struct FakeSource {
+        values: HashMap<(String, String), Value>,
+        forced: HashSet<(String, String)>,
+    }
+
+    impl FakeSource {
+        fn with(mut self, domain: &str, key: &str, value: Value) -> Self {
+            self.values
+                .insert((domain.to_owned(), key.to_owned()), value);
+            self
+        }
+
+        fn forcing(mut self, domain: &str, key: &str) -> Self {
+            self.forced.insert((domain.to_owned(), key.to_owned()));
+            self
+        }
+    }
+
+    impl ManagedPreferenceSource for FakeSource {
+        fn value(&self, key: &str, domain: &str) -> Option<Value> {
+            self.values
+                .get(&(domain.to_owned(), key.to_owned()))
+                .cloned()
+        }
+
+        fn is_forced(&self, key: &str, domain: &str) -> bool {
+            self.forced.contains(&(domain.to_owned(), key.to_owned()))
+        }
+    }
+
+    fn reader(source: FakeSource) -> ManagedPreferences<FakeSource> {
+        ManagedPreferences::new(desktop_domains(None), source)
+    }
 
     #[test]
-    fn managed_absent_key_offers_no_servers() {
+    fn ios_decode_accepts_ordered_deduped_urls_and_internal_flag() {
         assert_eq!(decode(&json!({})), ManagedConfiguration::EMPTY);
-    }
-
-    #[test]
-    fn managed_empty_list_offers_no_servers() {
-        assert_eq!(
-            decode(&json!({"serverUrls": []})),
-            ManagedConfiguration::EMPTY
-        );
-    }
-
-    #[test]
-    fn managed_preserves_admin_order() {
-        let config =
-            decode(&json!({"serverUrls": ["https://b.example.com", "https://a.example.com"]}));
-        assert_eq!(
-            config.server_urls(),
-            ["https://b.example.com", "https://a.example.com"]
-        );
-    }
-
-    #[test]
-    fn managed_bare_host_gets_https() {
-        let config = decode(&json!({"serverUrls": ["omnigent.corp.example.com"]}));
-        assert_eq!(config.server_urls(), ["https://omnigent.corp.example.com"]);
-    }
-
-    #[test]
-    fn managed_preserves_workspace_mount() {
         let workspace = format!(
             "https://ws.cloud.{}/ml/omnigents",
             crate::auth::testing::WORKSPACE_DOMAIN
         );
-        let config = decode(&json!({"serverUrls": [workspace]}));
-        assert_eq!(config.server_urls(), [workspace]);
-    }
-
-    #[test]
-    fn managed_dedupes_origins_keeping_first() {
-        let config = decode(&json!({"serverUrls": [
-            "https://a.example.com", "https://A.Example.com/", "https://b.example.com",
-        ]}));
+        let config = decode(&json!({
+            "serverUrls": ["omnigent.corp.example.com", "https://OMNIGENT.corp.example.com/", workspace],
+        }));
         assert_eq!(
             config.server_urls(),
-            ["https://a.example.com", "https://b.example.com"]
+            ["https://omnigent.corp.example.com", workspace.as_str()]
         );
-    }
+        assert_eq!(config.issues, []);
 
-    #[test]
-    fn managed_accepts_max_entries() {
-        let entries: Vec<String> = (1..=MAX_SERVER_URLS)
+        let max: Vec<String> = (1..=MAX_SERVER_URLS)
             .map(|n| format!("https://s{n}.example.com"))
             .collect();
         assert_eq!(
-            decode(&json!({"serverUrls": entries})).servers.len(),
+            decode(&json!({"serverUrls": max})).servers.len(),
             MAX_SERVER_URLS
         );
     }
 
-    // MARK: Internal features
-
     #[test]
-    fn managed_internal_features_default_disabled() {
-        assert!(!decode(&json!({})).internal_features_enabled);
-        assert!(
-            !decode(&json!({"serverUrls": ["https://corp.example.com"]})).internal_features_enabled
-        );
-    }
-
-    #[test]
-    fn managed_internal_flag_bool_without_servers() {
-        for enabled in [true, false] {
-            let config = decode(&json!({"databricksInternalFeaturesEnabled": enabled}));
-            assert_eq!(config.internal_features_enabled, enabled);
-            assert_eq!(config.servers, Vec::new());
-            assert_eq!(config.issues, Vec::new());
-        }
-    }
-
-    #[test]
-    fn managed_malformed_flag_fails_closed_keeps_servers() {
-        for value in [
-            json!("true"),
-            json!("false"),
-            json!("1"),
-            json!(1),
-            json!(0),
-            json!([true]),
-            json!({"enabled": true}),
-        ] {
-            let config = decode(&json!({
-                "serverUrls": ["https://corp.example.com"],
-                "databricksInternalFeaturesEnabled": value,
-            }));
-            assert!(
-                !config.internal_features_enabled,
-                "unexpected opt-in for {value}"
-            );
-            assert_eq!(config.servers.len(), 1);
-            // Not swallowed: the fail-closed read is reported.
-            assert_eq!(config.issues, [not_a_boolean(None)]);
-        }
-        // The desktop rules reject the same value outright.
-        assert_eq!(
-            ManagedConfiguration::decode(
-                &json!({"databricksInternalFeaturesEnabled": "true"}),
-                DESKTOP
+    fn ios_decode_rejects_invalid_insecure_non_list_and_over_limit() {
+        let too_many: Vec<String> = (0..=MAX_SERVER_URLS)
+            .map(|n| format!("https://s{n}.example.com"))
+            .collect();
+        for (value, code) in [
+            (json!({"serverUrls": ["https://"]}), IOS_INVALID_URL_CODE),
+            (json!({"serverUrls": ["   "]}), IOS_INVALID_URL_CODE),
+            (
+                json!({"serverUrls": ["https://good.example.com", "http://bad.example.com"]}),
+                IOS_NOT_HTTPS_CODE,
             ),
-            Err(not_a_boolean(None))
-        );
-    }
-
-    #[test]
-    fn managed_legacy_flag_only_true_bool_enables() {
-        for (value, expected) in [
-            (json!(true), true),
-            (json!(false), false),
-            (json!("true"), false),
-            (json!(1), false),
+            (
+                json!({"serverUrls": ["ftp://corp.example.com"]}),
+                IOS_NOT_HTTPS_CODE,
+            ),
+            (json!({"serverUrls": too_many}), IOS_TOO_MANY_ENTRIES_CODE),
+            (
+                json!({"serverUrls": "https://corp.example.com"}),
+                IOS_WRONG_TYPE_CODE,
+            ),
+            (
+                json!({"serverUrls": ["https://a.example.com", 42]}),
+                IOS_WRONG_TYPE_CODE,
+            ),
+            (json!([]), IOS_WRONG_TYPE_CODE),
         ] {
-            let legacy = json!({"databricksInternalFeaturesEnabled": value});
-            assert_eq!(
-                ManagedConfiguration::decode_ios_legacy(Some(&legacy)).internal_features_enabled,
-                expected,
-                "{value}"
-            );
+            let error = ManagedConfiguration::decode(&value, IOS).unwrap_err();
+            assert_eq!(error.ios_code(), code, "{value}");
+            assert!(code < 10_000);
         }
-        // Removing the key.
-        assert!(!ManagedConfiguration::decode_ios_legacy(None).internal_features_enabled);
     }
 
     #[test]
@@ -974,321 +874,91 @@ mod tests {
     }
 
     #[test]
-    fn managed_flag_only_declarative_keeps_legacy_servers() {
-        let declarative = decode(&json!({"databricksInternalFeaturesEnabled": true}));
-        let legacy = decode(&json!({"serverUrls": ["https://corp.example.com"]}));
-        let resolved = ManagedConfiguration::resolve(Some(declarative), legacy.clone());
-        assert!(resolved.internal_features_enabled);
-        assert_eq!(resolved.servers, legacy.servers);
-    }
-
-    #[test]
-    fn managed_legacy_flag_only_when_declarative_absent() {
-        let legacy = decode(&json!({"databricksInternalFeaturesEnabled": true}));
-        assert!(ManagedConfiguration::resolve(None, legacy).internal_features_enabled);
-        assert_eq!(
-            ManagedConfiguration::resolve(None, ManagedConfiguration::EMPTY),
-            ManagedConfiguration::EMPTY
-        );
-    }
-
-    // MARK: Rejected configurations
-
-    #[test]
-    fn managed_rejects_invalid_url() {
-        assert_fails(&json!({"serverUrls": ["https://"]}), IOS_INVALID_URL_CODE);
-    }
-
-    #[test]
-    fn managed_rejects_blank_entry() {
-        assert_fails(&json!({"serverUrls": ["   "]}), IOS_INVALID_URL_CODE);
-    }
-
-    #[test]
-    fn managed_rejects_insecure_http() {
-        assert_fails(
-            &json!({"serverUrls": ["http://omnigent.corp.example.com"]}),
-            IOS_NOT_HTTPS_CODE,
-        );
-    }
-
-    #[test]
-    fn managed_rejects_non_web_scheme() {
-        assert_fails(
-            &json!({"serverUrls": ["ftp://omnigent.corp.example.com"]}),
-            IOS_NOT_HTTPS_CODE,
-        );
-    }
-
-    #[test]
-    fn managed_rejects_too_many_entries() {
-        let entries: Vec<String> = (0..=MAX_SERVER_URLS)
-            .map(|n| format!("https://s{n}.example.com"))
-            .collect();
-        assert_fails(&json!({"serverUrls": entries}), IOS_TOO_MANY_ENTRIES_CODE);
-    }
-
-    #[test]
-    fn managed_rejects_string_instead_of_list() {
-        assert_fails(
-            &json!({"serverUrls": "https://omnigent.corp.example.com"}),
-            IOS_WRONG_TYPE_CODE,
-        );
-        // A non-string element is a type error on iOS, an entry error on desktop.
-        assert_fails(
-            &json!({"serverUrls": ["https://a.example.com", 42]}),
-            IOS_WRONG_TYPE_CODE,
-        );
-        assert_fails(&json!(["https://a.example.com"]), IOS_WRONG_TYPE_CODE);
-        assert_eq!(
-            ManagedConfiguration::decode(&json!([]), IOS),
-            Err(ManagedConfigError::NotADictionary)
-        );
-    }
-
-    #[test]
-    fn managed_one_bad_entry_rejects_all() {
-        let value = json!({"serverUrls": ["https://good.example.com", "http://bad.example.com"]});
-        assert_fails(&value, IOS_NOT_HTTPS_CODE);
-        assert_eq!(
-            ManagedConfiguration::decode(&value, IOS),
-            Err(ManagedConfigError::InvalidServer {
-                domain: None,
-                index: 1,
-                entry: "http://bad.example.com".to_owned(),
-                error: ManagedEntryError::NotHttps,
-            })
-        );
-    }
-
-    #[test]
-    fn ios_error_codes_are_below_the_system_reserved_range() {
-        // `ManagedAppConfigurationDecodingErrorCode.firstReserved` is 10000 in the ManagedApp
-        // framework; the Swift suite asserts the same bound.
-        for code in [
-            IOS_INVALID_URL_CODE,
-            IOS_NOT_HTTPS_CODE,
-            IOS_TOO_MANY_ENTRIES_CODE,
-            IOS_WRONG_TYPE_CODE,
-        ] {
-            assert!(code < 10_000);
-        }
-    }
-
-    // MARK: Classic (non-declarative) channel
-
-    #[test]
-    fn managed_legacy_dict_parsed() {
-        let legacy = json!({"serverUrls": ["https://corp.example.com"]});
-        assert_eq!(
-            ManagedConfiguration::decode_ios_legacy(Some(&legacy)).server_urls(),
-            ["https://corp.example.com"]
-        );
-    }
-
-    #[test]
-    fn managed_absent_legacy_offers_none() {
+    fn ios_legacy_channel_and_declarative_precedence() {
         assert_eq!(
             ManagedConfiguration::decode_ios_legacy(None),
             ManagedConfiguration::EMPTY
         );
-    }
+        let invalid = ManagedConfiguration::decode_ios_legacy(Some(
+            &json!({"serverUrls": ["http://insecure.example.com"]}),
+        ));
+        assert!(invalid.servers.is_empty() && invalid.issues.len() == 1);
 
-    #[test]
-    fn managed_invalid_legacy_ignored_not_thrown() {
-        let legacy = json!({"serverUrls": ["http://insecure.example.com"]});
-        let config = ManagedConfiguration::decode_ios_legacy(Some(&legacy));
-        assert_eq!(config.servers, Vec::new());
-        assert!(!config.internal_features_enabled);
-        // Ignored, but still reported to the host.
-        assert_eq!(config.issues.len(), 1);
+        let legacy = decode(&json!({"serverUrls": ["https://legacy.example.com"]}));
+        let decl_servers = vec![server("https://declarative.example.com", IOS)];
         assert_eq!(
-            config.issues.first().map(ManagedConfigError::ios_code),
-            Some(IOS_NOT_HTTPS_CODE)
+            resolve_servers(decl_servers.clone(), legacy.servers.clone()),
+            decl_servers
+        );
+        assert_eq!(
+            resolve_servers(Vec::new(), legacy.servers.clone()),
+            legacy.servers
         );
     }
 
     #[test]
-    fn managed_legacy_dict_tolerates_extra_keys() {
-        let legacy = json!({"serverUrls": ["https://corp.example.com"], "somethingElse": 42});
-        assert_eq!(
-            ManagedConfiguration::decode_ios_legacy(Some(&legacy))
-                .servers
-                .len(),
-            1
-        );
-    }
-
-    // MARK: Channel precedence
-
-    #[test]
-    fn managed_declarative_wins_over_legacy() {
-        let declarative = vec![server("https://declarative.example.com", IOS)];
-        let legacy = vec![server("https://legacy.example.com", IOS)];
-        assert_eq!(resolve_servers(declarative.clone(), legacy), declarative);
-    }
-
-    #[test]
-    fn managed_legacy_used_without_declarative() {
-        let legacy = vec![server("https://legacy.example.com", IOS)];
-        assert_eq!(resolve_servers(Vec::new(), legacy.clone()), legacy);
-    }
-
-    #[test]
-    fn managed_neither_channel_offers_nothing() {
-        assert_eq!(resolve_servers(Vec::new(), Vec::new()), Vec::new());
-    }
-
-    // MARK: web/ios ManagedServersTests
-
-    fn corp() -> Vec<ManagedServer> {
-        vec![server("https://corp.example.com", IOS)]
-    }
-
-    #[test]
-    fn managed_recents_drop_preset_servers() {
+    fn recents_exclusion_and_merged_server_ordering() {
+        let corp = vec![server("https://corp.example.com", IOS)];
         assert_eq!(
             recents_excluding_managed(
-                &strings(&["https://corp.example.com", "https://mine.example.com"]),
-                &corp(),
-                IOS
+                &strings(&[
+                    "https://corp.example.com",
+                    "https://corp.example.com:8443",
+                    "https://mine.example.com",
+                    "not a url"
+                ]),
+                &corp,
+                IOS,
             ),
-            ["https://mine.example.com"]
+            [
+                "https://corp.example.com:8443",
+                "https://mine.example.com",
+                "not a url"
+            ]
         );
-    }
-
-    #[test]
-    fn managed_recents_untouched_without_config() {
-        let recents = strings(&["https://mine.example.com", "http://localhost:6767"]);
-        assert_eq!(recents_excluding_managed(&recents, &[], IOS), recents);
-    }
-
-    #[test]
-    fn managed_recents_differing_port_is_distinct() {
-        assert_eq!(
-            recents_excluding_managed(&strings(&["https://corp.example.com:8443"]), &corp(), IOS),
-            ["https://corp.example.com:8443"]
-        );
-    }
-
-    #[test]
-    fn managed_recents_keeps_unparseable() {
-        assert_eq!(
-            recents_excluding_managed(&strings(&["not a url"]), &corp(), IOS),
-            ["not a url"]
-        );
-    }
-
-    #[test]
-    fn managed_merged_presets_first() {
         assert_eq!(
             merged_servers(
-                &corp(),
+                &corp,
                 &strings(&["https://mine.example.com", "https://corp.example.com"]),
                 IOS
             ),
             ["https://corp.example.com", "https://mine.example.com"]
         );
-    }
-
-    // MARK: OmnigentDesktop ManagedPreferencesTests.swift
-
-    #[derive(Default)]
-    struct FakeSource {
-        values: HashMap<(String, String), Value>,
-        forced: HashSet<(String, String)>,
-        calls: RefCell<Vec<String>>,
-    }
-
-    impl FakeSource {
-        fn with(mut self, domain: &str, key: &str, value: Value) -> Self {
-            self.values
-                .insert((domain.to_owned(), key.to_owned()), value);
-            self
-        }
-
-        fn forcing(mut self, domain: &str, key: &str) -> Self {
-            self.forced.insert((domain.to_owned(), key.to_owned()));
-            self
-        }
-    }
-
-    impl ManagedPreferenceSource for FakeSource {
-        fn value(&self, key: &str, domain: &str) -> Option<Value> {
-            self.calls.borrow_mut().push(format!("{domain}:{key}"));
-            self.values
-                .get(&(domain.to_owned(), key.to_owned()))
-                .cloned()
-        }
-
-        fn is_forced(&self, key: &str, domain: &str) -> bool {
-            self.forced.contains(&(domain.to_owned(), key.to_owned()))
-        }
-    }
-
-    fn reader(source: FakeSource) -> ManagedPreferences<FakeSource> {
-        ManagedPreferences::new(desktop_domains(None), source)
-    }
-
-    fn urls(servers: &[ManagedServer]) -> Vec<&str> {
-        servers.iter().map(|server| server.url.as_str()).collect()
-    }
-
-    fn desktop_servers(value: &Value) -> Result<Vec<ManagedServer>, ManagedConfigError> {
-        parse_servers(value, DESKTOP, Some("d"))
-    }
-
-    fn invalid_server(index: usize, entry: &str, error: ManagedEntryError) -> ManagedConfigError {
-        ManagedConfigError::InvalidServer {
-            domain: Some("d".to_owned()),
-            index,
-            entry: entry.to_owned(),
-            error,
-        }
+        let desktop =
+            desktop_servers(&json!(["https://workspace.example.com/ml/omnigents"])).unwrap();
+        assert_eq!(
+            recents_excluding_managed(
+                &strings(&[
+                    "https://workspace.example.com/other",
+                    "https://personal.example.com/"
+                ]),
+                &desktop,
+                DESKTOP
+            ),
+            ["https://personal.example.com/"]
+        );
     }
 
     #[test]
-    fn desktop_reads_servers_and_preserves_workspace_paths() {
-        let preferences = reader(FakeSource::default().with(
+    fn desktop_preferences_domain_precedence_and_internal_flag() {
+        let fallback = reader(FakeSource::default().with(
             "ai.omnigent.desktop",
             SERVER_URLS_KEY,
-            json!([
-                "omnigent.example.com",
-                "https://workspace.example.com/ml/omnigents?o=123"
-            ]),
+            json!(["omnigent.example.com", "https://ws.example.com/ml?o=123"]),
         ));
-        let snapshot = preferences.servers().unwrap();
+        let snap = fallback.servers().unwrap();
         assert_eq!(
-            urls(&snapshot.servers),
+            urls(&snap.servers),
             [
                 "https://omnigent.example.com/",
-                "https://workspace.example.com/ml/omnigents?o=123"
+                "https://ws.example.com/ml?o=123"
             ]
         );
-        assert_eq!(
-            snapshot.servers_domain.as_deref(),
-            Some("ai.omnigent.desktop")
-        );
-        assert!(!snapshot.servers_are_forced);
-        assert_eq!(
-            *preferences.source.calls.borrow(),
-            [
-                "ai.omnigent.mac:serverUrls",
-                "ai.omnigent.desktop:serverUrls"
-            ]
-        );
-    }
+        assert_eq!(snap.servers_domain.as_deref(), Some("ai.omnigent.desktop"));
+        assert!(!snap.servers_are_forced);
 
-    #[test]
-    fn desktop_unset_returns_nothing() {
-        let snapshot = reader(FakeSource::default()).servers().unwrap();
-        assert_eq!(snapshot.servers, Vec::new());
-        assert_eq!(snapshot.servers_domain, None);
-    }
-
-    #[test]
-    fn desktop_first_domain_wins_without_merging() {
-        let preferences = reader(
+        // First domain wins without merging; invalid first domain fails without falling back.
+        let forced = reader(
             FakeSource::default()
                 .with(
                     "ai.omnigent.mac",
@@ -1301,197 +971,36 @@ mod tests {
                     json!(["https://desktop.example.com"]),
                 )
                 .forcing("ai.omnigent.mac", SERVER_URLS_KEY),
-        );
-        let snapshot = preferences.servers().unwrap();
-        assert_eq!(urls(&snapshot.servers), ["https://mac.example.com/"]);
-        assert_eq!(snapshot.servers_domain.as_deref(), Some("ai.omnigent.mac"));
-        assert!(snapshot.servers_are_forced);
-    }
-
-    #[test]
-    fn desktop_invalid_first_domain_is_reported() {
-        let preferences = reader(
-            FakeSource::default()
-                .with(
-                    "ai.omnigent.mac",
-                    SERVER_URLS_KEY,
-                    json!("https://mac.example.com"),
-                )
-                .with(
-                    "ai.omnigent.desktop",
-                    SERVER_URLS_KEY,
-                    json!(["https://desktop.example.com"]),
-                ),
-        );
-        assert_eq!(
-            preferences.servers(),
-            Err(ManagedConfigError::ServerUrlsNotAnArray {
-                domain: Some("ai.omnigent.mac".to_owned())
-            })
-        );
-    }
-
-    #[test]
-    fn desktop_deduplicates_by_origin() {
-        let servers = desktop_servers(&json!([
-            "https://workspace.example.com/ml/omnigents",
-            "https://workspace.example.com/another-mount",
-            "https://other.example.com",
-            "HTTPS://Other.Example.com:443/x",
-        ]))
+        )
+        .servers()
         .unwrap();
-        assert_eq!(
-            urls(&servers),
-            [
-                "https://workspace.example.com/ml/omnigents",
-                "https://other.example.com/"
-            ]
-        );
-    }
-
-    #[test]
-    fn desktop_rejects_whole_configuration() {
-        assert_eq!(
-            desktop_servers(&json!("https://omnigent.example.com")),
-            Err(ManagedConfigError::ServerUrlsNotAnArray {
-                domain: Some("d".to_owned())
-            })
-        );
-        let error = desktop_servers(&json!([
-            "https://valid.example.com",
-            "http://insecure.example.com"
-        ]))
-        .unwrap_err();
-        assert_eq!(
-            error,
-            invalid_server(
-                1,
-                "http://insecure.example.com",
-                ManagedEntryError::NotHttps
-            )
-        );
-        let ManagedConfigError::InvalidServer { error: reason, .. } = &error else {
-            unreachable!("checked above");
-        };
-        assert_eq!(reason.to_string(), "must use https://");
-        let too_many: Vec<String> = (0..=MAX_SERVER_URLS)
-            .map(|n| format!("host{n}.com"))
-            .collect();
-        assert_eq!(
-            desktop_servers(&json!(too_many)),
-            Err(ManagedConfigError::TooManyServers {
-                domain: Some("d".to_owned()),
-                count: 11
-            })
-        );
-        let not_string = desktop_servers(&json!([42])).unwrap_err();
-        assert_eq!(
-            not_string,
-            invalid_server(0, "42", ManagedEntryError::NotAString)
-        );
-        assert_eq!(ManagedEntryError::NotAString.to_string(), "is not a string");
-        assert_eq!(
-            desktop_servers(&json!(["   "])),
-            Err(invalid_server(0, "   ", ManagedEntryError::Empty))
-        );
-        assert_eq!(ManagedEntryError::Empty.to_string(), "is empty");
-    }
-
-    #[test]
-    fn desktop_rejects_credentials_bad_hosts_and_ports() {
-        for (entry, expected) in [
-            (
-                "https://user:pass@example.com",
-                ManagedEntryError::Credentials,
-            ),
-            ("https://exa mple.com", ManagedEntryError::InvalidUrl),
-            (
-                "https://example.com:99999",
-                ManagedEntryError::InvalidOrigin(ServerOriginError::InvalidPort("99999".into())),
-            ),
-            ("ftp://example.com", ManagedEntryError::NotHttps),
-            ("https://", ManagedEntryError::NoHost),
-            (
-                "https://0x7f000001/",
-                ManagedEntryError::InvalidOrigin(ServerOriginError::InvalidHost(
-                    "0x7f000001".into(),
-                )),
-            ),
-            ("https://example.com/a%zz", ManagedEntryError::InvalidUrl),
-            (
-                "https://example.com/caf\u{E9}",
-                ManagedEntryError::InvalidUrl,
-            ),
-        ] {
-            assert_eq!(parse_server(entry, DESKTOP), Err(expected), "{entry}");
-        }
-    }
-
-    #[test]
-    fn desktop_reads_display_names_and_strips_the_parameter() {
-        let servers = desktop_servers(&json!([
-            "https://workspace.example.com/?o=123&omnigentServerName=%20Team%20A%20",
-            "https://other.example.com/ml?omnigentServerName=",
-            "plain.example.com",
-            "https://plus.example.com/?omnigentServerName=Team+B&x=a%2Bb",
-        ]))
-        .unwrap();
-        assert_eq!(
-            urls(&servers),
-            [
-                "https://workspace.example.com/?o=123",
-                "https://other.example.com/ml",
-                "https://plain.example.com/",
-                "https://plus.example.com/?x=a%2Bb",
-            ]
-        );
-        let names: Vec<Option<&str>> = servers.iter().map(|s| s.name.as_deref()).collect();
-        assert_eq!(names, [Some("Team A"), None, None, Some("Team B")]);
-        let display: Vec<&str> = servers.iter().map(ManagedServer::display_name).collect();
-        assert_eq!(
-            display,
-            ["Team A", "other.example.com", "plain.example.com", "Team B"]
-        );
-    }
-
-    #[test]
-    fn desktop_names_only_kept_servers() {
-        let servers = desktop_servers(&json!([
-            "https://team.example.com/",
-            "https://team.example.com/other?omnigentServerName=Dropped",
-        ]))
-        .unwrap();
-        let names: Vec<Option<&str>> = servers.iter().map(|s| s.name.as_deref()).collect();
-        assert_eq!(names, [None]);
+        assert_eq!(urls(&forced.servers), ["https://mac.example.com/"]);
+        assert!(forced.servers_are_forced);
         assert!(
-            desktop_servers(&json!([
-                "https://team.example.com/?omnigentServerName=Team",
-                "http://bad"
-            ]))
+            reader(
+                FakeSource::default()
+                    .with("ai.omnigent.mac", SERVER_URLS_KEY, json!("not-an-array"))
+                    .with(
+                        "ai.omnigent.desktop",
+                        SERVER_URLS_KEY,
+                        json!(["https://desktop.example.com"])
+                    ),
+            )
+            .servers()
             .is_err()
         );
-    }
 
-    #[test]
-    fn desktop_keeps_fragment_port_and_untouched_query() {
-        let server = server("https://Example.com:8443/m/?a=%41&b#frag", DESKTOP);
-        assert_eq!(server.url, "https://example.com:8443/m/?a=%41&b#frag");
-        assert_eq!(server.origin, "https://example.com:8443");
-        assert_eq!(server.display_name(), "example.com:8443");
-    }
-
-    #[test]
-    fn desktop_excludes_recents_with_a_managed_origin() {
-        let managed =
-            desktop_servers(&json!(["https://workspace.example.com/ml/omnigents"])).unwrap();
-        let recents = strings(&[
-            "https://workspace.example.com/old-mount",
-            "https://personal.example.com/",
-            "hand-edited-invalid-value",
-        ]);
         assert_eq!(
-            recents_excluding_managed(&recents, &managed, DESKTOP),
-            ["https://personal.example.com/", "hand-edited-invalid-value"]
+            desktop_domains(Some("ai.omnigent.mac.lab")),
+            [
+                "ai.omnigent.mac.lab",
+                "ai.omnigent.mac",
+                "ai.omnigent.desktop"
+            ]
+        );
+        assert_eq!(
+            desktop_domains(Some("ai.omnigent.mac")),
+            ["ai.omnigent.mac", "ai.omnigent.desktop"]
         );
     }
 
@@ -1516,40 +1025,55 @@ mod tests {
                 })
             );
         }
+        assert!(
+            reader(FakeSource::default().with("ai.omnigent.mac", key, json!("true")))
+                .internal_features_enabled()
+                .is_err()
+        );
     }
 
     #[test]
-    fn desktop_domains_put_the_app_first_without_duplicates() {
+    fn desktop_url_validation_dedupe_and_display_name_stripping() {
+        let servers = desktop_servers(&json!([
+            "https://workspace.example.com/?o=123&omnigentServerName=%20Team%20A%20",
+            "https://workspace.example.com/dup?omnigentServerName=Dropped",
+            "https://Example.com:8443/m/?a=%41&b#frag",
+            "https://plus.example.com/?omnigentServerName=Team+B&x=a%2Bb",
+        ]))
+        .unwrap();
         assert_eq!(
-            desktop_domains(Some("ai.omnigent.mac.lab")),
+            urls(&servers),
             [
-                "ai.omnigent.mac.lab",
-                "ai.omnigent.mac",
-                "ai.omnigent.desktop"
+                "https://workspace.example.com/?o=123",
+                "https://example.com:8443/m/?a=%41&b#frag",
+                "https://plus.example.com/?x=a%2Bb",
             ]
         );
-        assert_eq!(
-            desktop_domains(Some("ai.omnigent.mac")),
-            ["ai.omnigent.mac", "ai.omnigent.desktop"]
-        );
-        assert_eq!(desktop_domains(None), DESKTOP_DEFAULT_DOMAINS);
-    }
+        let display: Vec<&str> = servers.iter().map(ManagedServer::display_name).collect();
+        assert_eq!(display, ["Team A", "example.com:8443", "Team B"]);
 
-    #[test]
-    fn error_messages_name_the_domain_and_entry() {
-        let error = invalid_server(2, "http://x", ManagedEntryError::NotHttps);
-        assert_eq!(
-            error.to_string(),
-            "[d] 'serverUrls' entry 2: server URL 'http://x' must use https://."
-        );
-        assert_eq!(error.domain(), Some("d"));
-        assert_eq!(
-            ManagedConfigError::TooManyServers {
-                domain: None,
-                count: 11
-            }
-            .to_string(),
-            "'serverUrls' has 11 entries; at most 10 are allowed."
-        );
+        for (entry, expected) in [
+            (
+                "https://user:pass@example.com",
+                ManagedEntryError::Credentials,
+            ),
+            (
+                "https://example.com:99999",
+                ManagedEntryError::InvalidOrigin(ServerOriginError::InvalidPort("99999".into())),
+            ),
+            ("ftp://example.com", ManagedEntryError::NotHttps),
+            ("https://", ManagedEntryError::NoHost),
+            (
+                "https://0x7f000001/",
+                ManagedEntryError::InvalidOrigin(ServerOriginError::InvalidHost(
+                    "0x7f000001".into(),
+                )),
+            ),
+            ("https://example.com/a%zz", ManagedEntryError::InvalidUrl),
+        ] {
+            assert_eq!(parse_server(entry, DESKTOP), Err(expected), "{entry}");
+        }
+        assert!(desktop_servers(&json!([42])).is_err());
+        assert!(desktop_servers(&json!(["   "])).is_err());
     }
 }

@@ -284,3 +284,699 @@ public final class Session {
     }
   }
 }
+
+/// What the host said about itself in Hello.
+struct HelloInfo {
+  let pid: pid_t
+  let cefVersion: String
+  let chromiumVersion: String
+  let protocolVersion: String
+}
+
+/// Launch, handshake, supervision and exit handling.
+extension Session {
+  // MARK: Launch
+
+  func launch() {
+    generation += 1
+    pendingFailure = nil
+    helloDuration = nil
+    helloInfo = nil
+    outstandingPing = nil
+    launchStart = .now
+    let executable = configuration.hostExecutableURL
+    guard FileManager.default.isExecutableFile(atPath: executable.path) else {
+      state = .failed(.hostNotBundled(path: configuration.hostAppURL.path))
+      return
+    }
+    do throws(WebLayerError) {
+      try sweepPendingDeletions()
+    } catch {
+      // Leftover storage of a deleted profile is retried at the next launch.
+      Logger.session.error(
+        "Removing deleted profiles failed: \(error.localizedDescription, privacy: .public)")
+      lastProtocolError = error
+    }
+    requestedMode = configuration.renderMode
+    if requestedMode == .remoteLayer, !remoteLayerSupported() {
+      Logger.session.error("CALayerHost is unavailable; using the IOSurface rendering path.")
+      requestedMode = .ioSurface
+    }
+    token = Self.randomToken()
+    do throws(WebLayerError) {
+      try spawn(executable: executable, generation: generation)
+    } catch {
+      tearDownConnection()
+      process?.kill()
+      process = nil
+      state = .failed(error)
+    }
+  }
+
+  /// Registers the channel, spawns the host and arms the start-up timeouts.
+  private func spawn(executable: URL, generation current: Int) throws(WebLayerError) {
+    let service = "ai.omnigent.owl.\(getpid()).\(current).\(token.prefix(8))"
+    let channel = try HostChannel.listen(serviceName: service)
+    channel.onEvent = { [weak self] event in self?.handle(event, generation: current) }
+    channel.start()
+    self.channel = channel
+    var arguments = [
+      "--owl-service=\(service)", "--owl-token=\(token)", "--owl-parent-pid=\(getpid())",
+    ]
+    let pipe = try makeDevToolsPipe(arguments: &arguments)
+    let process = try HostProcess(
+      executable: executable, arguments: arguments,
+      descriptors: pipe?.childDescriptors ?? [:])
+    adoptDevToolsPipe(pipe)
+    channel.expect(pid: process.pid)
+    process.onExit = { [weak self] status, signaled in
+      self?.hostExited(status: status, signaled: signaled, generation: current)
+    }
+    self.process = process
+    spawnDuration = ContinuousClock.now - launchStart
+    state = .launching
+    Logger.session.info("Spawned host \(process.pid)")
+    logFreeze("kind=client-host-spawned pid=\(process.pid) generation=\(current)")
+    let handshake = configuration.handshakeTimeout
+    schedule(after: handshake, generation: current) { session in
+      if session.helloDuration == nil {
+        session.abortLaunch(
+          .hostTimedOut(phase: "the handshake", seconds: Double(handshake.components.seconds)))
+      }
+    }
+    let ready = configuration.readyTimeout
+    schedule(after: ready, generation: current) { session in
+      if case .launching = session.state {
+        session.abortLaunch(
+          .hostTimedOut(phase: "starting Chromium", seconds: Double(ready.components.seconds)))
+      }
+    }
+  }
+
+  func abortLaunch(_ error: WebLayerError) {
+    Logger.session.error("Host launch failed: \(error.localizedDescription, privacy: .public)")
+    pendingFailure = error
+    if let process {
+      process.kill()
+    } else {
+      state = .failed(error)
+    }
+  }
+
+  private static func randomToken() -> String {
+    var generator = SystemRandomNumberGenerator()
+    return (0..<16).map { _ in UInt8.random(in: 0...255, using: &generator).hexByte }.joined()
+  }
+
+  func schedule(
+    after delay: Duration, generation: Int, repeats: Bool = false,
+    _ action: @escaping @MainActor (Session) -> Void
+  ) {
+    let interval =
+      Double(delay.components.seconds)
+      + Double(delay.components.attoseconds) / 1e18
+    let timer = Timer(timeInterval: interval, repeats: repeats) { [weak self] fired in
+      let firedID = ObjectIdentifier(fired)
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        if !repeats {
+          self.timers.removeAll { ObjectIdentifier($0) == firedID }
+        }
+        guard self.generation == generation else { return }
+        action(self)
+      }
+    }
+    RunLoop.main.add(timer, forMode: .common)
+    timers.append(timer)
+  }
+
+  func tearDownConnection() {
+    for timer in timers {
+      timer.invalidate()
+    }
+    timers.removeAll()
+    channel?.invalidate()
+    channel = nil
+    process = nil
+    outstandingPing = nil
+    devTools?.shutDown()
+    devTools = nil
+  }
+
+  // MARK: Events
+
+  func handle(_ event: HostChannel.Event, generation: Int) {
+    guard generation == self.generation else { return }
+    switch event {
+    case .message(let message):
+      handle(message)
+    case .peerDied:
+      // The exit handler reports the status; this only covers a host that closed its port but
+      // kept running.
+      schedule(after: .seconds(2), generation: generation) { session in
+        if let process = session.process, process.isRunning {
+          session.pendingFailure = .channelFailed("The host closed its channel.")
+          process.kill()
+        }
+      }
+    case .failure(let error):
+      Logger.session.error("Channel problem: \(error.localizedDescription, privacy: .public)")
+      lastProtocolError = error
+    }
+  }
+
+  func handle(_ message: IncomingMessage) {
+    if message.request != 0, let reply = replies.removeValue(forKey: message.request) {
+      reply(.success(message.fields))
+      return
+    }
+    switch message.kind {
+    case .hello:
+      handleHello(message)
+    case .ready:
+      handleReady(message.fields)
+    case .initFailed:
+      abortLaunch(.hostInitializationFailed(message.fields.string(.reason) ?? "No reason given."))
+    case .pong:
+      outstandingPing = nil
+    case .hostError:
+      handleHostError(message)
+    case .popupCreated:
+      adoptPopup(message)
+    case .none:
+      let error = WebLayerError.channelFailed("Unknown message kind \(message.kindValue).")
+      Logger.session.error("\(error.localizedDescription, privacy: .public)")
+      lastProtocolError = error
+    default:
+      route(message)
+    }
+  }
+
+  /// Hands a message to the view it targets; the host's reports about itself target none.
+  private func route(_ message: IncomingMessage) {
+    if let view = views[message.target] {
+      view.handle(message)
+    } else if message.kind == .healthReport, message.target == 0 {
+      noteHostReport(message.fields, view: nil)
+    } else {
+      Logger.session.debug(
+        "Message \(message.kindValue) for unknown view \(message.target) ignored after close.")
+    }
+  }
+
+  private func handleHello(_ message: IncomingMessage) {
+    guard let channel, let process else { return }
+    guard let port = message.port else {
+      abortLaunch(.handshakeFailed("Hello carried no host port."))
+      return
+    }
+    do throws(WebLayerError) {
+      try channel.adoptPeer(port)
+    } catch {
+      abortLaunch(error)
+      return
+    }
+    let fields = message.fields
+    if let rejection = validateHello(message, hostPID: process.pid) {
+      do {
+        try channel.send(
+          .helloAck,
+          WireEncoder().bool(.accepted, false).string(.reason, rejection.localizedDescription))
+      } catch {
+        Logger.session.error(
+          "Could not send the handshake rejection: \(error.localizedDescription, privacy: .public)")
+      }
+      abortLaunch(rejection)
+      return
+    }
+    helloDuration = ContinuousClock.now - launchStart
+    hostMinor = fields.u64(.protocolMinor) ?? 0
+    helloInfo = HelloInfo(
+      pid: process.pid, cefVersion: fields.string(.cefVersion) ?? "unknown",
+      chromiumVersion: fields.string(.chromiumVersion) ?? "unknown",
+      protocolVersion: "\(fields.u64(.protocolMajor) ?? 0).\(fields.u64(.protocolMinor) ?? 0)")
+    do throws(WebLayerError) {
+      try channel.send(.helloAck, helloAck())
+    } catch {
+      abortLaunch(error)
+    }
+  }
+
+  /// Why Hello must be rejected, or nil when it is valid.
+  private func validateHello(_ message: IncomingMessage, hostPID: pid_t) -> WebLayerError? {
+    let fields = message.fields
+    let major = fields.u64(.protocolMajor) ?? 0
+    if major != UInt64(OWL_PROTOCOL_MAJOR) || message.protocolMajor != UInt16(OWL_PROTOCOL_MAJOR) {
+      return .protocolMismatch(
+        host: "\(major).\(fields.u64(.protocolMinor) ?? 0)",
+        client: "\(OWL_PROTOCOL_MAJOR).\(OWL_PROTOCOL_MINOR)")
+    }
+    if fields.string(.token) != token {
+      return .handshakeFailed("The host presented the wrong token.")
+    }
+    if fields.u64(.hostPID) != UInt64(hostPID) {
+      return .handshakeFailed("The host reported a different process ID.")
+    }
+    return nil
+  }
+
+  func helloAck() -> WireEncoder {
+    var ack = WireEncoder()
+      .bool(.accepted, true)
+      .u64(.protocolMinor, UInt64(OWL_PROTOCOL_MINOR))
+      .string(.rootCachePath, configuration.rootCacheURL.path)
+      .u64(.remoteDebuggingPort, UInt64(max(0, configuration.remoteDebuggingPort)))
+      .bool(.useMockKeychain, configuration.useMockKeychain)
+      .bool(.disableSandbox, configuration.disableSandbox)
+      .u64(.renderMode, requestedMode.wireValue.rawValue)
+    if let locale = configuration.locale {
+      ack = ack.string(.locale, locale)
+    }
+    if let keychain = configuration.keychainServiceName {
+      ack = ack.string(.keychainService, keychain)
+    }
+    if let paths = extensionPathsJSON() { ack = ack.string(.extensionPaths, paths) }
+    return ack
+  }
+
+  private func handleReady(_ fields: WireDecoder) {
+    guard let helloInfo, let helloDuration else {
+      abortLaunch(.handshakeFailed("Ready arrived before Hello."))
+      return
+    }
+    let info = HostInfo(
+      pid: helloInfo.pid, cefVersion: helloInfo.cefVersion,
+      chromiumVersion: helloInfo.chromiumVersion, protocolVersion: helloInfo.protocolVersion,
+      renderMode: RenderMode(wireValue: fields.u64(.renderMode) ?? 0),
+      spawnDuration: spawnDuration, helloDuration: helloDuration,
+      readyDuration: ContinuousClock.now - launchStart,
+      hostInitMilliseconds: fields.u64(.elapsedMilliseconds) ?? 0)
+    state = .ready(info)
+    Logger.session.info(
+      "Host \(info.pid) ready: spawn \(info.spawnDuration), hello \(info.helloDuration), ready \(info.readyDuration), mode \(info.renderMode.rawValue)"
+    )
+    for profile in profiles.values.sorted(by: { $0.id < $1.id }) {
+      createInHost(profile)
+    }
+    for view in views.values.sorted(by: { $0.id < $1.id }) {
+      view.hostReady()
+    }
+    schedule(after: configuration.pingInterval, generation: generation, repeats: true) {
+      $0.watchdogTick()
+    }
+    // A new host: nothing measured against the old one's clock carries over.
+    freeze.lastTickNanos = 0
+    freeze.hostCPU = nil
+    schedule(after: .seconds(1), generation: generation, repeats: true) { $0.freezeTick() }
+  }
+
+  private func createInHost(_ profile: Profile) {
+    do {
+      try post(
+        .profileCreate, target: profile.id,
+        WireEncoder()
+          .string(.storageKey, profile.storageKey)
+          .bool(.persistent, profile.persistence == .persistent))
+    } catch {
+      Logger.session.error(
+        "ProfileCreate for \(profile.id) failed: \(error.localizedDescription, privacy: .public)")
+      profile.lastError = error
+    }
+  }
+
+  func handleHostError(_ message: IncomingMessage) {
+    let error = WebLayerError.hostError(
+      code: message.fields.u64(.errorCode) ?? 0,
+      message: message.fields.string(.message) ?? "No message.")
+    Logger.session.error(
+      "Host error for \(message.target): \(error.localizedDescription, privacy: .public)")
+    if message.fields.u64(.errorCode) == OWLHostErrorCode.unknownPrompt.rawValue {
+      // A reply crossed the host's withdrawal of the prompt; the view's state is fine.
+      lastProtocolError = error
+    } else if let view = views[message.target] {
+      view.handleHostError(error, code: message.fields.u64(.errorCode) ?? 0)
+    } else if let profile = profiles[message.target] {
+      profile.lastError = error
+    } else {
+      lastProtocolError = error
+    }
+  }
+
+  private func watchdogTick() {
+    guard isReady, let channel else { return }
+    if let outstandingPing {
+      let waited = ContinuousClock.now - outstandingPing.sent
+      if waited > configuration.hangTimeout {
+        let seconds = Double(waited.components.seconds)
+        Logger.session.error("Host unresponsive for \(seconds)s; killing it.")
+        pendingFailure = .hostUnresponsive(seconds: seconds)
+        process?.kill()
+      }
+      return
+    }
+    let id = nextRequestID
+    nextRequestID += 1
+    outstandingPing = (id, .now)
+    do {
+      try channel.send(.ping, request: id)
+    } catch {
+      Logger.session.error("Ping failed: \(error.localizedDescription, privacy: .public)")
+    }
+  }
+
+  func hostExited(status: Int32, signaled: Bool, generation: Int) {
+    guard generation == self.generation else { return }
+    let reason = signaled ? "killed by signal \(status)" : "exited"
+    let error = pendingFailure ?? .hostExited(status: status, reason: reason)
+    pendingFailure = nil
+    logFreeze(
+      "kind=client-host-exited status=\(status) signaled=\(signaled ? 1 : 0) "
+        + "expected=\(state == .stopped ? 1 : 0)")
+    tearDownConnection()
+    switch state {
+    case .stopped:
+      Logger.session.info("Host \(reason) after shutdown (status \(status)).")
+      return
+    case .launching, .idle, .failed:
+      state = .failed(error)
+    case .ready, .crashed:
+      state = .crashed(error)
+    }
+    Logger.session.error(
+      "Host \(reason) unexpectedly (status \(status)): \(error.localizedDescription, privacy: .public)"
+    )
+    failReplies(error)
+    for view in views.values {
+      view.hostBecameUnavailable(error)
+    }
+  }
+
+  func failReplies(_ error: WebLayerError) {
+    let pending = replies
+    replies.removeAll()
+    for reply in pending.values {
+      reply(.failure(error))
+    }
+  }
+  // MARK: Extensions
+  // Chrome extensions (protocol 1.7). The host loads `extensionDirectories` at launch; the rest
+  // of Chrome's extension UI (commands, actions) has no browser window to live in, so the app
+  // drives it over DevTools. See DESIGN.md, "Extensions (protocol 1.7)".
+
+  /// Whether the running host loads extensions: protocol 1.7 or later.
+  public var supportsExtensions: Bool {
+    isReady && hostMinor >= UInt64(OWL_PROTOCOL_MINOR_EXTENSIONS)
+  }
+
+  /// HelloAck's ExtensionPaths: `extensionDirectories` as a JSON list, or nil when there are
+  /// none or the host predates 1.7.
+  private func extensionPathsJSON() -> String? {
+    let paths = extensionDirectories.map(\.path)
+    guard !paths.isEmpty, hostMinor >= UInt64(OWL_PROTOCOL_MINOR_EXTENSIONS) else { return nil }
+    do throws(WebLayerError) {
+      return try Self.jsonString(paths, escapingSlashes: false)
+    } catch {
+      Logger.session.error(
+        "Extension paths could not be encoded: \(error.localizedDescription, privacy: .public)")
+      return nil
+    }
+  }
+
+  /// Fires an extension's keyboard command the way Chrome's shortcut does: dispatches
+  /// `chrome.commands.onCommand` in the extension's service worker in `view`'s profile, starting
+  /// the worker if it sleeps. Chrome passes the active tab too; it is left out, because
+  /// `chrome.tabs` does not know these views.
+  /// - Parameters:
+  ///   - command: The command's name in the manifest.
+  ///   - extensionID: The extension.
+  ///   - view: A view in the profile whose copy of the extension runs it.
+  /// - Throws: `.devToolsFailed` when the worker cannot be reached or the dispatch throws.
+  public func dispatchExtensionCommand(_ command: String, extensionID: String, in view: WebView)
+    async throws(WebLayerError)
+  {
+    let method = "chrome.commands.onCommand"
+    guard let devTools else {
+      throw .devToolsFailed(method: method, message: "This browser runs without DevTools.")
+    }
+    guard Self.isExtensionID(extensionID) else {
+      throw .devToolsFailed(method: method, message: "\(extensionID) is not an extension ID.")
+    }
+    let infoJSON = try await view.callDevToolsMethod("Target.getTargetInfo")
+    let info = try DevToolsJSON.object(infoJSON, method: "Target.getTargetInfo")
+    guard
+      let context = (info["targetInfo"] as? [String: Any])?["browserContextId"] as? String
+    else {
+      throw .devToolsFailed(method: method, message: "The view's profile is unknown.")
+    }
+    let multiplexer = devTools.multiplexer
+    var worker = try await Self.workerTarget(extensionID, context: context, multiplexer)
+    if worker == nil {
+      try await Self.startWorker(extensionID, through: view)
+      for _ in 0..<30 where worker == nil {
+        try await Self.pause(.milliseconds(100))
+        worker = try await Self.workerTarget(extensionID, context: context, multiplexer)
+      }
+    }
+    guard let worker else {
+      throw .devToolsFailed(
+        method: method, message: "The extension's service worker did not start.")
+    }
+    try await Self.dispatch(command, to: worker, multiplexer)
+  }
+
+  /// Whether `id` is shaped like a Chrome extension ID: 32 letters a to p.
+  public static func isExtensionID(_ id: String) -> Bool {
+    id.count == 32 && id.allSatisfy { ("a"..."p").contains($0) }
+  }
+
+  private static func workerTarget(
+    _ extensionID: String, context: String, _ multiplexer: DevToolsMultiplexer
+  ) async throws(WebLayerError) -> String? {
+    let reply = try await request(multiplexer, "Target.getTargets")
+    let infos = reply["targetInfos"] as? [[String: Any]] ?? []
+    let prefix = "chrome-extension://\(extensionID)/"
+    return infos.first {
+      $0["type"] as? String == "service_worker"
+        && ($0["url"] as? String)?.hasPrefix(prefix) == true
+        && $0["browserContextId"] as? String == context
+    }?["targetId"] as? String
+  }
+
+  private static func startWorker(_ extensionID: String, through view: WebView)
+    async throws(WebLayerError)
+  {
+    let scope = try jsonString(["scopeURL": "chrome-extension://\(extensionID)/"])
+    _ = try await view.callDevToolsMethod("ServiceWorker.enable")
+    do {
+      _ = try await view.callDevToolsMethod("ServiceWorker.startWorker", paramsJSON: scope)
+    } catch {
+      _ = try await view.callDevToolsMethod("ServiceWorker.disable")
+      throw error
+    }
+    _ = try await view.callDevToolsMethod("ServiceWorker.disable")
+  }
+
+  private static func dispatch(
+    _ command: String, to worker: String, _ multiplexer: DevToolsMultiplexer
+  ) async throws(WebLayerError) {
+    let attached = try await request(
+      multiplexer, "Target.attachToTarget", ["targetId": worker, "flatten": true])
+    guard let session = attached["sessionId"] as? String else {
+      throw .devToolsFailed(method: "Target.attachToTarget", message: "No session was attached.")
+    }
+    let name = try jsonString(command)
+    let result: [String: Any]
+    do {
+      _ = try await request(multiplexer, "Runtime.runIfWaitingForDebugger", session: session)
+      result = try await request(
+        multiplexer, "Runtime.evaluate",
+        ["expression": "chrome.commands.onCommand.dispatch(\(name)); true", "returnByValue": true],
+        session: session)
+    } catch {
+      _ = try await request(multiplexer, "Target.detachFromTarget", ["sessionId": session])
+      throw error
+    }
+    _ = try await request(multiplexer, "Target.detachFromTarget", ["sessionId": session])
+    if let details = result["exceptionDetails"] as? [String: Any] {
+      let text = (details["exception"] as? [String: Any])?["description"] as? String
+      throw .devToolsFailed(
+        method: "chrome.commands.onCommand", message: text ?? "The extension's listener threw.")
+    }
+  }
+
+  /// One app request over the DevTools pipe; returns its `result`.
+  private static func request(
+    _ multiplexer: DevToolsMultiplexer, _ method: String, _ params: [String: Any] = [:],
+    session: String? = nil
+  ) async throws(WebLayerError) -> [String: Any] {
+    let reply: [String: Any]
+    do {
+      reply = try await multiplexer.appRequest(method, params, session: session)
+    } catch {
+      throw .devToolsFailed(method: method, message: "\(error)")
+    }
+    if let error = reply["error"] as? [String: Any] {
+      throw .devToolsFailed(
+        method: method, message: error["message"] as? String ?? "Chromium refused it.")
+    }
+    return reply["result"] as? [String: Any] ?? [:]
+  }
+
+  private static func jsonString(_ value: some Encodable, escapingSlashes: Bool = true)
+    throws(WebLayerError) -> String
+  {
+    let encoder = JSONEncoder()
+    if !escapingSlashes { encoder.outputFormatting = [.withoutEscapingSlashes] }
+    let data: Data
+    do {
+      data = try encoder.encode(value)
+    } catch {
+      throw .devToolsFailed(method: "JSON", message: error.localizedDescription)
+    }
+    guard let text = String(bytes: data, encoding: .utf8) else {
+      throw .devToolsFailed(method: "JSON", message: "The encoder wrote invalid UTF-8.")
+    }
+    return text
+  }
+
+  private static func pause(_ duration: Duration) async throws(WebLayerError) {
+    do {
+      try await Task.sleep(for: duration)
+    } catch {
+      throw .devToolsFailed(method: "chrome.commands.onCommand", message: "Cancelled.")
+    }
+  }
+  // MARK: Popups
+  // Views the host creates on its own initiative (protocol 1.1).
+
+  /// The host created a view for a page's window.open, target=_blank or modified link click.
+  private func adoptPopup(_ message: IncomingMessage) {
+    let fields = message.fields
+    guard let openerID = fields.u64(.openerID), let opener = views[openerID],
+      opener.status != .closed, views[message.target] == nil
+    else {
+      Logger.session.error("Popup \(message.target) has no live opener; closing it.")
+      do {
+        try post(.viewClose, target: message.target)
+      } catch {
+        lastProtocolError = error
+      }
+      return
+    }
+    let url = fields.string(.URL).flatMap(URL.init(string:))
+    let popup = WebView(profile: opener.profile, id: message.target, initialURL: url)
+    popup.opener = opener
+    popup.status = .creating
+    popup.popupPolicy = opener.popupPolicy
+    popup.navigationRules = opener.navigationRules
+    var requested: CGSize?
+    if let width = fields.double(.width), let height = fields.double(.height) {
+      requested = CGSize(width: width, height: height)
+      popup.size = CGSize(width: width, height: height)
+    }
+    views[popup.id] = popup
+    opener.didOpen(
+      WebPopup(
+        webView: popup, opener: opener, targetURL: url,
+        disposition: WebPopupDisposition(wire: fields.u64(.disposition) ?? 0),
+        userGesture: fields.bool(.userGesture), frameName: fields.string(.frameName) ?? "",
+        requestedSize: requested))
+  }
+  // MARK: Storage
+  // Removing a persistent profile's storage. The host may still write to a context it is
+  // releasing, so the directory is removed now and again before the next host starts.
+
+  /// The file listing storage keys whose directories are removed at the next launch.
+  var pendingDeletionsURL: URL {
+    configuration.rootCacheURL.appending(path: "pending-profile-deletions.json")
+  }
+
+  /// The directory of a persistent profile's storage.
+  public func storageDirectory(forProfileIdentifier identifier: String) -> URL {
+    configuration.rootCacheURL.appending(
+      path: "Profile-\(Profile.storageKey(for: identifier))", directoryHint: .isDirectory)
+  }
+
+  /// The open profile for `identifier`, if any.
+  public func existingProfile(identifier: String, persistence: Profile.Persistence) -> Profile? {
+    profilesByKey["\(persistence == .persistent ? "p" : "e"):\(identifier)"]
+  }
+
+  /// Closes the persistent profile `identifier` (and its views) and deletes its cookies, storage
+  /// and cache from disk. The host releases the profile asynchronously and may still be writing
+  /// to it, so the directory is also queued and removed before the next host starts.
+  /// - Returns: Whether the directory is gone now; otherwise the next launch removes it.
+  /// - Throws: `.invalidArgument` when the queue of pending deletions cannot be written.
+  @discardableResult
+  public func deletePersistentStorage(identifier: String) throws(WebLayerError) -> Bool {
+    existingProfile(identifier: identifier, persistence: .persistent)?.close()
+    let key = Profile.storageKey(for: identifier)
+    var pending = try readPendingDeletions()
+    if !pending.contains(key) { pending.append(key) }
+    try writePendingDeletions(pending)
+    do {
+      try removeStorageDirectory(key: key)
+      return true
+    } catch {
+      Logger.session.info(
+        "Profile \(key, privacy: .public) is still in use; removing it at the next launch: \(error.localizedDescription, privacy: .public)"
+      )
+      return false
+    }
+  }
+
+  /// Removes directories queued by `deletePersistentStorage` while no host runs.
+  func sweepPendingDeletions() throws(WebLayerError) {
+    let pending = try readPendingDeletions()
+    guard !pending.isEmpty else { return }
+    for key in pending {
+      try removeStorageDirectory(key: key)
+    }
+    try writePendingDeletions([])
+  }
+
+  private func removeStorageDirectory(key: String) throws(WebLayerError) {
+    let directory = configuration.rootCacheURL.appending(
+      path: "Profile-\(key)", directoryHint: .isDirectory)
+    guard FileManager.default.fileExists(atPath: directory.path) else { return }
+    do {
+      try FileManager.default.removeItem(at: directory)
+    } catch {
+      throw .invalidArgument(
+        "Could not delete \(directory.path): \(error.localizedDescription)")
+    }
+  }
+
+  private func readPendingDeletions() throws(WebLayerError) -> [String] {
+    guard FileManager.default.fileExists(atPath: pendingDeletionsURL.path) else { return [] }
+    do {
+      return try JSONDecoder().decode([String].self, from: Data(contentsOf: pendingDeletionsURL))
+    } catch {
+      throw .invalidArgument(
+        "Could not read \(pendingDeletionsURL.path): \(error.localizedDescription)")
+    }
+  }
+
+  private func writePendingDeletions(_ keys: [String]) throws(WebLayerError) {
+    do {
+      try FileManager.default.createDirectory(
+        at: configuration.rootCacheURL, withIntermediateDirectories: true)
+      try JSONEncoder().encode(keys).write(to: pendingDeletionsURL, options: .atomic)
+    } catch {
+      throw .invalidArgument(
+        "Could not write \(pendingDeletionsURL.path): \(error.localizedDescription)")
+    }
+  }
+}
+
+extension Profile {
+  /// The storage key for `identifier`; see `storageKey`.
+  nonisolated static func storageKey(for identifier: String) -> String {
+    SHA256Digest16.hex(identifier)
+  }
+
+  /// The views open in this profile.
+  public var views: [WebView] {
+    session.views.values.filter { $0.profile === self }.sorted { $0.id < $1.id }
+  }
+}

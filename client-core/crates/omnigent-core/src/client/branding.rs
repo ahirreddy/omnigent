@@ -16,6 +16,11 @@ pub const MAX_LOGO_BYTES: usize = 5 * 1024 * 1024;
 
 /// The operator's branding, when it sets any.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(uniffi::Record),
+    uniffi(name = "ServerBranding")
+)]
 pub struct Branding {
     /// Replaces "Omnigent" where the app names itself.
     pub app_name: Option<String>,
@@ -24,8 +29,10 @@ pub struct Branding {
     /// The main logo's path, shown in place of the mascot.
     pub logo_main: Option<String>,
     /// The working indicator's logo path.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub logo_loading: Option<String>,
     /// The favicon's path.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub logo_favicon: Option<String>,
     /// "Powered by Omnigent" shows.
     pub powered_by: bool,

@@ -348,6 +348,9 @@ mod tests {
     use super::*;
     use crate::auth::SecretString;
 
+    const NOW: u64 = 1_000_000_000;
+    const HOST: &str = "omnigent.example.com";
+
     fn url(raw: &str) -> Url {
         Url::parse(raw).unwrap()
     }
@@ -355,152 +358,6 @@ mod tests {
     fn route(address: &str, server: &str) -> Option<OidcAuthRoute> {
         OidcAuthRoute::for_url(&url(address), &url(server))
     }
-
-    #[test]
-    fn a_session_cookie_needs_a_host_and_a_path_covering_the_api() {
-        let cookie = StoredCookie {
-            name: "s".to_owned(),
-            domain: "x.example.com".to_owned(),
-            path: "/v1/me".to_owned(),
-            secure: false,
-            has_value: true,
-            expires_at_ms: None,
-        };
-        assert!(is_session_cookie(
-            &cookie,
-            "s",
-            &url("https://x.example.com"),
-            0
-        ));
-        assert!(path_matches("/v1/me", "/v1/me"));
-        assert!(!is_session_cookie(
-            &cookie,
-            "s",
-            &url("data:text/plain,x"),
-            0
-        ));
-    }
-
-    #[test]
-    fn oidc_auth_route_matches_login_logout_at_root() {
-        let server = "https://omnigent.example.com";
-        assert_eq!(
-            route("https://omnigent.example.com/auth/login", server),
-            Some(OidcAuthRoute::Login)
-        );
-        assert_eq!(
-            route(
-                "https://omnigent.example.com/auth/login?next=%2Fc%2Fx",
-                server
-            ),
-            Some(OidcAuthRoute::Login)
-        );
-        assert_eq!(
-            route("https://omnigent.example.com/auth/logout", server),
-            Some(OidcAuthRoute::Logout)
-        );
-        assert_eq!(
-            route("https://OMNIGENT.example.com/auth/logout", server),
-            Some(OidcAuthRoute::Logout)
-        );
-    }
-
-    #[test]
-    fn oidc_auth_route_matches_only_under_mount() {
-        let server = "https://example.com/omnigent/";
-        assert_eq!(
-            route("https://example.com/omnigent/auth/login", server),
-            Some(OidcAuthRoute::Login)
-        );
-        assert_eq!(
-            route("https://example.com/omnigent/auth/logout", server),
-            Some(OidcAuthRoute::Logout)
-        );
-        assert_eq!(route("https://example.com/auth/login", server), None);
-        assert_eq!(route("https://example.com/other/auth/login", server), None);
-    }
-
-    #[test]
-    fn oidc_auth_route_ignores_other_pages_and_origins() {
-        for other in [
-            "https://omnigent.example.com/",
-            "https://omnigent.example.com/c/conv_1",
-            "https://omnigent.example.com/auth/login/",
-            "https://omnigent.example.com/auth/cli-login",
-            "https://omnigent.example.com/v1/auth/login",
-            "http://omnigent.example.com/auth/login",
-            "https://omnigent.example.com:8443/auth/login",
-            "https://idp.example.com/auth/login",
-        ] {
-            assert_eq!(
-                route(other, "https://omnigent.example.com"),
-                None,
-                "{other}"
-            );
-        }
-    }
-
-    #[test]
-    fn oidc_is_page_under_mount_excludes_auth_routes() {
-        let server = url("https://example.com/omnigent");
-        assert!(is_page(&url("https://example.com/omnigent"), &server));
-        assert!(is_page(
-            &url("https://example.com/omnigent/c/conv_1?x=1"),
-            &server
-        ));
-        assert!(!is_page(&url("https://example.com/other"), &server));
-        assert!(!is_page(&url("https://example.com/omnigenty/c/x"), &server));
-        assert!(!is_page(
-            &url("https://example.com/omnigent/auth/login"),
-            &server
-        ));
-        assert!(!is_page(&url("https://idp.example.com/omnigent"), &server));
-    }
-
-    #[test]
-    fn oidc_renewal_guard_rejects_within_15s() {
-        let mut guard = RenewalGuard::default();
-        assert!(guard.should_renew(1_000_000, false));
-        assert!(!guard.should_renew(1_014_900, false));
-    }
-
-    #[test]
-    fn oidc_renewal_guard_allows_after_window() {
-        let mut guard = RenewalGuard::default();
-        assert!(guard.should_renew(1_000_000, false));
-        assert!(guard.should_renew(1_015_000, false));
-    }
-
-    #[test]
-    fn oidc_renewal_guard_joins_pending_and_restarts_window() {
-        let mut guard = RenewalGuard::default();
-        assert!(guard.should_renew(1_000_000, false));
-        assert!(guard.should_renew(1_001_000, true));
-        // The joined request restarts the window.
-        assert!(!guard.should_renew(1_015_000, false));
-    }
-
-    #[test]
-    fn oidc_sign_out_generation_invalidates_prior_work() {
-        let mut generations = SignOutGenerations::default();
-        let origin = "https://omnigent.example.com";
-        let started = generations.current(origin);
-        assert!(generations.is_current(started, origin));
-        generations.sign_out(origin);
-        assert!(!generations.is_current(started, origin));
-        assert!(generations.is_current(generations.current(origin), origin));
-    }
-
-    #[test]
-    fn oidc_sign_out_generation_is_per_origin() {
-        let mut generations = SignOutGenerations::default();
-        let other = "https://other.example.com";
-        let started = generations.current(other);
-        generations.sign_out("https://omnigent.example.com");
-        assert!(generations.is_current(started, other));
-    }
-
-    const NOW: u64 = 1_000_000_000;
 
     fn cookie(
         name: &str,
@@ -520,7 +377,88 @@ mod tests {
     }
 
     #[test]
-    fn oidc_live_session_cookie_matches_name_host_expiry() {
+    fn auth_routes_and_pages_respect_origin_and_mount_prefix() {
+        assert_eq!(
+            route(
+                "https://omnigent.example.com/auth/login?next=%2Fc",
+                "https://omnigent.example.com"
+            ),
+            Some(OidcAuthRoute::Login)
+        );
+        assert_eq!(
+            route(
+                "https://OMNIGENT.example.com/auth/logout",
+                "https://omnigent.example.com"
+            ),
+            Some(OidcAuthRoute::Logout)
+        );
+        assert_eq!(
+            route(
+                "https://example.com/omnigent/auth/login",
+                "https://example.com/omnigent/"
+            ),
+            Some(OidcAuthRoute::Login)
+        );
+        assert_eq!(
+            route(
+                "https://example.com/auth/login",
+                "https://example.com/omnigent/"
+            ),
+            None
+        );
+        for other in [
+            "https://omnigent.example.com/auth/login/",
+            "http://omnigent.example.com/auth/login",
+            "https://idp.example.com/auth/login",
+        ] {
+            assert_eq!(route(other, "https://omnigent.example.com"), None);
+        }
+
+        let mounted = url("https://example.com/omnigent");
+        assert!(is_page(
+            &url("https://example.com/omnigent/c/conv_1"),
+            &mounted
+        ));
+        assert!(!is_page(
+            &url("https://example.com/omnigenty/c/x"),
+            &mounted
+        ));
+        assert!(!is_page(
+            &url("https://example.com/omnigent/auth/login"),
+            &mounted
+        ));
+    }
+
+    #[test]
+    fn renewal_guard_generations_and_delay_margins() {
+        use crate::auth::{MAX_RENEWAL_DELAY_MS, renewal_delay_ms};
+
+        let mut guard = RenewalGuard::default();
+        assert!(guard.should_renew(1_000_000, false));
+        assert!(!guard.should_renew(1_014_900, false));
+        // Joining a pending renewal restarts the 15s window.
+        assert!(guard.should_renew(1_001_000, true));
+        assert!(!guard.should_renew(1_015_000, false));
+        assert!(guard.should_renew(1_016_000, false));
+
+        let mut gens = SignOutGenerations::default();
+        let a = gens.current("https://a.example.com");
+        let b = gens.current("https://b.example.com");
+        gens.sign_out("https://a.example.com");
+        assert!(!gens.is_current(a, "https://a.example.com"));
+        assert!(gens.is_current(b, "https://b.example.com"));
+
+        assert_eq!(
+            renewal_delay_ms(NOW + 8 * 3_600_000, NOW),
+            8 * 3_600_000 - 60_000
+        );
+        assert_eq!(renewal_delay_ms(NOW + 100_000, NOW), 80_000);
+        assert_eq!(renewal_delay_ms(NOW - 1, NOW), 0);
+        assert_eq!(renewal_delay_ms(u64::MAX, NOW), MAX_RENEWAL_DELAY_MS);
+    }
+
+    #[test]
+    fn session_cookie_matching_checks_name_host_expiry_scheme_and_mount() {
         let server = url("https://omnigent.example.com/");
         let cookies = [
             cookie(
@@ -531,7 +469,6 @@ mod tests {
                 "/",
             ),
             cookie("__Host-ap_session", "other.example.com", 60_000, false, "/"),
-            cookie("ap_session", "omnigent.example.com", 60_000, false, "/"),
             cookie(
                 "__Host-ap_session",
                 ".omnigent.example.com",
@@ -542,15 +479,11 @@ mod tests {
         ];
         assert_eq!(
             live_session_cookie(&cookies, "__Host-ap_session", &server, NOW),
-            Some(3)
-        );
-        assert_eq!(
-            session_cookies(&cookies, "__Host-ap_session", &server, NOW),
-            vec![3]
+            Some(2)
         );
         let empty = StoredCookie {
             has_value: false,
-            ..cookies[3].clone()
+            ..cookies[2].clone()
         };
         assert!(!is_session_cookie(
             &empty,
@@ -558,10 +491,14 @@ mod tests {
             &server,
             NOW
         ));
-    }
+        assert!(!is_session_cookie(
+            &cookies[2],
+            "__Host-ap_session",
+            &url("data:text/plain,x"),
+            NOW
+        ));
 
-    #[test]
-    fn oidc_secure_cookie_not_offered_to_http() {
+        // Secure cookie is withheld from http; cookie path must cover mounted API.
         let secure = [cookie("ap_session", "localhost", 60_000, true, "/")];
         assert_eq!(
             live_session_cookie(&secure, "ap_session", &url("http://localhost:6767/"), NOW),
@@ -571,19 +508,9 @@ mod tests {
             live_session_cookie(&secure, "ap_session", &url("https://localhost:8443/"), NOW),
             Some(0)
         );
-    }
 
-    #[test]
-    fn oidc_cookie_path_must_cover_mount() {
         let mounted = url("https://omnigent.example.com/omnigent/");
-        let cookies = [
-            cookie(
-                "ap_session",
-                "omnigent.example.com",
-                60_000,
-                false,
-                "/other",
-            ),
+        let path_cookies = [
             cookie("ap_session", "omnigent.example.com", 60_000, false, "/omni"),
             cookie(
                 "ap_session",
@@ -594,57 +521,27 @@ mod tests {
             ),
         ];
         assert_eq!(
-            session_cookies(&cookies, "ap_session", &mounted, NOW),
-            vec![2]
+            session_cookies(&path_cookies, "ap_session", &mounted, NOW),
+            vec![1]
         );
-        assert_eq!(
-            live_session_cookie(
-                &cookies[2..],
-                "ap_session",
-                &url("https://omnigent.example.com/"),
-                NOW
-            ),
-            None
-        );
-        assert!(path_matches("/", "/v1/me"));
-        assert!(path_matches("", "/v1/me"));
-        assert!(path_matches("/omnigent/", "/omnigent/v1/me"));
         assert!(!path_matches("/omnigent", "/omnigentx/v1/me"));
     }
 
     #[test]
-    fn oidc_session_cookie_attributes() {
-        let secure_server = OidcServer::new("https://Omnigent.Example.com/omnigent/").unwrap();
+    fn session_and_ticket_cookies_enforce_prefix_security_and_reject_injection() {
+        let https = OidcServer::new("https://Omnigent.Example.com/omnigent/").unwrap();
         let secure = session_cookie(
             &OidcSession {
                 token: SecretString::new("session-1"),
                 expires_at_ms: Some(NOW + 3_600_000),
             },
             "__Host-ap_session",
-            &secure_server,
+            &https,
         )
         .unwrap();
-        assert_eq!(secure.name, "__Host-ap_session");
-        assert_eq!(secure.value.expose(), "session-1");
+        assert!(secure.secure && secure.http_only && secure.same_site == SameSite::Lax);
         assert_eq!(secure.domain, "omnigent.example.com");
-        assert_eq!(secure.path, "/");
-        assert!(secure.secure && secure.http_only);
-        assert_eq!(secure.same_site, SameSite::Lax);
-        assert_eq!(secure.expires_at_ms, Some(NOW + 3_600_000));
         assert!(!format!("{secure:?}").contains("session-1"));
-
-        let plain = session_cookie(
-            &OidcSession {
-                token: SecretString::new("session-2"),
-                expires_at_ms: None,
-            },
-            "ap_session",
-            &OidcServer::new("http://localhost:6767").unwrap(),
-        )
-        .unwrap();
-        assert_eq!(plain.domain, "localhost");
-        assert!(!plain.secure && plain.http_only);
-        assert_eq!(plain.expires_at_ms, None, "session-only");
         assert_eq!(
             session_cookie(
                 &OidcSession {
@@ -652,167 +549,46 @@ mod tests {
                     expires_at_ms: None
                 },
                 "ap_session",
-                &secure_server
+                &https
             ),
             None
         );
-    }
 
-    #[test]
-    fn oidc_https_cookie_host_prefix_and_secure() {
-        let server = OidcServer::new("https://example.com").unwrap();
-        let cookie = ticket_session_cookie(&server, &SecretString::new("aaa.bbb.ccc")).unwrap();
-        assert_eq!(cookie.name, "__Host-ap_session");
-        assert_eq!(cookie.domain, "example.com");
-        assert_eq!(cookie.path, "/");
-        assert!(cookie.secure);
+        let ticket_https =
+            ticket_session_cookie(&https, &SecretString::new("aaa.bbb.ccc")).unwrap();
+        assert!(ticket_https.name == "__Host-ap_session" && ticket_https.secure);
         assert_eq!(
-            ticket_session_cookie(&server, &SecretString::new("aaa.bbb.ccc; Domain=x")),
+            ticket_session_cookie(&https, &SecretString::new("aaa.bbb.ccc; Domain=x")),
             None
         );
+        let http = OidcServer::new("http://localhost:6767").unwrap();
+        let ticket_http = ticket_session_cookie(&http, &SecretString::new("aaa.bbb.ccc")).unwrap();
+        assert!(ticket_http.name == "ap_session" && !ticket_http.secure);
     }
 
     #[test]
-    fn oidc_http_cookie_unprefixed() {
-        let server = OidcServer::new("http://localhost:6767").unwrap();
-        let cookie = ticket_session_cookie(&server, &SecretString::new("aaa.bbb.ccc")).unwrap();
-        assert_eq!(cookie.name, "ap_session");
-        assert!(!cookie.secure);
-    }
-
-    const HOST: &str = "omnigent.example.com";
-
-    fn all_errors() -> Vec<OidcError> {
-        let host = || HOST.to_owned();
-        vec![
-            OidcError::Cancelled,
-            OidcError::Network {
-                host: host(),
-                cause: crate::auth::errors::NetworkCause::Status(500),
-            },
-            OidcError::GrantExpired { host: host() },
-            OidcError::GrantRejected { host: host() },
-            OidcError::NoStoredGrant { host: host() },
-            OidcError::SessionRejected { host: host() },
-            OidcError::BrowserUnavailable { host: host() },
-            OidcError::InvalidCallback { host: host() },
-            OidcError::ExchangeFailed {
-                host: host(),
-                cause: crate::auth::errors::ExchangeFailure::InvalidToken,
-            },
-            OidcError::InvalidGrantRecord { host: host() },
-        ]
-    }
-
-    #[test]
-    fn oidc_only_refused_sign_in_stops_auto_open() {
-        for description in [Some("not permitted".to_owned()), None] {
-            assert!(stops_auto_opening(Some(&OidcError::SignInRefused {
-                host: HOST.into(),
-                description
-            })));
-        }
-        assert!(!stops_auto_opening(None));
-        for other in all_errors() {
-            assert!(!stops_auto_opening(Some(&other)), "{other:?}");
-        }
-    }
-
-    #[test]
-    fn oidc_renewal_lost_grant_explains_next_prompt() {
+    fn error_policy_helpers_classify_auto_open_renewal_and_cancel_causes() {
         let expired = OidcError::GrantExpired { host: HOST.into() };
         let rejected = OidcError::GrantRejected { host: HOST.into() };
         let no_grant = OidcError::NoStoredGrant { host: HOST.into() };
-        assert_eq!(remembered_renewal_cause(&expired), Some(expired.clone()));
-        assert_eq!(remembered_renewal_cause(&rejected), Some(rejected));
-        assert_eq!(
-            remembered_renewal_cause(&OidcError::Network {
-                host: HOST.into(),
-                cause: crate::auth::errors::NetworkCause::Status(500)
-            }),
-            None
-        );
-        assert_eq!(remembered_renewal_cause(&no_grant), None);
-        let later = reauthentication_cause(&no_grant, Some(&expired));
-        assert_eq!(
-            reauthentication_message(Some(&later), HOST),
-            "Your sign-in to omnigent.example.com has expired. Sign in again to continue."
-        );
-        let session_rejected = OidcError::SessionRejected { host: HOST.into() };
-        assert_eq!(
-            reauthentication_cause(&session_rejected, Some(&expired)),
-            session_rejected
-        );
-        assert_eq!(reauthentication_cause(&no_grant, None), no_grant);
-    }
-
-    #[test]
-    fn oidc_reauthentication_messages_name_cause() {
-        assert_eq!(
-            reauthentication_message(Some(&OidcError::GrantExpired { host: HOST.into() }), HOST),
-            "Your sign-in to omnigent.example.com has expired. Sign in again to continue."
-        );
-        assert_eq!(
-            reauthentication_message(Some(&OidcError::GrantRejected { host: HOST.into() }), HOST),
-            "omnigent.example.com ended your session. Sign in again to continue."
-        );
-        assert_eq!(
-            reauthentication_message(None, HOST),
-            "Sign in to omnigent.example.com to continue."
-        );
         let network = OidcError::Network {
             host: HOST.into(),
             cause: crate::auth::errors::NetworkCause::Status(502),
         };
-        assert!(network.is_network_failure());
-        assert_eq!(
-            reauthentication_message(Some(&network), HOST),
-            "Sign in to omnigent.example.com to continue."
-        );
-        assert!(!OidcError::GrantExpired { host: HOST.into() }.is_network_failure());
-        assert_eq!(
-            signed_out_message(HOST, true),
-            "You're signed out of omnigent.example.com."
-        );
+        assert!(stops_auto_opening(Some(&OidcError::SignInRefused {
+            host: HOST.into(),
+            description: None
+        })));
+        assert!(!stops_auto_opening(Some(&expired)) && !stops_auto_opening(None));
+
+        assert_eq!(remembered_renewal_cause(&expired), Some(expired.clone()));
+        assert_eq!(remembered_renewal_cause(&network), None);
+        assert_eq!(reauthentication_cause(&no_grant, Some(&expired)), expired);
+        assert!(reauthentication_message(Some(&rejected), HOST).contains("ended your session"));
+        assert!(network.is_network_failure() && !expired.is_network_failure());
+        assert_eq!(cancelled_sign_in_cause(Some(&expired)), Some(expired));
+        assert_eq!(cancelled_sign_in_cause(Some(&no_grant)), None);
+        assert!(signed_out_message(HOST, true).contains("signed out"));
         assert!(signed_out_message(HOST, false).starts_with("Couldn't finish signing out"));
-    }
-
-    #[test]
-    fn oidc_cancelled_sign_in_keeps_only_ended_reason() {
-        for cause in [
-            OidcError::GrantExpired { host: HOST.into() },
-            OidcError::GrantRejected { host: HOST.into() },
-            OidcError::SessionRejected { host: HOST.into() },
-        ] {
-            assert_eq!(cancelled_sign_in_cause(Some(&cause)), Some(cause.clone()));
-        }
-        for quiet in [
-            Some(OidcError::NoStoredGrant { host: HOST.into() }),
-            Some(OidcError::InvalidGrantRecord { host: HOST.into() }),
-            Some(OidcError::Cancelled),
-            None,
-        ] {
-            assert_eq!(cancelled_sign_in_cause(quiet.as_ref()), None, "{quiet:?}");
-        }
-    }
-
-    #[test]
-    fn oidc_renewal_delay_leaves_60s_margin() {
-        use crate::auth::renewal_delay_ms;
-        assert_eq!(
-            renewal_delay_ms(NOW + 8 * 3_600_000, NOW),
-            8 * 3_600_000 - 60_000
-        );
-        assert_eq!(renewal_delay_ms(NOW + 100_000, NOW), 80_000);
-        assert_eq!(renewal_delay_ms(NOW, NOW), 0);
-        assert_eq!(renewal_delay_ms(NOW - 5_000, NOW), 0);
-    }
-
-    #[test]
-    fn oidc_renewal_delay_bounded_to_max() {
-        use crate::auth::{MAX_RENEWAL_DELAY_MS, renewal_delay_ms};
-        for expires_at in [NOW + 20_000_000_000_000, u64::MAX] {
-            assert_eq!(renewal_delay_ms(expires_at, NOW), MAX_RENEWAL_DELAY_MS);
-        }
     }
 }

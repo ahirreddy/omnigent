@@ -1,5 +1,6 @@
 #if os(macOS)
   import AppKit
+  import OmnigentCoreFFI
   import OmnigentPlatform
 
   /// A settled transcript table keeps one selectable text field per cell in a single scroll view.
@@ -245,6 +246,227 @@
           rule.fill()
         }
         for entry in deferred where dirtyRect.intersects(entry.frame) { entry.draw(in: self) }
+      }
+    }
+  }
+
+  extension MacMarkdownTable {
+    final class Field: MacMarkdownLinkField {
+      // Match the cell's drawing while scrolling. Layer updates brighten translucent text.
+      override var wantsUpdateLayer: Bool { false }
+    }
+
+    /// The same text cell measures, draws and edits a value, including while its row scrolls in.
+    final class Entry {
+      private static let prototype = {
+        let field = Field(wrappingLabelWithString: "")
+        field.isSelectable = true
+        field.allowsEditingTextAttributes = true
+        return field
+      }()
+      private let text: NSTextFieldCell
+      private(set) var field: Field?
+      var frame = NSRect.zero {
+        didSet { if frame != oldValue { field?.frame = frame } }
+      }
+      private var source: AttributedString?
+      private var naturalWidth: CGFloat = 0
+      private var measuredWidth: CGFloat?
+      private(set) var measuredHeight: CGFloat = 0
+
+      init() {
+        guard let cell = Self.prototype.cell?.copy() as? NSTextFieldCell else {
+          preconditionFailure("A wrapping label needs a text cell")
+        }
+        text = cell
+      }
+
+      func mount(in owner: Cells) {
+        guard field == nil else { return }
+        let label = Field(frame: frame)
+        label.cell = text
+        label.linkOwner = owner
+        field = label
+        owner.addSubview(label)
+      }
+
+      func draw(in owner: Cells) {
+        text.draw(withFrame: frame, in: owner)
+      }
+
+      func format(
+        _ value: AttributedString, header: Bool, alignment column: MarkdownAlignment,
+        builder: MessageTextBuilder, restyle: Bool
+      ) -> CGFloat {
+        let alignment: NSTextAlignment =
+          column == .center ? .center : (column == .trailing ? .right : .left)
+        guard
+          restyle || source != value || text.usesSingleLineMode != header
+            || text.alignment != alignment
+        else { return naturalWidth }
+
+        source = value
+        text.usesSingleLineMode = header
+        text.lineBreakMode = header ? .byClipping : .byWordWrapping
+        text.alignment = alignment
+        let styled = builder.inline(
+          value, size: builder.ramp.body, weight: header ? .semibold : .regular,
+          color: builder.palette.text)
+        let displayed = aligned(styled, to: alignment)
+        if text.attributedStringValue != displayed {
+          text.attributedStringValue = displayed
+          field?.needsDisplay = true
+        }
+        let measured = text.cellSize.width.rounded(.up)
+        naturalWidth = header ? measured : min(MessageTableColumns.maximum, measured)
+        measuredWidth = nil
+        return naturalWidth
+      }
+
+      func height(for width: CGFloat) -> CGFloat {
+        if measuredWidth != width {
+          let proposal = NSRect(x: 0, y: 0, width: width, height: .greatestFiniteMagnitude)
+          measuredHeight = text.cellSize(forBounds: proposal).height.rounded(.up)
+          measuredWidth = width
+        }
+        return measuredHeight
+      }
+
+      /// The label draws its attributed text, while the shared field editor reads the control's alignment.
+      private func aligned(_ text: NSAttributedString, to alignment: NSTextAlignment)
+        -> NSAttributedString
+      {
+        guard alignment != .left else { return text }
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = alignment
+        paragraph.lineBreakMode = .byWordWrapping
+        let displayed = NSMutableAttributedString(attributedString: text)
+        displayed.addAttribute(
+          .paragraphStyle, value: paragraph, range: NSRange(location: 0, length: text.length))
+        return displayed
+      }
+    }
+  }
+
+  /// The expanded table shares the inline grid's cells, link routing and export actions.
+  final class MacExpandedMarkdownTable: NSPanel {
+    init(table: MarkdownTable, values: NativeViewContext, owner: NSWindow) {
+      let size = owner.contentLayoutRect.size
+      super.init(
+        contentRect: CGRect(
+          x: 0, y: 0, width: min(960, max(320, size.width)),
+          height: min(640, max(240, size.height))),
+        styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+      title = "Expanded table"
+      titleVisibility = .hidden
+      isReleasedWhenClosed = false
+      isRestorable = false
+      contentMinSize = CGSize(width: 320, height: 240)
+      let style = MessageTextStyle(environment: values, code: MessageCodeFont())
+      appearance = NSAppearance(named: style.isDark ? .darkAqua : .aqua)
+      backgroundColor = style.tableColors.grid
+      let grid = ExpandedScroll(table: table, style: style, values: values)
+      let controls = MessageTableControlsView(environment: nil)
+      controls.table = table
+      controls.showsExpand = false
+      let done = closeButton()
+      let root = NSView()
+      contentView = root
+      for item in [grid, controls, done] as [NSView] {
+        item.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(item)
+      }
+      let margin = MessageTextMetrics.large
+      let buttonSize = Theme.Control.target
+      NSLayoutConstraint.activate([
+        done.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -margin),
+        done.topAnchor.constraint(equalTo: root.topAnchor, constant: margin),
+        done.widthAnchor.constraint(equalToConstant: buttonSize),
+        done.heightAnchor.constraint(equalToConstant: buttonSize),
+        controls.trailingAnchor.constraint(
+          equalTo: done.leadingAnchor, constant: -MessageTextMetrics.extraSmall),
+        controls.topAnchor.constraint(equalTo: done.topAnchor),
+        controls.widthAnchor.constraint(
+          equalToConstant: MarkdownTableControl.download.frame(in: .zero, rightToLeft: false).maxX),
+        controls.heightAnchor.constraint(equalTo: done.heightAnchor),
+        grid.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: margin),
+        grid.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -margin),
+        grid.topAnchor.constraint(equalTo: done.bottomAnchor, constant: margin),
+        grid.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -margin),
+      ])
+      initialFirstResponder = done
+    }
+
+    private func closeButton() -> NSButton {
+      let done = MacPressButton(title: "", target: self, action: #selector(closeTable))
+      done.isBordered = false
+      done.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)
+      done.imagePosition = .imageOnly
+      done.contentTintColor = .secondaryLabelColor
+      done.toolTip = "Exit fullscreen"
+      done.setAccessibilityLabel("Exit fullscreen")
+      done.setAccessibilityIdentifier("markdown.table.done")
+      done.keyEquivalent = "\u{1b}"
+      done.keyEquivalentModifierMask = []
+      return done
+    }
+
+    @objc private func closeTable() { sheetParent?.endSheet(self) }
+    override func cancelOperation(_ sender: Any?) { closeTable() }
+
+    private final class ExpandedScroll: NSScrollView {
+      let cells = MacMarkdownTable.Cells()
+      let header = Header()
+
+      init(table: MarkdownTable, style: MessageTextStyle, values: NativeViewContext) {
+        super.init(frame: .zero)
+        hasHorizontalScroller = true
+        hasVerticalScroller = true
+        autohidesScrollers = true
+        backgroundColor = style.tableColors.grid
+        borderType = .lineBorder
+        cells.openURL = TranscriptTableTextCell.openURL(in: values)
+        cells.show(table.linking(in: values), style: style)
+        header.colors = style.tableColors
+        cells.installPinnedHeader(header)
+        documentView = cells
+      }
+
+      @available(*, unavailable)
+      required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+      override func layout() {
+        super.layout()
+        cells.fit(minimumWidth: contentView.bounds.width)
+        pinHeader()
+      }
+
+      override func reflectScrolledClipView(_ clip: NSClipView) {
+        super.reflectScrolledClipView(clip)
+        if clip === contentView { pinHeader() }
+      }
+
+      private func pinHeader() {
+        let rect = NSRect(
+          x: 0, y: max(0, contentView.bounds.minY), width: cells.frame.width,
+          height: cells.headerHeight + 1)
+        if header.frame != rect { header.frame = rect }
+      }
+    }
+
+    private final class Header: NSView {
+      var colors: MessageTableColors?
+      override var isFlipped: Bool { true }
+
+      override func draw(_ dirtyRect: NSRect) {
+        guard let colors else { return }
+        colors.grid.setFill()
+        dirtyRect.fill()
+        colors.header.setFill()
+        dirtyRect.fill()
+        colors.border.setFill()
+        let border = NSRect(x: 0, y: bounds.maxY - 1, width: bounds.width, height: 1)
+        border.intersection(dirtyRect).fill()
       }
     }
   }

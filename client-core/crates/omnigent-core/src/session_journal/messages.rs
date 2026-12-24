@@ -10,6 +10,7 @@ const RESUME_WORKFLOW_WORK: &str = "Resume or restart any previously stopped bac
 /// go on with the rest of the plan (`taskActionMessage`); `None` for [`TaskAction::Stop`], which
 /// sends [`stop_plan_message`].
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn task_action_message(action: TaskAction, task_name: &str) -> Option<String> {
     let request = match action {
         TaskAction::Proceed => format!(
@@ -53,6 +54,7 @@ pub fn stop_plan_message(plan_name: Option<&str>) -> String {
 
 /// Whether `text` is a [`stop_plan_message`], whatever plan it names (`isStopPlanMessage`).
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn is_stop_plan_message(text: &str) -> bool {
     let Some(opening) = text.trim().strip_suffix(STOP_PLAN_INSTRUCTIONS) else {
         return false;

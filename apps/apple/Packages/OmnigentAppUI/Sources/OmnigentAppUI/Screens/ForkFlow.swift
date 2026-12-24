@@ -1,8 +1,15 @@
 import Foundation
 import Observation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// Where a visible form opens the fork and reports a separate start failure.
 struct ForkResultRoute {
@@ -290,5 +297,311 @@ final class ForkFlow {
     reattachedRoute = nil
     if acknowledgeUncertain { store?.acknowledgeUncertain() }
     store?.reset()
+  }
+}
+
+// MARK: - Sandbox
+
+/// The fork sheet's new sandbox, as the web's ForkSessionDialog offers it: one row per
+/// provider, the original's repositories moved to their current pushed branches, and the
+/// profile (the original's when it launched with one).
+extension ForkFlow {
+  /// A provider was chosen: read its profiles, the caller's GitHub repositories, and once the
+  /// original's repositories on their current branches.
+  func sandboxSelected(_ provider: String?) async {
+    guard let context, let store else { return }
+    if sandbox.provider != provider { sandbox.profile = nil }
+    sandbox.provider = provider
+    async let offers: Void = sandbox.load(store.catalog.value, sandboxes: store.sandboxes)
+    async let repos: Void = seedRepos(store, sourceID: context.source.id)
+    _ = await (offers, repos)
+    guard self.store === store, self.context == context, sandbox.provider == provider else {
+      return
+    }
+    // The original's profile may be past the first page, or changed since it launched.
+    await sandbox.checkChosenProfile(store.catalog.value, sandboxes: store.sandboxes)
+  }
+
+  private func seedRepos(_ store: ForkStore, sourceID: String) async {
+    await store.sandboxes.loadForkDefaults(sourceID)
+    guard self.store === store, context?.source.id == sourceID, !isSandboxSeeded,
+      let defaults = store.sandboxes.forkDefaults[sourceID]
+    else { return }
+    switch defaults {
+    case .loaded(let value):
+      sandbox.repos = value.repos.map { SandboxRepoChoice(url: $0.url, branch: $0.branch) }
+      if sandbox.profile == nil, let profile = value.profile,
+        profile.provider == sandbox.profileProvider(store.catalog.value)
+      {
+        sandbox.profile = SandboxChoices.profileOption(profile)
+      }
+      isSandboxSeeded = true
+    case .failed:
+      // The original could not be read: the copy inherits its repositories unchanged.
+      isSandboxSeeded = true
+    case .idle, .loading: break
+    }
+  }
+
+  /// Fills the sheet's sandbox rows, repositories and profile.
+  func applySandboxOptions(to options: inout ForkOptions, store: ForkStore, sourceID: String) {
+    let catalog = store.catalog.value
+    options.sandboxes = (catalog.map { sandboxProviderOptions(catalog: $0) } ?? []).map {
+      ForkSandboxOption(provider: $0.provider, label: $0.label)
+    }
+    var repositories = sandbox.repositoriesState(catalog, sandboxes: store.sandboxes)
+    switch store.sandboxes.forkDefaults[sourceID] {
+    case .loaded(let defaults):
+      repositories.notes = Dictionary(
+        defaults.notes.map { ($0.url, $0.note) }, uniquingKeysWith: { first, _ in first })
+    case .failed(let error):
+      repositories.githubError = "The original's repositories could not be read: \(error.message)"
+    case .idle, .loading, nil: break
+    }
+    options.repositories = repositories
+    options.isCheckingBranches = !isSandboxSeeded
+    options.profiles = sandbox.profilesState(catalog, sandboxes: store.sandboxes)
+    options.sandboxProblem = sandbox.problem(catalog, sandboxes: store.sandboxes)
+  }
+
+  /// The sandbox part of the request: the chosen provider, the repositories (the original's
+  /// unchanged when they could not be read) and the profile.
+  func sandboxRequest(_ choices: ForkChoices, store: ForkStore) -> ForkSandbox {
+    let catalog = store.catalog.value
+    let readOriginal = store.sandboxes.forkDefaults[context?.source.id ?? ""]?.value != nil
+    return ForkSandbox(
+      provider: choices.sandboxProvider,
+      workspaces: readOriginal
+        ? composeSandboxWorkspaces(repos: sandbox.repos.map(SandboxChoices.repo)) : nil,
+      profile: sandbox.chosenProfile(catalog))
+  }
+
+  /// `actions` with the sandbox pickers' and the folder browser's, editing this sheet.
+  func withSandboxActions(_ actions: ForkActions) -> ForkActions {
+    var actions = actions
+    sandboxActions(into: &actions)
+    return actions
+  }
+
+  /// The sandbox pickers' actions, editing this sheet's choices.
+  func sandboxActions(into actions: inout ForkActions) {
+    guard let store else { return }
+    actions.repositories = SandboxChoices.repositoryActions(store.sandboxes) { [self] in
+      sandbox.repos = $0
+    }
+    actions.profiles = SandboxChoices.profileActions(
+      sandbox.profileProvider(store.catalog.value), sandboxes: store.sandboxes
+    ) { [self] in sandbox.profile = $0 }
+    actions.sandboxSelected = { [self] provider in
+      Task {
+        guard self.store === store else { return }
+        await sandboxSelected(provider)
+      }
+    }
+    actions.browse = { [self] hostID, path in
+      guard let hostID = hostID ?? context.flatMap({ store.plan(for: $0.source).hostId }) else {
+        return .failure(FolderBrowseError(message: "Choose a host first."))
+      }
+      return await store.directory(hostID: hostID, path: path)
+        .map(NewSessionAdapter.listing)
+        .mapError { FolderBrowseError(message: $0.message) }
+    }
+  }
+}
+
+// MARK: - Fork Requests
+
+/// Submitted forks belong to the window and account even when their sheets disappear.
+@Observable
+final class ForkRequests {
+  struct Key: Hashable {
+    let owner: String
+    let source: String
+    let cutoff: String?
+    let recovery: Bool
+
+    init(_ context: ForkContext, owner: String) {
+      self.owner = owner
+      source = context.source.id
+      cutoff = context.upToResponseID
+      recovery = context.kind == .anotherDirectory
+    }
+  }
+
+  final class Pending {
+    let key: Key
+    let store: ForkStore
+    weak var form: ForkFlow?
+    var reportStartFailure: (@MainActor (String) -> Void)?
+
+    init(key: Key, store: ForkStore, form: ForkFlow) {
+      self.key = key
+      self.store = store
+      self.form = form
+    }
+  }
+
+  enum NoticeKind { case creating, created, failed }
+
+  struct Notice {
+    let kind: NoticeKind
+    let request: Pending
+    let banner: TransientBanner
+    let destination: String?
+
+    var isUncertain: Bool {
+      if case .uncertain = request.store.phase { return true }
+      return false
+    }
+  }
+
+  let owner: @MainActor () -> String?
+  private var pending: [Key: Pending] = [:]
+  private var notices: [Notice] = []
+
+  private let presentsBanners: Bool
+
+  init(presentsBanners: Bool = false, owner: @escaping @MainActor () -> String? = { "" }) {
+    self.presentsBanners = presentsBanners
+    self.owner = owner
+  }
+
+  var notice: Notice? { notices.first { $0.request.key.owner == owner() } }
+
+  func start(_ context: ForkContext, owner: String, store: ForkStore, flow: ForkFlow) -> Pending {
+    let key = Key(context, owner: owner)
+    let request = Pending(key: key, store: store, form: flow)
+    pending[key] = request
+    return request
+  }
+
+  func attach(_ context: ForkContext, owner: String, to form: ForkFlow) -> ForkStore? {
+    let key = Key(context, owner: owner)
+    guard let request = pending[key] else {
+      // Reopening a clone with a lost receipt keeps its existing retry acknowledgement.
+      guard let index = notices.firstIndex(where: { $0.request.key == key && $0.isUncertain })
+      else { return nil }
+      return notices.remove(at: index).request.store
+    }
+    if let other = request.form, other !== form { other.cancel() }
+    request.form = form
+    notices.removeAll { $0.request === request }
+    return request.store
+  }
+
+  func detach(_ store: ForkStore, from form: ForkFlow) {
+    guard let request = pending.values.first(where: { $0.store === store && $0.form === form })
+    else { return }
+    request.form = nil
+    notices.append(
+      Notice(
+        kind: .creating, request: request,
+        banner: TransientBanner(message: "Creating session…"), destination: nil))
+  }
+
+  /// An acknowledged copy can open even while the host is creating a worktree.
+  func created(_ request: Pending, sessionID: String, route: ForkResultRoute) {
+    forget(request)
+    notices.removeAll { $0.request === request }
+    if let form = attachedForm(request) {
+      let destination = form.completed(sessionID, route: route)
+      if !presentsBanners { request.reportStartFailure = destination.report }
+      return
+    }
+    releaseForm(request)
+    publish(request, kind: .created, message: "Session created", destination: sessionID)
+  }
+
+  func finish(_ request: Pending, sessionID: String?) {
+    if let sessionID {
+      guard case .forked(_, let error?) = request.store.phase else { return }
+      let warning = "The fork was created but did not start: \(error.message)"
+      if let report = request.reportStartFailure, request.key.owner == owner() {
+        report(warning)
+      } else {
+        // The source chat may be gone. The window can always reopen the existing copy.
+        notices.removeAll { $0.request === request }
+        publish(request, kind: .failed, message: warning, destination: sessionID)
+      }
+      return
+    }
+    forget(request)
+    notices.removeAll { $0.request === request }
+    guard attachedForm(request) == nil else { return }
+    let message: String
+    if case .uncertain(let error) = request.store.phase {
+      message = error.message
+    } else {
+      message =
+        "Couldn’t create the session: \(request.store.errorMessage ?? "The host did not confirm the request.")"
+    }
+    releaseForm(request)
+    publish(request, kind: .failed, message: message, destination: nil)
+  }
+
+  private func attachedForm(_ request: Pending) -> ForkFlow? {
+    guard let form = request.form, form.store === request.store, form.context != nil,
+      request.key.owner == owner()
+    else { return nil }
+    return form
+  }
+
+  private func releaseForm(_ request: Pending) {
+    if let form = request.form, form.store === request.store {
+      form.cancel(acknowledgeUncertain: false)
+    }
+  }
+
+  private func publish(
+    _ request: Pending, kind: NoticeKind, message: String, destination: String?
+  ) {
+    let notice = Notice(
+      kind: kind, request: request,
+      banner: TransientBanner(message: message, actionTitle: destination == nil ? nil : "Open"),
+      destination: destination)
+    let position = notices.firstIndex { $0.kind == .creating } ?? notices.endIndex
+    notices.insert(notice, at: position)
+  }
+
+  func dismiss(_ banner: TransientBanner) {
+    guard
+      let item = notices.first(where: {
+        $0.banner.id == banner.id && $0.request.key.owner == owner()
+      })
+    else { return }
+    notices.removeAll { $0.banner.id == item.banner.id }
+  }
+
+  func open(_ banner: TransientBanner, using show: (String) -> Void) {
+    guard let item = notice, item.banner.id == banner.id, let id = item.destination else { return }
+    dismiss(banner)
+    show(id)
+  }
+
+  private func forget(_ request: Pending) {
+    if pending[request.key] === request { pending[request.key] = nil }
+  }
+}
+
+/// Reads only while drawing the notice, leaving the window's other views untouched.
+extension ForkSheet: PageContent {}
+
+extension ForkRequests {
+  var currentBanner: NativeValue<TransientBanner?> {
+    NativeValue(
+      get: { [weak self] in
+        guard let notice = self?.notice else { return nil }
+        var banner = notice.banner
+        banner.persists = notice.kind != .created
+        switch notice.kind {
+        case .creating: banner.symbol = "clock"
+        case .failed: banner.symbol = "exclamationmark.circle"
+        case .created: break
+        }
+        return banner
+      },
+      set: { [weak self] next in
+        if next == nil, let notice = self?.notice { self?.dismiss(notice.banner) }
+      })
   }
 }

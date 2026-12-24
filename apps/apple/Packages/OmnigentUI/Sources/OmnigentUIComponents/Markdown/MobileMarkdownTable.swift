@@ -1,4 +1,5 @@
 #if os(iOS)
+  import OmnigentCoreFFI
   import OmnigentPlatform
   import UIKit
 
@@ -271,4 +272,479 @@
     }
   }
 
+  extension MobileMarkdownTable {
+    final class Cell: UILabel {
+      private var selection: MessageTextSelectionView?
+      private var link: URL?
+      private var richText: NSAttributedString?
+      weak var scroll: SelectionScroll?
+
+      override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = true
+        isAccessibilityElement = true
+        accessibilityRespondsToUserInteraction = true
+        accessibilityCustomActions = [
+          UIAccessibilityCustomAction(name: "Select Text") { [weak self] _ in
+            self?.selectForAccessibility() ?? false
+          }
+        ]
+      }
+
+      @available(*, unavailable)
+      required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+      override var canBecomeFocused: Bool { true }
+      override var canBecomeFirstResponder: Bool { true }
+
+      func show(
+        _ value: AttributedString, heading: Bool, alignment: MarkdownAlignment,
+        style: MessageTextStyle
+      ) {
+        let wasLinked = link != nil
+        link = value.link
+        let title = String(value.characters)
+        font = .systemFont(
+          ofSize: style.ramp.body, weight: style.ramp.weight(heading ? .semibold : .regular))
+        textAlignment = alignment == .center ? .center : alignment == .trailing ? .right : .left
+        if link != nil {
+          textColor = style.link
+          attributedText = NSAttributedString(
+            string: title,
+            attributes: [
+              .font: font as UIFont, .foregroundColor: textColor as UIColor,
+              .underlineStyle: (value.underlineStyle == nil ? 0 : NSUnderlineStyle.single.rawValue),
+            ])
+        } else {
+          if wasLinked { attributedText = nil }
+          text = title
+          textColor = .label
+        }
+        accessibilityLabel = title
+        accessibilityTraits = link == nil ? .staticText : .link
+        if heading { accessibilityTraits.insert(.header) }
+        if let selection { configure(selection, replacingLink: wasLinked) }
+      }
+
+      func showRichText(_ text: NSAttributedString, link: URL?, heading: Bool) {
+        self.link = link
+        numberOfLines = 0
+        if richText != text {
+          richText = text
+          attributedText = text
+        }
+        accessibilityLabel = text.string
+        accessibilityTraits = link == nil ? .staticText : .link
+        if heading { accessibilityTraits.insert(.header) }
+        if let selection { configure(selection) }
+      }
+
+      private var textFrame: CGRect {
+        if richText != nil { return bounds }
+        let height = ceil(font.lineHeight)
+        return CGRect(
+          x: MessageTextMetrics.large, y: (bounds.height - height) / 2,
+          width: max(0, bounds.width - MessageTableColumns.spacing), height: height)
+      }
+
+      func containsLink(at point: CGPoint) -> Bool {
+        link != nil && textRect(forBounds: textFrame, limitedToNumberOfLines: 1).contains(point)
+      }
+
+      func openLink() -> Bool {
+        guard let link, let action = scroll?.openURL else { return false }
+        action(link)
+        return true
+      }
+
+      override func drawText(in rect: CGRect) {
+        if selection == nil { super.drawText(in: textFrame) }
+      }
+
+      override func layoutSubviews() {
+        super.layoutSubviews()
+        selection?.frame = textFrame
+      }
+
+      func selectWord(at point: CGPoint) {
+        let field = selectable()
+        field.layoutIfNeeded()
+        let location = convert(point, to: field)
+        guard field.becomeFirstResponder(), field.selectWord(at: location) else { return }
+        let menu =
+          field.interactions.compactMap { $0 as? UIEditMenuInteraction }
+          .first { $0.delegate == nil } ?? UIEditMenuInteraction(delegate: nil)
+        if menu.view == nil { field.addInteraction(menu) }
+        menu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: location))
+      }
+
+      override func accessibilityActivate() -> Bool { openLink() || selectForAccessibility() }
+
+      private func selectForAccessibility() -> Bool {
+        let selected = selectText()
+        if selected {
+          unsafe UIAccessibility.post(notification: .layoutChanged, argument: selection)
+        }
+        return selected
+      }
+
+      override var keyCommands: [UIKeyCommand] {
+        if selection?.isFirstResponder == true {
+          let all = UIKeyCommand(
+            input: "a", modifierFlags: .command, action: #selector(selectFromKeyboard))
+          all.wantsPriorityOverSystemBehavior = true
+          return [all]
+        }
+        return [
+          UIKeyCommand(input: "\r", modifierFlags: [], action: #selector(activateFromKeyboard))
+        ]
+      }
+
+      override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if presses.contains(where: {
+          $0.type == .select || $0.key?.keyCode == .keyboardReturnOrEnter
+        }) {
+          activateFromKeyboard()
+        } else {
+          super.pressesEnded(presses, with: event)
+        }
+      }
+
+      @objc private func activateFromKeyboard() { if !openLink() { _ = selectText() } }
+
+      @objc private func selectFromKeyboard() { _ = selectText() }
+
+      private func selectText() -> Bool {
+        let field = selectable()
+        guard field.becomeFirstResponder() else { return false }
+        field.selectAll(nil)
+        return true
+      }
+
+      private func selectable() -> MessageTextSelectionView {
+        if let selection { return selection }
+        scroll?.selecting(self)
+        let field = MessageTextSelectionView(usingTextLayoutManager: false)
+        field.isScrollEnabled = false
+        field.isEditable = false
+        field.isSelectable = true
+        field.isAccessibilityElement = true
+        field.backgroundColor = .clear
+        field.textContainerInset = .zero
+        field.textContainer.lineFragmentPadding = 0
+        configure(field)
+        field.frame = textFrame
+        addSubview(field)
+        field.resigned = { [weak self] in self?.endSelection() }
+        selection = field
+        setNeedsDisplay()
+        isAccessibilityElement = false
+        accessibilityElements = [field]
+        return field
+      }
+
+      private func configure(_ field: UITextView, replacingLink: Bool = false) {
+        if richText != nil || link != nil || replacingLink {
+          let displayed = richText ?? attributedText ?? NSAttributedString(string: text ?? "")
+          if field.attributedText != displayed {
+            let range = field.selectedRange
+            field.attributedText = displayed
+            if NSMaxRange(range) <= displayed.length { field.selectedRange = range }
+          }
+        } else if field.text != text {
+          field.text = text
+        }
+        if richText == nil {
+          if field.font != font { field.font = font }
+          field.textAlignment = textAlignment
+          field.textColor = textColor
+        }
+        field.accessibilityLabel = text
+        field.accessibilityTraits = accessibilityTraits.subtracting(.link).union(.staticText)
+      }
+
+      func endSelection() {
+        guard let field = selection else { return }
+        selection = nil
+        field.resigned = nil
+        if field.isFirstResponder { field.resignFirstResponder() }
+        field.removeFromSuperview()
+        setNeedsDisplay()
+        accessibilityElements = nil
+        isAccessibilityElement = true
+      }
+    }
+  }
+
+  /// Rich cells share the grid's selection handling. Embedded links retain native text actions.
+  final class MobileRichTable: MobileMarkdownTable.SelectionScroll, NativeMeasuring,
+    UITextViewDelegate
+  {
+    private struct Value {
+      let text: NSAttributedString
+      let naturalSize: CGSize
+      let wholeLink: URL?
+      let needsTextView: Bool
+
+      init(_ text: NSMutableAttributedString) {
+        self.text = text
+        naturalSize = text.size()
+        let links = MessageTextDocument.links(in: text)
+        if links.count == 1, links[0].range.length == text.length,
+          naturalSize.width <= MessageTableColumns.maximum,
+          !text.string.contains(where: \.isNewline)
+        {
+          // The cell routes the tap. Keep the selection editor free of system link actions.
+          text.removeAttribute(.link, range: links[0].range)
+          wholeLink = links[0].url
+          needsTextView = false
+        } else {
+          wholeLink = nil
+          needsTextView = !links.isEmpty
+        }
+      }
+    }
+
+    private var rows: [[Value]] = []
+    private var naturalWidths: [CGFloat] = []
+    private var context: NativeViewContext
+    private var table: MarkdownTable?
+    private var style: MessageTextStyle?
+    private var colors: MessageTableColors
+    private let expanded: Bool
+    private lazy var measuringField = MobileRichTable.makeField()
+    private var measuredWidth: CGFloat?
+    private var layoutRows: [Row] = []
+    private var measuredSize = CGSize.zero
+    private var visibleRows: [Int: UIView] = [:]
+    private var recycled: [UIView] = []
+
+    private struct Row {
+      var frame: CGRect
+      var fields: [CGRect]
+    }
+
+    init(table: MarkdownTable, context: NativeViewContext, expanded: Bool) {
+      self.context = context
+      self.expanded = expanded
+      colors = MessageTableColors(environment: context)
+      super.init(frame: .zero)
+      showsVerticalScrollIndicator = expanded
+      update(table: table, context: context)
+    }
+
+    func update(table: MarkdownTable, context: NativeViewContext) {
+      let style = MessageTextStyle(environment: context, code: MessageCodeFont())
+      let enabledChanged = self.context.isEnabled != context.isEnabled
+      self.context = context
+      openURL = context.openURL
+      guard self.table != table || self.style != style || enabledChanged else { return }
+      self.table = table
+      self.style = style
+      colors = style.tableColors
+      let builder = MessageTextBuilder(palette: MessageTextPalette(style))
+      let rtl = context.isRightToLeft
+      let source = [table.header] + table.rows
+      var widths = Array(
+        repeating: MessageTableColumns.minimum, count: source.map(\.count).max() ?? 0)
+      var hasWholeLinks = false
+      rows = source.enumerated().map { index, row in
+        row.enumerated().map { column, value in
+          let text = builder.inline(
+            value, size: style.ramp.body, weight: index == 0 ? .semibold : .regular,
+            color: builder.palette.text)
+          let alignment = column < table.alignments.count ? table.alignments[column] : .leading
+          let paragraph = NSMutableParagraphStyle()
+          paragraph.alignment =
+            alignment == .center ? .center : (alignment == .trailing) != rtl ? .right : .left
+          paragraph.lineBreakMode = .byWordWrapping
+          let result = NSMutableAttributedString(attributedString: text)
+          result.addAttribute(
+            .paragraphStyle, value: paragraph, range: NSRange(location: 0, length: result.length))
+          let cell = Value(result)
+          widths[column] = max(
+            widths[column], min(MessageTableColumns.maximum, ceil(cell.naturalSize.width)))
+          if cell.wholeLink != nil { hasWholeLinks = true }
+          return cell
+        }
+      }
+      updateLinkGesture(enabled: hasWholeLinks)
+      naturalWidths = widths
+      backgroundColor = colors.grid
+      measuredWidth = nil
+      for (index, row) in visibleRows {
+        if rows.indices.contains(index) {
+          configure(row, at: index)
+        } else {
+          row.removeFromSuperview()
+          visibleRows[index] = nil
+          recycled.append(row)
+        }
+      }
+      setNeedsLayout()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    private static func makeField() -> UITextView {
+      let field = UITextView()
+      field.textContainerInset = .zero
+      field.textContainer.lineFragmentPadding = 0
+      field.isScrollEnabled = false
+      field.isEditable = false
+      field.isSelectable = true
+      field.backgroundColor = .clear
+      field.linkTextAttributes = [:]
+      return field
+    }
+
+    func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+      let margin = MessageTextMetrics.large
+      let natural = MessageTableColumns.totalWidth(for: naturalWidths) + 2 * margin
+      let width = max(natural, limit.width ?? 0)
+      if measuredWidth != width {
+        measuredWidth = width
+        let widths = MessageTableColumns.fittedWidths(naturalWidths, filling: width - 2 * margin)
+        var top: CGFloat = 0
+        let padding = MarkdownTableView.rowPadding
+        layoutRows = rows.map { row in
+          var offset = margin
+          var height = ceil(context.typeRamp.bodyLineHeight)
+          let fields = row.enumerated().map { column, value -> CGRect in
+            let cellWidth = widths[column]
+            let cellHeight = fieldHeight(value, width: cellWidth)
+            height = max(height, cellHeight)
+            defer { offset += cellWidth + MessageTableColumns.spacing }
+            return CGRect(
+              x: context.isRightToLeft ? width - offset - cellWidth : offset, y: padding,
+              width: cellWidth, height: cellHeight)
+          }
+          let frame = CGRect(x: 0, y: top, width: width, height: height + 2 * padding)
+          top = frame.maxY + 1
+          return Row(frame: frame, fields: fields)
+        }
+        measuredSize = CGSize(width: width, height: max(0, top - 1))
+      }
+      return CGSize(width: limit.width ?? width, height: measuredSize.height)
+    }
+
+    private func fieldHeight(_ value: Value, width: CGFloat) -> CGFloat {
+      if !value.needsTextView, value.naturalSize.width <= width {
+        return ceil(value.naturalSize.height)
+      }
+      measuringField.attributedText = value.text
+      return ceil(
+        measuringField.sizeThatFits(
+          CGSize(width: width, height: .greatestFiniteMagnitude)
+        ).height)
+    }
+
+    override func layoutSubviews() {
+      super.layoutSubviews()
+      _ = preferredSize(in: .init(width: bounds.width))
+      if contentSize != measuredSize { contentSize = measuredSize }
+      let viewport = bounds.insetBy(dx: 0, dy: -44)
+      for (index, row) in visibleRows
+      where index > 0 && !layoutRows[index].frame.intersects(viewport) {
+        visibleRows[index] = nil
+        for case let cell as MobileMarkdownTable.Cell in row.subviews { cell.endSelection() }
+        row.removeFromSuperview()
+        recycled.append(row)
+      }
+      for (index, layout) in layoutRows.enumerated() {
+        if index > 0 && !layout.frame.intersects(viewport) { continue }
+        let view = visibleRows[index] ?? mount(index)
+        var rect = layout.frame
+        if index == 0 && expanded { rect.origin.y = max(0, bounds.minY) }
+        view.place(in: rect)
+        for (child, field) in zip(view.subviews, layout.fields) { child.place(in: field) }
+      }
+      if let header = visibleRows[0] { bringSubviewToFront(header) }
+    }
+
+    private func mount(_ index: Int) -> UIView {
+      let view = recycled.popLast() ?? UIView()
+      configure(view, at: index)
+      visibleRows[index] = view
+      addSubview(view)
+      return view
+    }
+
+    private func configure(_ view: UIView, at index: Int) {
+      let values = rows[index]
+      let previous = view.subviews
+      for child in previous.dropFirst(values.count) { child.removeFromSuperview() }
+      for (column, value) in values.enumerated() {
+        let old = previous.indices.contains(column) ? previous[column] : nil
+        let child: UIView
+        if value.needsTextView {
+          let field = old as? UITextView ?? Self.makeField()
+          field.delegate = self
+          if field.attributedText != value.text { field.attributedText = value.text }
+          field.accessibilityTraits = index == 0 ? [.header, .staticText] : .staticText
+          child = field
+        } else {
+          let cell = old as? MobileMarkdownTable.Cell ?? MobileMarkdownTable.Cell()
+          cell.scroll = self
+          cell.showRichText(value.text, link: value.wholeLink, heading: index == 0)
+          child = cell
+        }
+        child.isUserInteractionEnabled = context.isEnabled
+        if child !== old {
+          old?.removeFromSuperview()
+          view.insertSubview(child, at: column)
+        }
+      }
+      view.backgroundColor = index == 0 ? colors.header : colors.grid
+    }
+
+    func textView(
+      _ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction
+    ) -> UIAction? {
+      guard case .link(let url) = textItem.content else { return defaultAction }
+      return UIAction { [weak self] _ in self?.context.openURL(url) }
+    }
+  }
+
+  final class ExpandedTableController: UIViewController {
+    private let table: MarkdownTable
+    private let context: NativeViewContext
+
+    init(table: MarkdownTable, context: NativeViewContext) {
+      self.table = table
+      self.context = context
+      super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override func loadView() {
+      let root = UIView()
+      let grid = MobileRichTable(
+        table: table.linking(in: context), context: context, expanded: true)
+      root.backgroundColor = grid.backgroundColor
+      root.addSubview(grid)
+      grid.translatesAutoresizingMaskIntoConstraints = false
+      let safe = root.safeAreaLayoutGuide
+      NSLayoutConstraint.activate([
+        grid.topAnchor.constraint(equalTo: safe.topAnchor),
+        grid.bottomAnchor.constraint(equalTo: safe.bottomAnchor),
+        grid.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+        grid.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+      ])
+      let actions = MarkdownTableControls(table: table, isExpanded: .constant(true))
+      let toolbar = actions.makeView(in: context)
+      toolbar.frame.size = actions.size
+      navigationItem.title = "Expanded table"
+      navigationItem.leftBarButtonItem = UIBarButtonItem(customView: toolbar)
+      let done = UIBarButtonItem(
+        systemItem: .done,
+        primaryAction: UIAction { [weak self] _ in self?.dismiss(animated: true) })
+      done.accessibilityIdentifier = "markdown.table.done"
+      navigationItem.rightBarButtonItem = done
+      view = root
+    }
+  }
 #endif

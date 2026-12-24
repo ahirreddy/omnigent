@@ -23,6 +23,7 @@ pub(super) const SECTION_ENTRIES: usize = 500;
 
 /// One block of the session activity surface (status, usage, plan, resources, children...).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct EventSection {
     /// Stable id, for example `usage` or `child-<id>`.
     pub id: String,

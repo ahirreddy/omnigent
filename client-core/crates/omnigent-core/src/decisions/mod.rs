@@ -113,6 +113,7 @@ pub enum UnsupportedReason {
 
 /// Codex and Antigravity persistence scopes (`_meta.persist` on accept).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum PersistMode {
     /// `session`: for the rest of this session.
     Session,
@@ -158,6 +159,7 @@ impl RememberScope {
 
 /// A Codex command approval (`params.command` and friends).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CommandApproval {
     /// The command line.
     pub command: String,
@@ -169,6 +171,7 @@ pub struct CommandApproval {
 
 /// Antigravity permission details (`phase == "agy_permission"`).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct AntigravityPermission {
     /// What Antigravity says it wants to do.
     pub action_description: Option<String>,
@@ -179,6 +182,7 @@ pub struct AntigravityPermission {
 
 /// Where a verdict a native terminal must confirm stands (`native_delivery.state`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum NativeDeliveryState {
     /// `ready`: waiting for a verdict.
     Ready,
@@ -398,6 +402,8 @@ fn codex_persist_modes(meta: Option<&Value>) -> Vec<PersistMode> {
 
 /// The page on which the user completes a browser handoff. It is already open in the session.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "BrowserHandoffPage"))]
 pub struct BrowserHandoff {
     /// Whether this page runs on the agent's machine.
     pub remote: bool,

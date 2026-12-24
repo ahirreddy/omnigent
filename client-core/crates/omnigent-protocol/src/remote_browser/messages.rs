@@ -25,6 +25,8 @@ wire_enum! {
 
 wire_enum! {
     /// Who owns a tab.
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    #[cfg_attr(feature = "uniffi", uniffi(name = "ControlOwner"))]
     pub enum Owner {
         /// The agent.
         Agent = "agent",
@@ -91,6 +93,8 @@ wire_enum! {
 
 wire_enum! {
     /// A JS dialog's kind.
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    #[cfg_attr(feature = "uniffi", uniffi(name = "RemoteDialogKind"))]
     pub enum DialogKind {
         /// `alert()`.
         Alert = "alert",
@@ -107,6 +111,8 @@ wire_enum! {
 
 wire_enum! {
     /// Why a tab ended.
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    #[cfg_attr(feature = "uniffi", uniffi(name = "RemoteTabClosedReason"))]
     pub enum TabClosedReason {
         /// Closed by the agent, the user or the session's end.
         Closed = "closed",
@@ -253,6 +259,8 @@ wire_enum! {
 
 wire_enum! {
     /// Who created a tab.
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    #[cfg_attr(feature = "uniffi", uniffi(name = "TabCreator"))]
     pub enum CreatedBy {
         /// The agent.
         Agent = "agent",
@@ -488,7 +496,9 @@ pub struct ScrollMetrics {
 }
 
 /// A pending agent handoff (`browser_request_human`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "RemoteBrowserHandoff"))]
 pub struct Handoff {
     /// The elicitation id.
     pub id: String,
@@ -569,6 +579,8 @@ pub struct HostHello {
 
 /// `nav`: the page's navigation state.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "RemoteBrowserNav"))]
 pub struct NavState {
     /// Current URL.
     pub url: String,
@@ -632,7 +644,9 @@ pub struct ControlUpdate {
 }
 
 /// `dialog`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "RemoteBrowserDialog"))]
 pub struct DialogOpened {
     /// Id for `dialog_reply`.
     pub id: String,
@@ -650,6 +664,8 @@ pub struct DialogOpened {
 
 /// `stats`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "RemoteBrowserStats"))]
 pub struct Stats {
     /// Frames per second sent.
     pub fps: f64,
@@ -793,7 +809,9 @@ pub struct KeyEvent {
 }
 
 /// A UTF-16 range.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "ImeRange"))]
 pub struct TextRange {
     /// Start offset.
     pub start: u32,

@@ -29,6 +29,7 @@ const TRANSPORT_STREAM: &str = "video/mp2t";
 
 /// A 3D model format the viewer reads (web `ModelFormat`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum ModelFormat {
     /// Stereolithography, binary or text.
     Stl,
@@ -143,6 +144,7 @@ const MAX_CHAPTER_TITLE: usize = 500;
 
 /// One chapter of a recording: where it starts and ends, in seconds, and its title.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct VideoChapter {
     /// Start, in seconds.
     pub time: f64,

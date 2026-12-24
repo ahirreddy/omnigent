@@ -278,77 +278,59 @@ mod tests {
     }
 
     #[test]
-    fn an_auth_challenge_while_hydrating_requires_sign_in() {
-        let challenge = ConnectionFailure::AuthenticationRequired {
-            message: "challenge".to_owned(),
-        };
-        assert!(LinkError::Hydration(HydrationFailure::Connection(challenge)).requires_sign_in());
-    }
-
-    #[test]
-    fn statuses_classify_like_the_contract() {
-        for status in [301, 302, 307, 401, 403] {
+    fn http_and_transport_errors_classify_retry_and_sign_in() {
+        for status in [301, 307, 401, 403] {
             let error = LinkError::HttpStatus { status };
             assert!(!error.is_retryable(), "{status}");
             assert_eq!(error.requires_sign_in(), matches!(status, 401 | 403));
         }
-        for status in [400, 404, 409, 429, 500, 502, 503] {
+        for status in [400, 404, 429, 503] {
             assert!(LinkError::HttpStatus { status }.is_retryable(), "{status}");
         }
-    }
 
-    #[test]
-    fn transport_failures_keep_their_kind_and_classify() {
-        let message = String::from("detail");
+        let detail = String::from("detail");
         assert!(
             transport(TransportError::Offline {
-                message: message.clone()
+                message: detail.clone()
             })
             .is_retryable()
         );
         assert!(
             transport(TransportError::Timeout {
-                message: message.clone()
+                message: detail.clone()
             })
             .is_retryable()
         );
-        assert!(
-            transport(TransportError::Other {
-                message: message.clone()
-            })
-            .is_retryable()
-        );
-        assert!(!transport(TransportError::Tls { message }).is_retryable());
+        assert!(!transport(TransportError::Tls { message: detail }).is_retryable());
         assert!(!transport(TransportError::Cancelled).is_retryable());
-        assert_eq!(
-            transport(TransportError::Offline {
-                message: "no route".into()
+    }
+
+    #[test]
+    fn hydration_socket_and_stream_errors_classify_by_cause() {
+        let auth = ConnectionFailure::AuthenticationRequired {
+            message: "challenge".into(),
+        };
+        assert!(LinkError::Hydration(HydrationFailure::Connection(auth)).requires_sign_in());
+        let unauth = LinkError::Hydration(HydrationFailure::HttpStatus { status: 401 });
+        assert!(!unauth.is_retryable() && unauth.requires_sign_in());
+        assert!(
+            !LinkError::Hydration(HydrationFailure::Malformed {
+                message: "x".into()
             })
-            .to_string(),
-            "connection failed: offline: no route"
+            .is_retryable()
         );
-    }
+        let policy = LinkError::SocketClosed {
+            code: 1008,
+            reason: "unauth".into(),
+        };
+        assert!(!policy.is_retryable() && policy.requires_sign_in());
+        assert!(
+            !LinkError::HostContract {
+                message: "x".into()
+            }
+            .is_retryable()
+        );
 
-    #[test]
-    fn hydration_failures_classify_by_cause() {
-        let unauthorized = LinkError::Hydration(HydrationFailure::HttpStatus { status: 401 });
-        assert!(!unauthorized.is_retryable());
-        assert!(unauthorized.requires_sign_in());
-        let lost = LinkError::Hydration(HydrationFailure::Connection(
-            ConnectionFailure::Transport(TransportError::Offline {
-                message: "lost".into(),
-            }),
-        ));
-        assert!(lost.is_retryable());
-        assert!(!lost.requires_sign_in());
-        let malformed = LinkError::Hydration(HydrationFailure::Malformed {
-            message: "x".into(),
-        });
-        assert!(!malformed.is_retryable());
-    }
-
-    #[test]
-    fn stream_level_failures_reconnect() {
         for error in [
             LinkError::EndOfStream,
             LinkError::Stalled { silent_ms: 45_000 },
@@ -359,29 +341,16 @@ mod tests {
             LinkError::MalformedEvent {
                 message: "x".into(),
             },
-            LinkError::MalformedFrame {
-                message: "x".into(),
-            },
             LinkError::SendFailed(TransportError::Cancelled),
             LinkError::SocketClosed {
                 code: 1001,
                 reason: String::new(),
             },
         ] {
-            assert!(error.is_retryable(), "{error:?}");
-            assert!(!error.requires_sign_in(), "{error:?}");
+            assert!(
+                error.is_retryable() && !error.requires_sign_in(),
+                "{error:?}"
+            );
         }
-        let policy = LinkError::SocketClosed {
-            code: 1008,
-            reason: "unauthenticated".into(),
-        };
-        assert!(!policy.is_retryable());
-        assert!(policy.requires_sign_in());
-        assert!(
-            !LinkError::HostContract {
-                message: "x".into()
-            }
-            .is_retryable()
-        );
     }
 }

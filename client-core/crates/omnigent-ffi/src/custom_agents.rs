@@ -3,6 +3,10 @@
 //! core client's.
 
 use omnigent_core::custom_agents as core;
+pub use omnigent_core::custom_agents::{
+    AgentConfig, AgentConfigEdit, AgentMcpServer, AgentRemoval, CredentialAction, CredentialEdit,
+    McpServerEdit,
+};
 
 use crate::client::ClientCore;
 use crate::errors::CoreError;
@@ -150,212 +154,6 @@ impl From<core::ManagedAgent> for ManagedAgent {
     }
 }
 
-/// An MCP server in an agent's configuration.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct AgentMcpServer {
-    /// Tool name.
-    pub name: String,
-    /// `http` or `stdio`.
-    pub transport: String,
-    /// Endpoint.
-    pub url: Option<String>,
-    /// Executable.
-    pub command: Option<String>,
-    /// Arguments.
-    pub args: Vec<String>,
-    /// Can be changed here.
-    pub editable: bool,
-    /// Description; may be empty.
-    #[uniffi(default)]
-    pub description: String,
-    /// The names of its stored headers (`http`) or environment variables (`stdio`).
-    #[uniffi(default)]
-    pub credential_names: Vec<String>,
-}
-
-/// What an edit does to one stored credential of an MCP server.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum CredentialAction {
-    /// Leave the stored value.
-    #[default]
-    Keep,
-    /// Store a new value.
-    Replace,
-    /// Remove it.
-    Remove,
-}
-
-/// A header or environment variable in the MCP server editor.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct CredentialEdit {
-    /// Name.
-    pub name: String,
-    /// The new value, for `Replace`.
-    pub value: String,
-    /// What to do.
-    pub action: CredentialAction,
-    /// The server already stores it.
-    pub existing: bool,
-}
-
-/// An added or changed MCP server in the agent editor.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct McpServerEdit {
-    /// Tool name.
-    pub name: String,
-    /// `http` or `stdio`.
-    pub transport: String,
-    /// Description; blank clears it.
-    pub description: String,
-    /// Endpoint, for `http`.
-    pub url: String,
-    /// Executable, for `stdio`.
-    pub command: String,
-    /// Arguments, for `stdio`.
-    pub args: Vec<String>,
-    /// Headers or environment variables.
-    pub credentials: Vec<CredentialEdit>,
-}
-
-impl From<McpServerEdit> for core::McpServerEdit {
-    fn from(edit: McpServerEdit) -> Self {
-        Self {
-            name: edit.name,
-            transport: edit.transport,
-            description: edit.description,
-            url: edit.url,
-            command: edit.command,
-            args: edit.args,
-            credentials: edit
-                .credentials
-                .into_iter()
-                .map(|credential| core::CredentialEdit {
-                    name: credential.name,
-                    value: credential.value,
-                    action: match credential.action {
-                        CredentialAction::Keep => core::CredentialAction::Keep,
-                        CredentialAction::Replace => core::CredentialAction::Replace,
-                        CredentialAction::Remove => core::CredentialAction::Remove,
-                    },
-                    existing: credential.existing,
-                })
-                .collect(),
-        }
-    }
-}
-
-/// An agent's configuration and its revision.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct AgentConfig {
-    /// Agent id.
-    pub id: String,
-    /// Name.
-    pub name: String,
-    /// Version.
-    pub version: u64,
-    /// Description.
-    pub description: Option<String>,
-    /// Instructions.
-    pub instructions: Option<String>,
-    /// Model.
-    pub model: Option<String>,
-    /// Harness.
-    pub harness: Option<String>,
-    /// MCP servers.
-    pub mcp_servers: Vec<AgentMcpServer>,
-    /// The revision to send with a change.
-    pub etag: Option<String>,
-}
-
-impl From<core::AgentConfig> for AgentConfig {
-    fn from(config: core::AgentConfig) -> Self {
-        Self {
-            id: config.id,
-            name: config.name,
-            version: config.version,
-            description: config.description,
-            instructions: config.instructions,
-            model: config.model,
-            harness: config.harness,
-            mcp_servers: config
-                .mcp_servers
-                .into_iter()
-                .map(|server| AgentMcpServer {
-                    name: server.name,
-                    transport: server.transport,
-                    url: server.url,
-                    command: server.command,
-                    args: server.args,
-                    editable: server.editable,
-                    description: server.description,
-                    credential_names: server.credential_names,
-                })
-                .collect(),
-            etag: config.etag,
-        }
-    }
-}
-
-impl From<AgentConfig> for core::AgentConfig {
-    fn from(config: AgentConfig) -> Self {
-        Self {
-            id: config.id,
-            name: config.name,
-            version: config.version,
-            description: config.description,
-            instructions: config.instructions,
-            model: config.model,
-            harness: config.harness,
-            mcp_servers: config
-                .mcp_servers
-                .into_iter()
-                .map(|server| core::AgentMcpServer {
-                    name: server.name,
-                    transport: server.transport,
-                    url: server.url,
-                    command: server.command,
-                    args: server.args,
-                    editable: server.editable,
-                    description: server.description,
-                    credential_names: server.credential_names,
-                })
-                .collect(),
-            etag: config.etag,
-        }
-    }
-}
-
-/// The editable fields of an agent's configuration.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct AgentConfigEdit {
-    /// Description; blank clears it.
-    pub description: String,
-    /// Instructions.
-    pub instructions: String,
-    /// Model.
-    pub model: String,
-    /// Harness.
-    pub harness: String,
-    /// MCP servers to remove, by name.
-    pub removed_mcp_servers: Vec<String>,
-    /// MCP servers to add, or editable ones to change.
-    #[uniffi(default)]
-    pub mcp_servers: Vec<McpServerEdit>,
-}
-
-impl From<AgentConfigEdit> for core::AgentConfigEdit {
-    fn from(edit: AgentConfigEdit) -> Self {
-        Self {
-            description: edit.description,
-            instructions: edit.instructions,
-            model: edit.model,
-            harness: edit.harness,
-            removed_mcp_servers: edit.removed_mcp_servers,
-            mcp_servers: edit.mcp_servers.into_iter().map(Into::into).collect(),
-        }
-    }
-}
-
 /// A session created with an unsaved custom agent, and its start on the host.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct BundledSession {
@@ -363,27 +161,6 @@ pub struct BundledSession {
     pub receipt: crate::creation::CreationReceipt,
     /// The start on the host; a failure leaves the session created.
     pub launch: crate::fork::RunnerLaunch,
-}
-
-/// What removing an agent did.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum AgentRemoval {
-    /// Removed.
-    Removed,
-    /// Sessions still use it; nothing was removed.
-    InUse {
-        /// The server's explanation.
-        message: String,
-    },
-}
-
-impl From<core::AgentRemoval> for AgentRemoval {
-    fn from(removal: core::AgentRemoval) -> Self {
-        match removal {
-            core::AgentRemoval::Removed => Self::Removed,
-            core::AgentRemoval::InUse { message } => Self::InUse { message },
-        }
-    }
 }
 
 impl ClientCore {
@@ -461,7 +238,7 @@ impl ClientCore {
         let boundary = self.multipart_boundary()?;
         let created = self
             .sessions()
-            .create_session_with_agent(&draft.into(), &selection.into(), &title, &boundary)
+            .create_session_with_agent(&draft.into(), &selection, &title, &boundary)
             .await
             .map_err(CoreError::from)?;
         Ok(BundledSession {
@@ -497,7 +274,6 @@ impl ClientCore {
         self.sessions()
             .agent_config(&agent_id)
             .await
-            .map(Into::into)
             .map_err(CoreError::from)
     }
 
@@ -513,16 +289,14 @@ impl ClientCore {
         current: AgentConfig,
         edit: AgentConfigEdit,
     ) -> Result<AgentConfig, CoreError> {
-        let current = core::AgentConfig::from(current);
-        let patch = core::config_patch(&current, &edit.into())
+        let patch = core::config_patch(&current, &edit)
             .map_err(|reason| omnigent_core::SessionError::InvalidInput { reason })?;
         if patch.as_object().is_some_and(serde_json::Map::is_empty) {
-            return Ok(current.into());
+            return Ok(current);
         }
         self.sessions()
             .update_agent_config(&current.id, current.etag.as_deref(), &patch)
             .await
-            .map(Into::into)
             .map_err(CoreError::from)
     }
 
@@ -540,7 +314,6 @@ impl ClientCore {
         self.sessions()
             .remove_agent(&agent_id, force)
             .await
-            .map(Into::into)
             .map_err(CoreError::from)
     }
 }

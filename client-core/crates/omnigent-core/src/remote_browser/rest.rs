@@ -133,7 +133,9 @@ impl RemoteBrowserError {
     clippy::struct_excessive_bools,
     reason = "independent facts of the wire resource, mirrored one to one as an FFI record"
 )]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "RemoteBrowserTab"))]
 pub struct BrowserTab {
     /// Tab id.
     pub id: String,
@@ -164,7 +166,9 @@ pub struct BrowserTab {
 }
 
 /// One browser profile on the session's machine.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "RemoteBrowserProfile"))]
 pub struct BrowserProfile {
     /// Name.
     pub name: String,

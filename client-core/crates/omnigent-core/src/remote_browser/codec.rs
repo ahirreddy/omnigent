@@ -211,6 +211,8 @@ pub fn annex_b(units: &[Vec<u8>]) -> Vec<u8> {
 
 /// One SPS and one PPS, without start codes or emulation-prevention changes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "H264ParameterSets"))]
 pub struct ParameterSets {
     /// The sequence parameter set NAL unit.
     pub sps: Vec<u8>,
@@ -305,6 +307,7 @@ pub fn annex_b_to_avcc(access_unit: &[u8]) -> Result<AvccUnit, CodecError> {
 
 /// A frame ready for the platform decoder.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct VideoFrame {
     /// The H.264 stream.
     pub stream_id: u32,

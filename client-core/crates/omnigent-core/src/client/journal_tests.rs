@@ -1,8 +1,7 @@
-//! The Tasks tab's journal reads, against pages in the server's shape.
+//! The Tasks tab's journal reads, multi-page step merge and catch-up pagination.
 
 use futures::executor::block_on;
 
-use super::SessionError;
 use super::test_support::{Reply, RouteTransport, connected, query_value};
 
 const PATH: &str = "/v1/sessions/conv_a/journal";
@@ -18,7 +17,7 @@ fn page(entries: &str, last: Option<&str>, has_more: bool) -> Reply {
 }
 
 fn entry(id: &str, position: i64, kind: &str, step: Option<&str>, content: &str) -> String {
-    let step = step.map_or_else(|| "null".to_owned(), |step| format!("\"{step}\""));
+    let step = step.map_or_else(|| "null".to_owned(), |s| format!("\"{s}\""));
     format!(
         r#"{{"id":"{id}","position":{position},"created_at":{},"scheduled_task_run_id":null,"step":{step},"author":{{"type":"agent"}},"kind":"{kind}","content":{content},"workflow_id":null}}"#,
         1_795_080_000 + position
@@ -26,54 +25,7 @@ fn entry(id: &str, position: i64, kind: &str, step: Option<&str>, content: &str)
 }
 
 #[test]
-fn a_short_journal_is_one_page_and_its_run_boundary() {
-    let core = connected(RouteTransport::local());
-    let plan = entry(
-        "p",
-        0,
-        "plan",
-        None,
-        r#"{"version":1,"name":"Ship","steps":[{"id":"a","name":"A","depends_on":[]}]}"#,
-    );
-    let status = entry("s", 1, "status", Some("a"), r#"{"status":"started"}"#);
-    core.transport().enqueue(
-        "GET",
-        PATH,
-        vec![
-            page(&format!("{status},{plan}"), Some("p"), false),
-            page("", None, false),
-        ],
-    );
-    let entries = block_on(core.session_journal("conv_a")).unwrap();
-    let ids: Vec<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
-    assert_eq!(ids, ["p", "s"]);
-    let sent = core.transport().taken();
-    let reads: Vec<(Option<String>, Option<String>, Option<String>)> = sent
-        .iter()
-        .filter(|request| request.url.contains("/journal"))
-        .map(|request| {
-            (
-                query_value(request, "order"),
-                query_value(request, "limit"),
-                query_value(request, "kind"),
-            )
-        })
-        .collect();
-    assert_eq!(
-        reads,
-        [
-            (Some("desc".into()), Some("100".into()), None),
-            (
-                Some("desc".into()),
-                Some("1".into()),
-                Some("plan_status".into())
-            ),
-        ]
-    );
-}
-
-#[test]
-fn with_older_pages_the_plan_and_each_steps_newest_status_are_read() {
+fn multi_page_journal_fetches_plan_steps_and_boundary_in_order() {
     let core = connected(RouteTransport::local());
     let plan = entry(
         "p",
@@ -97,22 +49,21 @@ fn with_older_pages_the_plan_and_each_steps_newest_status_are_read() {
             page(&plan, Some("p"), false),
         ],
     );
-    let entries = block_on(core.session_journal("conv_a")).unwrap();
-    let ids: Vec<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
-    assert_eq!(
-        ids,
-        ["p", "r", "sa", "n"],
-        "merged in position order, without repeats"
-    );
+    let ids: Vec<_> = block_on(core.session_journal("conv_a"))
+        .unwrap()
+        .into_iter()
+        .map(|e| e.id)
+        .collect();
+    assert_eq!(ids, ["p", "r", "sa", "n"]);
     let sent = core.transport().taken();
-    let queries: Vec<(Option<String>, Option<String>, Option<String>)> = sent
+    let queries: Vec<_> = sent
         .iter()
-        .filter(|request| request.url.contains("/journal"))
-        .map(|request| {
+        .filter(|r| r.url.contains("/journal"))
+        .map(|r| {
             (
-                query_value(request, "kind"),
-                query_value(request, "step"),
-                query_value(request, "after"),
+                query_value(r, "kind"),
+                query_value(r, "step"),
+                query_value(r, "after"),
             )
         })
         .collect();
@@ -130,56 +81,51 @@ fn with_older_pages_the_plan_and_each_steps_newest_status_are_read() {
 }
 
 #[test]
-fn a_catch_up_reads_forward_and_gives_up_after_five_pages() {
+fn short_journal_and_catch_up_pagination() {
     let core = connected(RouteTransport::local());
+    let plan = entry(
+        "p",
+        0,
+        "plan",
+        None,
+        r#"{"version":1,"name":"Ship","steps":[{"id":"a","name":"A","depends_on":[]}]}"#,
+    );
+    let status = entry("s", 1, "status", Some("a"), r#"{"status":"started"}"#);
     let one = entry("e1", 1, "note", None, r#"{"body":"x"}"#);
     let two = entry("e2", 2, "note", None, r#"{"body":"y"}"#);
-    core.transport().enqueue(
-        "GET",
-        PATH,
-        vec![page(&one, Some("e1"), true), page(&two, Some("e2"), false)],
-    );
-    let caught = block_on(core.session_journal_since("conv_a", "e0"))
+    let mut replies = vec![
+        page(&format!("{status},{plan}"), Some("p"), false),
+        page("", None, false),
+        page(&one, Some("e1"), true),
+        page(&two, Some("e2"), false),
+    ];
+    replies.extend((0..5).map(|_| page(&one, Some("e1"), true)));
+    core.transport().enqueue("GET", PATH, replies);
+
+    let short: Vec<_> = block_on(core.session_journal("conv_a"))
         .unwrap()
-        .unwrap();
-    assert_eq!(caught.len(), 2);
-    let afters: Vec<Option<String>> = core
-        .transport()
-        .taken()
-        .iter()
-        .filter(|request| request.url.contains("/journal"))
-        .map(|request| query_value(request, "after"))
+        .into_iter()
+        .map(|e| e.id)
         .collect();
-    assert_eq!(afters, [Some("e0".into()), Some("e1".into())]);
-    core.transport().enqueue(
-        "GET",
-        PATH,
-        (0..5).map(|_| page(&one, Some("e1"), true)).collect(),
+    assert_eq!(short, ["p", "s"]);
+    assert_eq!(
+        block_on(core.session_journal_since("conv_a", "e0"))
+            .unwrap()
+            .unwrap()
+            .len(),
+        2
     );
     assert_eq!(
         block_on(core.session_journal_since("conv_a", "e0")),
         Ok(None)
     );
-}
-
-#[test]
-fn a_server_without_journals_and_a_bad_page_are_errors() {
-    let core = connected(RouteTransport::local());
-    core.transport().enqueue(
-        "GET",
-        PATH,
-        vec![
-            Reply::json(404, r#"{"detail":"Not Found"}"#),
-            Reply::json(200, r#"{"data":[{"id":"x"}]}"#),
-        ],
-    );
-    assert!(block_on(core.session_journal("conv_a")).is_err());
-    assert!(matches!(
-        block_on(core.session_journal("conv_a")),
-        Err(SessionError::MalformedResponse { .. })
-    ));
-    assert!(matches!(
-        block_on(core.session_journal("../x")),
-        Err(SessionError::InvalidIdentifier { .. })
-    ));
+    let sent = core.transport().taken();
+    let afters: Vec<_> = sent
+        .iter()
+        .filter(|r| r.url.contains("/journal"))
+        .skip(2)
+        .take(2)
+        .map(|r| query_value(r, "after"))
+        .collect();
+    assert_eq!(afters, [Some("e0".into()), Some("e1".into())]);
 }

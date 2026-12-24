@@ -1,5 +1,7 @@
+import CryptoKit
 public import Foundation
 public import Observation
+import OmnigentRemoteBrowser
 public import OmnigentUIComponents
 
 /// A window's saved page and session groups, including each group's local view.
@@ -393,5 +395,553 @@ extension TabPersistence {
 
   func fileURL(_ key: String) -> URL {
     directory.appending(path: "\(key).json", directoryHint: .notDirectory)
+  }
+}
+
+// MARK: - Accounts
+
+extension TabPersistence {
+  /// The store under `Application Support/<bundle id>`.
+  /// - Parameters:
+  ///   - bundleID: The app's bundle id.
+  ///   - isDemo: The app runs the offline demo server.
+  /// - Returns: The store.
+  /// - Throws: When Application Support cannot be located.
+  public static func applicationSupport(bundleID: String, isDemo: Bool = false) throws
+    -> TabPersistence
+  {
+    let base = try FileManager.default.url(
+      for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+    return TabPersistence(directory: directory(in: base, bundleID: bundleID, isDemo: isDemo))
+  }
+
+  /// `<base>/<bundle id>/Tabs`, or `Demo Tabs` for the demo: its server URL is the local
+  /// server's, whose saved tabs it must neither restore nor overwrite.
+  static func directory(in base: URL, bundleID: String, isDemo: Bool) -> URL {
+    base.appending(path: bundleID, directoryHint: .isDirectory)
+      .appending(path: isDemo ? "Demo Tabs" : "Tabs", directoryHint: .isDirectory)
+  }
+
+  #if os(macOS)
+    /// The only window left by the remembered account, without claiming its page before sign-in.
+    public func savedWorkspace(for server: URL, defaults: UserDefaults) -> UUID? {
+      let address = server.absoluteString
+      guard let user = RememberedAccounts(defaults: defaults).user(for: address), !user.isEmpty,
+        let file = load(Self.key(address, viewerID: user), server: address),
+        file.server == address, file.windows.count == 1, let record = file.windows.first,
+        record.launch != launch
+      else { return nil }
+      return record.window
+    }
+  #endif
+
+  /// Ownerless history can only be attributed to the local runtime after it confirms its mode.
+  @discardableResult
+  func adoptSingleUserHistory(server: String, viewerID: String, confirmed: Bool) -> Bool {
+    guard confirmed, viewerID == "local" else { return false }
+    let key = Self.key(server, viewerID: viewerID)
+    let legacyKey = Self.key(server)
+    guard FileManager.default.fileExists(atPath: fileURL(legacyKey).path),
+      var owned = load(key, server: server), !owned.adoptedLegacy,
+      let legacy = load(legacyKey, server: server)
+    else { return false }
+    owned.sessions.merge(legacy.sessions) { existing, _ in existing }
+    let known = Set(owned.windows.map(\.window))
+    owned.windows += legacy.windows.filter { !known.contains($0.window) }
+    owned.adoptedLegacy = true
+    files[key] = owned
+    scheduleSave(server: server, viewerID: viewerID)
+    return true
+  }
+
+  /// Forgets sessions' tabs: the sessions were archived or deleted.
+  /// - Parameters:
+  ///   - sessionIDs: The sessions.
+  ///   - server: The server's URL.
+  ///   - viewerID: The owner of the saved tabs.
+  public func removeSessions(_ sessionIDs: Set<String>, server: String, viewerID: String? = nil) {
+    let key = Self.key(server, viewerID: viewerID)
+    let now = Date()
+    for id in sessionIDs { removedAt["\(key)/\(id)"] = now }
+    guard var file = load(key, server: server) else { return }
+    let before = file.sessions.count + file.unavailable.count
+    for id in sessionIDs {
+      file.sessions[id] = nil
+      file.unavailable[id] = nil
+      availablePeers["\(key)/\(id)"] = nil
+    }
+    files[key] = file
+    if file.sessions.count + file.unavailable.count != before {
+      scheduleSave(server: server, viewerID: viewerID)
+    }
+  }
+
+  func retirePeer(_ window: UUID, in key: String) {
+    guard let file = files[key] else { return }
+    for id in file.unavailable.keys { availablePeers["\(key)/\(id)"]?.remove(window) }
+  }
+
+  /// Captures the affected pages before their live views detach, including pending edits in other windows.
+  func suspendSessions(_ ids: Set<String>, window: UUID, server: String, viewerID: String) {
+    let key = Self.key(server, viewerID: viewerID)
+    guard var file = load(key, server: server) else { return }
+    var changed = false
+    for id in ids {
+      let scope = "\(key)/\(id)"
+      let suspended = file.unavailable[id] != nil
+      if suspended, availablePeers[scope]?.remove(window) == nil { continue }
+      var peers: Set<UUID> = []
+      for (peer, provider) in groupProviders[key] ?? [:] where !suspended || peer == window {
+        guard let group = provider(id) else { continue }
+        if peer != window { peers.insert(peer) }
+        merge(group, of: id, into: &file, key: key)
+        let view = TabWindowView(group.snapshot)
+        if let index = file.windows.firstIndex(where: { $0.window == peer }) {
+          file.windows[index].views[id] = view
+        } else {
+          file.windows.append(
+            TabWindowRecord(
+              window: peer, launch: launch, savedAt: Date(),
+              page: nil, views: [id: view]))
+        }
+      }
+      if let record = file.sessions.removeValue(forKey: id) {
+        file.unavailable[id] = record
+        availablePeers[scope] = peers
+      }
+      if file.unavailable[id] != nil { changed = true }
+    }
+    guard changed else { return }
+    files[key] = file
+    scheduleSave(server: server, viewerID: viewerID)
+  }
+
+  /// Reconciles saved groups only against this account's live rows. An archived session stays closed.
+  @discardableResult
+  func reconcileUnavailable(_ listed: [String: Bool], server: String, viewerID: String) -> Bool {
+    let key = Self.key(server, viewerID: viewerID)
+    guard var file = load(key, server: server), !file.unavailable.isEmpty else { return false }
+    var changed = false
+    for (id, record) in file.unavailable {
+      guard let archived = listed[id] else { continue }
+      file.unavailable[id] = nil
+      availablePeers["\(key)/\(id)"] = nil
+      if archived {
+        removedAt["\(key)/\(id)"] = Date()
+      } else if !SessionTabGroups.isDefault(record.snapshot) {
+        file.sessions[id] = record
+      }
+      changed = true
+    }
+    if changed {
+      files[key] = file
+      scheduleSave(server: server, viewerID: viewerID)
+    }
+    return changed
+  }
+
+  /// A file name for a server: a digest of its normalized URL.
+  static func key(_ server: String, viewerID: String? = nil) -> String {
+    var text = server.lowercased()
+    while text.hasSuffix("/") { text.removeLast() }
+    if let viewerID {
+      // The core supplies canonical API roots. Server path and user id are case sensitive.
+      var root = server
+      while root.hasSuffix("/") { root.removeLast() }
+      text = root + "\n" + viewerID
+    }
+    let digest = SHA256.hash(data: Data(text.utf8))
+    return digest.prefix(12).map { byte in
+      let hex = String(byte, radix: 16)
+      return hex.count == 1 ? "0\(hex)" : hex
+    }.joined()
+  }
+}
+
+// MARK: - Tab File
+
+/// One server's saved tabs: each session's group and each window's page. Format 1 saved whole
+/// windows of tabs that spanned sessions; it is read by grouping them (``TabMigration``).
+nonisolated struct TabFile: Codable, Sendable {
+  var version: Int
+  var adoptedLegacy = false
+  /// The server, for people reading the file.
+  var server: String
+  var windows: [TabWindowRecord]
+  /// Each session's tabs, by session id; a session showing just its chat has none.
+  var sessions: [String: TabGroupRecord]
+
+  /// Groups removed from the live list, available again only after the server lists the session.
+  var unavailable: [String: TabGroupRecord] = [:]
+
+  init(
+    version: Int, server: String, windows: [TabWindowRecord] = [],
+    sessions: [String: TabGroupRecord] = [:]
+  ) {
+    self.version = version
+    self.server = server
+    self.windows = windows
+    self.sessions = sessions
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case version, server, windows, sessions, unavailable, adoptedLegacy
+  }
+
+  func write(to url: URL) throws {
+    try FileManager.default.createDirectory(
+      at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try JSONEncoder.tabs.encode(self).write(to: url, options: .atomic)
+  }
+
+  init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    adoptedLegacy = try container.decodeIfPresent(Bool.self, forKey: .adoptedLegacy) ?? false
+    version = try container.decode(Int.self, forKey: .version)
+    server = try container.decode(String.self, forKey: .server)
+    guard version >= 2 else {
+      let legacy = try container.decode([LegacyWindowRecord].self, forKey: .windows)
+      (windows, sessions) = TabMigration.migrate(legacy)
+      return
+    }
+    unavailable =
+      try container.decodeIfPresent([String: TabGroupRecord].self, forKey: .unavailable) ?? [:]
+    windows = try container.decodeIfPresent([TabWindowRecord].self, forKey: .windows) ?? []
+    sessions =
+      try container.decodeIfPresent([String: TabGroupRecord].self, forKey: .sessions) ?? [:]
+  }
+}
+
+/// One window's page: the session or session-less page it showed.
+nonisolated struct TabWindowRecord: Codable, Sendable, Equatable {
+  var window: UUID
+  /// The launch that wrote it; records from this launch are never adopted by another window.
+  var launch: UUID
+  var savedAt: Date
+  /// A session's chat for a session, else the page; `nil` for nothing.
+  var page: AppTabContent?
+  var views: [String: TabWindowView] = [:]
+}
+
+nonisolated extension TabWindowRecord {
+  private enum CodingKeys: String, CodingKey { case window, launch, savedAt, page, views }
+
+  init(from decoder: any Decoder) throws {
+    let data = try decoder.container(keyedBy: CodingKeys.self)
+    window = try data.decode(UUID.self, forKey: .window)
+    launch = try data.decode(UUID.self, forKey: .launch)
+    savedAt = try data.decode(Date.self, forKey: .savedAt)
+    page = try data.decodeIfPresent(AppTabContent.self, forKey: .page)
+    views = (try? data.decode([String: TabWindowView].self, forKey: .views)) ?? [:]
+  }
+}
+
+/// A restored window keeps its selection and panes while obtaining current shared tabs.
+nonisolated struct TabWindowView: Equatable, Codable, Sendable {
+  var selectedID: String?
+  var split: TabSplitSnapshot?
+  var layout: PaneLayout<String>?
+  var alternatePanes: SavedTabPanes?
+  var pages: [String: BrowserPage] = [:]
+
+  struct BrowserPage: Equatable, Codable, Sendable {
+    var id: UUID
+    var title: String?
+    var state: Data?
+  }
+
+  init(_ snapshot: TabWindowSnapshot) {
+    selectedID = snapshot.selectedID
+    split = snapshot.split
+    layout = snapshot.layout
+    alternatePanes = snapshot.alternatePanes
+    for tab in snapshot.tabs {
+      guard case .browser(let id) = tab.content else { continue }
+      pages[tab.id] = BrowserPage(id: id, title: tab.title, state: tab.browserState)
+    }
+  }
+
+  func restore(into snapshot: inout TabWindowSnapshot) {
+    snapshot.selectedID = selectedID
+    snapshot.split = split
+    snapshot.layout = layout
+    snapshot.alternatePanes = alternatePanes
+    for index in snapshot.tabs.indices {
+      guard case .browser = snapshot.tabs[index].content, let page = pages[snapshot.tabs[index].id]
+      else { continue }
+      snapshot.tabs[index].content = .browser(browserID: page.id)
+      snapshot.tabs[index].title = page.title
+      snapshot.tabs[index].browserState = page.state
+    }
+  }
+}
+
+/// One session's saved tabs.
+nonisolated struct TabGroupRecord: Codable, Sendable {
+  /// When the tabs last changed.
+  var savedAt: Date
+  var snapshot: TabWindowSnapshot
+  /// Tabs that could not be decoded (a kind from a newer app), reported once on restore.
+  var skipped: [String] = []
+
+  init(savedAt: Date, snapshot: TabWindowSnapshot, skipped: [String] = []) {
+    self.savedAt = savedAt
+    self.snapshot = snapshot
+    self.skipped = skipped
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case savedAt
+  }
+
+  init(from decoder: any Decoder) throws {
+    savedAt = try decoder.container(keyedBy: CodingKeys.self).decode(Date.self, forKey: .savedAt)
+    (snapshot, skipped) = try LenientSnapshot.decode(from: decoder)
+  }
+
+  func encode(to encoder: any Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(savedAt, forKey: .savedAt)
+    try LenientSnapshot.encode(snapshot, to: encoder)
+  }
+}
+
+/// A format-1 window: its tabs across sessions.
+nonisolated struct LegacyWindowRecord: Decodable, Sendable {
+  var window: UUID
+  var launch: UUID
+  var savedAt: Date
+  var snapshot: TabWindowSnapshot
+  var skipped: [String] = []
+
+  private enum CodingKeys: String, CodingKey {
+    case window, launch, savedAt
+  }
+
+  init(window: UUID, launch: UUID, savedAt: Date, snapshot: TabWindowSnapshot) {
+    self.window = window
+    self.launch = launch
+    self.savedAt = savedAt
+    self.snapshot = snapshot
+  }
+
+  init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    window = try container.decode(UUID.self, forKey: .window)
+    launch = try container.decode(UUID.self, forKey: .launch)
+    savedAt = try container.decode(Date.self, forKey: .savedAt)
+    (snapshot, skipped) = try LenientSnapshot.decode(from: decoder)
+  }
+}
+
+/// A snapshot's keys, decoded so that a tab or split view from a newer app is skipped with the
+/// reason instead of losing the rest.
+nonisolated enum LenientSnapshot {
+  private enum CodingKeys: String, CodingKey {
+    case selectedID, tabs, closed, split, layout, alternatePanes, dismissedSideChats
+  }
+
+  static func decode(from decoder: any Decoder) throws -> (TabWindowSnapshot, [String]) {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    let tabs = try container.decode([LenientTab].self, forKey: .tabs)
+    let closed = try container.decodeIfPresent([LenientTab].self, forKey: .closed) ?? []
+    let split = try container.decodeIfPresent(LenientSplit.self, forKey: .split)
+    var snapshot = TabWindowSnapshot(
+      tabs: tabs.compactMap(\.tab),
+      selectedID: try container.decodeIfPresent(String.self, forKey: .selectedID),
+      closed: closed.compactMap(\.tab), split: split?.split,
+      layout: try? container.decode(PaneLayout<String>.self, forKey: .layout),
+      dismissedSideChats: try container.decodeIfPresent(
+        Set<String>.self, forKey: .dismissedSideChats)
+        ?? Set(closed.compactMap { $0.tab?.content.discoverableChildID }))
+    snapshot.alternatePanes = try? container.decode(SavedTabPanes.self, forKey: .alternatePanes)
+    return (snapshot, (tabs + closed).compactMap(\.problem) + [split?.problem].compactMap { $0 })
+  }
+
+  static func encode(_ snapshot: TabWindowSnapshot, to encoder: any Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(snapshot.tabs, forKey: .tabs)
+    try container.encodeIfPresent(snapshot.selectedID, forKey: .selectedID)
+    try container.encode(snapshot.closed, forKey: .closed)
+    if !snapshot.dismissedSideChats.isEmpty {
+      try container.encode(snapshot.dismissedSideChats, forKey: .dismissedSideChats)
+    }
+    try container.encodeIfPresent(snapshot.alternatePanes, forKey: .alternatePanes)
+    try container.encodeIfPresent(snapshot.layout, forKey: .layout)
+    try container.encodeIfPresent(snapshot.split, forKey: .split)
+  }
+}
+
+/// A split view that decodes to `nil` with the reason when it is from a newer layout version or
+/// malformed, so the group still restores its tabs, in one pane.
+nonisolated struct LenientSplit: Decodable {
+  let split: TabSplitSnapshot?
+  let problem: String?
+
+  private enum CodingKeys: String, CodingKey {
+    case version
+  }
+
+  init(from decoder: any Decoder) throws {
+    do {
+      let version = try decoder.container(keyedBy: CodingKeys.self)
+        .decode(Int.self, forKey: .version)
+      guard version <= TabSplitSnapshot.version else {
+        split = nil
+        problem = "the split view is from a newer version of the app"
+        return
+      }
+      split = try TabSplitSnapshot(from: decoder)
+      problem = nil
+    } catch {
+      split = nil
+      problem = "the split view could not be read (\(error))"
+    }
+  }
+}
+
+/// A tab that decodes to `nil` with the reason when its kind is unknown, so one bad tab does
+/// not lose the rest.
+nonisolated private struct LenientTab: Decodable {
+  let tab: AppTab?
+  let problem: String?
+
+  init(from decoder: any Decoder) throws {
+    do {
+      var decoded = try AppTab(from: decoder)
+      // Private viewers used to include the local provider in their reserved tab id.
+      if case .remoteBrowser(let sessionID, let id) = decoded.content,
+        id.hasPrefix("session:"), id.hasSuffix("-chrome")
+      {
+        decoded.content = .remoteBrowser(
+          sessionID: sessionID, tabID: RemoteBrowserTabs.sandboxTabID)
+      }
+      tab = decoded
+      problem = nil
+    } catch {
+      tab = nil
+      problem = String(describing: error)
+    }
+  }
+}
+
+nonisolated extension JSONEncoder {
+  static var tabs: JSONEncoder {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+    encoder.dateEncodingStrategy = .iso8601
+    return encoder
+  }
+}
+
+extension JSONDecoder {
+  static var tabs: JSONDecoder {
+    let decoder = JSONDecoder()
+    decoder.dateDecodingStrategy = .iso8601
+    return decoder
+  }
+}
+
+// MARK: - Tab Migration
+
+/// Turns the tabs saved per window (format 1, when tabs spanned sessions) into per-session
+/// groups and each window's page.
+nonisolated enum TabMigration {
+  /// One old window's tabs as session groups.
+  struct Grouped: Equatable {
+    /// What the window showed: its selected tab's session, or a session-less page.
+    var page: AppTabContent?
+    /// Each session's tabs.
+    var groups: [String: TabWindowSnapshot]
+  }
+
+  /// Groups old windows' tabs by session. A session in several windows keeps the most recently
+  /// saved window's tabs.
+  /// - Parameter windows: The old windows.
+  /// - Returns: Each window's page and each session's tabs.
+  static func migrate(_ windows: [LegacyWindowRecord]) -> (
+    windows: [TabWindowRecord], sessions: [String: TabGroupRecord]
+  ) {
+    var sessions: [String: TabGroupRecord] = [:]
+    var records: [TabWindowRecord] = []
+    for window in windows.sorted(by: { $0.savedAt > $1.savedAt }) {
+      let grouped = group(window.snapshot)
+      for (sessionID, snapshot) in grouped.groups where sessions[sessionID] == nil {
+        let normalized = SessionTabGroups.normalized(snapshot, for: sessionID)
+        guard !SessionTabGroups.isDefault(normalized) else { continue }
+        sessions[sessionID] = TabGroupRecord(
+          savedAt: window.savedAt, snapshot: normalized, skipped: window.skipped)
+      }
+      records.append(
+        TabWindowRecord(
+          window: window.window, launch: window.launch, savedAt: window.savedAt,
+          page: grouped.page))
+    }
+    return (records, sessions)
+  }
+
+  /// One window's tabs by session. A browser tab joins the session of the tab before it in the
+  /// strip (it opened from there), else of the first session tab after it; new-tab pages and
+  /// session-less pages are dropped. The selection and the split stay where their tabs went.
+  /// - Parameter snapshot: The window's tabs.
+  /// - Returns: The window's page and the groups.
+  static func group(_ snapshot: TabWindowSnapshot) -> Grouped {
+    let owners = owners(of: snapshot.tabs)
+    var groups: [String: TabWindowSnapshot] = [:]
+    for tab in snapshot.tabs {
+      guard let sessionID = owners[tab.id] else { continue }
+      groups[sessionID, default: TabWindowSnapshot()].tabs.append(tab)
+    }
+    let selected = snapshot.tabs.first { $0.id == snapshot.selectedID }
+    let page: AppTabContent? =
+      selected.flatMap { owners[$0.id] }.map { .chat(sessionID: $0) }
+      ?? selected.flatMap { $0.content.destination }.map(AppTabContent.init)
+    for (sessionID, group) in groups {
+      groups[sessionID] = arranged(group, from: snapshot, sessionID: sessionID, page: page)
+    }
+    return Grouped(page: page, groups: groups)
+  }
+
+  /// The session each tab goes to.
+  private static func owners(of tabs: [AppTab]) -> [String: String] {
+    var owners: [String: String] = [:]
+    var previous: String?
+    var waiting: [String] = []
+    for tab in tabs {
+      if let sessionID = tab.content.sessionID {
+        owners[tab.id] = sessionID
+        for id in waiting { owners[id] = sessionID }
+        waiting = []
+        previous = sessionID
+      } else if case .browser = tab.content {
+        if let previous { owners[tab.id] = previous } else { waiting.append(tab.id) }
+      }
+    }
+    return owners
+  }
+
+  /// A group's selection, closed tabs and split, from the window's.
+  private static func arranged(
+    _ group: TabWindowSnapshot, from window: TabWindowSnapshot, sessionID: String,
+    page: AppTabContent?
+  ) -> TabWindowSnapshot {
+    var group = group
+    let ids = Set(group.tabs.map(\.id))
+    let other = window.split?.otherSelectedID
+    group.selectedID = [window.selectedID, other].compactMap(\.self).first(where: ids.contains)
+    let isPageSession = page == .chat(sessionID: sessionID)
+    group.closed = window.closed.filter { tab in
+      tab.content.sessionID.map { $0 == sessionID } ?? isPageSession
+    }
+    if let split = window.split {
+      let trailing = split.trailingIDs.filter(ids.contains)
+      if !trailing.isEmpty, trailing.count < ids.count {
+        group.split = TabSplitSnapshot(
+          trailingIDs: trailing, focused: split.focused,
+          otherSelectedID: other.flatMap { ids.contains($0) ? $0 : nil },
+          fraction: split.fraction)
+      }
+    }
+    return group
   }
 }

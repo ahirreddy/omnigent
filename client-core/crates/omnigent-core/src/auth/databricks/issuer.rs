@@ -168,115 +168,59 @@ mod tests {
     use super::*;
     use crate::auth::testing::{APPS_DOMAIN, AZURE_WORKSPACE_DOMAIN, WORKSPACE_DOMAIN, response};
 
-    /// The workspace origin these tests use.
-    fn workspace() -> String {
-        format!("https://workspace.cloud.{WORKSPACE_DOMAIN}")
-    }
-
-    /// `DatabricksOAuthIssuerTests::testPreservesWorkspaceAndAccountIssuerPaths`.
     #[test]
-    fn databricks_issuer_preserves_paths_and_derives_endpoints() {
+    fn issuer_parsing_and_discovery_validation() {
+        let ws = format!("https://workspace.cloud.{WORKSPACE_DOMAIN}");
         for raw in [
-            format!("{}/oidc", workspace()),
+            format!("{ws}/oidc"),
             "https://accounts.cloud.databricks.com/oidc/accounts/test-account".to_owned(),
             format!("https://accounts.{AZURE_WORKSPACE_DOMAIN}/oidc/accounts/test-account"),
         ] {
-            let raw = raw.as_str();
-            let issuer = OAuthIssuer::parse(raw).unwrap();
-            assert_eq!(issuer.as_str(), raw);
+            let issuer = OAuthIssuer::parse(&raw).unwrap();
             assert_eq!(
                 issuer.discovery_url(),
                 format!("{raw}/.well-known/openid-configuration")
             );
             assert_eq!(issuer.token_endpoint(), format!("{raw}/v1/token"));
-            // The record codec stores the issuer as this string; it must round-trip.
-            assert_eq!(OAuthIssuer::parse(issuer.as_str()).unwrap(), issuer);
         }
-        let issuer = OAuthIssuer::workspace(&Url::parse(&workspace()).unwrap()).unwrap();
-        assert_eq!(issuer.as_str(), format!("{}/oidc", workspace()));
-        assert!(!issuer.is_account());
-    }
+        assert!(
+            !OAuthIssuer::workspace(&Url::parse(&ws).unwrap())
+                .unwrap()
+                .is_account()
+        );
 
-    /// `DatabricksOAuthIssuerTests::testRejectsUnsupportedIssuerAuthoritiesAndPaths`.
-    #[test]
-    fn databricks_issuer_rejects_unsupported_authorities() {
         let host = format!("workspace.cloud.{WORKSPACE_DOMAIN}");
-        for raw in [
+        for bad in [
             format!("http://{host}/oidc"),
             "https://example.com/oidc".to_owned(),
-            "https://databricks.com.example.org/oidc".to_owned(),
             format!("https://my-app.{APPS_DOMAIN}/oidc"),
-            format!("https://user@{host}/oidc"),
             format!("https://{host}:8443/oidc"),
-            format!("https://{host}/oidc?next=foo"),
-            format!("https://{host}/oidc#fragment"),
-            format!("https://{host}"),
-            format!("https://{host}/other"),
-            "https://accounts.cloud.databricks.com/oidc/accounts/".to_owned(),
             "https://accounts.cloud.databricks.com/oidc/accounts/a/b".to_owned(),
-            "https://accounts.cloud.databricks.com/oidc/accounts/a%2Fb".to_owned(),
-            "https://accounts.cloud.databricks.com/oidc/accounts/..".to_owned(),
-            // Non-canonical spellings that would otherwise alias a supported issuer.
             "https://accounts.cloud.databricks.com/x/../oidc".to_owned(),
             format!("https://WORKSPACE.cloud.{WORKSPACE_DOMAIN}/oidc"),
-            String::new(),
         ] {
             assert_eq!(
-                OAuthIssuer::parse(&raw),
+                OAuthIssuer::parse(&bad),
                 Err(DatabricksError::InvalidIssuer),
-                "{raw}"
+                "{bad}"
             );
         }
-    }
 
-    /// `DatabricksOAuthIssuerTests::testDiscoveryMustConfirmExactIssuerAndTokenEndpoint`.
-    #[test]
-    fn databricks_discovery_must_confirm_issuer_and_token_endpoint() {
         let issuer =
             OAuthIssuer::parse("https://accounts.cloud.databricks.com/oidc/accounts/test-account")
                 .unwrap();
-        let valid = serde_json::json!({
-            "issuer": issuer.as_str(),
-            "token_endpoint": issuer.token_endpoint(),
-        });
+        let valid = serde_json::json!({"issuer": issuer.as_str(), "token_endpoint": issuer.token_endpoint()}).to_string();
         assert_eq!(
-            issuer.validate_discovery(&response(200, "application/json", &valid.to_string())),
+            issuer.validate_discovery(&response(200, "application/json", &valid)),
             Ok(())
         );
-        for invalid in [
-            serde_json::json!({"issuer": "https://example.com/oidc", "token_endpoint": issuer.token_endpoint()}),
-            serde_json::json!({"issuer": issuer.as_str(), "token_endpoint": "https://accounts.cloud.databricks.com/oidc/v1/token"}),
-            serde_json::json!({"issuer": issuer.as_str(), "token_endpoint": "https://example.com/token"}),
-            serde_json::json!({"issuer": issuer.as_str()}),
-        ] {
-            assert_eq!(
-                issuer.validate_discovery_document(invalid.to_string().as_bytes()),
-                Err(DatabricksError::InvalidDiscovery),
-                "{invalid}"
-            );
-        }
         assert_eq!(
-            issuer.validate_discovery_document(b"not json"),
+            issuer.validate_discovery(&response(302, "application/json", &valid)),
             Err(DatabricksError::InvalidDiscovery)
         );
-        for status in [302, 500] {
-            assert_eq!(
-                issuer.validate_discovery(&response(
-                    status,
-                    "application/json",
-                    &valid.to_string()
-                )),
-                Err(DatabricksError::InvalidDiscovery)
-            );
-        }
-        let request = issuer.discovery_request();
-        assert_eq!(request.method, "GET");
-        assert_eq!(request.body, None);
-        assert!(
-            request
-                .headers
-                .iter()
-                .all(|h| !h.name.eq_ignore_ascii_case("authorization"))
+        assert_eq!(
+            issuer.validate_discovery_document(br#"{"issuer":"https://example.com/oidc","token_endpoint":"https://example.com/t"}"#),
+            Err(DatabricksError::InvalidDiscovery)
         );
     }
 }

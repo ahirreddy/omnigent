@@ -1,4 +1,5 @@
 #if os(iOS)
+  import OmnigentCoreFFI
   import OmnigentPlatform
   import UIKit
 
@@ -327,6 +328,406 @@
       let height = value.place(width: width)
       value.frame = CGRect(x: 0, y: top, width: width, height: height)
       return top + height
+    }
+  }
+
+  // MARK: - MobileToolDetailValue
+
+  extension TranscriptCollectionTextStyle {
+    func showCode(
+      _ source: String, language: String?, maxLines: Int, in panel: MobileBoundedCodeBlock.Panel
+    ) {
+      let values = environment.values ?? NativeViewContext()
+      let font = MessageCodeFont()
+      panel.semanticContentAttribute =
+        values.layoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
+      panel.isUserInteractionEnabled = values.isEnabled
+      panel.show(
+        MobileBoundedCodeBlock(
+          code: source, language: language, maxLines: maxLines,
+          wraps: NativeValue(get: { self.wrapsCode }, set: { self.setCodeWrap($0) }),
+          isOpen: values.markdownBlockIsOpen, codeFont: font),
+        style: MessageTextStyle(environment: values, code: font))
+    }
+  }
+
+  /// The selectable text, grid or bounded code shown for one input or result.
+  final class MobileToolDetailValue: UIView {
+    enum Content: Equatable {
+      case text(String)
+      case diff(DiffSummary)
+      case notice(String, caption: Bool = false)
+      case null
+      case grid([ToolField])
+      case code(String, language: String?, lines: Int)
+    }
+
+    private var content: Content?
+    private var bodyView: UIView?
+    private var styleSerial = -1
+    private var measuredWidth: CGFloat?
+
+    func show(_ next: Content, style: TranscriptCollectionTextStyle) {
+      guard content != next || styleSerial != style.serial else { return }
+      measuredWidth = nil
+      styleSerial = style.serial
+      switch next {
+      case .text(let value):
+        showText(value, style: style)
+      case .notice, .null:
+        showNotice(next, style: style)
+      case .diff(let diff):
+        guard let values = style.environment.values else { return }
+        let panel: MobileToolDiffPanel = use { MobileToolDiffPanel() }
+        panel.show(DiffView(diff: diff), in: values)
+      case .grid(let fields):
+        let grid: MobileToolFieldGrid = use { MobileToolFieldGrid() }
+        grid.show(fields, style: style)
+      case .code(let source, let language, let lines):
+        let panel: MobileBoundedCodeBlock.Panel = use { MobileBoundedCodeBlock.Panel() }
+        style.showCode(source, language: language, maxLines: lines, in: panel)
+      }
+      content = next
+    }
+
+    private func showNotice(_ next: Content, style: TranscriptCollectionTextStyle) {
+      let label: UILabel = use { UILabel() }
+      label.numberOfLines = 0
+      label.font = .preferredFont(forTextStyle: .callout, compatibleWith: traits(style))
+      label.textColor = .secondaryLabel
+      switch next {
+      case .notice(let value, let caption):
+        if caption { label.font = style.captionFont }
+        label.text = value
+      default:
+        label.font = .monospacedSystemFont(ofSize: label.font.pointSize, weight: .regular)
+        label.text = "null"
+      }
+    }
+
+    private func showText(_ value: String, style: TranscriptCollectionTextStyle) {
+      let text: UITextView = use {
+        let view = UITextView(usingTextLayoutManager: false)
+        view.isEditable = false
+        view.isSelectable = true
+        view.isScrollEnabled = false
+        view.backgroundColor = .clear
+        view.textContainerInset = .zero
+        view.textContainer.lineFragmentPadding = 0
+        return view
+      }
+      text.font = .preferredFont(forTextStyle: .callout, compatibleWith: traits(style))
+      text.textColor = .label
+      if text.text != value {
+        let selection = text.selectedRange
+        text.text = value
+        if selection.location != NSNotFound, NSMaxRange(selection) <= value.utf16.count {
+          text.selectedRange = selection
+        }
+      }
+    }
+
+    private func use<View: UIView>(_ make: () -> View) -> View {
+      if let view = bodyView as? View { return view }
+      bodyView?.removeFromSuperview()
+      let view = make()
+      addSubview(view)
+      bodyView = view
+      return view
+    }
+
+    func place(width: CGFloat) -> CGFloat {
+      guard let bodyView else { return 0 }
+      let width = max(1, width)
+      if measuredWidth == width { return bodyView.frame.height }
+      measuredWidth = width
+      let height: CGFloat
+      if let grid = bodyView as? MobileToolFieldGrid {
+        height = grid.place(width: width)
+      } else if let diff = bodyView as? MobileToolDiffPanel {
+        height = diff.size(fitting: width).height
+      } else if let panel = bodyView as? MobileBoundedCodeBlock.Panel {
+        height = panel.height(for: width)
+      } else {
+        height = ceil(
+          bodyView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
+      }
+      bodyView.frame = CGRect(x: 0, y: 0, width: width, height: height)
+      return height
+    }
+
+    private func traits(_ style: TranscriptCollectionTextStyle) -> UITraitCollection {
+      guard let values = style.environment.values else { return traitCollection }
+      return UITraitCollection(
+        preferredContentSizeCategory: values.dynamicTypeSize.category)
+    }
+  }
+
+  private final class MobileToolFieldGrid: UIView {
+    private final class Row {
+      let key = UILabel()
+      let value = MobileToolDetailValue()
+    }
+    private var rows: [String: Row] = [:]
+    private var order: [String] = []
+
+    func show(_ fields: [ToolField], style: TranscriptCollectionTextStyle) {
+      let next = fields.map(\.key)
+      if order != next {
+        let keep = Set(next)
+        for key in order where !keep.contains(key) {
+          if let row = rows.removeValue(forKey: key) {
+            row.key.removeFromSuperview()
+            row.value.removeFromSuperview()
+          }
+        }
+        order = next
+      }
+      for field in fields {
+        let row: Row
+        if let existing = rows[field.key] {
+          row = existing
+        } else {
+          row = Row()
+          row.key.text = field.key
+          row.key.textColor = .secondaryLabel
+          row.key.numberOfLines = 0
+          addSubview(row.key)
+          addSubview(row.value)
+          rows[field.key] = row
+        }
+        row.key.font = .monospacedSystemFont(ofSize: style.captionFont.pointSize, weight: .regular)
+        let content: MobileToolDetailValue.Content
+        switch field.value {
+        case .scalar(let value): content = .text(value.isEmpty ? "\u{201C}\u{201D}" : value)
+        case .empty: content = .null
+        case .fields(let children): content = .grid(children)
+        case .code(let code): content = .code(code, language: "json", lines: 12)
+        }
+        row.value.show(content, style: style)
+      }
+      accessibilityElements = fields.flatMap { field -> [UIView] in
+        guard let row = rows[field.key] else { return [] }
+        return [row.key, row.value]
+      }
+    }
+
+    func place(width: CGFloat) -> CGFloat {
+      let wide = rows.values.map { $0.key.intrinsicContentSize.width }.max() ?? 0
+      let keys = min(ceil(wide), floor(max(1, width - Theme.Spacing.medium) * 0.45))
+      let column = max(1, width - keys - Theme.Spacing.medium)
+      let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
+      var top: CGFloat = 0
+      for id in order {
+        guard let row = rows[id] else { continue }
+        if top > 0 { top += 6 }
+        let keyHeight = ceil(
+          row.key.sizeThatFits(CGSize(width: keys, height: .greatestFiniteMagnitude)).height)
+        let valueHeight = row.value.place(width: column)
+        row.key.frame = CGRect(x: rtl ? width - keys : 0, y: top, width: keys, height: keyHeight)
+        row.value.frame = CGRect(
+          x: rtl ? 0 : keys + Theme.Spacing.medium, y: top, width: column, height: valueHeight)
+        top += max(keyHeight, valueHeight)
+      }
+      return top
+    }
+  }
+
+  // MARK: - MobileReasoningFold
+
+  /// A thought inside an open Worked fold. Rich blocks keep their Markdown controls.
+  final class MobileReasoningFold: UIView {
+    private let style: TranscriptCollectionTextStyle
+    private let showsLeadingRule: Bool
+    private var leadingInset: CGFloat {
+      showsLeadingRule ? min(currentWidth, Theme.Spacing.medium) : 0
+    }
+    private var state: TranscriptReasoningState
+    private let rule = UIView()
+    private let icon = UIImageView(image: UIImage(systemName: "brain"))
+    private let title = UILabel()
+    private let chevron = UIImageView()
+    private let live = LoopingLayerHost()
+    let toggle = TouchPrimaryActionButton(type: .custom)
+    private let detail = TranscriptCollectionHostedContent()
+    private let prose: TranscriptSecondaryProse
+    private var row: Row? { state.row }
+    private var detailSource: String?
+    private var detailWidth: CGFloat?
+    private var detailStreaming = false
+    private var currentWidth: CGFloat = 0
+    private var rtl = false
+    private(set) var height: CGFloat = 0
+    var changed: (() -> Void)?
+
+    init(
+      style: TranscriptCollectionTextStyle, disclosures: TranscriptDisclosures,
+      showsLeadingRule: Bool = true
+    ) {
+      self.showsLeadingRule = showsLeadingRule
+      self.style = style
+      prose = TranscriptSecondaryProse(style: style)
+      state = TranscriptReasoningState(disclosures: disclosures)
+      super.init(frame: .zero)
+      for view in [rule, icon, title, chevron, toggle] { addSubview(view) }
+      for view in [rule, icon, title, chevron, live] { view.isAccessibilityElement = false }
+      rule.isHidden = !showsLeadingRule
+      rule.backgroundColor = .separator
+      icon.tintColor = .secondaryLabel
+      chevron.tintColor = .tertiaryLabel
+      title.textColor = .secondaryLabel
+      title.lineBreakMode = .byTruncatingTail
+      toggle.isPointerInteractionEnabled = true
+      toggle.addTarget(self, action: #selector(disclose), for: .primaryActionTriggered)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    func show(_ next: Row, width: CGFloat, rightToLeft: Bool) {
+      state.show(next)
+      currentWidth = width
+      rtl = rightToLeft
+      render()
+    }
+
+    @objc private func disclose() {
+      guard toggle.isEnabled else { return }
+      state.toggle()
+      render()
+      changed?()
+    }
+
+    private func render() {
+      guard let row, let activity = row.activity else { return }
+      let values = style.environment.values ?? NativeViewContext()
+      let source = ReasoningText.text(activity)
+      let enabled = row.isStreaming || source != nil
+      let open = enabled && state.isExpanded
+      let font = configureHeader(
+        row, activity: activity, values: values, enabled: enabled, open: open)
+      let headerHeight = layoutHeader(font: font, streaming: row.isStreaming, enabled: enabled)
+      let inset = Theme.Spacing.small
+      let bodyX = leadingInset + Theme.Spacing.section
+      let bodyWidth = max(0, currentWidth - bodyX - inset)
+      let origin = rect(bodyX, headerHeight, bodyWidth, 0).origin
+      let bodyHeight: CGFloat
+      if let measured = prose.show(
+        open ? source : nil, streaming: row.isStreaming, in: self, at: origin, width: bodyWidth)
+      {
+        if detailSource != nil {
+          detail.close()
+          detailSource = nil
+        }
+        bodyHeight = measured
+      } else if open, let source {
+        if source != detailSource || detailWidth != bodyWidth || detailStreaming != row.isStreaming
+        {
+          detailSource = source
+          detailWidth = bodyWidth
+          detailStreaming = row.isStreaming
+          detail.show(
+            TranscriptReasoningDetail(
+              source: source, streaming: row.isStreaming, environment: style.environment,
+              width: bodyWidth),
+            in: self
+          ) { [weak self] in
+            guard let self else { return }
+            self.render()
+            self.changed?()
+          }
+        }
+        detail.place(at: origin, width: bodyWidth)
+        bodyHeight = detail.height
+      } else {
+        detail.close()
+        detailSource = nil
+        bodyHeight = 0
+      }
+      height = headerHeight + (open ? bodyHeight + inset : 0)
+      rule.frame = rect(0, 0, min(1, currentWidth), height)
+    }
+
+    private func rect(_ leading: CGFloat, _ top: CGFloat, _ width: CGFloat, _ height: CGFloat)
+      -> CGRect
+    {
+      CGRect(
+        x: rtl ? currentWidth - leading - width : leading, y: top, width: width, height: height)
+    }
+
+    private func configureHeader(
+      _ row: Row, activity: Activity, values: NativeViewContext, enabled: Bool, open: Bool
+    ) -> UIFont {
+      let preview = ReasoningText.preview(activity, isStreaming: row.isStreaming)
+      let heading =
+        preview ?? ReasoningRowView.title(isStreaming: row.isStreaming, duration: state.duration)
+      let category = values.dynamicTypeSize.category
+      let traits = UITraitCollection(preferredContentSizeCategory: category)
+      let pointSize = UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traits).pointSize
+      let font = UIFont.systemFont(ofSize: pointSize, weight: .medium)
+      let text = NSMutableAttributedString(string: "")
+      if preview != nil {
+        text.append(
+          NSAttributedString(
+            string: "Thinking: ",
+            attributes: [.font: UIFont.systemFont(ofSize: pointSize, weight: .semibold)]))
+      }
+      text.append(NSAttributedString(string: heading, attributes: [.font: font]))
+      title.attributedText = text
+      title.numberOfLines = preview == nil ? 2 : 1
+      title.textAlignment = rtl ? .right : .left
+      toggle.isEnabled = enabled && values.isEnabled
+      toggle.accessibilityLabel = text.string
+      toggle.accessibilityValue =
+        enabled ? (open ? String(localized: "Expanded") : String(localized: "Collapsed")) : nil
+      toggle.accessibilityHint = enabled ? String(localized: "Shows details") : nil
+      toggle.accessibilityTraits = enabled ? .button : .staticText
+      toggle.accessibilityIdentifier = enabled ? "reasoning-toggle-\(row.id)" : nil
+      accessibilityIdentifier = "reasoning-\(row.id)"
+      if row.isStreaming {
+        if live.superview == nil { insertSubview(live, belowSubview: toggle) }
+        live.configure(
+          shape: LiveIndicator.shape, motion: LiveIndicator.motion,
+          colors: LoopingColors(.secondary, for: LiveIndicator.shape, in: values),
+          isAnimating: !values.accessibilityReduceMotion && values.appearsActive
+            && values.windowIsActive)
+      } else {
+        live.removeFromSuperview()
+      }
+      chevron.isHidden = !enabled
+      let symbol = open ? "chevron.down" : (rtl ? "chevron.left" : "chevron.right")
+      chevron.image = UIImage(
+        systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(font: style.captionFont))
+      return font
+    }
+
+    private func layoutHeader(font: UIFont, streaming: Bool, enabled: Bool) -> CGFloat {
+      let inset = Theme.Spacing.small
+      let leading = leadingInset
+      let iconWidth = Theme.Control.icon
+      let textX = leading + 2 * inset + iconWidth
+      let indicatorWidth = streaming ? LiveIndicator.size.width + inset : 0
+      let chevronWidth = enabled ? ceil(style.captionFont.lineHeight) + inset : 0
+      let textWidth = max(0, currentWidth - textX - indicatorWidth - chevronWidth - 2 * inset)
+      let textHeight = ceil(
+        title.sizeThatFits(CGSize(width: textWidth, height: .greatestFiniteMagnitude)).height)
+      let headerHeight = max(iconWidth, textHeight) + 2 * inset
+      icon.contentMode = .scaleAspectFit
+      icon.frame = rect(
+        leading + inset, inset, iconWidth, min(font.lineHeight, headerHeight - 2 * inset))
+      title.frame = rect(textX, inset, textWidth, textHeight)
+      let center = inset + font.lineHeight / 2
+      live.frame = rect(
+        currentWidth - inset - chevronWidth - LiveIndicator.size.width,
+        center - LiveIndicator.size.height / 2,
+        LiveIndicator.size.width, LiveIndicator.size.height)
+      chevron.contentMode = .scaleAspectFit
+      chevron.frame = rect(
+        currentWidth - inset - style.captionFont.lineHeight,
+        center - style.captionFont.lineHeight / 2,
+        style.captionFont.lineHeight, style.captionFont.lineHeight)
+      toggle.frame = rect(leading, 0, max(0, currentWidth - leading), headerHeight)
+      return headerHeight
     }
   }
 #endif

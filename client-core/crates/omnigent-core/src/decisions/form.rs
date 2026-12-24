@@ -54,6 +54,7 @@ const CONST_OPTION_KEYS: [&str; 3] = ["const", "title", "description"];
 
 /// One choice a field offers.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct FormOption {
     /// The value posted when chosen.
     pub value: String,
@@ -63,6 +64,7 @@ pub struct FormOption {
     pub detail: String,
     /// What choosing it would look like (a question option's `preview`: a mockup, code or a
     /// diagram, shown as written); empty when none.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub preview: String,
 }
 
@@ -79,6 +81,7 @@ impl FormOption {
 
 /// The native control a field needs, and the answer type it takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum FieldKind {
     /// Free text: [`ElicitationValue::Text`].
     Text,

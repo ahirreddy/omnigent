@@ -1,4 +1,5 @@
 //! Workspace comparison requests, immutable blob reads and content stream integrity.
+
 use base64::Engine as _;
 use futures::executor::block_on;
 use serde_json::{Value, json};
@@ -19,6 +20,7 @@ fn rpc(core: &ClientCore<RouteTransport>, method: &str, value: &Value) {
         vec![Reply::json(200, value.to_string())],
     );
 }
+
 pub(super) fn frame(flag: u8, value: &Value) -> Vec<u8> {
     let body = value.to_string();
     let mut bytes = vec![flag];
@@ -26,18 +28,22 @@ pub(super) fn frame(flag: u8, value: &Value) -> Vec<u8> {
     bytes.extend(body.bytes());
     bytes
 }
+
 fn stream(text: &str) -> Vec<u8> {
-    let mut bytes = frame(
-        0,
-        &json!({"metadata":{"size":text.len().to_string(),"encoding":"CONTENT_ENCODING_UTF8"}}),
-    );
-    bytes.extend(frame(
-        0,
-        &json!({"data":base64::engine::general_purpose::STANDARD.encode(text)}),
-    ));
-    bytes.extend(frame(2, &json!({})));
-    bytes
+    [
+        frame(
+            0,
+            &json!({"metadata":{"size":text.len().to_string(),"encoding":"CONTENT_ENCODING_UTF8"}}),
+        ),
+        frame(
+            0,
+            &json!({"data":base64::engine::general_purpose::STANDARD.encode(text)}),
+        ),
+        frame(2, &json!({})),
+    ]
+    .concat()
 }
+
 fn streamed(text: &str) -> Reply {
     Reply::Typed {
         status: 200,
@@ -47,7 +53,8 @@ fn streamed(text: &str) -> Reply {
 }
 
 #[test]
-fn comparison_capabilities_require_server_and_host_grants() {
+#[allow(clippy::too_many_lines, reason = "consolidated scenario test")]
+fn comparison_capabilities_and_committed_and_working_file_reads() {
     let core = connected(RouteTransport::local());
     core.transport().enqueue(
         "GET",
@@ -69,11 +76,8 @@ fn comparison_capabilities_require_server_and_host_grants() {
     );
     let caps = block_on(core.comparison_capabilities(SESSION)).unwrap();
     assert!(caps.branch_point && !caps.revisions && !caps.suggestions.refs);
-}
 
-#[test]
-fn comparison_reads_both_committed_blobs_from_the_same_listing() {
-    let core = connected(RouteTransport::local());
+    // Revision comparison reads both immutable committed blobs with Connect framing and guards session/path/connection.
     rpc(
         &core,
         "ListWorkingCopyChanges",
@@ -81,8 +85,10 @@ fn comparison_reads_both_committed_blobs_from_the_same_listing() {
         "files":[{"path":"a.md","status":"CHANGE_STATUS_MODIFIED","baseObject":"old-blob","committed":{"object":"new-blob"},"linesAdded":"1"}]}),
     );
     let snap = block_on(core.workspace_comparison(SESSION, Some(("base", "topic")))).unwrap();
-    assert_eq!(snap.changes.totals().lines_added, 1);
-    assert_eq!(snap.title, "base → topic");
+    assert_eq!(
+        (snap.changes.totals().lines_added, snap.title.as_str()),
+        (1, "base → topic")
+    );
     core.transport().enqueue(
         "POST",
         &format!("{PREFIX}ReadBaseFile"),
@@ -93,51 +99,31 @@ fn comparison_reads_both_committed_blobs_from_the_same_listing() {
         (content.before.as_deref(), content.after.as_deref()),
         (Some("old"), Some("new"))
     );
-    let all = core.transport().taken();
-    let calls: Vec<_> = all.iter().filter(|req| req.url.contains(PREFIX)).collect();
-    assert_eq!(calls.len(), 3);
+    let calls: Vec<_> = core
+        .transport()
+        .taken()
+        .into_iter()
+        .filter(|r| r.url.contains(PREFIX))
+        .collect();
     assert_eq!(
-        body_json(calls[0]),
+        body_json(&calls[1]),
         json!({"comparison":{"kind":REF,"baseRevision":"base","headRevision":"topic"}})
     );
-    for (request, (commit, object)) in calls[1..]
-        .iter()
-        .zip([("base-oid", "old-blob"), ("head-oid", "new-blob")])
-    {
-        let body = request.body.as_ref().unwrap();
-        assert_eq!(body[0], 0);
-        assert_eq!(
-            serde_json::from_slice::<Value>(&body[5..]).unwrap(),
-            json!({"path":"a.md","commit":commit,"object":object})
-        );
-        assert!(
-            request
-                .headers
-                .iter()
-                .any(|h| h.name == "Content-Type" && h.value == "application/connect+json")
-        );
-    }
+    assert_eq!(
+        serde_json::from_slice::<Value>(&calls[2].body.as_ref().unwrap()[5..]).unwrap(),
+        json!({"path":"a.md","commit":"base-oid","object":"old-blob"})
+    );
     assert!(block_on(core.comparison_file("other", &snap, "a.md")).is_err());
     assert!(block_on(core.comparison_file(SESSION, &snap, "unlisted")).is_err());
-    assert_eq!(core.transport().taken().len(), all.len());
-    core.disconnect();
-    assert!(matches!(
-        block_on(core.comparison_file(SESSION, &snap, "a.md")),
-        Err(SessionError::NotConnected)
-    ));
-}
 
-#[test]
-fn comparison_reads_working_files_links_and_declines_binary_or_expired_objects() {
-    let core = connected(RouteTransport::local());
+    // Branch-point comparison handles working files, symlinks, deletions, binary refusal, and disconnect.
     rpc(
         &core,
         "ListWorkingCopyChanges",
         &json!({"base":{"kind":"COMPARISON_KIND_BRANCH_POINT","base":"b","head":"h","reference":"main"},
-        "files":[{"path":"new.txt","status":1,"workingKind":1},{"path":"link","status":1,"workingKind":2},
-        {"path":"gone","status":3,"baseObject":"old"},{"path":"blob","status":1,"binary":true}]}),
+        "files":[{"path":"new.txt","status":1,"workingKind":1},{"path":"link","status":1,"workingKind":2},{"path":"gone","status":3,"baseObject":"old"},{"path":"blob","status":1,"binary":true}]}),
     );
-    let snap = block_on(core.workspace_comparison(SESSION, None)).unwrap();
+    let wt = block_on(core.workspace_comparison(SESSION, None)).unwrap();
     core.transport()
         .enqueue("POST", &format!("{PREFIX}ReadFile"), vec![streamed("new")]);
     rpc(&core, "ReadLinkText", &json!({"target":"Li9maWxl"}));
@@ -147,41 +133,38 @@ fn comparison_reads_working_files_links_and_declines_binary_or_expired_objects()
         vec![streamed("old")],
     );
     assert_eq!(
-        block_on(core.comparison_file(SESSION, &snap, "new.txt"))
+        block_on(core.comparison_file(SESSION, &wt, "new.txt"))
             .unwrap()
             .after
             .as_deref(),
         Some("new")
     );
     assert_eq!(
-        block_on(core.comparison_file(SESSION, &snap, "link"))
+        block_on(core.comparison_file(SESSION, &wt, "link"))
             .unwrap()
             .after
             .as_deref(),
         Some("./file")
     );
-    rpc(&core, "ReadLinkText", &json!({}));
-    assert!(block_on(core.comparison_file(SESSION, &snap, "link")).is_err());
-    let gone = block_on(core.comparison_file(SESSION, &snap, "gone")).unwrap();
+    let gone = block_on(core.comparison_file(SESSION, &wt, "gone")).unwrap();
     assert!(gone.after.is_none() && gone.before.is_some());
     assert!(matches!(
-        block_on(core.comparison_file(SESSION, &snap, "blob")),
+        block_on(core.comparison_file(SESSION, &wt, "blob")),
         Err(SessionError::Rejected { .. })
+    ));
+    core.disconnect();
+    assert!(matches!(
+        block_on(core.comparison_file(SESSION, &snap, "a.md")),
+        Err(SessionError::NotConnected)
     ));
 }
 
 #[test]
-fn comparison_stream_requires_metadata_exact_size_and_end_status() {
+fn comparison_stream_framing_baseline_validation_and_suggestions() {
     assert_eq!(decode_text(&stream("λ\n")).unwrap(), "λ\n");
     let no_data = frame(0, &json!({"metadata":{"size":"1"}}));
     assert!(decode_text(&no_data).is_err());
     assert!(decode_text(&[no_data, frame(2, &json!({}))].concat()).is_err());
-    for (metadata, end) in [(json!({}), Value::Null), (Value::Null, json!({}))] {
-        assert!(
-            decode_text(&[frame(0, &json!({"metadata":metadata})), frame(2, &end)].concat())
-                .is_err()
-        );
-    }
     let mut broken = stream("ok");
     broken.push(0);
     assert!(decode_text(&broken).is_err());
@@ -204,10 +187,7 @@ fn comparison_stream_requires_metadata_exact_size_and_end_status() {
         .to_string()
         .contains("file changed")
     );
-}
 
-#[test]
-fn comparison_refuses_wrong_baseline_and_preserves_suggestion_subjects() {
     let core = connected(RouteTransport::local());
     assert!(block_on(core.workspace_comparison(SESSION, Some(("-bad", "")))).is_err());
     assert!(

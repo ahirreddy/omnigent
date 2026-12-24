@@ -26,7 +26,6 @@ let package = Package(
     // Sparkle updates, for the Developer ID edition only: the App Store edition must never link
     // Sparkle, so it is a separate product (see RELEASE.md, "Auto-update").
     .library(name: "OmnigentDesktopUpdate", targets: ["OmnigentDesktopUpdate"]),
-    .executable(name: "OmnigentDesktopExample", targets: ["OmnigentDesktopExample"]),
   ],
   dependencies: [
     // Keep equal to SPARKLE_VERSION in scripts/release/fetch-sparkle-tools.sh.
@@ -47,13 +46,6 @@ let package = Package(
       name: "OmnigentDesktopUpdate",
       dependencies: [.product(name: "Sparkle", package: "Sparkle")],
       path: "Sources/OmnigentDesktop/Update",
-      swiftSettings: mainActorSwiftSettings
-    ),
-    .executableTarget(
-      name: "OmnigentDesktopExample",
-      dependencies: [
-        "OmnigentDesktop", .product(name: "OmnigentPlatform", package: "OmnigentPlatform"),
-      ],
       swiftSettings: mainActorSwiftSettings
     ),
     .testTarget(

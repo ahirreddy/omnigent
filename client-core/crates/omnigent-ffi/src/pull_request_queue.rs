@@ -2,34 +2,7 @@
 
 use crate::client::ClientCore;
 use crate::errors::CoreError;
-use omnigent_core::pull_request_queue::MergeQueue;
-
-/// How this pull request merges through its base branch's queue.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct PullRequestMergeQueue {
-    /// Whether the branch uses a merge queue.
-    pub enabled: Option<bool>,
-    /// Whether this PR is currently queued.
-    pub queued: Option<bool>,
-    /// One-based queue position, when reported.
-    pub position: Option<u64>,
-    /// Provider's entry state.
-    pub state: Option<String>,
-    /// Head revision observed on the provider.
-    pub head_sha: Option<String>,
-}
-
-impl From<MergeQueue> for PullRequestMergeQueue {
-    fn from(queue: MergeQueue) -> Self {
-        Self {
-            enabled: queue.enabled,
-            queued: queue.queued,
-            position: queue.position,
-            state: queue.state,
-            head_sha: queue.head_sha,
-        }
-    }
-}
+pub use omnigent_core::pull_request_queue::MergeQueue as PullRequestMergeQueue;
 
 #[uniffi::export]
 impl ClientCore {
@@ -46,7 +19,6 @@ impl ClientCore {
         self.sessions()
             .pull_request_merge_queue(&session_id, &pr_url)
             .await
-            .map(Into::into)
             .map_err(Into::into)
     }
 
@@ -64,7 +36,6 @@ impl ClientCore {
         self.sessions()
             .change_pull_request_queue(&session_id, &pr_url, enqueue_head.as_deref())
             .await
-            .map(Into::into)
             .map_err(Into::into)
     }
 }

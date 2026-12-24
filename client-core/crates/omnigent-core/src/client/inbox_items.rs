@@ -60,7 +60,12 @@ impl InboxLink {
 }
 
 /// A button an agent offers on its item: it opens a new session with `prompt` as the draft.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(uniffi::Record),
+    uniffi(name = "InboxActionRecord")
+)]
 pub struct InboxAction {
     /// The button's label.
     pub label: String,
@@ -91,6 +96,11 @@ pub struct InboxChart {
 
 /// One series of an [`InboxChart`].
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(uniffi::Record),
+    uniffi(name = "InboxChartSeriesRecord")
+)]
 pub struct InboxChartSeries {
     /// The legend's name.
     pub name: String,
@@ -156,6 +166,11 @@ pub struct AgentInboxPage {
 
 /// The exact changes made in one caller-scoped mark-read batch.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(uniffi::Record),
+    uniffi(name = "InboxReadBatchRecord")
+)]
 pub struct InboxReadBatch {
     /// Only the items the transaction changed from unread to read.
     pub marked_ids: Vec<String>,

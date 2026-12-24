@@ -1,6 +1,13 @@
-#if os(macOS) || os(iOS)
-  import Foundation
+import Foundation
+import OmnigentCoreFFI
 
+#if os(macOS)
+  import AppKit
+#elseif os(iOS)
+  import UIKit
+#endif
+
+#if os(macOS) || os(iOS)
   /// A chat message split into TextKit runs, standalone Markdown blocks and accessories.
   /// AppKit lays the parts out in a table cell. UIKit also uses this description to choose
   /// which messages it can draw in a collection cell.
@@ -313,3 +320,526 @@
     }
   }
 #endif
+
+// MARK: - TranscriptStreamingAnswer
+
+#if os(macOS) || os(iOS)
+  extension MarkdownBlock {
+    /// Selectable prose without the controls and layers required by richer blocks.
+    nonisolated var isTranscriptProse: Bool {
+      switch self {
+      case .paragraph, .heading: true
+      case .list(_, _, let items):
+        items.allSatisfy { $0.task == .none && $0.blocks.allSatisfy(\.isTranscriptProse) }
+      default: false
+      }
+    }
+  }
+
+  /// Each streaming answer's incremental parse and most recent TextKit document.
+  @MainActor
+  final class TranscriptTableStreamingText {
+    @MainActor
+    private final class Stream {
+      let memo = MarkdownRenderMemo()
+      var source: String?
+      var serial = -1
+      var split: MessageTextSplit?
+      // Only the last prose piece is still growing. Earlier pieces can reuse their finished documents.
+      var closed: [Int: (blocks: [MarkdownBlock], document: MessageTextDocument)] = [:]
+      var builder: MessageTextStreamBuilder?
+      var document: MessageTextDocument?
+    }
+    private var streams: [String: Stream] = [:]
+
+    func removeFinished(in model: TranscriptTableModel) {
+      for id in streams.keys {
+        guard let index = model.index(of: id), case .segment(let entry) = model.rows[index].content,
+          case .item(.message(let message)) = entry.segment, message.isStreaming
+        else {
+          streams.removeValue(forKey: id)
+          continue
+        }
+      }
+    }
+
+    func message(for row: TranscriptTableRow, ramp: TypeRamp, serial: Int)
+      -> TranscriptTableTextMessage?
+    {
+      guard case .segment(let entry) = row.content,
+        case .item(.message(let message)) = entry.segment, message.role == .assistant,
+        message.isStreaming, !message.interrupted,
+        message.awaitingAgentSince == nil, message.activity == nil, message.attachments.isEmpty
+      else { return nil }
+      let decoration = entry.decorations[message.id] ?? MessageDecoration()
+      if message.text.isEmpty {
+        streams[row.id] = nil
+        return TranscriptTableTextMessage(
+          role: .answer, row: message, decoration: decoration, markdown: "",
+          split: MessageTextSplit([], ramp: ramp), entries: [.accessory(.preparing)])
+      }
+      let text = decoration.linkedText?.markdown ?? message.text
+      let stream: Stream
+      if let current = streams[row.id] {
+        stream = current
+      } else {
+        stream = Stream()
+        streams[row.id] = stream
+      }
+      if stream.source != text || stream.serial != serial {
+        let blocks = stream.memo.blocks(for: text, isStreaming: true)
+        let next = MessageTextSplit(blocks, ramp: ramp)
+        let oldCount = stream.split?.pieces.count ?? 0
+        stream.split = !next.pieces.isEmpty && next.pieces.allSatisfy(Self.supports) ? next : nil
+        if stream.serial != serial || stream.split == nil {
+          stream.builder = nil
+          stream.closed.removeAll()
+        } else if next.pieces.count < oldCount, !stream.closed.isEmpty {
+          stream.closed = stream.closed.filter { $0.key < next.pieces.count - 1 }
+        }
+        stream.source = text
+        stream.serial = serial
+        stream.document = nil
+      }
+      guard let split = stream.split else { return nil }
+      return TranscriptTableTextMessage(
+        role: .answer, row: message, decoration: decoration, markdown: text, split: split,
+        entries: split.pieces.map(TranscriptTableTextMessage.Entry.piece) + [
+          .accessory(.responding)
+        ])
+    }
+
+    private static func supports(_ piece: MessageTextPiece) -> Bool {
+      switch piece.content {
+      case .text: return piece.inlineMath.isEmpty
+      #if os(macOS)
+        case .block(.table(let table)): return MacMarkdownTable.supports(table)
+      #endif
+      case .block: return false
+      }
+    }
+
+    #if os(iOS)
+      func document(for message: TranscriptTableTextMessage, palette: MessageTextPalette)
+        -> MessageTextDocument?
+      {
+        guard let run = message.runs.first else { return nil }
+        return document(for: run.blocks, piece: run.id, in: message, palette: palette)
+      }
+    #endif
+
+    func document(
+      for blocks: [MarkdownBlock], piece: Int, in message: TranscriptTableTextMessage,
+      palette: MessageTextPalette
+    ) -> MessageTextDocument {
+      let stream = streams[message.row.id]
+      if piece != message.split.pieces.last?.id {
+        if let cached = stream?.closed[piece], cached.blocks == blocks { return cached.document }
+        var builder = MessageTextBuilder(palette: palette)
+        let made = builder.document(blocks)
+        stream?.closed[piece] = (blocks, made)
+        return made
+      }
+      if let document = stream?.document { return document }
+      let builder = stream?.builder ?? MessageTextStreamBuilder(palette: palette)
+      stream?.builder = builder
+      let made = builder.document(blocks)
+      stream?.document = made
+      return made
+    }
+  }
+#endif
+
+// MARK: - TranscriptSecondaryProse
+
+#if os(macOS) || os(iOS)
+  /// Selectable Markdown for task goals, review comments and streaming thoughts.
+  final class TranscriptSecondaryProse: NSObject {
+    private let environment: TranscriptTableEnvironment
+    private let usesSecondaryColor: Bool
+    private let currentPalette: () -> MessageTextPalette?
+    private var memo: MarkdownRenderMemo?
+    private var builder: MessageTextStreamBuilder?
+    private var document: MessageTextDocument?
+    private var source: String?
+    #if os(macOS)
+      private var view: MessageTextContentView?
+    #else
+      private var view: MessageTextSelectionView?
+    #endif
+
+    init(
+      environment: TranscriptTableEnvironment, usesSecondaryColor: Bool = true,
+      palette: @escaping () -> MessageTextPalette?
+    ) {
+      self.usesSecondaryColor = usesSecondaryColor
+      self.environment = environment
+      currentPalette = palette
+    }
+
+    convenience init(style: TranscriptNativeTextStyle) {
+      self.init(environment: style.environment) {
+        guard style.isEnabled, style.environment.values?.markdownOutputRendering == .rich else {
+          return nil
+        }
+        return style.palette
+      }
+    }
+
+    static func supports(_ blocks: [MarkdownBlock]) -> Bool {
+      !blocks.isEmpty && blocks.allSatisfy(\.isTranscriptProse)
+        && MarkdownBlock.inlineMath(in: blocks).isEmpty
+        && MarkdownBlock.citedPaths(in: blocks).isEmpty
+    }
+
+    var textView: LoopingPlatformView? { view }
+
+    func close() {
+      memo = nil
+      removeText()
+    }
+
+    private func removeText() {
+      view?.removeFromSuperview()
+      view = nil
+      document = nil
+      builder = nil
+      source = nil
+    }
+
+    /// Returns nil for content that needs the full Markdown renderer.
+    func show(
+      _ text: String?, streaming: Bool, in parent: LoopingPlatformView, at origin: CGPoint,
+      width: CGFloat
+    ) -> CGFloat? {
+      guard let text, width > 0, let palette = currentPalette() else {
+        close()
+        return nil
+      }
+      if palette.style != document?.palette.style { removeText() }
+      guard let next = formatted(text, streaming: streaming, palette: palette) else {
+        removeText()
+        return nil
+      }
+      if let view, next === document, width == view.frame.width {
+        view.frame.origin = origin
+        return view.frame.height
+      }
+      let appends = streaming && source.map { text.hasPrefix($0) } == true
+      #if os(macOS)
+        let field = view ?? MessageTextContentView(document: next, isStreaming: streaming)
+        if view == nil {
+          field.openURL = { [weak environment] url in
+            guard let values = environment?.values else { return }
+            TranscriptTableTextCell.openURL(in: values)(url)
+          }
+          parent.addSubview(field)
+          view = field
+        }
+        field.updateTranscript(next, streaming: streaming, appends: appends)
+        let height = field.fittingSize(for: width, fillsWidth: true).height
+      #else
+        let field = view ?? MessageTextSelectionView(usingTextLayoutManager: true)
+        if view == nil {
+          field.configureForTranscript(delegate: self)
+          field.linkTextAttributes = [
+            .foregroundColor: palette.link, .underlineStyle: NSUnderlineStyle.single.rawValue,
+          ]
+          parent.addSubview(field)
+          view = field
+        }
+        field.updateTranscript(next, replacing: document, appends: appends)
+        let height = ceil(
+          field.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
+      #endif
+      field.frame = CGRect(origin: origin, size: CGSize(width: width, height: height))
+      document = next
+      source = text
+      return height
+    }
+
+    private func formatted(_ text: String, streaming: Bool, palette: MessageTextPalette)
+      -> MessageTextDocument?
+    {
+      if let document, text == source, streaming == document.endsOpen { return document }
+      let memo = self.memo ?? MarkdownRenderMemo()
+      self.memo = memo
+      let blocks = memo.blocks(for: text, isStreaming: streaming)
+      guard Self.supports(blocks) else { return nil }
+      let ink = usesSecondaryColor ? palette.secondaryProse : palette
+      if streaming {
+        let formatter = builder ?? MessageTextStreamBuilder(palette: ink)
+        builder = formatter
+        return formatter.document(blocks)
+      }
+      builder = nil
+      var formatter = MessageTextBuilder(palette: ink)
+      return formatter.document(blocks)
+    }
+  }
+#endif
+
+#if os(iOS)
+  extension TranscriptSecondaryProse: UITextViewDelegate {
+    func textView(
+      _ textView: UITextView, primaryActionFor textItem: UITextItem,
+      defaultAction: UIAction
+    ) -> UIAction? {
+      guard case .link(let url) = textItem.content else { return defaultAction }
+      return UIAction { [weak self] _ in self?.environment.openLink(url) }
+    }
+  }
+#endif
+
+// MARK: - TranscriptTableCLIText
+
+/// A settled CLI answer, prompt, turn footer or tool run that TextKit can draw as one block.
+/// Rich content, attachments, interruptions and sub-agents use the full row layout.
+nonisolated struct TranscriptTableCLIText: Sendable {
+  enum Kind: Sendable {
+    case answer
+    case prompt
+    case footer
+    case work
+  }
+
+  let kind: Kind
+  let spec: CLITextSpec
+  /// The message, for its actions; `nil` for a footer and tool work.
+  var message: Row?
+  var decoration = MessageDecoration()
+  /// Tool work's regions' targets, and the Worked group the reader may collapse.
+  var work: CLIWork?
+  var group: String?
+
+  /// The CLI text `row` shows, when a CLI text cell can draw all of it in `rendering`.
+  @MainActor
+  static func make(
+    _ row: TranscriptTableRow, rendering: OutputRendering, palette: CLIPalette,
+    expansions: CLIWorkExpansions
+  ) -> Self? {
+    guard rendering != .rich, case .block(let entry) = row.content else { return nil }
+    switch entry.block {
+    case .footer(_, let text):
+      guard !text.isEmpty else { return nil }
+      return Self(kind: .footer, spec: .footer(text))
+    case .segment(.item(.message(let message))):
+      return settledMessage(
+        message, decoration: entry.decorations[message.id] ?? MessageDecoration(),
+        rendering: rendering)
+    case .segment(.worked(let id, _, let items, let isLive)):
+      guard !isLive else { return nil }
+      return work(items, group: id, palette: palette, expansions: expansions)
+    case .segment(.item(let item)):
+      return work([item], group: nil, palette: palette, expansions: expansions)
+    }
+  }
+
+  @MainActor
+  static func settledMessage(
+    _ message: Row, decoration: MessageDecoration, rendering: OutputRendering
+  )
+    -> Self?
+  {
+    // The full prompt view keeps references linked across CLI quotes and commands.
+    guard decoration.promptReferences?.resolve(message.text) == nil, !message.isStreaming,
+      !message.text.isEmpty, message.attachments.isEmpty, message.awaitingAgentSince == nil,
+      message.activity == nil, !message.interrupted, message.startupDelivery == nil,
+      message.originSessionId == nil,
+      let spec = spec(of: message, rendering: rendering, linked: decoration.linkedText)
+    else { return nil }
+    return Self(
+      kind: message.role == .user ? .prompt : .answer, spec: spec, message: message,
+      decoration: decoration)
+  }
+
+  @MainActor
+  private static func work(
+    _ items: [TranscriptItem], group: String?, palette: CLIPalette,
+    expansions: CLIWorkExpansions
+  ) -> Self? {
+    guard let work = CLIWork.make(items, group: group, palette: palette, expansions: expansions)
+    else { return nil }
+    return Self(kind: .work, spec: .work(work.spec), work: work, group: group)
+  }
+
+  /// What a settled message draws as: an answer in its rendering, a prompt as typed.
+  private static func spec(of message: Row, rendering: OutputRendering, linked: LinkedChatText?)
+    -> CLITextSpec?
+  {
+    switch (message.role, rendering) {
+    case (.assistant, .plain):
+      return linked.map { .linkedPlain(message.text, $0.spans) } ?? .plain(message.text)
+    case (.assistant, .styled):
+      let markdown = linked?.markdown ?? message.text
+      return MarkdownCache.shared.blocks(for: markdown).isEmpty ? nil : .styled(markdown)
+    case (.user, _):
+      let source = UserPrompt.source(message)
+      return UserPrompt.runs(source).isEmpty ? nil : .prompt(source)
+    case (.assistant, .rich), (.tool, _):
+      return nil
+    }
+  }
+}
+
+// MARK: - TranscriptTableCLIWork
+
+/// What the reader acts on in a turn's tool work: a tool call's or an explored line's steps, an
+/// activity, by the id of its region in the text.
+nonisolated enum CLIWorkTarget: Sendable {
+  case steps([CLIToolStep])
+  case activity(Row)
+}
+
+/// A turn's tool work as a CLI text cell draws it: what it draws, and what each of its regions
+/// acts on.
+nonisolated struct CLIWork: Sendable {
+  var spec: CLIWorkSpec
+  var targets: [String: CLIWorkTarget]
+
+  /// The work `items` show, as ``CLIWorkGroup`` draws it, when a CLI text cell can draw all of
+  /// it: settled tool calls (not a sub-agent's) without attachments, and reasoning. `group` is
+  /// the Worked group the reader may collapse.
+  @MainActor
+  static func make(
+    _ items: [TranscriptItem], group: String?, palette: CLIPalette,
+    expansions: CLIWorkExpansions
+  ) -> Self? {
+    if let group, expansions.isCollapsed(group) {
+      let summary = CLIWorkCell(id: group, line: CLIWorkGroup.summary(of: items), marker: nil)
+      return Self(spec: CLIWorkSpec(cells: [summary]), targets: [:])
+    }
+    var work = Self(spec: CLIWorkSpec(cells: []), targets: [:])
+    for item in items {
+      switch item {
+      case .message, .toolFragment:
+        return nil
+      case .activity(let row):
+        guard work.addActivity(row, palette: palette, expansions: expansions) else { return nil }
+      case .tools(_, let entries):
+        guard work.addTools(entries, palette: palette, expansions: expansions) else {
+          return nil
+        }
+      }
+    }
+    return work.spec.cells.isEmpty ? nil : work
+  }
+
+  /// A reasoning line, a notice or a marker, as ``CLIActivityLine`` draws it; what opens under
+  /// it (a thought's text, a notice's body) once opened.
+  @MainActor private mutating func addActivity(
+    _ row: Row, palette: CLIPalette, expansions: CLIWorkExpansions
+  ) -> Bool {
+    guard let activity = row.activity, !row.isStreaming, row.attachments.isEmpty,
+      let line = CLIActivityLine.markerLine(activity, isStreaming: false, palette: palette)
+    else { return false }
+    var cell = CLIWorkCell(
+      id: row.id, line: line, marker: activity.isFailure ? palette.failure : nil, gap: .small)
+    if expansions.isOpen(row.id), let text = Self.detailText(of: activity) {
+      let action = row.id + "/details"
+      cell.details.append(
+        .tree(
+          CLIWorkTree(
+            text: text, color: palette.dim, limit: 40, showsAll: expansions.isOpen(action),
+            action: action, indent: 2)))
+    }
+    spec.cells.append(cell)
+    targets[row.id] = .activity(row)
+    return true
+  }
+
+  /// What an activity line opens to: a thought's text or a notice's body; `nil` when it has
+  /// nothing to open.
+  static func detailText(of activity: Activity) -> String? {
+    switch activity.kind {
+    case .reasoning: ReasoningText.text(activity)
+    case .systemNotice: TranscriptMarker.noticeBody(activity)
+    default: nil
+    }
+  }
+
+  /// A run of tool calls' cells, as ``CLIToolLines`` draws them.
+  @MainActor private mutating func addTools(
+    _ entries: [ToolEntry], palette: CLIPalette, expansions: CLIWorkExpansions
+  ) -> Bool {
+    let hasAttachments = entries.contains {
+      !($0.call?.attachments.isEmpty ?? true) || !($0.result?.attachments.isEmpty ?? true)
+    }
+    guard !entries.contains(where: \.isRunning), !entries.contains(where: CLIAgentTool.isAgent),
+      !hasAttachments
+    else { return false }
+    for cell in CLIToolCell.cells(for: entries) {
+      switch cell {
+      case .explored(let steps): addExplored(steps, palette: palette, expansions: expansions)
+      case .call(let step): addCall(step, palette: palette, expansions: expansions)
+      }
+    }
+    return true
+  }
+
+  /// "Explored", then a line for each search, listing and run of reads, each opening its
+  /// calls' output.
+  @MainActor private mutating func addExplored(
+    _ steps: [CLIToolStep], palette: CLIPalette, expansions: CLIWorkExpansions
+  ) {
+    var header = CLILineText()
+    header.append("Explored", bold: true)
+    var cell = CLIWorkCell(id: "explored:\(steps.first?.id ?? "")", line: header, marker: nil)
+    for (index, line) in CLIExploredLine.lines(for: steps).enumerated() {
+      let trees: [CLIWorkTree] =
+        expansions.isOpen(line.id)
+        ? line.steps.map { step in
+          let action = "\(line.id)/\(step.id)"
+          return CLIWorkTree(
+            text: step.output ?? "(no output)", color: palette.dim, limit: 40,
+            showsAll: expansions.isOpen(action), action: action, indent: 2)
+        } : []
+      cell.details.append(
+        .branch(line.text(palette), isFirst: index == 0, id: line.id, trees: trees))
+      targets[line.id] = .steps(line.steps)
+    }
+    spec.cells.append(cell)
+  }
+
+  /// A tool call's cell, as ``CLIToolLine`` draws it: its line, then a command's lines and what
+  /// it left on the branch.
+  @MainActor private mutating func addCall(
+    _ step: CLIToolStep, palette: CLIPalette, expansions: CLIWorkExpansions
+  ) {
+    let files = step.files
+    let isOpen = expansions.isOpen(step.id)
+    var cell = CLIWorkCell(
+      id: step.id, line: step.line(files, palette: palette), marker: step.marker(palette),
+      glyph: step.glyph)
+    if case .command(let script) = step.call, !step.isEdit {
+      let lines = Array(CLIShell.lines(script).dropFirst())
+      if !lines.isEmpty {
+        cell.details.append(
+          .commandLines(
+            lines, limit: CLIToolLine.commandLines, showsAll: isOpen, action: step.id))
+      }
+    }
+    if case .plan(let note, let steps) = step.call {
+      cell.details.append(.plan(note: note, steps: steps))
+    } else if !files.isEmpty, !step.entry.isFailure {
+      cell.details.append(
+        .diff(
+          files, limit: isOpen ? CLIDiffFiles.maxRows : CLIDiffFiles.previewRows,
+          action: step.id))
+    } else if let output = step.output {
+      cell.details.append(
+        .tree(
+          CLIWorkTree(
+            text: output, color: palette.dim, limit: CLIToolLine.previewLines, showsAll: isOpen,
+            action: step.id)))
+    } else {
+      cell.details.append(
+        .tree(
+          CLIWorkTree(
+            text: "(no output)", color: palette.dim, limit: 1, showsAll: true,
+            action: step.id)))
+    }
+    spec.cells.append(cell)
+    targets[step.id] = .steps([step])
+  }
+}

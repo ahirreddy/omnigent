@@ -13,7 +13,9 @@ use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
 
 /// A user-confirmed change to a pull request’s lifecycle.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "PullRequestLifecycleChange"))]
 pub enum Change {
     /// Close an open pull request.
     Close,
@@ -38,6 +40,8 @@ impl Change {
 
 /// A navigable pull request that belongs to the same provider repository.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "PullRequestStackMember"))]
 pub struct Member {
     /// Canonical provider URL.
     pub url: String,
@@ -59,6 +63,8 @@ pub struct Member {
 
 /// An explicit native stack or the host's inferred branch relationships.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "PullRequestStack"))]
 pub struct Stack {
     /// Visible members in stack order.
     pub members: Vec<Member>,

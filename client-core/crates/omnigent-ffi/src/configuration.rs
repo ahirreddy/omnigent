@@ -4,6 +4,7 @@
 //! [`crate::client::ClientCore`] methods; the rules are `omnigent_core::config::session`'s.
 
 use omnigent_core::config::session as core;
+pub use omnigent_core::creation::HarnessReadiness;
 
 use crate::client::ClientCore;
 use crate::errors::CoreError;
@@ -138,27 +139,6 @@ pub struct HarnessChoice {
     pub preserves_history: bool,
 }
 
-/// What a host reports for one harness in `configured_harnesses`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum HarnessReadiness {
-    /// Configured.
-    Ready,
-    /// Not configured.
-    NotReady,
-    /// Needs a sign-in on the host.
-    NeedsAuthentication,
-    /// Any other value; never treated as ready.
-    Unknown,
-    /// The CLI is not installed on the host.
-    BinaryMissing,
-    /// The installed CLI version is too old.
-    VersionTooLow,
-    /// The terminal multiplexer is unavailable on the host.
-    TmuxUnavailable,
-    /// The CLI did not respond to its version check.
-    CliUnresponsive,
-}
-
 /// One harness's readiness on a host.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct HarnessStatus {
@@ -275,7 +255,7 @@ impl From<core::SessionConfiguration> for SessionConfiguration {
             effort: configuration.effort,
             model_reported: configuration.model_reported,
             effort_reported: configuration.effort_reported,
-            reported_reasoning_effort: configuration.reported_reasoning_effort.map(Into::into),
+            reported_reasoning_effort: configuration.reported_reasoning_effort,
             models: configuration.models.into_iter().map(Into::into).collect(),
             host_id: configuration.host_id,
             host_online: configuration.host_online,
@@ -287,7 +267,7 @@ impl From<core::SessionConfiguration> for SessionConfiguration {
             approval_mode: configuration.approval_mode,
             git_branch: configuration.git_branch,
             sandbox_launching: configuration.sandbox_launching,
-            sandbox_launch: configuration.sandbox_launch.map(Into::into),
+            sandbox_launch: configuration.sandbox_launch,
             inference_configured: configuration.inference_configured,
         }
     }
@@ -304,7 +284,7 @@ impl From<SessionConfiguration> for core::SessionConfiguration {
             effort: configuration.effort,
             model_reported: configuration.model_reported,
             effort_reported: configuration.effort_reported,
-            reported_reasoning_effort: configuration.reported_reasoning_effort.map(Into::into),
+            reported_reasoning_effort: configuration.reported_reasoning_effort,
             models: configuration.models.into_iter().map(Into::into).collect(),
             host_id: configuration.host_id,
             host_online: configuration.host_online,
@@ -316,7 +296,7 @@ impl From<SessionConfiguration> for core::SessionConfiguration {
             approval_mode: configuration.approval_mode,
             git_branch: configuration.git_branch,
             sandbox_launching: configuration.sandbox_launching,
-            sandbox_launch: configuration.sandbox_launch.map(Into::into),
+            sandbox_launch: configuration.sandbox_launch,
             inference_configured: configuration.inference_configured,
         }
     }
@@ -370,53 +350,19 @@ impl From<HarnessChoice> for core::HarnessChoice {
     }
 }
 
-impl From<omnigent_core::creation::HarnessReadiness> for HarnessReadiness {
-    fn from(readiness: omnigent_core::creation::HarnessReadiness) -> Self {
-        use omnigent_core::creation::HarnessReadiness as R;
-        match readiness {
-            R::Ready => Self::Ready,
-            R::NotReady => Self::NotReady,
-            R::NeedsAuthentication => Self::NeedsAuthentication,
-            R::Unknown => Self::Unknown,
-            R::BinaryMissing => Self::BinaryMissing,
-            R::VersionTooLow => Self::VersionTooLow,
-            R::TmuxUnavailable => Self::TmuxUnavailable,
-            R::CliUnresponsive => Self::CliUnresponsive,
-        }
-    }
-}
-
-impl From<HarnessReadiness> for omnigent_core::creation::HarnessReadiness {
-    fn from(readiness: HarnessReadiness) -> Self {
-        match readiness {
-            HarnessReadiness::Ready => Self::Ready,
-            HarnessReadiness::NotReady => Self::NotReady,
-            HarnessReadiness::NeedsAuthentication => Self::NeedsAuthentication,
-            HarnessReadiness::Unknown => Self::Unknown,
-            HarnessReadiness::BinaryMissing => Self::BinaryMissing,
-            HarnessReadiness::VersionTooLow => Self::VersionTooLow,
-            HarnessReadiness::TmuxUnavailable => Self::TmuxUnavailable,
-            HarnessReadiness::CliUnresponsive => Self::CliUnresponsive,
-        }
-    }
-}
-
-type Harnesses = std::collections::BTreeMap<String, omnigent_core::creation::HarnessReadiness>;
+type Harnesses = std::collections::BTreeMap<String, HarnessReadiness>;
 
 pub(crate) fn harness_statuses(harnesses: Harnesses) -> Vec<HarnessStatus> {
     harnesses
         .into_iter()
-        .map(|(harness, readiness)| HarnessStatus {
-            harness,
-            readiness: readiness.into(),
-        })
+        .map(|(harness, readiness)| HarnessStatus { harness, readiness })
         .collect()
 }
 
 pub(crate) fn harness_map(statuses: Vec<HarnessStatus>) -> Harnesses {
     statuses
         .into_iter()
-        .map(|status| (status.harness, status.readiness.into()))
+        .map(|status| (status.harness, status.readiness))
         .collect()
 }
 

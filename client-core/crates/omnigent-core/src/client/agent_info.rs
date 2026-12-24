@@ -8,7 +8,8 @@ use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
 
 /// What the Agent info popover lists.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct AgentInfo {
     /// The agent's name.
     pub name: String,

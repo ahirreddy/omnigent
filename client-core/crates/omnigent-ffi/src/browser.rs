@@ -4,7 +4,7 @@
 //! once per action id. A host that can act claims the action, runs it only when the claim is
 //! granted, and posts the result object; see `omnigent_core::browser`.
 
-use omnigent_core::browser as core;
+pub use omnigent_core::browser::{BrowserActionClaim, BrowserActionDelivery};
 use serde_json::Value;
 
 use crate::client::ClientCore;
@@ -36,27 +36,6 @@ impl From<omnigent_core::reducer::BrowserActionRequest> for BrowserActionRequest
     }
 }
 
-/// How a claim went.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum BrowserActionClaim {
-    /// This client holds the lease: run the action, then post its result with the token.
-    Claimed {
-        /// The lease token the result must carry.
-        claim_token: String,
-    },
-    /// Another client won, or the action is unknown or expired. Never run it.
-    NotClaimed,
-}
-
-/// What posting a result achieved.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum BrowserActionDelivery {
-    /// The server handed the result to the waiting tool call.
-    Resolved,
-    /// The server had already given up on the action; the result was dropped.
-    Expired,
-}
-
 #[uniffi::export]
 impl ClientCore {
     /// Claims `action_id` of `session_id`. The server waits 2 s for a claim.
@@ -70,17 +49,10 @@ impl ClientCore {
         session_id: String,
         action_id: String,
     ) -> Result<BrowserActionClaim, CoreError> {
-        let claim = self
-            .sessions()
+        self.sessions()
             .claim_browser_action(&session_id, &action_id)
             .await
-            .map_err(CoreError::from)?;
-        Ok(match claim {
-            core::BrowserActionClaim::Claimed { claim_token } => {
-                BrowserActionClaim::Claimed { claim_token }
-            }
-            core::BrowserActionClaim::NotClaimed => BrowserActionClaim::NotClaimed,
-        })
+            .map_err(CoreError::from)
     }
 
     /// Posts a claimed action's result object (`{ok, error?, data?, data_url?}`, as JSON). The
@@ -107,15 +79,10 @@ impl ClientCore {
                 message: "browser action result: not a JSON object".to_owned(),
             });
         }
-        let delivery = self
-            .sessions()
+        self.sessions()
             .post_browser_action_result(&session_id, &action_id, &claim_token, result)
             .await
-            .map_err(CoreError::from)?;
-        Ok(match delivery {
-            core::BrowserActionDelivery::Resolved => BrowserActionDelivery::Resolved,
-            core::BrowserActionDelivery::Expired => BrowserActionDelivery::Expired,
-        })
+            .map_err(CoreError::from)
     }
 
     /// The WebSocket upgrade this Mac app dials so `session_id`'s runner on another machine

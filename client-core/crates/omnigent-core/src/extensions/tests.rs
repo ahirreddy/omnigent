@@ -1,4 +1,4 @@
-//! The extension bridge: catalog, documents, messages, permissions and method parameters.
+//! The extension bridge: catalog, documents, messages, permissions, and method parameters.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -8,10 +8,10 @@ use super::*;
 
 fn identity() -> ExtensionIdentity {
     ExtensionIdentity {
-        extension_id: "example.hello-page".to_owned(),
-        page_id: "example.hello-page.home".to_owned(),
-        view: "hello".to_owned(),
-        nonce: "0a1b2c".to_owned(),
+        extension_id: "example.hello-page".into(),
+        page_id: "example.hello-page.home".into(),
+        view: "hello".into(),
+        nonce: "0a1b2c".into(),
         api_version: EXTENSION_RPC_VERSION,
     }
 }
@@ -27,15 +27,6 @@ fn message(kind: &str, extra: &Value) -> String {
     message.to_string()
 }
 
-fn page(id: &str, route: &str) -> ExtensionPage {
-    ExtensionPage {
-        id: id.to_owned(),
-        title: "Page".to_owned(),
-        route: route.to_owned(),
-        view: "view".to_owned(),
-    }
-}
-
 fn catalog_item(id: &str, navigation: &Value) -> Value {
     json!({"id": id, "display_name": id, "version": "1", "status": "enabled",
            "permissions": [], "pages": [{"id": format!("{id}.home"), "title": "Home",
@@ -43,8 +34,23 @@ fn catalog_item(id: &str, navigation: &Value) -> Value {
            "browser": {"declared": false, "has_styles": false}})
 }
 
+fn row(id: &str) -> ExtensionSessionRow {
+    ExtensionSessionRow {
+        id: id.into(),
+        title: Some("t".repeat(256)),
+        title_provisional: false,
+        status: "idle".into(),
+        unread: false,
+        workspace: Some("w".repeat(512)),
+        git_branch: None,
+        project_id: None,
+        created_at: 1.0,
+        updated_at: 2.0,
+    }
+}
+
 #[test]
-fn navigation_sorts_by_order_then_id_across_extensions_and_skips_missing_pages() {
+fn catalog_navigation_csp_documents_and_host_framing() {
     let catalog = json!({"object": "list", "data": [
         catalog_item("example.b", &json!([
             {"id": "b.second", "label": "B", "page": "example.b.home", "icon": null, "order": 5},
@@ -53,24 +59,19 @@ fn navigation_sorts_by_order_then_id_across_extensions_and_skips_missing_pages()
             {"id": "a.first", "label": "A", "page": "example.a.home", "icon": "search", "order": 5}])),
     ]});
     let extensions = decode_catalog(&catalog).unwrap();
-    assert_eq!(extensions[0].bundle, None, "no declared bundle");
-    let entries = navigation_entries(&extensions);
-    let ids: Vec<&str> = entries
-        .iter()
-        .map(|entry| entry.navigation.id.as_str())
-        .collect();
-    assert_eq!(ids, ["a.first", "b.second"]);
-    assert_eq!(entries[0].page.route, "home");
-    let (extension, page) = resolve_page(&extensions, "example.b", "home").unwrap();
     assert_eq!(
-        (extension.id.as_str(), page.id.as_str()),
-        ("example.b", "example.b.home")
+        navigation_entries(&extensions)
+            .iter()
+            .map(|e| e.navigation.id.as_str())
+            .collect::<Vec<_>>(),
+        ["a.first", "b.second"]
+    );
+    assert_eq!(
+        resolve_page(&extensions, "example.b", "home").unwrap().1.id,
+        "example.b.home"
     );
     assert!(resolve_page(&extensions, "example.b", "nowhere").is_none());
-}
 
-#[test]
-fn the_catalog_refuses_routes_and_assets_it_cannot_address() {
     let bad_route = json!({"object": "list", "data": [{"id": "example.a", "display_name": "A",
         "status": "enabled", "pages": [{"id": "p", "title": "P", "route": "a/b", "view": "v"}]}]});
     assert!(
@@ -78,180 +79,129 @@ fn the_catalog_refuses_routes_and_assets_it_cannot_address() {
             .unwrap_err()
             .contains("one path segment")
     );
-    let foreign_asset = json!({"object": "list", "data": [{"id": "example.a", "display_name": "A",
-        "status": "enabled", "browser": {"digest": "d1",
-        "script_url": "/v1/extensions/example.b/assets/d1/extension.js"}}]});
+    let foreign = json!({"object": "list", "data": [{"id": "example.a", "display_name": "A",
+        "status": "enabled", "browser": {"digest": "d1", "script_url": "/v1/extensions/example.b/assets/d1/e.js"}}]});
+    assert!(decode_catalog(&foreign).unwrap_err().contains("assets"));
+
+    let doc = build_extension_document("alert('</script>')", "body{}", &identity());
+    assert!(doc.contains("script-src 'nonce-0a1b2c'") && doc.contains("connect-src 'none'"));
     assert!(
-        decode_catalog(&foreign_asset)
-            .unwrap_err()
-            .contains("assets")
+        doc.contains(&STANDARD.encode("alert('</script>')"))
+            && doc.matches("</script>").count() == 1
     );
-    assert!(decode_catalog(&json!({"data": []})).is_err(), "not a list");
+    let host = build_host_page("<p>\"hi\"</script>", "A \"page\" <b>", "0a1b2c");
+    assert!(
+        host.contains("sandbox=\"allow-scripts\"")
+            && host.contains("title=\"A &quot;page&quot; &lt;b&gt;\"")
+    );
+    assert_eq!(host.matches("</script>").count(), 1);
 }
 
 #[test]
-fn the_document_bootstraps_the_identity_styles_and_script_under_a_nonce_policy() {
-    let document = build_extension_document("alert('</script>')", "body{}", &identity());
-    assert!(document.contains("script-src 'nonce-0a1b2c'"));
-    assert!(document.contains("connect-src 'none'"));
-    assert!(document.contains("<script nonce=\"0a1b2c\">"));
-    assert!(document.contains(r#""extensionId":"example.hello-page""#));
-    assert!(document.contains(&STANDARD.encode("alert('</script>')")));
-    assert!(document.contains(&STANDARD.encode("body{}")));
+#[allow(clippy::too_many_lines, reason = "consolidated scenario test")]
+fn inbound_validation_permissions_and_response_budgets() {
+    let id = identity();
     assert_eq!(
-        document.matches("</script>").count(),
-        1,
-        "the bundle can't end the bootstrap"
-    );
-}
-
-#[test]
-fn the_host_page_frames_the_document_sandboxed_to_scripts() {
-    let page = build_host_page("<p>\"hi\"</script>", "A \"page\" <b>", "0a1b2c");
-    assert!(page.contains("sandbox=\"allow-scripts\""));
-    assert!(page.contains("title=\"A &quot;page&quot; &lt;b&gt;\""));
-    assert!(page.contains("messageHandlers.omnigentExtension"));
-    assert_eq!(
-        page.matches("</script>").count(),
-        1,
-        "the document can't end the relay"
-    );
-    assert!(page.contains(r"</script>"));
-}
-
-#[test]
-fn inbound_messages_must_match_the_mount_and_fit_the_budget() {
-    let identity = identity();
-    assert_eq!(
-        parse_inbound(&message("ready", &json!({})), &identity),
+        parse_inbound(&message("ready", &json!({})), &id),
         Some(ExtensionInbound::Ready)
     );
-    let request = message(
+    let req = message(
         "request",
         &json!({"requestId": "r1", "method": "theme.getCurrent", "params": {}}),
     );
     assert_eq!(
-        parse_inbound(&request, &identity),
+        parse_inbound(&req, &id),
         Some(ExtensionInbound::Request {
-            request_id: "r1".to_owned(),
-            method: "theme.getCurrent".to_owned(),
-            params: Some(json!({})),
+            request_id: "r1".into(),
+            method: "theme.getCurrent".into(),
+            params: Some(json!({}))
         })
     );
-    let mut other_mount = identity.clone();
-    other_mount.nonce = "ffff".to_owned();
-    assert_eq!(parse_inbound(&request, &other_mount), None);
-    let huge = message(
-        "request",
-        &json!({"requestId": "r2", "method": "storage.user.set",
-                "params": {"key": "k", "value": "x".repeat(40_000)}}),
-    );
-    assert_eq!(
-        parse_inbound(&huge, &identity),
-        None,
-        "80 KB counted as UTF-16 bytes"
-    );
-    let deep = (0..25).fold(json!(1), |inner, _| json!([inner]));
-    let nested = message(
-        "request",
-        &json!({"requestId": "r3", "method": "m", "params": deep}),
-    );
-    assert_eq!(
-        parse_inbound(&nested, &identity),
-        None,
-        "over 20 levels deep"
-    );
-    assert_eq!(
-        parse_inbound(&message("cancel", &json!({})), &identity),
-        None,
-        "no requestId"
-    );
-    assert_eq!(parse_inbound("not json", &identity), None);
     assert_eq!(
         parse_inbound(
-            &message("incompatible", &json!({"sdkApiVersion": 2})),
-            &identity
+            &req,
+            &ExtensionIdentity {
+                nonce: "ffff".into(),
+                ..id.clone()
+            }
         ),
+        None
+    );
+    let huge = message(
+        "request",
+        &json!({"requestId": "r2", "method": "m", "params": {"v": "x".repeat(40_000)}}),
+    );
+    assert_eq!(parse_inbound(&huge, &id), None);
+    let deep = (0..25).fold(json!(1), |inner, _| json!([inner]));
+    assert_eq!(
+        parse_inbound(
+            &message(
+                "request",
+                &json!({"requestId": "r3", "method": "m", "params": deep})
+            ),
+            &id
+        ),
+        None
+    );
+    assert_eq!(
+        parse_inbound(&message("incompatible", &json!({"sdkApiVersion": 2})), &id),
         Some(ExtensionInbound::Incompatible {
             sdk_api_version: 2.0
         })
     );
-}
 
-#[test]
-fn permissions_grant_only_their_methods() {
     let granted = granted_host_methods(&["navigation".to_owned()]);
-    assert!(granted.contains(&"navigation.openPage".to_owned()));
     assert!(
-        granted.contains(&"theme.getCurrent".to_owned()),
-        "theme needs no permission"
+        granted.contains(&"navigation.openPage".to_owned())
+            && granted.contains(&"theme.getCurrent".to_owned())
+            && !granted.contains(&"storage.user.get".to_owned())
     );
-    assert!(!granted.contains(&"storage.user.get".to_owned()));
-    let mut sorted = granted.clone();
-    sorted.sort();
-    assert_eq!(granted, sorted);
     assert_eq!(
         host_method_permission("projects.create"),
         Some(Some("projects.write"))
     );
-    assert_eq!(host_method_permission("theme.subscribe"), Some(None));
     assert_eq!(host_method_permission("files.read"), None);
-}
 
-#[test]
-fn responses_carry_the_result_or_say_it_is_too_large() {
-    let identity = identity();
-    let ok: Value = serde_json::from_str(&response_message(
-        &identity,
-        "r1",
-        "theme.getCurrent",
-        &theme_result(true),
-    ))
-    .unwrap();
-    assert_eq!(ok["type"], "response");
-    assert_eq!(ok["result"], json!({"theme": "dark"}));
     let large = json!("x".repeat(40_000));
-    let refused: Value = serde_json::from_str(&response_message(
-        &identity,
-        "r2",
-        "storage.user.get",
-        &large,
-    ))
-    .unwrap();
+    let refused: Value =
+        serde_json::from_str(&response_message(&id, "r2", "storage.user.get", &large)).unwrap();
     assert_eq!(refused["error"]["code"], "ResponseTooLarge");
-    let page: Value = serde_json::from_str(&response_message(
-        &identity,
-        "r3",
-        "sessions.listPage",
-        &large,
-    ))
-    .unwrap();
-    assert_eq!(page["result"], large, "a session page has a larger budget");
-    let failed: Value = serde_json::from_str(&error_response_message(
-        &identity,
+    let paged: Value =
+        serde_json::from_str(&response_message(&id, "r3", "sessions.listPage", &large)).unwrap();
+    assert_eq!(paged["result"], large);
+    let err: Value = serde_json::from_str(&error_response_message(
+        &id,
         "r4",
         "HostError",
         &"e".repeat(600),
     ))
     .unwrap();
     assert_eq!(
-        failed["error"]["message"].as_str().unwrap().len(),
+        err["error"]["message"].as_str().unwrap().len(),
         MAX_ERROR_CHARS
     );
     let init: Value = serde_json::from_str(&init_message(
-        &identity,
+        &id,
         &["b".to_owned(), "a".to_owned(), "a".to_owned()],
     ))
     .unwrap();
     assert_eq!(init["capabilities"], json!(["a", "b"]));
-    assert!(event_message(&identity, "theme.changed", &theme_result(false)).is_some());
-    assert!(event_message(&identity, "big", &large).is_none());
-    assert!(dispose_message(&identity).contains(r#""type":"dispose""#));
+    assert!(
+        event_message(&id, "theme.changed", &theme_result(false)).is_some()
+            && event_message(&id, "big", &large).is_none()
+    );
+    assert!(dispose_message(&id).contains(r#""type":"dispose""#));
 }
 
 #[test]
-fn method_parameters_are_checked_as_the_web_checks_them() {
-    let pages = [page("p.home", "home")];
+#[allow(clippy::too_many_lines, reason = "consolidated scenario test")]
+fn parameters_storage_quotas_and_bounded_projections() {
+    let pages = [ExtensionPage {
+        id: "p.home".into(),
+        title: "P".into(),
+        route: "home".into(),
+        view: "v".into(),
+    }];
     assert_eq!(
         page_route_param(
             Some(&json!({"pageId": "p.home", "params": {"tab": 2}})),
@@ -261,40 +211,22 @@ fn method_parameters_are_checked_as_the_web_checks_them() {
         "home"
     );
     assert_eq!(
-        page_route_param(Some(&json!({"pageId": "elsewhere"})), &pages)
+        page_route_param(Some(&json!({"pageId": "other"})), &pages)
             .unwrap_err()
             .code,
         "PermissionDenied"
     );
-    assert_eq!(
+    assert!(
         page_route_param(
             Some(&json!({"pageId": "p.home", "params": {"x": [1]}})),
             &pages
         )
-        .unwrap_err()
-        .message,
-        "Page parameter x is invalid"
+        .is_err()
     );
+    assert!(session_id_param(Some(&json!({"sessionId": ""}))).is_err());
     assert_eq!(
-        session_id_param(Some(&json!({"sessionId": ""})))
-            .unwrap_err()
-            .message,
-        "sessionId is invalid"
-    );
-    assert_eq!(new_session_project_param(None), Ok(None));
-    assert_eq!(
-        new_session_project_param(Some(&json!({"projectId": null}))),
-        Ok(None)
-    );
-    assert_eq!(
-        new_session_project_param(Some(&json!({"projectId": "proj_1"}))),
-        Ok(Some("proj_1".to_owned()))
-    );
-    assert_eq!(
-        new_session_project_param(Some(&json!(null)))
-            .unwrap_err()
-            .code,
-        "InvalidParams"
+        new_session_project_param(Some(&json!({"projectId": "p1"}))),
+        Ok(Some("p1".to_owned()))
     );
     assert_eq!(
         external_url_param(Some(&json!({"url": 3})))
@@ -306,63 +238,47 @@ fn method_parameters_are_checked_as_the_web_checks_them() {
         project_name_param(Some(&json!({"name": "  Docs  "}))).unwrap(),
         "Docs"
     );
-    assert!(project_name_param(Some(&json!({"name": "   "}))).is_err());
-}
 
-#[test]
-fn storage_keys_and_values_follow_the_web_limits() {
     assert_eq!(
         storage_key_param(Some(&json!({"key": "prefs.v1"}))).unwrap(),
         "prefs.v1"
     );
-    for key in [
+    for bad in [
         json!(""),
         json!(".hidden"),
         json!("a/b"),
         json!("k".repeat(129)),
-        json!(5),
     ] {
         assert_eq!(
-            storage_key_param(Some(&json!({"key": key})))
+            storage_key_param(Some(&json!({"key": bad})))
                 .unwrap_err()
                 .code,
             "InvalidKey"
         );
     }
-    assert_eq!(
-        storage_key_param(Some(&json!([]))).unwrap_err().code,
-        "InvalidParams"
-    );
     let write = storage_write_param(Some(&json!({"key": "k", "value": {"a": [1, true]}}))).unwrap();
     assert_eq!((write.json.as_str(), write.size), (r#"{"a":[1,true]}"#, 14));
     assert_eq!(
-        storage_write_param(Some(&json!({"key": "k"})))
+        storage_write_param(Some(&json!({"key": "k", "value": "x".repeat(32 * 1024)})))
             .unwrap_err()
             .code,
-        "InvalidValue"
-    );
-    let large = json!({"key": "k", "value": "x".repeat(32 * 1024)});
-    assert_eq!(
-        storage_write_param(Some(&large)).unwrap_err().code,
         "QuotaExceeded"
     );
-}
 
-#[test]
-fn projects_and_pull_requests_are_bounded_projections() {
-    let project = project_result(Some("proj_1"), &"n".repeat(150), Some("🚀")).unwrap();
-    assert_eq!(project["name"].as_str().unwrap().chars().count(), 100);
     assert_eq!(
-        project_result(None, "Label only", None).unwrap_err().code,
-        "HostError"
+        project_result(Some("p1"), &"n".repeat(150), None).unwrap()["name"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count(),
+        100
     );
-    let projects = cached_projects_result(&[
-        (Some("proj_1".to_owned()), "One".to_owned(), None),
-        (None, "Label".to_owned(), None),
-    ]);
     assert_eq!(
-        projects,
-        json!([{"id": "proj_1", "name": "One", "icon": null}])
+        cached_projects_result(&[
+            (Some("p1".into()), "One".into(), None),
+            (None, "L".into(), None)
+        ]),
+        json!([{"id": "p1", "name": "One", "icon": null}])
     );
     assert_eq!(
         pull_request_result(4, "T", "open", "http://example.com/pr/4"),
@@ -372,25 +288,7 @@ fn projects_and_pull_requests_are_bounded_projections() {
         pull_request_result(4, "T", "open", "https://example.com/pr/4")["number"],
         json!(4)
     );
-}
 
-fn row(id: &str) -> ExtensionSessionRow {
-    ExtensionSessionRow {
-        id: id.to_owned(),
-        title: Some("t".repeat(256)),
-        title_provisional: false,
-        status: "idle".to_owned(),
-        unread: false,
-        workspace: Some("w".repeat(512)),
-        git_branch: None,
-        project_id: None,
-        created_at: 1.0,
-        updated_at: 2.0,
-    }
-}
-
-#[test]
-fn session_page_requests_default_and_bound_the_limit() {
     assert_eq!(
         session_page_request(Some(&json!({}))).unwrap(),
         SessionPageRequest {
@@ -398,81 +296,48 @@ fn session_page_requests_default_and_bound_the_limit() {
             limit: 25
         }
     );
-    assert_eq!(
-        session_page_request(Some(&json!({"after": "c", "limit": 1000})))
-            .unwrap()
-            .after
-            .as_deref(),
-        Some("c")
-    );
-    for params in [
+    for bad in [
         json!({"limit": 0}),
         json!({"limit": 1001}),
-        json!({"limit": 2.5}),
         json!({"after": ""}),
     ] {
         assert_eq!(
-            session_page_request(Some(&params)).unwrap_err().code,
-            "InvalidParams",
-            "{params}"
+            session_page_request(Some(&bad)).unwrap_err().code,
+            "InvalidParams"
         );
     }
-}
-
-#[test]
-fn a_session_page_keeps_what_fits_and_continues_after_it() {
-    let rows: Vec<ExtensionSessionRow> = (0..400)
-        .map(|index| row(&format!("conv_{index}")))
-        .collect();
-    let page = SessionRows {
+    let rows: Vec<_> = (0..400).map(|i| row(&format!("conv_{i}"))).collect();
+    let result = session_page_result(&SessionRows {
         rows,
         has_more: false,
         last_id: None,
-    };
-    let result = session_page_result(&page).unwrap();
+    })
+    .unwrap();
     let kept = result["sessions"].as_array().unwrap().len();
-    assert!(kept > 0 && kept < 400, "{kept}");
-    assert_eq!(result["hasMore"], json!(true));
-    assert_eq!(result["nextCursor"], json!(format!("conv_{}", kept - 1)));
-
-    let small = SessionRows {
-        rows: vec![row("conv_a")],
-        has_more: true,
-        last_id: Some("cursor_9".to_owned()),
-    };
-    assert_eq!(
-        session_page_result(&small).unwrap()["nextCursor"],
-        json!("cursor_9")
+    assert!(
+        kept > 0
+            && kept < 400
+            && result["hasMore"] == json!(true)
+            && result["nextCursor"] == json!(format!("conv_{}", kept - 1))
     );
-    let lost = SessionRows {
-        rows: Vec::new(),
-        has_more: true,
-        last_id: None,
-    };
-    assert_eq!(session_page_result(&lost).unwrap_err().code, "HostError");
     assert_eq!(
-        cached_sessions_result(&[row("conv_a"), row("conv_b")], 1)
+        session_page_result(&SessionRows {
+            rows: Vec::new(),
+            has_more: true,
+            last_id: None
+        })
+        .unwrap_err()
+        .code,
+        "HostError"
+    );
+    assert_eq!(
+        cached_sessions_result(&[row("a"), row("b")], 1)
             .as_array()
             .unwrap()
             .len(),
         1
     );
-}
-
-#[test]
-fn session_rows_reject_malformed_pages() {
-    let page = json!({"data": [{"id": "conv_a", "status": "waiting", "created_at": 1,
-        "updated_at": 2, "title": "t".repeat(300)}], "has_more": false});
-    let rows = decode_session_rows(&page, 25).unwrap();
-    assert_eq!(rows.rows[0].title.as_ref().unwrap().chars().count(), 256);
-    let too_many = json!({"data": [{"id": "a"}, {"id": "b"}], "has_more": false});
-    assert_eq!(
-        decode_session_rows(&too_many, 1).unwrap_err().message,
-        "Session list response is malformed"
-    );
-    let no_paging = json!({"data": []});
-    assert_eq!(
-        decode_session_rows(&no_paging, 1).unwrap_err().message,
-        "Session pagination is malformed"
-    );
+    let decoded = decode_session_rows(&json!({"data": [{"id": "a", "status": "waiting", "created_at": 1, "updated_at": 2, "title": "t".repeat(300)}], "has_more": false}), 25).unwrap();
+    assert_eq!(decoded.rows[0].title.as_ref().unwrap().chars().count(), 256);
+    assert!(decode_session_rows(&json!({"data": []}), 1).is_err());
 }

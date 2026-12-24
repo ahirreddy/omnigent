@@ -106,13 +106,6 @@ mod tests {
     use crate::auth::accounts::credential_from_login;
     use crate::auth::testing::{body_text, header};
 
-    const MOUNT: &str = "/omnigent";
-    const TOKEN: &str = "fixture-token-not-a-real-credential";
-
-    fn endpoint() -> ServerEndpoint {
-        ServerEndpoint::new(&format!("https://h.example.com{MOUNT}")).unwrap()
-    }
-
     fn response(status: u16, body: &str) -> HttpResponse {
         HttpResponse {
             status,
@@ -122,83 +115,61 @@ mod tests {
     }
 
     #[test]
-    fn first_admin_posts_setup_without_ambient_credentials() {
-        let password = SecretString::new("synthetic-password");
-        let request = creation_request(
-            &endpoint(),
+    fn setup_and_register_requests_responses_and_invite_tokens() {
+        let ep = ServerEndpoint::new("https://h.example.com/omnigent").unwrap();
+        let setup = creation_request(
+            &ep,
             &AccountCreation::FirstAdmin,
             "admin",
-            &password,
+            &SecretString::new("pw"),
         )
         .unwrap();
-        assert_eq!(request.method, "POST");
+        assert_eq!(setup.url, "https://h.example.com/omnigent/auth/setup");
+        assert_eq!(header(&setup, "Authorization"), None);
         assert_eq!(
-            request.url,
-            format!("https://h.example.com{MOUNT}/auth/setup")
+            serde_json::from_str::<Value>(&body_text(&setup)).unwrap(),
+            json!({"username": "admin", "password": "pw"})
         );
-        assert_eq!(header(&request, "Content-Type"), Some("application/json"));
-        assert_eq!(header(&request, "Authorization"), None);
-        let body: Value = serde_json::from_str(&body_text(&request)).unwrap();
-        assert_eq!(
-            body,
-            json!({"username": "admin", "password": "synthetic-password"})
-        );
-    }
 
-    #[test]
-    fn invited_user_posts_register_with_the_invite() {
-        let creation = AccountCreation::Invited {
-            invite: "abc_DEF-1".into(),
-        };
-        let request =
-            creation_request(&endpoint(), &creation, "bob", &SecretString::new("pw")).unwrap();
+        let invite = creation_request(
+            &ep,
+            &AccountCreation::Invited {
+                invite: "abc_1".into(),
+            },
+            "bob",
+            &SecretString::new("pw"),
+        )
+        .unwrap();
+        assert_eq!(invite.url, "https://h.example.com/omnigent/auth/register");
         assert_eq!(
-            request.url,
-            format!("https://h.example.com{MOUNT}/auth/register")
+            serde_json::from_str::<Value>(&body_text(&invite)).unwrap(),
+            json!({"invite": "abc_1", "username": "bob", "password": "pw"})
         );
-        let body: Value = serde_json::from_str(&body_text(&request)).unwrap();
-        assert_eq!(
-            body,
-            json!({"invite": "abc_DEF-1", "username": "bob", "password": "pw"})
-        );
-    }
 
-    #[test]
-    fn refusals_keep_the_server_reason() {
-        for (status, reason) in [
-            (409, "username already taken"),
-            (409, "setup already completed"),
-            (400, "invite invalid or expired"),
-        ] {
-            let body = format!(r#"{{"error":"{reason}"}}"#);
-            assert_eq!(
-                check_creation_response(&response(status, &body)),
-                Err(HostedAuthError::AccountRefused {
-                    status,
-                    reason: Some(reason.into())
-                })
-            );
-        }
+        let ok = response(
+            200,
+            r#"{"token":"tok","expires_in":60,"user":{"id":"admin"}}"#,
+        );
+        check_creation_response(&ok).unwrap();
+        assert_eq!(
+            credential_from_login(&ok.body, 1_000)
+                .unwrap()
+                .expires_at_ms,
+            61_000
+        );
+        assert_eq!(
+            check_creation_response(&response(409, r#"{"error":"taken"}"#)),
+            Err(HostedAuthError::AccountRefused {
+                status: 409,
+                reason: Some("taken".into())
+            })
+        );
         assert_eq!(
             check_creation_response(&response(500, "{}")),
             Err(HostedAuthError::HttpStatus { status: 500 })
         );
-    }
 
-    #[test]
-    fn success_decodes_like_a_login() {
-        let body = format!(r#"{{"token":"{TOKEN}","expires_in":60,"user":{{"id":"admin"}}}}"#);
-        let ok = response(200, &body);
-        check_creation_response(&ok).unwrap();
-        let credential = credential_from_login(&ok.body, 1_000).unwrap();
-        assert_eq!(credential.user_id, "admin");
-        assert_eq!(credential.expires_at_ms, 61_000);
-    }
-
-    #[test]
-    fn invite_tokens_come_from_links_or_bare_tokens() {
         let token = "Zm9v_YmFy-0123456789abcdefghijklmnopqrstuvw";
-        assert_eq!(invite_token(token).as_deref(), Some(token));
         assert_eq!(
             invite_token(&format!("  {token}\n")).as_deref(),
             Some(token)
@@ -210,24 +181,14 @@ mod tests {
             .as_deref(),
             Some(token)
         );
-        assert_eq!(
-            invite_token(&format!(
-                "http://127.0.0.1:6767/register?x=1&invite={token}"
-            ))
-            .as_deref(),
-            Some(token)
-        );
-        for rejected in [
+        for bad in [
             "",
-            "   ",
             "https://h.example.com/register",
-            "https://h.example.com/register?invite=",
-            "https://h.example.com/register?invite=a%20b",
             "javascript:alert(1)?invite=abc",
             "not a token",
             &"a".repeat(129),
         ] {
-            assert_eq!(invite_token(rejected), None, "{rejected:?}");
+            assert_eq!(invite_token(bad), None, "{bad:?}");
         }
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import OmnigentAuthUI
 import OmnigentCoreFFI
 import OmnigentStores
 import OmnigentUIComponents
@@ -6,20 +7,13 @@ import OmnigentUIComponents
 /// Builds the Settings window's server settings from a ``ServerSettingsStore``.
 enum ServerSettingsAdapter {
   /// The view state.
-  /// - Parameters:
-  ///   - store: The selected server's settings, if one is signed in.
-  ///   - servers: The signed-in servers.
-  ///   - projects: The server's projects, naming the Archived pane's filter.
-  ///   - advisor: The connection's Omni Advisor, where the server offers it.
-  ///   - now: For "last signed in" labels.
-  /// - Returns: The state.
   static func state(
     _ store: ServerSettingsStore?, servers: [ServerChoice],
     projects: [OmnigentCoreFFI.ProjectSummary] = [], advisor: AdvisorStore? = nil,
     now: Date = .now
   ) -> ServerSettingsViewState {
     guard let store else { return ServerSettingsViewState(servers: servers, panes: []) }
-    var state = baseState(store, servers: servers, now: now)
+    var state = baseState(store, servers: servers)
     let info = store.info.value
     state.account = info.map {
       ServerAccountState(
@@ -53,7 +47,7 @@ enum ServerSettingsAdapter {
     }
   }
 
-  private static func baseState(_ store: ServerSettingsStore, servers: [ServerChoice], now: Date)
+  private static func baseState(_ store: ServerSettingsStore, servers: [ServerChoice])
     -> ServerSettingsViewState
   {
     let info = store.info.value
@@ -64,11 +58,11 @@ enum ServerSettingsAdapter {
     ]
     var state = ServerSettingsViewState(
       servers: servers, panes: panes(info),
-      mcpServices: store.mcpServices.value?.map(mcpRow) ?? [],
-      connections: store.connections.value?.map(connectionRow) ?? [],
-      members: store.members.value?.map { member($0, info: info, now: now) } ?? [],
-      policies: store.policies.value?.map(policyRow) ?? [],
-      sharing: store.sharing.value.map(sharing),
+      mcpServices: store.mcpServices.value ?? [],
+      connections: store.connections.value ?? [],
+      members: store.members.value ?? [],
+      policies: store.policies.value ?? [],
+      sharing: store.sharing.value.map(SharingViewState.init),
       archived: store.archived.value?.map { OmnigentUIComponents.SessionSummary($0) } ?? [],
       hasMoreArchived: store.hasMoreArchived,
       importHosts: store.importHosts.value?.map { SettingChoice(id: $0.hostId, title: $0.name) }
@@ -79,39 +73,11 @@ enum ServerSettingsAdapter {
       isLoading: store.info.isLoading || store.archived.isLoading,
       isSaving: store.isSaving,
       errorMessage: (store.error ?? loads.compactMap(\.self).first)?.message)
-    state.policyTemplates = store.policyRegistry.value?.map(policyTemplate) ?? []
+    state.policyTemplates = store.policyRegistry.value ?? []
     return state
   }
 
-  static func policyTemplate(_ entry: PolicyRegistryEntry) -> PolicyTemplate {
-    PolicyTemplate(
-      id: entry.handler, name: entry.name, detail: entry.description,
-      suggestedName: entry.suggestedName,
-      params: entry.params.map {
-        PolicyTemplate.Param(
-          id: $0.key, kind: paramKind($0.kind), detail: $0.description,
-          defaultValue: $0.defaultValue, options: $0.options)
-      })
-  }
-
-  static func paramKind(_ kind: PolicyParamKind) -> PolicyTemplate.ParamKind {
-    switch kind {
-    case .text: .text
-    case .integer: .integer
-    case .number: .number
-    case .boolean: .boolean
-    case .choice: .choice
-    case .list: .list
-    case .multiChoice: .multiChoice
-    case .object: .object
-    }
-  }
-
-  static func inviteLink(_ invite: MemberInvite) -> MemberInviteLink {
-    MemberInviteLink(
-      url: invite.url,
-      expiresAt: invite.expiresAt.map { Date(timeIntervalSince1970: TimeInterval($0)) })
-  }
+  static func inviteLink(_ invite: MemberInvite) -> MemberInvite { invite }
 
   /// The panes `info` offers, in order.
   static func panes(_ info: ServerSettingsInfo?) -> [ServerSettingsPane] {
@@ -148,9 +114,7 @@ enum ServerSettingsAdapter {
   }
 
   /// An archived session's project key, archive time and whether the caller may delete it (only
-  /// their own; an unreported owner is the caller). The archive time is the server's
-  /// `omnigent.archived_at` label, else the last change, which is never earlier than the archive,
-  /// so retention can only keep an unlabelled session longer.
+  /// their own; an unreported owner is the caller).
   static func archivedInfo(_ session: OmnigentCoreFFI.SessionSummary, userID: String?)
     -> ArchivedSessionInfo
   {
@@ -186,88 +150,6 @@ enum ServerSettingsAdapter {
     session.projectId ?? session.projectLabel.map { "label:\($0)" }
   }
 
-  static func member(_ member: ServerMemberRecord, info: ServerSettingsInfo?, now: Date)
-    -> ServerMember
-  {
-    let accounts = info?.accountsEnabled ?? false
-    let detail =
-      member.lastLoginAt.map {
-        let date = Date(timeIntervalSince1970: TimeInterval($0))
-        let formatter = RelativeDateTimeFormatter()
-        formatter.dateTimeStyle = .named
-        return "Last signed in \(formatter.localizedString(for: date, relativeTo: now))"
-      } ?? "Never signed in"
-    return ServerMember(
-      id: member.id, detail: detail, isAdmin: member.isAdmin,
-      canResetPassword: accounts && member.hasPassword,
-      canRemove: accounts && member.id != info?.userId)
-  }
-
-  static func mcpRow(_ service: McpServiceRecord) -> MCPServiceRow {
-    MCPServiceRow(
-      id: service.id, name: service.title.isEmpty ? service.id : service.title,
-      detail: service.description ?? "", isConnected: service.connected, tools: service.tools,
-      acceptsToken: service.acceptsToken, canDisconnect: service.canDisconnect,
-      connectsInBrowser: service.connectsInBrowser)
-  }
-
-  static func connectionRow(_ connection: ProviderConnectionRecord) -> ProviderConnectionRow {
-    let name =
-      switch connection.provider {
-      case "github": "GitHub"
-      case "databricks": "Databricks"
-      default: connection.provider
-      }
-    return ProviderConnectionRow(
-      id: connection.provider, name: name, isConnected: connection.connected,
-      account: connection.account)
-  }
-
-  static func policyRow(_ policy: DefaultPolicyRecord) -> ServerSettingRow {
-    ServerSettingRow(
-      id: policy.id ?? "config:\(policy.name)", name: policy.name, detail: policy.handler,
-      isEnabled: policy.enabled, isReadOnly: policy.fromConfig || policy.id == nil)
-  }
-
-  static func sharing(_ sharing: SharingSettingsRecord) -> SharingViewState {
-    var state = SharingViewState(
-      mode: sharing.mode, modeChoices: choices(sharing.modeOptions, current: sharing.mode),
-      modeEditable: sharing.modeEditable, publicSharing: sharing.publicSharing,
-      publicSharingEditable: sharing.publicSharingEditable, publicLevel: sharing.publicMaxLevel,
-      publicLevelChoices: choices(sharing.publicMaxLevelOptions, current: sharing.publicMaxLevel),
-      publicLevelEditable: sharing.publicMaxLevelEditable,
-      defaultPublic: sharing.defaultPublicSessions,
-      defaultPublicChoices: choices(
-        sharing.defaultPublicSessionsOptions, current: sharing.defaultPublicSessions),
-      defaultPublicEditable: sharing.defaultPublicSessionsEditable)
-    state.nestedAgentDestinations = sharing.nestedAgentDestinations
-    state.nestedAgentDestinationChoices = choices(
-      sharing.nestedAgentDestinationsOptions, current: sharing.nestedAgentDestinations)
-    state.nestedAgentDestinationsEditable = sharing.nestedAgentDestinationsEditable
-    return state
-  }
-
-  /// The menu choices, keeping the current value listed when the options omit it.
-  static func choices(_ options: [String], current: String?) -> [SettingChoice] {
-    var values = options
-    if let current, !options.contains(current) { values.insert(current, at: 0) }
-    return values.map { SettingChoice(id: $0, title: sharingTitle($0)) }
-  }
-
-  /// The web's words for the sharing and nested-agent settings' values.
-  private static let sharingTitles = [
-    "on": "Anyone can share", "read_only": "Read-only sharing",
-    "restricted_read_only": "Read-only, with people on this server", "off": "Off",
-    "read": "Read", "edit": "Edit", "sandbox": "Cloud sandbox sessions", "all": "All sessions",
-    "current_host": "Current host only",
-    "current_host_or_new_sandbox": "Current host or new sandbox",
-    "any_host": "Any available host",
-  ]
-
-  static func sharingTitle(_ value: String) -> String {
-    sharingTitles[value] ?? value.replacingOccurrences(of: "_", with: " ").capitalized
-  }
-
   /// The SharingUpdate for one change.
   static func update(_ change: SharingChange) -> SharingUpdateRecord {
     switch change {
@@ -290,6 +172,20 @@ enum ServerSettingsAdapter {
   }
 }
 
+extension ServerSettingsStore {
+  /// Ignores read-only config-file policies whose `DefaultPolicyRecord.id` is `nil`.
+  func setPolicyEnabled(_ policyID: String?, _ enabled: Bool) async {
+    guard let policyID else { return }
+    await setPolicyEnabled(policyID, enabled)
+  }
+
+  /// Ignores read-only config-file policies whose `DefaultPolicyRecord.id` is `nil`.
+  func deletePolicy(_ policyID: String?) async {
+    guard let policyID else { return }
+    await deletePolicy(policyID)
+  }
+}
+
 extension CreationLoad {
   /// The load's failure.
   var error: CoreError? {
@@ -301,5 +197,260 @@ extension CreationLoad {
   var isLoading: Bool {
     if case .loading = self { return true }
     return false
+  }
+}
+
+// MARK: - Auth Adapters
+
+nonisolated extension SignInPhase {
+  /// The phase for `phase`.
+  /// - Parameters:
+  ///   - phase: The core's phase.
+  ///   - method: The sign-in this app started, so a password sign-in keeps its form on screen.
+  init(_ phase: ConnectionPhase, method: SignInOption?) {
+    switch phase {
+    case .disconnected:
+      self = .disconnected
+    case .discovering(let serverUrl):
+      self = .discovering(serverUrl: serverUrl)
+    case .signInRequired(let baseUrl, let serverName, let mode, let methods, let reason):
+      self = .signInRequired(
+        baseUrl: baseUrl, serverName: serverName, mode: mode, methods: methods,
+        reason: reason.map(SignInError.init))
+    case .signingIn(let baseUrl):
+      self = .signingIn(baseUrl: baseUrl, method: method)
+    case .awaitingBrowserLogin(let baseUrl, let login):
+      self = .awaitingBrowserLogin(baseUrl: baseUrl, login: login)
+    case .connecting(let baseUrl):
+      self = .connecting(baseUrl: baseUrl)
+    case .connected(let server):
+      self = .connected(server: server)
+    case .failed(let serverUrl, let error):
+      self = .failed(serverUrl: serverUrl, error: SignInError(error))
+    }
+  }
+}
+
+nonisolated extension SignInError {
+  /// The UI's view of a core failure: the variant, the auth failure and the core's message.
+  /// - Parameter error: The core error.
+  init(_ error: CoreError) {
+    let category: Category
+    var failure: SignInFailure?
+    var serverReason: String?
+    switch error {
+    case .InvalidUrl: category = .invalidUrl
+    case .Transport: category = .transport
+    case .HttpStatus(let status, _): category = .httpStatus(status: status)
+    case .Decode: category = .decode
+    case .Auth(_, let authFailure, _, let detail):
+      category = .auth
+      failure = authFailure
+      serverReason = detail
+    case .Oidc(_, let authFailure, _):
+      category = .oidc
+      failure = authFailure
+    case .SecureStore: category = .secureStore
+    default: category = .other
+    }
+    self.init(
+      category: category, failure: failure, message: error.message, serverReason: serverReason)
+  }
+}
+
+// MARK: - Project Board
+
+/// Builds a project board's state from the session list. Which sessions are on the board, their
+/// lanes, the family cards, the filter and what a drop does are the core's (`projectBoard`,
+/// `boardDropAction`, `boardReadMarks`); this maps them to the page's records.
+enum ProjectBoardAdapter {
+  /// The board as the core files it now.
+  struct Board {
+    /// The lanes left to right, filtered.
+    var columns: [ProjectBoardColumn]
+    /// Every session on the board, filter aside, for its arrivals.
+    var sessions: [OmnigentCoreFFI.SessionSummary]
+    /// Their ids.
+    var sessionIDs: Set<String>
+  }
+
+  /// `project`'s board from the loaded sessions, with each card's preview from `previews`.
+  /// - Parameters:
+  ///   - project: The project.
+  ///   - list: The session list.
+  ///   - filter: The filter's text.
+  ///   - previews: Reply previews by session id.
+  /// - Returns: The board.
+  static func board(
+    project: ProjectSummary, list: SessionListStore, filter: String, previews: [String: String]
+  ) -> Board {
+    let sessions = Array(list.sessionsByID.values)
+    let unread = list.unreadIDs
+    let drafts = list.draftSessionIDs
+    let file = { (query: String) in
+      projectBoard(
+        project: project, sessions: sessions, unreadIds: Array(unread), draftIds: Array(drafts),
+        viewerId: list.viewerID, query: query)
+    }
+    let all = file("")
+    let shown = filter.trimmingCharacters(in: .whitespaces).isEmpty ? all : file(filter)
+    let memberIDs = Set(all.flatMap(\.cards).flatMap(\.memberIds))
+    let attention = list.attentionByID
+    let idle = SessionAttention(state: .idle, requests: 0)
+    let columns = shown.map { column in
+      ProjectBoardColumn(
+        lane: column.lane,
+        cards: column.cards.compactMap { card -> ProjectBoardCard? in
+          guard let head = list.sessionsByID[card.sessionId] else { return nil }
+          let headAttention = attention[head.id] ?? idle
+          return ProjectBoardCard(
+            session: OmnigentUIComponents.SessionSummary(head, attention: headAttention),
+            info: SidebarAdapter.rowInfo(
+              head, isOwned: list.isOwned(head), environments: list.hostEnvironments,
+              hasDraft: drafts.contains(head.id), lookup: { list.sessionsByID[$0] }),
+            memberIDs: card.memberIds, lane: card.lane,
+            isUnread: card.memberIds.contains { unread.contains($0) },
+            requests: SidebarAdapter.requests(headAttention) ?? 0, preview: previews[head.id])
+        })
+    }
+    return Board(
+      columns: columns, sessions: sessions.filter { memberIDs.contains($0.id) },
+      sessionIDs: memberIDs)
+  }
+
+  /// Where the board's sessions stand: its folder's first page loading, failed or read.
+  static func phase(_ folderID: String, paging: SessionListPaging) -> ProjectBoardPhase {
+    if let failure = paging.folderFailures[folderID] { return .failed(message: failure.message) }
+    return paging.projects[folderID]?.isLoaded == true ? .loaded : .loading
+  }
+
+  /// The sessions whose read state a card's Mark as read (`unread` false) or Mark as unread
+  /// changes: every unread member, or the head.
+  static func readMarks(_ card: ProjectBoardCard, unread: Bool, list: SessionListStore)
+    -> [String]
+  {
+    boardReadMarks(
+      card: BoardCard(sessionId: card.id, memberIds: card.memberIDs, lane: card.lane),
+      action: unread ? .markUnread : .markRead, unreadIds: Array(list.unreadIDs))
+  }
+
+  /// A project as the board names it: its folder.
+  static func folder(_ project: ProjectSummary) -> SessionProject {
+    SessionProject(
+      id: projectFolderId(project: project), name: project.name, sessionIds: [],
+      projectID: project.id, icon: project.icon, isMuted: project.muted)
+  }
+
+  static func lane(_ lane: BoardLane) -> BoardLane { lane }
+}
+
+// MARK: - Project Settings
+
+/// Maps a project's stored defaults and the catalog to the Project settings sheet, as the web's
+/// `ProjectSettingsDialog`: online hosts (and the sandbox when the server offers one), a stored
+/// choice that is no longer offered kept as its own item so saving does not drop it, and Model
+/// and Effort only for an agent whose host lists models.
+enum ProjectSettingsAdapter {
+  /// The sheet's fields for `settings`; an unset worktree choice follows `alwaysUseWorktree`.
+  static func draft(_ settings: ProjectSettings, alwaysUseWorktree: Bool) -> ProjectSettingsDraft {
+    ProjectSettingsDraft(settings, alwaysUseWorktree: alwaysUseWorktree)
+  }
+
+  /// What to save: Model and Effort only while the sheet offers them.
+  static func settings(_ draft: ProjectSettingsDraft, state: ProjectSettingsViewState)
+    -> ProjectSettings
+  {
+    var resolved = draft.settings
+    if !state.hostTakesFolder { resolved.workspace = nil }
+    if !state.showsModel { resolved.model = nil }
+    if !state.showsEffort { resolved.effort = nil }
+    return resolved
+  }
+
+  /// The host to list the agent's models on: the chosen machine, else the first online one.
+  static func modelHost(
+    _ draft: ProjectSettingsDraft, catalog: OmnigentCoreFFI.CreationCatalog?
+  ) -> String? {
+    let online = catalog?.hosts.filter(\.isAvailable).map(\.hostId) ?? []
+    if let host = draft.hostID, online.contains(host) { return host }
+    return online.first
+  }
+
+  /// The sheet's state.
+  static func state(
+    projectName: String, settings: CreationLoad<ProjectSettings>,
+    catalog: CreationLoad<OmnigentCoreFFI.CreationCatalog>, models: CreationLoad<[ModelChoice]>,
+    draft: ProjectSettingsDraft
+  ) -> ProjectSettingsViewState {
+    let phase: ProjectSettingsViewState.Phase =
+      switch settings {
+      case .idle, .loading: .loading
+      case .loaded: .loaded
+      case .failed(let error): .failed(error.message)
+      }
+    var state = ProjectSettingsViewState(projectName: projectName, phase: phase)
+    let sandbox = projectSandboxHostChoice()
+    var hosts = (catalog.value?.hosts ?? []).filter(\.isAvailable).map {
+      ProjectSettingsChoice(id: $0.hostId, title: $0.name)
+    }
+    state.browsableHost = hosts.first { $0.id == draft.hostID }
+    if catalog.value?.managedSandboxes == true {
+      hosts.insert(ProjectSettingsChoice(id: sandbox, title: "Sandbox"), at: 0)
+    }
+    state.hosts = keeping(draft.hostID, in: hosts, unavailable: true)
+    state.hostTakesFolder = draft.hostID.map { !$0.hasPrefix(sandbox) } ?? false
+    let agents = agentChoices(
+      catalog: catalog.value, hostID: state.browsableHost?.id, selectedID: draft.agentID,
+      hideUnconfigured: InterfacePreferences.read(InterfacePreferences.hideUnconfiguredHarnessesKey)
+    )
+    state.agents = keeping(draft.agentID, in: agents, unavailable: true)
+    guard draft.agentID != nil else { return state }
+    let listed = (models.value ?? []).filter { $0.hidden != true }
+    let modelChoices = listed.map { ProjectSettingsChoice(id: $0.value, title: $0.title) }
+    state.showsModel = !modelChoices.isEmpty || draft.model != nil
+    state.models = keeping(draft.model, in: modelChoices, unavailable: false)
+    let model = listed.first { $0.value == draft.model } ?? listed.first { $0.isDefault == true }
+    let efforts = (model?.supportedReasoningEfforts ?? []).map {
+      ProjectSettingsChoice(id: $0.reasoningEffort, title: $0.reasoningEffort.capitalized)
+    }
+    state.showsEffort = !efforts.isEmpty || draft.effort != nil
+    state.efforts = keeping(draft.effort, in: efforts, unavailable: false)
+    return state
+  }
+
+  /// Labels the selected machine's reported problems. Unreported readiness leaves a default selectable.
+  static func agentChoices(
+    catalog: OmnigentCoreFFI.CreationCatalog?, hostID: String?, selectedID: String?,
+    hideUnconfigured: Bool
+  ) -> [ProjectSettingsChoice] {
+    guard let catalog else { return [] }
+    let reports = catalog.hosts.first { $0.hostId == hostID && $0.isAvailable }?.configuredHarnesses
+    let readiness = Dictionary(
+      (reports ?? []).map { ($0.harness, $0.readiness) }, uniquingKeysWith: { first, _ in first })
+    let agents = PickerVisibilityAdapter.shown(
+      catalog.agents.filter(\.supportsCreation), selectedID: selectedID)
+    return agents.compactMap { agent in
+      let report = readiness[agent.harnessId] ?? agent.harness.flatMap { readiness[$0] }
+      let notice = report.flatMap {
+        harnessPickerNotice(readiness: $0, harness: agent.harness ?? agent.harnessId)
+      }
+      let blocked = notice?.blocksSelection == true
+      if blocked && hideUnconfigured && agent.pickerSection == .harness && agent.id != selectedID {
+        return nil
+      }
+      return ProjectSettingsChoice(
+        id: agent.id, title: notice.map { "\(agent.name) (\($0.label))" } ?? agent.name,
+        isDisabled: blocked)
+    }
+  }
+
+  /// `choices` plus `stored` when it is not among them.
+  private static func keeping(
+    _ stored: String?, in choices: [ProjectSettingsChoice], unavailable: Bool
+  ) -> [ProjectSettingsChoice] {
+    guard let stored, !choices.contains(where: { $0.id == stored }) else { return choices }
+    return choices + [
+      ProjectSettingsChoice(id: stored, title: unavailable ? "\(stored) (unavailable)" : stored)
+    ]
   }
 }

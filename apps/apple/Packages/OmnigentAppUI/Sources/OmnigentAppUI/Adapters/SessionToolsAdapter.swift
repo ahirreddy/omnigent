@@ -1,7 +1,14 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
 /// The composer's Add (+) menu tools (side chat, goal, plan mode) and the tray's task
 /// indicators (pull requests, background tasks, sub-agents, goal), over the conversation's
@@ -310,3 +317,215 @@ enum SessionToolsAdapter {
       })
   }
 }
+
+// MARK: - Session Goal Presenter
+
+/// Keeps the visible session's goal current and opens its controls.
+struct SessionGoalPresenter {
+  let conversation: ConversationStore
+  let summary: OmnigentCoreFFI.SessionSummary?
+  @NativeValue var isPresented: Bool
+  var health: ConnectionHealth?
+  let report: @MainActor (String) -> Void
+
+  fileprivate struct FallbackRead: Equatable {
+    var owner: ObjectIdentifier
+    var active: Bool
+    var reconnections: Int
+    var running: Bool
+  }
+
+  fileprivate var currentSummary: OmnigentCoreFFI.SessionSummary? {
+    summary?.id == conversation.sessionID ? summary : nil
+  }
+
+  fileprivate var control: GoalControl? {
+    SessionToolsAdapter.goalControl(conversation, summary: currentSummary)
+  }
+
+  fileprivate func fallback(in context: NativeViewContext) -> FallbackRead? {
+    guard control == .managed,
+      !conversation.tools.acceptsGoal(currentSummary?.currentGoalObservation),
+      !conversation.tools.acceptsGoal(conversation.header?.goalObservation),
+      !context.isTabContentHidden, health?.reachability.isDisrupted != true
+    else { return nil }
+    return FallbackRead(
+      owner: ObjectIdentifier(conversation), active: context.appearsActive,
+      reconnections: health?.reconnections ?? 0, running: conversation.isRunning)
+  }
+
+}
+
+extension GoalSheet: PageContent {}
+
+/// Owns the optional fallback read separately from the sheet's live progress.
+final class SessionGoalObservation {
+  private let changes = NativeObservation()
+  private let form = NativeObservation()
+  private let activity = VisibleActivity()
+  private let presentation = PageAdapterSheet()
+  private var read: SessionGoalPresenter.FallbackRead?
+  private var control: GoalControl?
+  private weak var owner: ConversationStore?
+  private var loading: Task<Void, Never>?
+
+  deinit { loading?.cancel() }
+
+  func update(_ input: SessionGoalPresenter, in context: NativeViewContext) {
+    let conversation = input.conversation
+    if let owner, owner !== conversation {
+      stop()
+      input.isPresented = false
+    }
+    owner = conversation
+    changes.start {
+      (input.currentSummary?.currentGoalObservation, input.control, input.fallback(in: context))
+    } deliver: { [weak self] snapshot in
+      guard let self else { return }
+      conversation.tools.observeGoal(snapshot.0)
+      let offers = snapshot.1 != nil
+      if conversation.composer.offersGoal != offers { conversation.composer.offersGoal = offers }
+      if control != nil, control != snapshot.1 { input.isPresented = false }
+      control = snapshot.1
+      guard read != snapshot.2 else { return }
+      read = snapshot.2
+      activity.update(nil, attached: false, in: context)
+      guard read != nil else { return }
+      activity.update(
+        { _ in
+          var seconds = 5
+          while !Task.isCancelled {
+            let available = await conversation.tools.refreshGoal(quietly: true)
+            seconds = available ? 5 : min(seconds * 2, 60)
+            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+          }
+        }, attached: true, in: context)
+    }
+    form.observe { [weak self] in self?.show(input, in: context) }
+  }
+
+  private func show(_ input: SessionGoalPresenter, in context: NativeViewContext) {
+    let store = input.conversation
+    let summary = input.currentSummary
+    guard input.isPresented, let state = SessionToolsAdapter.goalSheet(store, summary: summary)
+    else {
+      loading?.cancel()
+      loading = nil
+      presentation.dismiss()
+      return
+    }
+    let dismiss = { @MainActor in input.isPresented = false }
+    let actions = SessionToolsAdapter.goalActions(
+      store, summary: summary, dismiss: dismiss, report: input.report)
+    presentation.show(
+      GoalSheet(state: state, actions: actions),
+      id: ObjectIdentifier(store), layout: ("Session Goal", CGSize(width: 490, height: 470)),
+      in: context, onDismiss: dismiss)
+    if input.control == .managed, loading == nil {
+      loading = Task { await store.tools.refreshGoal(quietly: false) }
+    }
+  }
+
+  func stop() {
+    changes.cancel()
+    form.cancel()
+    presentation.dismiss()
+    activity.update(nil, attached: false, in: .init())
+    loading?.cancel()
+    loading = nil
+    read = nil
+    control = nil
+    owner = nil
+  }
+}
+
+// MARK: - Rewind Adapter
+
+/// The `/rewind` picker's view state and actions over the composer's ``RewindPicker``.
+enum RewindAdapter {
+  static func state(_ picker: RewindPicker) -> RewindPickerState {
+    let phase: RewindPickerState.Phase =
+      switch picker.phase {
+      case .loading: .loading
+      case .loaded: .loaded
+      case .failed(let message): .failed(message)
+      }
+    let older: RewindPickerState.Older =
+      switch picker.older {
+      case .loading: .loading
+      case .failed(let message): .failed(message)
+      case .idle: picker.olderCursor == nil ? .none : .available
+      }
+    return RewindPickerState(
+      phase: phase,
+      prompts: picker.prompts.map { RewindPickerState.Prompt(id: $0.itemId, text: $0.text) },
+      older: older)
+  }
+
+  /// Choosing a prompt rewinds, then opens the new session; a warning about attachments that
+  /// did not come back is reported once it opens.
+  static func actions(
+    _ picker: RewindPicker, composer: ComposerStore, open: @escaping @MainActor (String) -> Void,
+    report: @escaping @MainActor (String) -> Void
+  ) -> RewindPickerActions {
+    RewindPickerActions(
+      choose: { id in
+        guard let prompt = picker.prompts.first(where: { $0.itemId == id }) else { return }
+        Task {
+          guard let outcome = await composer.rewind(to: prompt) else { return }
+          open(outcome.sessionID)
+          if let warning = outcome.warning { report(warning) }
+        }
+      },
+      loadOlder: { Task { await picker.loadOlder() } },
+      dismiss: { composer.dismissRewindPicker() })
+  }
+}
+
+/// Shows the composer's `/rewind` picker, which reads its prompts as it opens.
+final class SessionRewindPresenter {
+  private let changes = NativeObservation()
+  private let presentation = PageAdapterSheet()
+  private weak var current: RewindPicker?
+  private var loading: Task<Void, Never>?
+
+  deinit { loading?.cancel() }
+
+  func update(
+    composer: ComposerStore, open: @escaping @MainActor (String) -> Void,
+    report: @escaping @MainActor (String) -> Void, in context: NativeViewContext
+  ) {
+    changes.observe { [weak self] in
+      guard let self else { return }
+      guard let picker = composer.rewindPicker else { return close() }
+      let sheet = RewindPickerSheet(
+        state: RewindAdapter.state(picker),
+        actions: RewindAdapter.actions(picker, composer: composer, open: open, report: report))
+      presentation.show(
+        sheet, id: ObjectIdentifier(picker),
+        layout: ("Rewind", CGSize(width: 560, height: 540)), in: context
+      ) {
+        if composer.rewindPicker === picker { composer.dismissRewindPicker() }
+      }
+      if current !== picker {
+        current = picker
+        loading?.cancel()
+        loading = Task { await picker.load() }
+      }
+    }
+  }
+
+  func stop() {
+    changes.cancel()
+    close()
+  }
+
+  private func close() {
+    current = nil
+    loading?.cancel()
+    loading = nil
+    presentation.dismiss()
+  }
+}
+
+extension RewindPickerSheet: PageContent {}

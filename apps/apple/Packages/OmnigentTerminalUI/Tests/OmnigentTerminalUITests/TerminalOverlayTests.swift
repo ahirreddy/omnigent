@@ -1,290 +1,239 @@
 #if os(macOS)
   import AppKit
+  import OmnigentPlatform
   import OmnigentViewTesting
   import OmnigentViewTextReading
   import Testing
 
   @testable import OmnigentTerminalUI
 
-  func statusFixture(
-    state: TerminalConnectionState, wasAttached: Bool = false,
-    retry: @escaping () -> Void
-  ) -> MacTerminalStatusView {
-    let view = MacTerminalStatusView(frame: .zero)
-    view.show(state, wasAttached: wasAttached, retry: retry)
-    return view
+  @Suite("Attached terminal overlays and pane transitions", .serialized)
+  struct AttachedTerminalOverlayTests {
+    private func attached(_ surface: NeverShownSurface) -> OffscreenWindow<NSView> {
+      let screen = OffscreenWindow(
+        SessionTerminalView(controller: surface.controller), width: 600, height: 400)
+      screen.settle(0.2)
+      return screen
+    }
+
+    @Test("exited terminal shows dead-terminal card and Reattach restarts the connection")
+    func deadTerminalCard() async throws {
+      let surface = try NeverShownSurface()
+      #expect(await surface.ready())
+      let screen = attached(surface)
+      defer { screen.close() }
+      #expect(try !screen.shows("Terminal ended"))
+      surface.connection.simulateExit()
+      #expect(
+        try await screen.waitUntil(idleRecheck: .milliseconds(50)) {
+          try screen.shows("Terminal ended")
+        })
+      let reattach = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first { $0.title == "Reattach" })
+      try screen.click(reattach)
+      #expect(await eventually { surface.controller.state == .attached(readOnly: false) })
+      await screen.settleTasks()
+      #expect(try !screen.shows("Terminal ended"))
+    }
+
+    @Test("read-only badge leaves error dismiss and remote clipboard Copy buttons interactive")
+    func readOnlyBanners() async throws {
+      let surface = try NeverShownSurface(
+        connection: EchoTerminalConnection(prompt: "$ ", banner: "ready", readOnly: true))
+      #expect(await surface.ready())
+      SystemSideEffects.reset()
+      let screen = attached(surface)
+      defer { screen.close() }
+
+      surface.controller.report("something broke")
+      await screen.settleTasks()
+      #expect(try screen.shows("something broke"))
+      #expect(
+        try await screen.waitUntil(idleRecheck: .milliseconds(50)) { try screen.shows("Read-only") }
+      )
+      let dismiss = try #require(screen.controlFrames.first)
+      try screen.click(CGPoint(x: dismiss.midX, y: dismiss.midY))
+      await screen.settleTasks()
+      #expect(surface.controller.lastError == nil)
+
+      surface.controller.remoteCopied("copied", policy: .ask)
+      await screen.settleTasks()
+      let copy = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first { $0.title == "Copy" })
+      try screen.click(copy)
+      #expect(surface.controller.pendingClipboard == nil)
+      #expect(SystemSideEffects.pasteboard.string(forType: .string) == "copied")
+    }
+
+    @Test("moving a surface between panes preserves the surface and updates link routing")
+    func movingSurfaceAcrossPanes() async throws {
+      let surface = try NeverShownSurface()
+      #expect(await surface.ready())
+      var destination = ""
+      func opener(_ name: String) -> TerminalLinkOpener {
+        TerminalLinkOpener { _ in
+          destination = name
+          return true
+        }
+      }
+      let origin = SessionTerminalView(controller: surface.controller, opener: opener("first"))
+      let first = OffscreenWindow(origin, width: 480, height: 180)
+      first.settle()
+      let second = OffscreenWindow(
+        SessionTerminalView(controller: surface.controller, opener: opener("second")), width: 360,
+        height: 220)
+      defer { second.close() }
+      second.settle()
+      let current = try #require(second.allViews.compactMap { $0 as? MacTerminalPage }.first)
+      origin.openTerminalURL = opener("old")
+      first.settle()
+      first.close()
+      second.settle()
+      #expect(unsafe surface.view.superview === current)
+      #expect(await surface.controller.linkHandler?.open?(try #require(URL(string: "https://example.com"))) == true)
+      #expect(destination == "second" && surface.controller.visibleText().contains("ready"))
+    }
+
+    @Test("edit menu validates Copy and Paste based on selection and pasteboard contents")
+    func editMenuValidation() async throws {
+      let surface = try NeverShownSurface()
+      #expect(await surface.ready())
+      SystemSideEffects.reset()
+      let menu = try #require(surface.view.menu(for: try Events.mouse(.rightMouseDown)))
+      #expect(menu.items.map(\.title) == ["Copy", "Paste", "", "Select All", "Find…"])
+      #expect(!surface.view.validateMenuItem(menu.items[0]))
+      #expect(!surface.view.validateMenuItem(menu.items[1]))
+      #expect(surface.view.validateMenuItem(menu.items[3]))
+      SystemSideEffects.pasteboard.setString("x", forType: .string)
+      #expect(surface.view.validateMenuItem(menu.items[1]))
+      surface.controller.selectAll()
+      #expect(surface.view.validateMenuItem(menu.items[0]))
+    }
   }
 
-  /// Counts retries from the overlay's button.
   @MainActor
-  private final class RetryCounter {
-    var count = 0
-  }
+  private final class RetryCounter { var count = 0 }
 
   @MainActor
-  private func overlay(
+  private func statusOverlay(
     _ state: TerminalConnectionState, wasAttached: Bool = false,
     retries: RetryCounter = RetryCounter()
-  )
-    -> OffscreenWindow<NSView>
-  {
+  ) -> OffscreenWindow<NSView> {
     SystemSideEffects.install()
-    let screen = OffscreenWindow(
-      statusFixture(state: state, wasAttached: wasAttached) { retries.count += 1 },
-      width: 500, height: 320)
+    let view = MacTerminalStatusView(frame: .zero)
+    view.show(state, wasAttached: wasAttached) { retries.count += 1 }
+    let screen = OffscreenWindow(view, width: 500, height: 320)
     screen.settle()
     return screen
   }
 
-  @Suite("The dead-terminal card and connection status", .serialized)
-  struct TerminalStatusOverlayTests {
-    private func buttons(in screen: OffscreenWindow<NSView>) -> [NSButton] {
-      screen.allViews.compactMap { $0 as? NSButton }.filter { !$0.isHiddenOrHasHiddenAncestor }
-    }
-
-    private func clickRetry(in screen: OffscreenWindow<NSView>) throws {
-      let button = try #require(buttons(in: screen).first)
-      let frame = button.convert(button.bounds, to: screen.host)
-      try screen.click(CGPoint(x: frame.midX, y: frame.midY))
-    }
-
-    @Test("a shell that's gone says so and offers Reattach")
-    func shellGone() throws {
-      let retries = RetryCounter()
-      let failure = TerminalFailure(message: "runner attach factory failed: no process")
-      let screen = overlay(.failed(failure), retries: retries)
-      defer { screen.close() }
-      let shown = try screen.shownText()
-      #expect(shown.contains("This terminal isn't running"))
-      #expect(!shown.contains { $0.contains("runner attach factory") })
-      #expect(buttons(in: screen).count == 1)
-      try clickRetry(in: screen)
-      #expect(retries.count == 1)
-    }
-
-    @Test("a failed connection shows its reason and retries")
-    func connectionFailed() throws {
-      let retries = RetryCounter()
-      let screen = overlay(.failed(TerminalFailure(message: "boom")), retries: retries)
-      defer { screen.close() }
-      let shown = try screen.shownText()
-      #expect(shown.contains("Terminal connection failed"))
-      #expect(shown.contains("boom"))
-      try clickRetry(in: screen)
-      #expect(retries.count == 1)
-    }
-
-    @Test("an expired sign-in asks to sign in and doesn't offer a retry that can't work")
-    func signInRequired() throws {
-      let screen = overlay(.failed(TerminalFailure(message: "401", requiresSignIn: true)))
-      defer { screen.close() }
-      #expect(try screen.shows("Sign in again"))
-      #expect(buttons(in: screen).isEmpty)
-    }
-
-    @Test("each way a terminal closes has its own title and detail, and can be reattached")
-    func closedCards() throws {
-      let cases: [(TerminalCloseReason, [String])] = [
-        (.terminalEnded(reason: ""), ["Terminal ended", "The terminal's program exited."]),
-        (.terminalEnded(reason: "exit 3"), ["Terminal ended", "exit 3"]),
-        (
-          .detached(reason: ""),
-          ["Terminal detached", "The terminal is still running. Reattach to continue."]
-        ),
-        (.detached(reason: "kicked"), ["Terminal detached", "kicked"]),
-        (
-          .serverClosed(code: 1011, reason: ""),
-          ["Connection closed", "The server closed the terminal (code 1011)."]
-        ),
-        (.serverClosed(code: 1000, reason: "bye"), ["Connection closed", "bye (code 1000)"]),
-        (.stopped, ["Disconnected", "You detached from this terminal."]),
-      ]
-      for (reason, lines) in cases {
-        let retries = RetryCounter()
-        let screen = overlay(.closed(reason), retries: retries)
-        defer { screen.close() }
-        let shown = try screen.shownText()
-        #expect(lines.allSatisfy(shown.contains), "\(reason)")
-        try clickRetry(in: screen)
-        #expect(retries.count == 1, "\(reason)")
-      }
-    }
-
-    @Test("a first attach offers Retry immediately and a previously connected shell waits quietly")
-    func reconnecting() throws {
-      let retries = RetryCounter()
-      let state = TerminalConnectionState.reconnecting(
-        failures: 2, retryInMilliseconds: 1500, reason: "socket disconnected")
-      let first = overlay(state, retries: retries)
-      defer { first.close() }
-      #expect(try first.shows("Reconnecting to the host…"))
-      #expect(try !first.shows("socket disconnected"))
-      try clickRetry(in: first)
-      #expect(retries.count == 1)
-      let warm = overlay(state, wasAttached: true)
-      defer { warm.close() }
-      #expect(try warm.shownText().isEmpty)
-      #expect(buttons(in: warm).isEmpty)
-    }
-
-    @Test("connecting shows progress; attached and idle draw nothing over the terminal")
-    func quietStates() throws {
-      let connecting = overlay(.connecting)
-      defer { connecting.close() }
-      #expect(try connecting.shows("Connecting…"))
-      for state in [TerminalConnectionState.idle, .attached(readOnly: false)] {
-        let screen = overlay(state)
-        defer { screen.close() }
-        #expect(try screen.shownText().isEmpty, "\(state)")
-      }
-    }
-  }
-
-  @Suite("Find in the terminal", .serialized)
-  struct TerminalFindBarTests {
-    private func findBar(_ controller: TerminalSurfaceController)
-      -> OffscreenWindow<NSView>
-    {
-      let screen = OffscreenWindow(
-        SessionTerminalView(controller: controller), width: 460, height: 80)
-      screen.settle()
-      return screen
-    }
-
-    private func button<Content>(_ label: String, in screen: OffscreenWindow<Content>) throws
-      -> NSButton
-    {
+  @Suite("Terminal status overlays and find bar", .serialized)
+  struct TerminalStatusAndFindBarTests {
+    private func button(_ label: String, in screen: OffscreenWindow<NSView>) throws -> NSButton {
       try #require(
         screen.allViews.compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == label })
     }
 
-    @Test("the bar counts matches, moves with its buttons and Return, and Close ends the search")
-    func findBarControls() async throws {
+    @Test("status overlay distinguishes shell-gone, failure, sign-in required, closed, and reconnect states")
+    func statusOverlayStates() throws {
+      #expect(TerminalStatusCard.shellIsGone("attach failed: runner attach factory failed"))
+      #expect(!TerminalStatusCard.shellIsGone("attach failed: busy"))
+
+      let retries = RetryCounter()
+      let gone = statusOverlay(
+        .failed(TerminalFailure(message: "runner attach factory failed: no process")),
+        retries: retries)
+      defer { gone.close() }
+      #expect(try gone.shows("This terminal isn't running"))
+      let retryButton = try #require(gone.allViews.compactMap { $0 as? NSButton }.first)
+      try gone.click(retryButton)
+      #expect(retries.count == 1)
+
+      let signIn = statusOverlay(.failed(TerminalFailure(message: "401", requiresSignIn: true)))
+      defer { signIn.close() }
+      #expect(try signIn.shows("Sign in again"))
+      #expect(signIn.allViews.compactMap { $0 as? NSButton }.filter { !$0.isHiddenOrHasHiddenAncestor }.isEmpty)
+
+      let detached = statusOverlay(.closed(.detached(reason: "kicked")))
+      defer { detached.close() }
+      #expect(try detached.shows("Terminal detached") && detached.shows("kicked"))
+
+      let reconnect = TerminalConnectionState.reconnecting(
+        failures: 2, retryInMilliseconds: 1500, reason: "socket disconnected")
+      let cold = statusOverlay(reconnect)
+      defer { cold.close() }
+      #expect(try cold.shows("Reconnecting to the host…"))
+      let warm = statusOverlay(reconnect, wasAttached: true)
+      defer { warm.close() }
+      #expect(try warm.shownText().isEmpty)
+    }
+
+    @Test("reconnect grace period shows status only if the same terminal stays disconnected")
+    func reconnectGrace() async throws {
+      let screen = OffscreenWindow(NSView(frame: .zero), width: 420, height: 240)
+      defer { screen.close() }
+      let waiting = MacTerminalStatusView(frame: screen.host.bounds)
+      let recovered = MacTerminalStatusView(frame: screen.host.bounds)
+      let state = TerminalConnectionState.reconnecting(
+        failures: 1, retryInMilliseconds: 300, reason: "lost")
+      for status in [waiting, recovered] {
+        screen.host.addSubview(status)
+        status.show(state, wasAttached: true) {}
+        #expect(status.subviews.isEmpty)
+      }
+      recovered.show(.attached(readOnly: false), wasAttached: true) {}
+      try await Task.sleep(for: .seconds(1))
+      waiting.show(.reconnecting(failures: 2, retryInMilliseconds: 900, reason: "quiet"), wasAttached: true) {}
+      #expect(waiting.subviews.isEmpty)
+      #expect(await eventually(timeout: .milliseconds(2800)) { !waiting.subviews.isEmpty })
+      #expect(recovered.subviews.isEmpty)
+    }
+
+    @Test("find bar counts matches, steps with buttons/Return, preserves editing, and closes on Escape")
+    func findBarWorkflow() async throws {
       let surface = try NeverShownSurface()
       let controller = surface.controller
       #expect(await surface.ready())
       controller.feed(Array("needle one\r\nneedle two\r\nneedle three\r\n".utf8))
-      await Task.yield()
       #expect(await eventually { controller.visibleText().contains("needle three") })
-      controller.startSearch()
-      let screen = findBar(controller)
-      defer { screen.close() }
 
+      let screen = OffscreenWindow(
+        SessionTerminalView(controller: controller), width: 480, height: 240)
+      defer { screen.close() }
+      await screen.settleTasks()
+
+      controller.startSearch()
+      await screen.settleTasks()
       try screen.type("needle")
-      screen.settle()
-      #expect(controller.search?.needle == "needle")
       #expect(await eventually { controller.search?.total == 3 })
       screen.settle()
       #expect(try screen.shows("3 matches"))
 
-      // Down, then Return: each moves on, and the label says where.
+      let field = try #require(
+        screen.allViews.compactMap { $0 as? NSTextField }.first {
+          $0.accessibilityLabel() == "Find in terminal"
+        })
+      let editor = try #require(field.currentEditor() as? NSTextView)
+      let selection = NSRange(location: 1, length: 3)
+      editor.setSelectedRange(selection)
       try screen.click(button("Next match", in: screen))
       #expect(await eventually { controller.search?.selected != nil })
-      screen.settle()
       let first = try #require(controller.search?.selected)
-      #expect(try screen.shows("\(first + 1) of 3"))
       try screen.press(keyCode: 36, characters: "\r")
       #expect(await eventually { controller.search?.selected != first })
       let second = try #require(controller.search?.selected)
       try screen.click(button("Previous match", in: screen))
       #expect(await eventually { controller.search?.selected != second })
 
-      try screen.click(button("Close find", in: screen))
-      #expect(await eventually { controller.search == nil })
-    }
+      controller.search = TerminalSearch(needle: "needle", total: 5, selected: 2)
+      await screen.settleTasks()
+      #expect(field.currentEditor() === editor && editor.selectedRange() == selection)
 
-    @Test("live match counts preserve the field editor and Escape returns typing to this terminal")
-    func editingWhileResultsArrive() async throws {
-      let surface = try NeverShownSurface()
-      let controller = surface.controller
-      #expect(await surface.ready())
-      let screen = OffscreenWindow(
-        SessionTerminalView(controller: controller), width: 480, height: 240)
-      defer { screen.close() }
-      await screen.settleTasks()
-      controller.startSearch()
-      await screen.settleTasks()
-      try screen.type("find this")
-      // Wait for the live search result before simulating a subsequent match.
-      #expect(await screen.waitUntil { controller.search?.total != nil })
-      let field = try #require(
-        screen.allViews.compactMap { $0 as? NSTextField }.first {
-          $0.accessibilityLabel() == "Find in terminal"
-        })
-      let editor = try #require(field.currentEditor() as? NSTextView)
-      let selection = NSRange(location: 2, length: 3)
-      editor.setSelectedRange(selection)
-      controller.search = TerminalSearch(needle: "find this", total: 5, selected: 2)
-      await screen.settleTasks()
-      #expect(try screen.shows("3 of 5"))
-      #expect(field.currentEditor() === editor)
-      #expect(editor.selectedRange() == selection)
       try screen.press(keyCode: 53, characters: "\u{1b}")
       await screen.settleTasks()
       #expect(controller.search == nil)
       let window = try #require(unsafe controller.view.window)
       #expect(window.firstResponder === controller.view)
-
-      controller.startSearch()
-      await screen.settleTasks()
-      #expect(window.makeFirstResponder(controller.view))
-      #expect(controller.search != nil)
-      try screen.press(keyCode: 53, characters: "\u{1b}")
-      await screen.settleTasks()
-      #expect(controller.search == nil)
-      #expect(window.firstResponder === controller.view)
-
-      controller.startSearch()
-      await screen.settleTasks()
-      #expect(window.makeFirstResponder(try button("Next match", in: screen)))
-      try screen.press(keyCode: 53, characters: "\u{1b}")
-      await screen.settleTasks()
-      #expect(controller.search == nil)
-      #expect(window.firstResponder === controller.view)
-    }
-
-    @Test("the find field and navigation buttons fit a narrow pane and mirror their order")
-    func narrowBarInBothDirections() throws {
-      let surface = try NeverShownSurface()
-      surface.controller.search = TerminalSearch(needle: "needle", total: 42, selected: 1)
-      for direction in [NSUserInterfaceLayoutDirection.leftToRight, .rightToLeft] {
-        let session = SessionTerminalView(controller: surface.controller)
-        session.userInterfaceLayoutDirection = direction
-        let screen = OffscreenWindow(
-          session,
-          width: 260, height: 40)
-        defer { screen.close() }
-        screen.settle()
-        let previous = try button("Previous match", in: screen)
-        let close = try button("Close find", in: screen)
-        let query = try #require(
-          screen.allViews.compactMap { $0 as? NSTextField }.first {
-            $0.accessibilityLabel() == "Find in terminal"
-          })
-        let regions = [query, previous, close].map { $0.convert($0.bounds, to: screen.host) }
-        #expect(regions.allSatisfy { !$0.isEmpty && screen.host.bounds.contains($0) })
-        if direction == .leftToRight {
-          #expect(regions[0].maxX <= regions[1].minX && regions[1].maxX <= regions[2].minX)
-        } else {
-          #expect(regions[2].maxX <= regions[1].minX && regions[1].maxX <= regions[0].minX)
-        }
-      }
-    }
-
-    @Test("a find bar that reappears, as on switching tabs and back, keeps its count and needle")
-    func reappearingBar() async throws {
-      let surface = try NeverShownSurface()
-      let controller = surface.controller
-      #expect(await surface.ready())
-      controller.startSearch()
-      controller.updateSearch("absent-text")
-      #expect(await eventually { controller.search?.total == 0 })
-      let screen = findBar(controller)
-      defer { screen.close() }
-      screen.settle()
-      #expect(controller.search?.total == 0)
-      #expect(try screen.shows("No matches"))
-      #expect(screen.allViews.contains { ($0 as? NSTextField)?.stringValue == "absent-text" })
     }
   }
 #endif

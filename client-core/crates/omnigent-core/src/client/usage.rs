@@ -14,6 +14,7 @@ use crate::schedule::{MAX_DATE_YEAR, days_from_civil, number as number_in};
 
 /// Spend on one UTC day.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct DailyCost {
     /// `YYYY-MM-DD`.
     pub day: String,
@@ -21,8 +22,19 @@ pub struct DailyCost {
     pub cost_usd: f64,
 }
 
+/// A model's recorded cost in one session.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct ModelCost {
+    /// The model id.
+    pub model: String,
+    /// US dollars.
+    pub cost_usd: f64,
+}
+
 /// One session's spend, its sub-agents included.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SessionUsage {
     /// Session id.
     pub id: String,
@@ -35,13 +47,14 @@ pub struct SessionUsage {
     /// US dollars.
     pub cost_usd: f64,
     /// Recorded cost per model, highest first; it need not add up to `cost_usd`.
-    pub models: Vec<(String, f64)>,
+    pub models: Vec<ModelCost>,
     /// The main harness.
     pub harness: Option<String>,
 }
 
 /// The report.
 #[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct UsageReport {
     /// Spend per day, oldest first.
     pub daily_costs: Vec<DailyCost>,
@@ -51,6 +64,7 @@ pub struct UsageReport {
 
 /// A name and its cost, for the breakdowns.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CostShare {
     /// Harness or model, or "Unknown".
     pub name: String,
@@ -60,6 +74,7 @@ pub struct CostShare {
 
 /// The report narrowed to a window of days.
 #[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct UsageWindow {
     /// The window's total: its daily spend, or its sessions' when no day recorded any.
     pub total_cost_usd: f64,
@@ -96,6 +111,7 @@ pub fn utc_day(seconds: i64) -> String {
 
 /// The first day of a window of `days` days ending today (UTC), as the web's presets start it.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export(name = "usage_window_start"))]
 pub fn window_start(days: u32, now: i64) -> String {
     utc_day(now.saturating_sub(i64::from(days.saturating_sub(1)) * 86_400))
 }
@@ -148,8 +164,8 @@ pub fn usage_window(report: &UsageReport, since: Option<&str>, until: Option<&st
     for session in &sessions {
         let harness = session.harness.clone().unwrap_or_else(|| "Unknown".into());
         *by_harness.entry(harness).or_insert(0.0) += session.cost_usd;
-        for (model, cost) in &session.models {
-            *by_model.entry(model.clone()).or_insert(0.0) += cost;
+        for entry in &session.models {
+            *by_model.entry(entry.model.clone()).or_insert(0.0) += entry.cost_usd;
         }
     }
     UsageWindow {
@@ -163,6 +179,7 @@ pub fn usage_window(report: &UsageReport, since: Option<&str>, until: Option<&st
 
 /// `$1.23`, or `<$0.01` for a positive amount under a cent.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn format_cost_usd(cost_usd: f64) -> String {
     if cost_usd > 0.0 && cost_usd < 0.01 {
         "<$0.01".to_owned()
@@ -194,13 +211,16 @@ fn session_from(value: &Value) -> Result<SessionUsage, String> {
     let mut models = Vec::new();
     if let Some(map) = opt_object(object, "models")? {
         for (model, cost) in map {
-            let cost = cost
+            let cost_usd = cost
                 .as_f64()
                 .ok_or_else(|| format!("model `{model}` cost is not a number"))?;
-            models.push((model.clone(), cost));
+            models.push(ModelCost {
+                model: model.clone(),
+                cost_usd,
+            });
         }
     }
-    models.sort_by(|left, right| right.1.total_cmp(&left.1));
+    models.sort_by(|left, right| right.cost_usd.total_cmp(&left.cost_usd));
     Ok(SessionUsage {
         id: req_str(object, "id")?,
         title: opt_str(object, "title")?.filter(|title| !title.is_empty()),

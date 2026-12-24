@@ -16,7 +16,9 @@ use crate::client::json::{as_object, opt_array, opt_bool, opt_object, opt_str, r
 use crate::harness_setup::{HarnessAvailability, SetupFeatures, SetupHost, availability_map};
 
 /// A provider a harness account uses (`harness_accounts[*].providers[]`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "HarnessAccountProvider"))]
 pub struct AccountProvider {
     /// Provider id.
     pub id: String,
@@ -150,6 +152,8 @@ pub fn account_key(harness: &str) -> String {
 
 /// What fixing a harness does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "HarnessFixMode"))]
 pub enum FixMode {
     /// Install it.
     Install,
@@ -231,6 +235,8 @@ pub fn shell_argument(value: &str) -> String {
 
 /// What the credential row of a harness's details offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "HarnessCredentialAction"))]
 pub enum CredentialAction {
     /// Sign out and sign in with another account.
     SwitchAccount,
@@ -254,7 +260,9 @@ pub struct CredentialSummary {
 }
 
 /// The banner over a harness's details when it is not set up or out of date.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "HarnessDetailWarning"))]
 pub struct HarnessWarning {
     /// What is wrong.
     pub message: String,
@@ -348,7 +356,7 @@ fn warning(
     host_name: &str,
 ) -> HarnessWarning {
     let message = match (availability, mode) {
-        (HarnessAvailability::Other(_), _) => {
+        (HarnessAvailability::Other { .. }, _) => {
             format!("{name} isn\u{2019}t working on {host_name}. Run setup again to fix it.")
         }
         (HarnessAvailability::TmuxUnavailable, _) => {
@@ -495,7 +503,9 @@ pub struct InstallOutcome {
 }
 
 /// A started device-code sign-in (`POST …/harnesses/{key}/login`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "HarnessLoginStart"))]
 pub struct LoginStart {
     /// The sign-in id, for polling and cancelling.
     pub login_id: String,
@@ -569,6 +579,8 @@ fn is_secure_link(value: &str) -> bool {
 
 /// A device sign-in's state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "HarnessLoginState"))]
 pub enum LoginState {
     /// Waiting for the user.
     Pending,

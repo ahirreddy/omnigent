@@ -15,6 +15,7 @@ use crate::http::HttpTransport;
 
 /// How a parameter is edited and coerced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum PolicyParamKind {
     /// Free text, sent as typed (`string` and unknown schema types).
     Text,
@@ -36,6 +37,7 @@ pub enum PolicyParamKind {
 
 /// One parameter of a factory policy.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PolicyParam {
     /// The parameter name.
     pub key: String,
@@ -321,6 +323,7 @@ impl<T: HttpTransport> ClientCore<T> {
 
 /// A minted invite (`POST /auth/invite`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct MemberInvite {
     /// The register link to send, on the connected server's address.
     pub url: String,

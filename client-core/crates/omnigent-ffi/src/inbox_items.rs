@@ -5,6 +5,10 @@ use omnigent_core::inbox_items::{
     self as core, AgentInboxItem, AgentInboxPage, AgentInboxUpdate, AutomationFailurePage,
     InboxChart, InboxLinkTarget, InboxResolution,
 };
+pub use omnigent_core::inbox_items::{
+    InboxAction as InboxActionRecord, InboxChartSeries as InboxChartSeriesRecord,
+    InboxReadBatch as InboxReadBatchRecord,
+};
 
 use crate::client::ClientCore;
 use crate::errors::CoreError;
@@ -18,26 +22,6 @@ pub struct InboxLinkRecord {
     pub session_id: Option<String>,
     /// The web page it opens.
     pub web_url: Option<String>,
-}
-
-/// A button that opens a new session with `prompt` as the draft.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct InboxActionRecord {
-    /// The label.
-    pub label: String,
-    /// The new session's draft.
-    pub prompt: String,
-}
-
-/// One series of a chart.
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct InboxChartSeriesRecord {
-    /// The legend's name.
-    pub name: String,
-    /// One value per label; `nil` is a gap.
-    pub values: Vec<Option<f64>>,
-    /// Drawn heavier.
-    pub emphasis: bool,
 }
 
 /// A labelled vertical line.
@@ -85,15 +69,7 @@ impl From<InboxChart> for InboxChartRecord {
             title: chart.title,
             unit: chart.unit,
             labels: chart.labels,
-            series: chart
-                .series
-                .into_iter()
-                .map(|series| InboxChartSeriesRecord {
-                    name: series.name,
-                    values: series.values,
-                    emphasis: series.emphasis,
-                })
-                .collect(),
+            series: chart.series,
             highlight_from,
             highlight_to,
             markers: chart
@@ -164,14 +140,7 @@ impl From<AgentInboxItem> for AgentInboxItemRecord {
                     }
                 })
                 .collect(),
-            actions: item
-                .actions
-                .into_iter()
-                .map(|action| InboxActionRecord {
-                    label: action.label,
-                    prompt: action.prompt,
-                })
-                .collect(),
+            actions: item.actions,
             charts: item.charts.into_iter().map(Into::into).collect(),
             id: item.id,
             source_session_id: item.source_session_id,
@@ -208,19 +177,6 @@ impl From<AgentInboxPage> for AgentInboxPageRecord {
             unread_count_capped: page.unread_count_capped,
         }
     }
-}
-
-/// What the server marked read in one batch.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct InboxReadBatchRecord {
-    /// The exact IDs changed by this server operation.
-    pub marked_ids: Vec<String>,
-    /// Continue after the server's last scanned row.
-    pub next_cursor: Option<String>,
-    /// The caller's unread total across all agents.
-    pub unread_count: u64,
-    /// Whether the total reached the server's cap.
-    pub unread_count_capped: bool,
 }
 
 /// An item after a change, with the new unread total.
@@ -371,16 +327,10 @@ impl ClientCore {
         agent_id: Option<String>,
         after: Option<String>,
     ) -> Result<InboxReadBatchRecord, CoreError> {
-        let batch = self
-            .sessions()
+        self.sessions()
             .mark_inbox_read_batch(&account_id, agent_id.as_deref(), after.as_deref())
-            .await?;
-        Ok(InboxReadBatchRecord {
-            marked_ids: batch.marked_ids,
-            next_cursor: batch.next_cursor,
-            unread_count: batch.unread_count,
-            unread_count_capped: batch.unread_count_capped,
-        })
+            .await
+            .map_err(CoreError::from)
     }
 
     /// Marks an open item read or unread.

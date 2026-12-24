@@ -1,5 +1,6 @@
 #if os(iOS)
   import Observation
+  import OmnigentCoreFFI
   import OmnigentPlatform
   import UIKit
 
@@ -384,6 +385,490 @@
       if isRestyle, let previous, abs(previous - (frames?.height ?? 0)) >= 0.5 {
         sizeChanged?(self)
       }
+    }
+  }
+
+  // MARK: - Drawing
+
+  extension TranscriptCollectionTextView {
+    // MARK: Drawings at a new width
+
+    /// `document`'s drawing `width` wide: the one kept or shown, else, for the run this view
+    /// shows at another width (`standsIn`), its drawing there while the new one is drawn off
+    /// the main thread, else one drawn now.
+    func drawing(
+      of document: MessageTextDocument, width: CGFloat, rowID: String, standsIn: Bool
+    ) -> MessageTextRaster? {
+      if let kept = style.keptRaster(for: document, width: width) {
+        awaitedWidth = nil
+        return kept
+      }
+      if document === self.document, let own = standInDrawing() {
+        if abs(own.width - width) < 0.5 {
+          awaitedWidth = nil
+          return own
+        }
+        if standsIn,
+          style.redraw(
+            document, width: width, at: redrawPosition?(rowID) ?? 0,
+            landed: { [weak self, serial = document.serial] raster in
+              self?.redrawLanded(raster, serial: serial)
+            })
+        {
+          awaitedWidth = width
+          return own
+        }
+      }
+      awaitedWidth = nil
+      return style.raster(for: document, width: width)
+    }
+
+    /// The drawing the run view shows, or showed before it let its bitmap go, if the rasters'
+    /// cache still has it.
+    private func standInDrawing() -> MessageTextRaster? {
+      guard let runView, let document else { return nil }
+      guard runView.isReleased else { return runView.raster }
+      let key = MessageTextRasterKey(
+        document: document.serial, width: runView.raster.width, scale: runView.raster.scale)
+      return MessageTextRasters.shared.raster(for: key)
+    }
+
+    /// The run's drawing at the width it waited for landed: it takes the old one's place, and
+    /// the row's height follows it.
+    private func redrawLanded(_ raster: MessageTextRaster, serial: UInt64) {
+      guard let awaitedWidth, abs(raster.width - awaitedWidth) < 0.5, let document,
+        document.serial == serial, let message, let shown
+      else { return }
+      self.awaitedWidth = nil
+      guard raster.size.height * raster.scale <= TranscriptCollectionTextStyle.tallestDrawing
+      else {
+        style.keepHosted(shown.id, version: shown.version)
+        releaseContent()
+        cannotDraw?(shown.id)
+        return
+      }
+      let previous = frames?.height ?? 0
+      adopt(document, raster: raster)
+      layOut(message, document: document, raster: raster, width: shown.width)
+      if window == nil { runView?.releaseBitmap() }
+      if abs(previous - (frames?.height ?? 0)) >= 0.5 { drawingLanded?(self) }
+    }
+  }
+
+  // MARK: - Flash
+
+  /// A native transcript row that can highlight a linked message.
+  @MainActor
+  protocol TranscriptCollectionFlashRow: TranscriptCollectionRowView where Self: UIView {
+    var style: TranscriptCollectionTextStyle { get }
+    var flashView: UIView? { get set }
+    var flashingRowID: String? { get set }
+    var flashFading: Task<Void, Never>? { get set }
+    var flashFrame: CGRect { get }
+  }
+
+  extension TranscriptCollectionTextView: TranscriptCollectionFlashRow {
+    /// A little larger than the message, as ``MessageFlash`` pads it.
+    var flashFrame: CGRect {
+      (frames?.content ?? .zero).insetBy(dx: -Theme.Spacing.small, dy: -Theme.Spacing.small)
+    }
+  }
+
+  extension TranscriptCollectionFlashRow {
+    // MARK: Flash
+
+    /// How long a linked message's tint holds before it fades, and how long it fades for.
+    static var flashHold: Duration { .seconds(0.6) }
+    static var flashFade: TimeInterval { 0.9 }
+
+    /// Tints the message while `flashedRowID` is the row shown, as ``MessageFlash`` does.
+    func showFlash(_ flashedRowID: String?) {
+      guard let id = shown?.id, flashedRowID == id else {
+        endFlash()
+        return
+      }
+      guard flashingRowID != id else { return }
+      flashingRowID = id
+      let view = flashView ?? makeFlashView()
+      let isDark = style.environment.values?.colorScheme == .dark
+      let warning = style.environment.values.map {
+        ThemeColor.warning.resolve(in: $0)
+      }
+      view.backgroundColor = warning?.withAlphaComponent(isDark ? 0.24 : 0.16)
+      view.frame = flashFrame
+      view.alpha = 1
+      view.isHidden = false
+      flashFading?.cancel()
+      flashFading = Task { [weak self] in
+        do {
+          try await Task.sleep(for: Theme.Timing.pause(Self.flashHold))
+        } catch {
+          return  // The flash ended, or another took over, with a fade of its own.
+        }
+        self?.fadeFlash()
+      }
+    }
+
+    func endFlash() {
+      flashFading?.cancel()
+      flashFading = nil
+      flashingRowID = nil
+      flashView?.isHidden = true
+    }
+
+    func fadeFlash() {
+      guard let view = flashView else { return }
+      let reduceMotion = style.environment.values?.accessibilityReduceMotion ?? false
+      guard Theme.Motion.isEnabled, !reduceMotion else {
+        view.alpha = 0
+        return
+      }
+      UIView.animate(withDuration: Self.flashFade, delay: 0, options: .curveEaseOut) {
+        view.alpha = 0
+      }
+    }
+
+    func makeFlashView() -> UIView {
+      let view = UIView()
+      view.isUserInteractionEnabled = false
+      view.isAccessibilityElement = false
+      view.layer.cornerRadius = Theme.Radius.medium
+      view.layer.cornerCurve = .continuous
+      insertSubview(view, at: 0)
+      flashView = view
+      return view
+    }
+  }
+
+  // MARK: - Links
+
+  /// Resolve workspace paths from folder listings for a text row.
+  extension TranscriptCollectionMessageActions {
+    // MARK: Links
+
+    /// Open workspace files in the session and forward other links to the transcript.
+    func openLink(_ url: URL) {
+      style.environment.openLink(url)
+    }
+  }
+
+  extension TranscriptTableEnvironment {
+    func openLink(_ url: URL) {
+      guard let values else { return }
+      let action =
+        values.workspaceFileLinks?.openURLAction(fallback: values.openURL) ?? values.openURL
+      action(url)
+    }
+  }
+
+  extension TranscriptCollectionTextView {
+    /// The URLs of the paths `message` cites, in order; empty while none is known to exist,
+    /// so the text is the one built ahead. Reading the listings here shows the row again once
+    /// one changes.
+    func linkedPaths(of message: TranscriptTableTextMessage) -> [URL?] {
+      let cited = message.split.cited
+      guard let links = style.environment.values?.workspaceFileLinks, !cited.isEmpty else {
+        return []
+      }
+      linkWatch += 1
+      let watch = linkWatch
+      let scope = links.scope
+      let linked = withObservationTracking {
+        cited.map { links.link(for: $0) }
+      } onChange: { [weak self, weak links] in
+        MainRunLoop.perform {
+          MainActor.assumeIsolated { self?.linksChanged(watch, recheck: links?.scope != scope) }
+        }
+      }
+      return linked.contains { $0 != nil } ? linked : []
+    }
+
+    func linksChanged(_ watch: Int, recheck: Bool) {
+      guard watch == linkWatch else { return }
+      if recheck { restartLinkCheck() }
+      showAgain()
+    }
+
+    func restartLinkCheck() {
+      stopLinkCheck()
+      startLinkCheck()
+    }
+
+    func stopLinkCheck() {
+      linkCheck?.cancel()
+      linkCheck = nil
+    }
+
+    /// Resolve only the folders cited by the visible message.
+    func startLinkCheck() {
+      guard linkCheck == nil, window != nil, let message, !message.split.cited.isEmpty,
+        let links = style.environment.values?.workspaceFileLinks
+      else { return }
+      let cited = message.split.cited
+      linkCheck = Task { await links.check(cited) }
+    }
+  }
+
+  // MARK: - Menus
+
+  /// A text row's menus and what VoiceOver offers: the message's context menu off its text,
+  /// the edit menu's actions for a selection, and the row's actions on each element.
+  extension TranscriptCollectionTextView: UIContextMenuInteractionDelegate {
+    func updateAccessibilityOrder() {
+      let prompt = message?.role == .user
+      let strip = fileCards as UIView? ?? mentionChips
+      guard
+        strip != nil || actionFooter != nil || messageStatus != nil || promptButton != nil
+          || figures != nil || avatarView != nil
+      else { return }
+      let elements: [UIView?] = [
+        prompt ? strip : nil, runView, prose, promptButton, avatarView, figures,
+        prompt ? nil : strip, messageStatus,
+        workedLabel, actionFooter,
+      ]
+      accessibilityElements = elements.compactMap { $0 }.filter { !$0.isHidden }
+    }
+
+    // MARK: Menus
+
+    func contextMenuInteraction(
+      _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
+    ) -> UIContextMenuConfiguration? {
+      if let fileCards,
+        let menu = fileCards.menu(at: convert(location, to: fileCards))
+      {
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in menu }
+      }
+      if let runView, let copy = style.environment.values?.copyFileCitation {
+        let point = runView.textPoint(convert(location, to: runView))
+        if let path = runView.raster.fileAreas.first(where: { $0.rect.contains(point) })?.path {
+          return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
+            UIMenu(children: [FileCitationMenu.action { copy(path) }])
+          }
+        }
+      }
+      // A long press on the text selects it; the edit menu has the message's actions too.
+      guard message != nil, !isOnText(location) else { return nil }
+      return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+        guard let self else { return nil }
+        return UIMenu(children: self.messageMenu())
+      }
+    }
+
+    /// Whether `point` is on the run's text.
+    func isOnText(_ point: CGPoint) -> Bool {
+      if let prose { return prose.textView.frame.contains(convert(point, to: prose)) }
+      guard let runView, let frames else { return false }
+      return CGRect(origin: runView.frame.origin, size: frames.run.size).contains(point)
+    }
+
+  }
+
+  // MARK: - TranscriptCollectionMessageActions
+
+  @MainActor
+  protocol TranscriptCollectionMessageActions: TranscriptCollectionRowView where Self: UIView {
+    var style: TranscriptCollectionTextStyle { get }
+    var actionRow: Row? { get }
+    var selectionDocument: NSAttributedString? { get }
+    func endMessageSelection()
+  }
+
+  extension TranscriptCollectionTextView: TranscriptCollectionMessageActions {
+    var actionRow: Row? { message?.row }
+    var selectionDocument: NSAttributedString? { document?.text }
+
+    func endMessageSelection() {
+      runView?.endSelecting()
+      prose?.endSelecting()
+    }
+  }
+
+  extension TranscriptCollectionMessageActions {
+    /// The message's menu, as ``MessageContextMenu`` builds it on touch: Reply and Ask in side
+    /// chat with the whole message, its actions (one that doesn't apply disabled, with why),
+    /// Share, then Copy Message ID.
+    func messageMenu() -> [UIMenuElement] {
+      guard let row = actionRow, let values = style.environment.values else { return [] }
+      let actions = values.conversationActions
+      let copy = values.copyWithConfirmation
+      var sections: [UIMenuElement] = []
+      let quotes = MessageActionItem.quoteItems(for: row, actions: actions).map(Self.menuAction)
+      let across = quoteAction()
+      if !quotes.isEmpty || across != nil {
+        sections.append(
+          UIMenu(options: .displayInline, children: quotes + [across].compactMap { $0 }))
+      }
+      var main: [UIMenuElement] = MessageActionItem.items(
+        for: row, actions: actions, copy: copy
+      ).map(Self.menuAction)
+      let text = row.text
+      let shareImage = UIImage(systemName: "square.and.arrow.up")
+      let share = UIAction(title: "Share", image: shareImage) { [weak self] _ in
+        self?.presentFromFront(
+          UIActivityViewController(activityItems: [text], applicationActivities: nil))
+      }
+      if text.isEmpty { share.attributes = .disabled }
+      main.append(share)
+      sections.append(UIMenu(options: .displayInline, children: main))
+      let id = row.id
+      let copyID = UIAction(title: "Copy Message ID", image: UIImage(systemName: "number")) { _ in
+        copy(id, confirmation: "Message ID copied")
+      }
+      sections.append(UIMenu(options: .displayInline, children: [copyID]))
+      return sections
+    }
+
+    private static func menuAction(_ item: MessageActionItem) -> UIAction {
+      let perform = item.perform
+      let image = UIImage(systemName: item.systemImage)
+      let action = UIAction(title: item.menuTitle, image: image) { _ in perform() }
+      if let reason = item.unavailableReason {
+        action.attributes = .disabled
+        action.subtitle = reason
+      }
+      return action
+    }
+
+    /// The selected run's original UTF-16 range is mapped to its plain text when the menu action runs.
+    private func quoteAction(range: NSRange? = nil) -> UIAction? {
+      guard let id = shown?.id, let select = style.environment.values?.selectAcrossMessages else {
+        return nil
+      }
+      return UIAction(
+        title: TranscriptQuotePicker.actionTitle, image: UIImage(systemName: "text.cursor")
+      ) { [weak self] _ in
+        guard let self, self.shown?.id == id else { return }
+        let selection = range.flatMap { range in
+          self.selectionDocument.map { TranscriptQuoteAnchor(document: $0, range: range) }
+        }
+        select(id, selection)
+      }
+    }
+
+    /// What the edit menu offers for `selected` text after Copy: Reply and Ask in side chat
+    /// quoting it, where the conversation has them, then the message's own menu.
+    func selectionMenu(for selected: String, range: NSRange) -> [UIMenuElement] {
+      guard let values = style.environment.values else { return [] }
+      let actions = values.conversationActions
+      var own: [UIMenuElement] = []
+      if let reply = actions.replyWithSelection {
+        let image = UIImage(systemName: "arrowshape.turn.up.left")
+        own.append(
+          UIAction(title: "Reply", image: image) { [weak self] _ in
+            self?.endMessageSelection()
+            reply(selected)
+          })
+      }
+      if let ask = actions.askInSideChat {
+        let image = UIImage(systemName: "bubble.left.and.bubble.right")
+        own.append(
+          UIAction(title: "Ask in Side Chat", image: image) { [weak self] _ in
+            self?.endMessageSelection()
+            ask(selected)
+          })
+      }
+      if let across = quoteAction(range: range) { own.append(across) }
+      let menu = messageMenu()
+      if !menu.isEmpty {
+        let image = UIImage(systemName: "text.bubble")
+        own.append(UIMenu(title: "Message", image: image, children: menu))
+      }
+      return own
+    }
+
+    // MARK: VoiceOver
+
+    /// Offer applicable VoiceOver actions, then reply and side chat for the whole message.
+    func messageAccessibilityActions() -> [UIAccessibilityCustomAction] {
+      guard let row = actionRow, let values = style.environment.values else { return [] }
+      let actions = values.conversationActions
+      let items =
+        MessageActionItem.items(
+          for: row, actions: actions, copy: values.copyWithConfirmation
+        ).filter { $0.unavailableReason == nil }
+        + MessageActionItem.quoteItems(for: row, actions: actions)
+      var result = items.map { item in
+        let perform = item.perform
+        return UIAccessibilityCustomAction(name: item.title) { _ in
+          perform()
+          return true
+        }
+      }
+      if let select = values.selectAcrossMessages, let id = shown?.id {
+        result.append(
+          UIAccessibilityCustomAction(name: TranscriptQuotePicker.actionTitle) { _ in
+            select(id, nil)
+            return true
+          })
+      }
+      return result
+    }
+  }
+
+  // MARK: - TranscriptCollectionAvatar
+
+  /// A shared prompt's author, using the same initials and colors as ``AuthorAvatar``.
+  final class TranscriptCollectionAvatar: UILabel {
+    private let help = UIToolTipInteraction()
+
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      let bold = UIFont.systemFont(ofSize: 11, weight: .bold)
+      font =
+        bold.fontDescriptor.withDesign(.rounded).map { UIFont(descriptor: $0, size: 11) } ?? bold
+      textAlignment = .center
+      textColor = .white
+      adjustsFontSizeToFitWidth = true
+      minimumScaleFactor = 0.8
+      baselineAdjustment = .alignCenters
+      clipsToBounds = true
+      layer.cornerRadius = frame.height / 2
+      isUserInteractionEnabled = true
+      addInteraction(help)
+      isAccessibilityElement = true
+      accessibilityTraits = .staticText
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func show(author: String) {
+      guard help.defaultToolTip != author else { return }
+      text = AuthorAvatar.initials(author)
+      backgroundColor = NativeColor(hex: AuthorAvatar.color(for: author))
+      help.defaultToolTip = author
+      accessibilityLabel = author
+    }
+  }
+
+  extension TranscriptCollectionTextView {
+    func placeBubble(_ message: TranscriptTableTextMessage, frames: TranscriptCollectionTextFrames)
+    {
+      bubbleView.isHidden = frames.bubble == nil
+      if let bubble = frames.bubble {
+        bubbleView.frame = bubble
+        bubbleView.backgroundColor = style.bubble
+      }
+      placeMessageStrip(message, frames: frames)
+      guard let author = message.avatar, let frame = frames.avatar else {
+        clearAvatar()
+        return
+      }
+      let view = avatarView ?? TranscriptCollectionAvatar(frame: frame)
+      if avatarView == nil {
+        avatarView = view
+        addSubview(view)
+      }
+      view.frame = frame
+      view.show(author: author)
+      view.accessibilityCustomActions = messageAccessibilityActions()
+    }
+
+    func clearAvatar() {
+      guard let avatarView else { return }
+      avatarView.removeFromSuperview()
+      self.avatarView = nil
+      accessibilityElements = nil
     }
   }
 #endif

@@ -2,7 +2,14 @@
 //!
 //! Pure data and decoding: no I/O and no async runtime, so it builds for `wasm32-unknown-unknown`.
 
-#![forbid(unsafe_code)]
+#![cfg_attr(not(feature = "uniffi"), forbid(unsafe_code))]
+#![cfg_attr(
+    feature = "uniffi",
+    allow(
+        clippy::multiple_crate_versions,
+        reason = "uniffi 0.32 depends on both syn 2 and syn 3; not fixable from this workspace"
+    )
+)]
 
 pub mod content;
 pub mod display;
@@ -40,3 +47,6 @@ pub use sessions::{
     ItemPage, SessionFamily, SessionList, SessionListItem, SessionPermissions, SessionSnapshot,
     SessionStatus,
 };
+
+#[cfg(feature = "uniffi")]
+uniffi::setup_scaffolding!();

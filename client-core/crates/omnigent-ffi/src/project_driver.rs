@@ -13,7 +13,6 @@ use futures::future::AbortHandle;
 use omnigent_core::SessionError;
 use omnigent_core::message_cache::{CacheScope, SavedProjects};
 use omnigent_core::project_settings::ProjectSortMode as CoreSortMode;
-use omnigent_core::projects::ProjectSummary as CoreProject;
 use omnigent_core::sessions::{SessionPage, SessionSummary};
 use omnigent_core::sidebar_snapshot::MAX_SIDEBAR_FOLDERS;
 use omnigent_protocol::SessionListItem;
@@ -39,7 +38,7 @@ const PROJECT_NEXT_PAGE_LIMIT: u32 = 100;
 #[must_use]
 #[uniffi::export]
 pub fn project_folder_id(project: ProjectSummary) -> String {
-    folder_id(&project.into())
+    folder_id(&project)
 }
 
 /// The app's name for how projects sort.
@@ -50,7 +49,7 @@ pub(crate) const fn sort_mode(mode: CoreSortMode) -> ProjectSortMode {
     }
 }
 
-fn folder_id(project: &CoreProject) -> String {
+fn folder_id(project: &ProjectSummary) -> String {
     project
         .id
         .clone()
@@ -74,10 +73,10 @@ pub struct ProjectFolderPaging {
 #[derive(Default)]
 pub(crate) struct Folders {
     /// The projects read on this connection; `None` before the first read lands.
-    projects: Option<Vec<CoreProject>>,
+    projects: Option<Vec<ProjectSummary>>,
     /// The projects last read on any connection, or saved: they name the open folders' first
     /// reads until this connection's projects land, so those reads need not wait for them.
-    known: Vec<CoreProject>,
+    known: Vec<ProjectSummary>,
     known_scope: Option<CacheScope>,
     changed_scope: bool,
     /// The first read owns these folder pages until it answers or a newer read supersedes it.
@@ -101,7 +100,7 @@ pub(crate) struct Folders {
 
 #[derive(Default)]
 struct FolderPages {
-    project: Option<CoreProject>,
+    project: Option<ProjectSummary>,
     loaded: bool,
     next_cursor: Option<String>,
     /// The read in flight, if any, and whether the app waits on it (a reload's does not show).
@@ -191,7 +190,7 @@ impl Folders {
     pub(crate) fn accept_snapshot_folders(
         &mut self,
         read: u64,
-        projects: &[CoreProject],
+        projects: &[ProjectSummary],
         mut pages: BTreeMap<String, SessionPage>,
     ) {
         if self.projects_read != read || self.snapshot_ids.take().is_none() {
@@ -218,7 +217,7 @@ impl Folders {
     }
 
     /// Takes the saved projects as known, when no read has made any known.
-    pub(crate) fn know(&mut self, saved: &[CoreProject]) {
+    pub(crate) fn know(&mut self, saved: &[ProjectSummary]) {
         if self.known.is_empty() {
             self.known = saved.to_vec();
         }
@@ -240,7 +239,7 @@ impl Folders {
             })
     }
 
-    fn project(&self, folder: &str) -> Option<CoreProject> {
+    fn project(&self, folder: &str) -> Option<ProjectSummary> {
         self.projects
             .as_ref()
             .unwrap_or(&self.known)
@@ -316,7 +315,7 @@ impl Engine {
         &mut self,
         read: u64,
         periodic: bool,
-        result: Result<(Vec<CoreProject>, CoreSortMode), SessionError>,
+        result: Result<(Vec<ProjectSummary>, CoreSortMode), SessionError>,
     ) {
         if read != self.list.folders.projects_read || !self.is_connected() {
             return;
@@ -348,7 +347,7 @@ impl Engine {
                 self.publish_unread();
                 self.observe_attention();
                 self.emit(CoreEvent::ProjectsLoaded {
-                    projects: projects.iter().cloned().map(Into::into).collect(),
+                    projects: projects.clone(),
                     sort_mode: sort_mode(mode),
                 });
                 let known: BTreeSet<String> = projects.iter().map(folder_id).collect();
@@ -403,7 +402,7 @@ impl Engine {
     /// Reads `project`'s first page, or with `next` the page after the loaded ones (its first
     /// while none is loaded); nothing while one loads, once that page is loaded, or once every
     /// member is. A first page the core read already answers a view that asks for it.
-    pub(crate) fn load_folder(&mut self, project: CoreProject, next: bool) {
+    pub(crate) fn load_folder(&mut self, project: ProjectSummary, next: bool) {
         let folder = folder_id(&project);
         if self.list.folders.snapshot_includes(&folder) {
             return;

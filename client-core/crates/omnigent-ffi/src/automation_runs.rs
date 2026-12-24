@@ -38,7 +38,7 @@ impl From<core::AutomationRunSteps> for AutomationRunSteps {
             is_current: run.is_current,
             workflow_id: run.workflow_id,
             plan_name: run.plan_name,
-            steps: run.steps.into_iter().map(Into::into).collect(),
+            steps: run.steps,
             statuses: run.statuses.into_iter().map(Into::into).collect(),
         }
     }
@@ -53,7 +53,7 @@ impl From<AutomationRunSteps> for core::AutomationRunSteps {
             is_current: run.is_current,
             workflow_id: run.workflow_id,
             plan_name: run.plan_name,
-            steps: run.steps.into_iter().map(Into::into).collect(),
+            steps: run.steps,
             statuses: run.statuses.into_iter().map(Into::into).collect(),
         }
     }
@@ -76,7 +76,7 @@ pub struct RunStatusText {
 pub fn automation_run_status_text(steps: AutomationRunSteps) -> Option<RunStatusText> {
     let steps: core::AutomationRunSteps = steps.into();
     core::latest_status_text(&steps.statuses).map(|found| RunStatusText {
-        status: found.status.into(),
+        status: found.status,
         label: found.status.label().to_owned(),
         text: found.text,
     })

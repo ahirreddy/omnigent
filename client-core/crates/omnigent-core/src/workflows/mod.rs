@@ -32,7 +32,8 @@ pub const NAME_MAX_CHARS: usize = 80;
 pub const DESCRIPTION_MAX_CHARS: usize = 2_000;
 
 /// One of the caller's saved workflows, or one someone shared with them, as a list shows it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SavedWorkflow {
     /// Bare 32-character hex id.
     pub id: String,
@@ -68,7 +69,8 @@ pub struct WorkflowDetail {
 }
 
 /// One page of workflows, and the cursor for the next.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct WorkflowPage {
     /// The page's workflows.
     pub workflows: Vec<SavedWorkflow>,
@@ -78,6 +80,7 @@ pub struct WorkflowPage {
 
 /// A run's session status, including its active direct sub-agents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum RunSessionStatus {
     /// Not working.
     Idle,
@@ -89,6 +92,7 @@ pub enum RunSessionStatus {
 
 /// Where a run's latest plan stands, counted by each step's newest status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RunProgress {
     /// Steps in the plan.
     pub total: u32,
@@ -103,7 +107,8 @@ pub struct RunProgress {
 }
 
 /// The session that started a workflow run.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RunStarter {
     /// Its id.
     pub session_id: String,
@@ -402,6 +407,7 @@ pub fn steps_json(steps: &[PlanStep]) -> Value {
 /// The workflows whose name or description contains `query`, ignoring case (the Workflows
 /// page's search).
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn matching_workflows(workflows: &[SavedWorkflow], query: &str) -> Vec<SavedWorkflow> {
     let query = query.trim().to_lowercase();
     workflows
@@ -418,6 +424,7 @@ pub fn matching_workflows(workflows: &[SavedWorkflow], query: &str) -> Vec<Saved
 /// The workflows Run a workflow offers: those with a saved plan whose name contains `query`,
 /// ignoring case (`WorkflowPicker`).
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn runnable_workflows(workflows: &[SavedWorkflow], query: &str) -> Vec<SavedWorkflow> {
     let query = query.trim().to_lowercase();
     workflows
@@ -429,6 +436,7 @@ pub fn runnable_workflows(workflows: &[SavedWorkflow], query: &str) -> Vec<Saved
 
 /// Whether `name`, trimmed, is already one of `taken` (New workflow refuses it).
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn workflow_name_taken(taken: &[String], name: &str) -> bool {
     let name = name.trim();
     !name.is_empty() && taken.iter().any(|taken| taken == name)
@@ -452,6 +460,7 @@ pub fn clone_name(name: &str, copy: u32) -> String {
 
 /// The message that runs the workflow skill for `description`.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn workflow_message(skill_prefix: &str, description: &str, review_plan_first: bool) -> String {
     let command = format!("{skill_prefix}{WORKFLOW_SKILL} {}", description.trim());
     if review_plan_first {
@@ -463,6 +472,7 @@ pub fn workflow_message(skill_prefix: &str, description: &str, review_plan_first
 
 /// The message that runs one of the caller's saved workflows, which the skill loads by id.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn saved_workflow_message(
     skill_prefix: &str,
     workflow_id: &str,
@@ -484,6 +494,7 @@ pub fn saved_workflow_message(
 
 /// The message that saves the session's plan as a workflow named `name`.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn save_workflow_message(skill_prefix: &str, name: &str) -> String {
     format!(
         "{skill_prefix}{SAVE_WORKFLOW_SKILL} Save this session's plan as a workflow named \"{}\".",
@@ -494,6 +505,7 @@ pub fn save_workflow_message(skill_prefix: &str, name: &str) -> String {
 /// The first message of a session that runs a saved workflow. It names the skill rather than
 /// invoking it, since the agent can change after it is written.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn run_saved_workflow_prompt(
     workflow_id: &str,
     workflow_name: &str,
@@ -543,7 +555,8 @@ pub fn edit_workflow_plan_prompt(workflow: &WorkflowDetail) -> String {
 }
 
 /// A saved workflow's run, read back from a message or an automation's instructions.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SavedWorkflowRun {
     /// The workflow's id.
     pub id: String,
@@ -593,6 +606,7 @@ pub fn parse_saved_workflow_run(instructions: &str) -> Option<SavedWorkflowRun> 
 /// The saved workflow a message runs, directly or inside a trigger's prompt
 /// (`parseSavedWorkflowMessage`).
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn parse_saved_workflow_message(text: &str) -> Option<SavedWorkflowRun> {
     let instructions = decode_trigger_prompt(text).map_or_else(
         || split_trigger_prompt(strip_trigger_header(text)).user_prompt,
@@ -604,6 +618,7 @@ pub fn parse_saved_workflow_message(text: &str) -> Option<SavedWorkflowRun> {
 /// Whether an automation whose prompt is `prompt` runs the saved workflow `workflow_id`
 /// (`automationsUsingWorkflow`).
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn prompt_runs_workflow(prompt: &str, workflow_id: &str) -> bool {
     parse_saved_workflow_message(prompt).is_some_and(|run| run.id == workflow_id)
 }

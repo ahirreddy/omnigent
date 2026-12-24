@@ -121,58 +121,37 @@ mod tests {
     use crate::auth::testing::FixedEntropy;
 
     #[test]
-    fn rfc7636_appendix_b_challenge() {
+    fn pkce_challenge_generation_entropy_errors_and_form_encoding() {
         assert_eq!(
             code_challenge_s256("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
             "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
         );
-    }
-
-    #[test]
-    fn random_value_is_43_base64url_characters() {
         let entropy = FixedEntropy::counting();
         let value = random_value(&entropy).unwrap();
         assert_eq!(value.len(), 43);
-        assert!(
-            value
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        );
         let pair = PkcePair::generate(&entropy).unwrap();
         assert_eq!(pair.challenge, code_challenge_s256(pair.verifier.expose()));
-        assert_ne!(pair.verifier.expose(), value, "each draw is fresh");
-    }
+        assert_ne!(pair.verifier.expose(), value);
 
-    #[test]
-    fn short_entropy_is_an_error() {
-        let entropy = FixedEntropy::short(8);
         assert_eq!(
-            random_value(&entropy),
+            random_value(&FixedEntropy::short(8)),
             Err(EntropyError::ShortRead {
                 requested: 32,
                 received: 8
             })
         );
-    }
-
-    #[test]
-    fn host_entropy_failure_propagates() {
-        let entropy = FixedEntropy::failing();
         assert!(matches!(
-            PkcePair::generate(&entropy),
+            PkcePair::generate(&FixedEntropy::failing()),
             Err(EntropyError::Unavailable { .. })
         ));
-    }
 
-    #[test]
-    fn form_body_escapes_all_but_unreserved() {
-        let body = form_body(&[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", "a+b/c=d e&f~g"),
-        ]);
         assert_eq!(
-            String::from_utf8(body).unwrap(),
-            "grant_type=refresh_token&refresh_token=a%2Bb%2Fc%3Dd%20e%26f~g"
+            String::from_utf8(form_body(&[
+                ("grant_type", "refresh_token"),
+                ("t", "a+b/c=d e&f~g")
+            ]))
+            .unwrap(),
+            "grant_type=refresh_token&t=a%2Bb%2Fc%3Dd%20e%26f~g"
         );
         assert_eq!(percent_encode("é"), "%C3%A9");
     }

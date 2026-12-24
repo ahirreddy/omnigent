@@ -21,16 +21,26 @@ use crate::sandbox::{
 const SANDBOX_HOST: &str = "__sandbox__";
 
 /// Where a new project's sessions run.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "ProjectRunTarget"))]
 pub enum ProjectTarget {
     /// One of the caller's hosts, by id.
-    Host(String),
+    Host {
+        /// The host.
+        host_id: String,
+    },
     /// A new sandbox of this provider (`None` for the server's default) for each session.
-    Sandbox(Option<String>),
+    Sandbox {
+        /// Its provider; `None` for the server's default.
+        provider: Option<String>,
+    },
 }
 
 /// What a project from a repository is made of.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "RepositoryProjectRequest"))]
 pub struct RepositoryProject {
     /// The project's name.
     pub name: String,
@@ -47,7 +57,9 @@ pub struct RepositoryProject {
 }
 
 /// A project whose sessions start in a folder on a host (the web's Folder source).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "FolderProjectRequest"))]
 pub struct FolderProject {
     /// The project's name.
     pub name: String,
@@ -94,6 +106,7 @@ pub fn directory_failure_message(reason: &str) -> &'static str {
 /// Why a repository and branch can't be used, as the web words it (`sandboxRepoProblem`), or
 /// `None` when they can.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn project_repository_problem(url: &str, branch: &str) -> Option<String> {
     if url.trim().is_empty() {
         return (!branch.trim().is_empty())
@@ -115,6 +128,7 @@ pub fn project_repository_problem(url: &str, branch: &str) -> Option<String> {
 
 /// Where a host clones `url` unless the user says otherwise: `~/<repository name>`.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn default_clone_destination(url: &str) -> Option<String> {
     derive_repo_name(url).map(|name| format!("~/{name}"))
 }
@@ -372,13 +386,13 @@ impl<T: HttpTransport> ClientCore<T> {
         }
         let mut checkout = None;
         match &project.target {
-            ProjectTarget::Sandbox(provider) => {
+            ProjectTarget::Sandbox { provider } => {
                 config.insert("host_id".into(), json!(SANDBOX_HOST));
                 if let Some(provider) = provider {
                     config.insert("sandbox_provider".into(), json!(provider));
                 }
             }
-            ProjectTarget::Host(host_id) => {
+            ProjectTarget::Host { host_id } => {
                 let destination = project.destination.trim();
                 if destination.is_empty() {
                     return Err(rejected("Choose where to clone the repository."));

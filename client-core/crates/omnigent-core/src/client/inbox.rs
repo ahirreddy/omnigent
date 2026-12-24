@@ -17,7 +17,8 @@ const PREVIEW_CHARS: usize = 280;
 const PREVIEW_LINES: usize = 3;
 
 /// A session's latest output.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct LatestOutput {
     /// The item it came from, to tell a newer answer apart.
     pub item_id: String,

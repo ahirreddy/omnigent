@@ -1,9 +1,4 @@
-//! Reducer tests: ports of the `NativeLab` reducer suites plus `insta` snapshots of the recorded
-//! real-server fixtures.
-//!
-//! Every event goes through [`Harness`], which also applies the returned row ops to a mirror of the
-//! previously published rows and checks it equals the new rows: the ops contract a host store
-//! relies on is verified on every fixture line.
+//! Reducer tests and shared [`Harness`] verifying the row-op contract on every fixture event.
 
 mod event_parity;
 mod hierarchy;
@@ -18,25 +13,24 @@ mod transcript_parity;
 
 use std::fmt::Write as _;
 
+use omnigent_protocol::{ElicitationRequest, FromWire};
 use serde_json::Value;
 
 use super::{
-    ChangeSet, ConversationSnapshot, Decision, EventSection, LiveReducer, Outcome, ReducerError,
-    Row, RowRole, SessionHeader, apply_row_ops, display_text,
+    Activity, ActivityKind, Attachment, AttachmentKind, ChangeSet, ConversationSnapshot, Decision,
+    DetailSection, EventSection, LiveReducer, Outcome, ReducerError, Row, RowRole,
+    SessionEventState, SessionHeader, TurnStatus, apply_row_ops, display_text,
 };
 
-/// The text of `client-core/fixtures/<path>`.
-pub(crate) fn fixture_text(path: &str) -> String {
+fn fixture_text(path: &str) -> String {
     let full = format!("{}/../../fixtures/{path}", env!("CARGO_MANIFEST_DIR"));
     std::fs::read_to_string(&full).unwrap_or_else(|error| panic!("reading {full}: {error}"))
 }
 
-/// A `.json` fixture.
 pub(crate) fn fixture(path: &str) -> Value {
     serde_json::from_str(&fixture_text(path)).unwrap_or_else(|error| panic!("{path}: {error}"))
 }
 
-/// The values of a `.jsonl` fixture, one per non-empty line.
 pub(crate) fn fixture_lines(path: &str) -> Vec<Value> {
     fixture_text(path)
         .lines()
@@ -45,12 +39,10 @@ pub(crate) fn fixture_lines(path: &str) -> Vec<Value> {
         .collect()
 }
 
-/// The event lines of `fixtures/events/<name>`.
 pub(crate) fn events(name: &str) -> Vec<Value> {
     fixture_lines(&format!("events/{name}"))
 }
 
-/// The `data` payloads of the SSE frames in `fixtures/sse/<name>`.
 pub(crate) fn sse_data(name: &str) -> Vec<Value> {
     fixture_lines(&format!("sse/{name}"))
         .into_iter()
@@ -58,19 +50,12 @@ pub(crate) fn sse_data(name: &str) -> Vec<Value> {
         .collect()
 }
 
-/// Parses inline JSON.
-pub(crate) fn json(text: &str) -> Value {
-    serde_json::from_str(text).unwrap_or_else(|error| panic!("{text}: {error}"))
-}
-
-/// A header like the `NativeLab` tests' `SessionSummary(id:title:preview:permissionLevel: 4)`.
 pub(crate) fn header(id: &str) -> SessionHeader {
     let mut header = SessionHeader::new(id, "Session");
     header.permission_level = Some(4);
     header
 }
 
-/// A conversation with `rows`.
 pub(crate) fn conversation(id: &str, rows: Vec<Row>) -> ConversationSnapshot {
     let mut snapshot = ConversationSnapshot::new(header(id));
     snapshot.revision = 1;
@@ -78,12 +63,10 @@ pub(crate) fn conversation(id: &str, rows: Vec<Row>) -> ConversationSnapshot {
     snapshot
 }
 
-/// A plain user row.
 pub(crate) fn user(id: &str, text: &str) -> Row {
     Row::text(id, RowRole::User, text)
 }
 
-/// A plain assistant row.
 pub(crate) fn assistant(id: &str, text: &str) -> Row {
     Row::text(id, RowRole::Assistant, text)
 }
@@ -121,7 +104,6 @@ impl Harness {
         self.reducer.snapshot()
     }
 
-    /// Checks `changes` turn the mirror into the reducer's current state.
     pub(crate) fn check(&mut self, changes: &ChangeSet) {
         apply_row_ops(&mut self.rows, &changes.rows).expect("row ops apply");
         assert_eq!(
@@ -151,7 +133,6 @@ impl Harness {
         assert_eq!(self.sections, super::sections(&self.snapshot().event_state));
     }
 
-    /// Applies an event payload that must decode and apply.
     pub(crate) fn send(&mut self, value: Value) -> Outcome {
         let text = value.to_string();
         let outcome = self
@@ -162,12 +143,6 @@ impl Harness {
         outcome
     }
 
-    /// Applies inline JSON that must decode and apply.
-    pub(crate) fn send_json(&mut self, text: &str) -> Outcome {
-        self.send(json(text))
-    }
-
-    /// Applies an event payload that may fail; a failure must leave the state unchanged.
     pub(crate) fn try_send(&mut self, value: Value) -> Result<Outcome, ReducerError> {
         let before = self.snapshot().clone();
         match self.reducer.apply_value(value) {
@@ -182,7 +157,6 @@ impl Harness {
         }
     }
 
-    /// Applies every line, in order.
     pub(crate) fn send_all(&mut self, values: &[Value]) -> Vec<Outcome> {
         values
             .iter()
@@ -190,7 +164,6 @@ impl Harness {
             .collect()
     }
 
-    /// Reconciles with an authoritative snapshot and checks the reported changes.
     pub(crate) fn reconcile(&mut self, authoritative: ConversationSnapshot) -> ChangeSet {
         let changes = self.reducer.reconcile(authoritative);
         self.check(&changes);
@@ -334,28 +307,25 @@ pub(crate) fn render(snapshot: &ConversationSnapshot) -> String {
     out
 }
 
-const ACTIVITY_KINDS: [super::ActivityKind; 17] = {
-    use super::ActivityKind as K;
-    [
-        K::ToolCall,
-        K::ToolResult,
-        K::NativeTool,
-        K::Reasoning,
-        K::Compaction,
-        K::Command,
-        K::Terminal,
-        K::Routing,
-        K::Resource,
-        K::Error,
-        K::Unknown,
-        K::Retry,
-        K::File,
-        K::Policy,
-        K::ClientTask,
-        K::Browser,
-        K::Sidechat,
-    ]
-};
+const ACTIVITY_KINDS: [ActivityKind; 17] = [
+    ActivityKind::ToolCall,
+    ActivityKind::ToolResult,
+    ActivityKind::NativeTool,
+    ActivityKind::Reasoning,
+    ActivityKind::Compaction,
+    ActivityKind::Command,
+    ActivityKind::Terminal,
+    ActivityKind::Routing,
+    ActivityKind::Resource,
+    ActivityKind::Error,
+    ActivityKind::Unknown,
+    ActivityKind::Retry,
+    ActivityKind::File,
+    ActivityKind::Policy,
+    ActivityKind::ClientTask,
+    ActivityKind::Browser,
+    ActivityKind::Sidechat,
+];
 
 fn swift_string(value: &Value, key: &str) -> Option<String> {
     value.get(key).and_then(Value::as_str).map(str::to_owned)
@@ -378,12 +348,9 @@ fn swift_row(value: &Value) -> Row {
     row.response_id = swift_string(value, "responseID");
     row.author = swift_string(value, "author");
     row.agent = swift_string(value, "agent");
-    if let Some(activity) = value
-        .get("activity")
-        .filter(|activity| activity.is_object())
-    {
+    if let Some(activity) = value.get("activity").filter(|v| v.is_object()) {
         let kind = activity["kind"].as_str().expect("kind");
-        row.activity = Some(super::Activity {
+        row.activity = Some(Activity {
             kind: *ACTIVITY_KINDS
                 .iter()
                 .find(|candidate| candidate.as_str() == kind)
@@ -395,25 +362,25 @@ fn swift_row(value: &Value) -> Row {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(|detail| {
-                    super::DetailSection::new(
-                        detail["id"].as_str().unwrap_or_default(),
-                        detail["title"].as_str().unwrap_or_default(),
-                        detail["text"].as_str().unwrap_or_default(),
-                        detail["isCode"].as_bool().unwrap_or_default(),
+                .map(|d| {
+                    DetailSection::new(
+                        d["id"].as_str().unwrap_or_default(),
+                        d["title"].as_str().unwrap_or_default(),
+                        d["text"].as_str().unwrap_or_default(),
+                        d["isCode"].as_bool().unwrap_or_default(),
                     )
                 })
                 .collect(),
         });
     }
     for attachment in value["attachments"].as_array().into_iter().flatten() {
-        row.attachments.push(super::Attachment {
+        row.attachments.push(Attachment {
             id: swift_string(attachment, "id").unwrap_or_default(),
             kind: match attachment["kind"].as_str() {
-                Some("image") => super::AttachmentKind::Image,
-                Some("audio") => super::AttachmentKind::Audio,
-                Some("video") => super::AttachmentKind::Video,
-                _ => super::AttachmentKind::File,
+                Some("image") => AttachmentKind::Image,
+                Some("audio") => AttachmentKind::Audio,
+                Some("video") => AttachmentKind::Video,
+                _ => AttachmentKind::File,
             },
             title: swift_string(attachment, "title").unwrap_or_default(),
             reference: swift_string(attachment, "reference"),
@@ -424,10 +391,7 @@ fn swift_row(value: &Value) -> Row {
     row
 }
 
-/// A `NativeLab` `ConversationSnapshot` JSON encoding (`EventGallery--*`, `DemoFixtures--*`) as
-/// reducer state. Decisions become elicitation requests whose message is the decision title.
 pub(crate) fn swift_snapshot(value: &Value) -> ConversationSnapshot {
-    use omnigent_protocol::{ElicitationRequest, FromWire};
     let session = &value["session"];
     let id = swift_string(session, "id").expect("session id");
     let mut header = SessionHeader::new(
@@ -435,9 +399,9 @@ pub(crate) fn swift_snapshot(value: &Value) -> ConversationSnapshot {
         swift_string(session, "title").unwrap_or_default(),
     );
     header.status = match session["status"].as_str() {
-        Some("running") => super::TurnStatus::Running,
-        Some("needsResponse") => super::TurnStatus::NeedsResponse,
-        _ => super::TurnStatus::Idle,
+        Some("running") => TurnStatus::Running,
+        Some("needsResponse") => TurnStatus::NeedsResponse,
+        _ => TurnStatus::Idle,
     };
     header.read_only = session["isReadOnly"].as_bool().unwrap_or_default();
     header.archived = session["isArchived"].as_bool().unwrap_or_default();
@@ -452,9 +416,9 @@ pub(crate) fn swift_snapshot(value: &Value) -> ConversationSnapshot {
                 "params": {"message": decision["title"], "target_session_id": decision["targetSessionID"]},
             }))
             .expect("decision request");
-            let mut decision_row = Decision::pending(request, &id);
-            decision_row.answered = !decision["response"].is_null();
-            decision_row
+            let mut row = Decision::pending(request, &id);
+            row.answered = !decision["response"].is_null();
+            row
         })
         .collect();
     ConversationSnapshot {
@@ -467,6 +431,6 @@ pub(crate) fn swift_snapshot(value: &Value) -> ConversationSnapshot {
             .map(swift_row)
             .collect(),
         decisions,
-        event_state: super::SessionEventState::default(),
+        event_state: SessionEventState::default(),
     }
 }

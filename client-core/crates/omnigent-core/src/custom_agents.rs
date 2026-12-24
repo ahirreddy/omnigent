@@ -355,7 +355,8 @@ impl ManagedAgent {
 }
 
 /// An MCP server in an agent's configuration; credential values are never returned.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct AgentMcpServer {
     /// Tool name.
     pub name: String,
@@ -370,13 +371,16 @@ pub struct AgentMcpServer {
     /// Can be changed here.
     pub editable: bool,
     /// Description; may be empty.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub description: String,
     /// The names of its stored headers (`http`) or environment variables (`stdio`).
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub credential_names: Vec<String>,
 }
 
 /// What an edit does to one stored credential of an MCP server.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum CredentialAction {
     /// Leave the stored value.
     #[default]
@@ -389,6 +393,7 @@ pub enum CredentialAction {
 
 /// A header or environment variable in the MCP server editor.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CredentialEdit {
     /// Name.
     pub name: String,
@@ -402,6 +407,7 @@ pub struct CredentialEdit {
 
 /// An added or changed MCP server in the agent editor (the web's `MCPDraft`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct McpServerEdit {
     /// Tool name.
     pub name: String,
@@ -420,7 +426,8 @@ pub struct McpServerEdit {
 }
 
 /// `GET /v1/agents/{id}/config` and its `ETag`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct AgentConfig {
     /// Agent id.
     pub id: String,
@@ -497,7 +504,8 @@ impl AgentConfig {
 }
 
 /// The editable fields of an agent's configuration.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct AgentConfigEdit {
     /// Description; blank clears it.
     pub description: String,
@@ -510,6 +518,7 @@ pub struct AgentConfigEdit {
     /// MCP servers to remove, by name.
     pub removed_mcp_servers: Vec<String>,
     /// MCP servers to add, or editable ones to change (matched by name).
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub mcp_servers: Vec<McpServerEdit>,
 }
 
@@ -678,7 +687,8 @@ pub struct BundledSession {
 }
 
 /// What removing an agent did.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum AgentRemoval {
     /// Removed.
     Removed,

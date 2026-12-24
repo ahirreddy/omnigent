@@ -1,3 +1,5 @@
+public import OmnigentCoreFFI
+
 /// One named sample state, for previews, the gallery and snapshots.
 public nonisolated struct AuthSample: Hashable, Sendable, Identifiable {
   /// A stable file-name-safe identifier, for example `password-error`.

@@ -28,6 +28,8 @@ const UTF8: &str = "utf-8";
 
 /// What a column holds, inferred from its non-empty cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "WorkspaceDataColumnType"))]
 pub enum DataColumnType {
     /// Every cell is a number, `1,234.5` or `25%` included.
     Number,
@@ -103,6 +105,7 @@ impl DataTable {
 
 /// A binary data file the apps read into the table preview (web `isSpreadsheetPath`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum SpreadsheetFormat {
     /// An Excel workbook (`.xlsx`): a table per visible sheet.
     Xlsx,

@@ -6,56 +6,16 @@
 use std::collections::{BTreeMap, HashMap};
 
 use omnigent_core::decisions as core;
+pub use omnigent_core::decisions::{
+    AntigravityPermission, BrowserHandoff as BrowserHandoffPage, CommandApproval, FieldKind,
+    FileChange as EditedFile, FileChangeKind as EditKind, FormOption, NativeDeliveryState,
+    PermissionMode, PersistMode, TextFormat,
+};
 use omnigent_protocol::ElicitationAction;
 use omnigent_protocol::ElicitationValue as CoreValue;
 
 fn count(value: usize) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)
-}
-
-/// One choice a form field offers.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FormOption {
-    /// The value posted when chosen.
-    pub value: String,
-    /// What to show.
-    pub label: String,
-    /// Extra description.
-    pub detail: String,
-    /// What choosing it would look like (a mockup, code or a diagram), shown as written; empty
-    /// when none.
-    #[uniffi(default)]
-    pub preview: String,
-}
-
-/// The native control a field needs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum FieldKind {
-    /// Free text.
-    Text,
-    /// A number.
-    Number,
-    /// A whole number.
-    Integer,
-    /// A toggle.
-    Boolean,
-    /// One option.
-    SingleChoice,
-    /// Several options.
-    MultipleChoice,
-}
-
-/// A format a text field's answer must match.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum TextFormat {
-    /// An email address.
-    Email,
-    /// An absolute URI.
-    Uri,
-    /// `YYYY-MM-DD`.
-    Date,
-    /// `YYYY-MM-DDTHH:MM:SS` with an offset or `Z`.
-    DateTime,
 }
 
 /// One form field.
@@ -134,23 +94,6 @@ pub enum DecisionKind {
     },
 }
 
-/// A permission mode Claude can switch to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum PermissionMode {
-    /// Asks before edits and commands.
-    Default,
-    /// Edits run without asking.
-    AcceptEdits,
-    /// Plans without changing anything.
-    Plan,
-    /// Nothing asks.
-    BypassPermissions,
-    /// Denies what would ask.
-    DontAsk,
-    /// A classifier decides.
-    Auto,
-}
-
 /// One update a request offers to apply with an approval (a rule, a mode switch, directories).
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PermissionSuggestion {
@@ -158,46 +101,6 @@ pub struct PermissionSuggestion {
     pub label: String,
     /// It outlives this session (it is saved to settings).
     pub persists: bool,
-}
-
-/// Codex and Antigravity persistence scopes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum PersistMode {
-    /// For the rest of this session.
-    Session,
-    /// Persistently.
-    Always,
-}
-
-/// A Codex command approval.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct CommandApproval {
-    /// The command line.
-    pub command: String,
-    /// Working directory.
-    pub cwd: Option<String>,
-    /// Why the agent wants to run it.
-    pub reason: Option<String>,
-}
-
-/// Antigravity permission details.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct AntigravityPermission {
-    /// What Antigravity wants to do.
-    pub action_description: Option<String>,
-    /// The command prefix it offers to always allow.
-    pub always_allow_pattern: Option<String>,
-}
-
-/// Where a verdict a native terminal must confirm stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum NativeDeliveryState {
-    /// Waiting for a verdict.
-    Ready,
-    /// A verdict is on its way to the terminal; nothing more can be sent.
-    Sending,
-    /// The terminal never confirmed the verdict; only that verdict may be sent again.
-    Unconfirmed,
 }
 
 /// The verdict a native terminal is still delivering (Kiro).
@@ -221,32 +124,6 @@ pub struct NativeDelivery {
     pub attempt: String,
     /// The verdict being delivered, when one was sent.
     pub verdict: Option<DeliveredVerdict>,
-}
-
-/// What happens to a file an edit approval would change.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum EditKind {
-    /// Created.
-    Create,
-    /// Parts of it change.
-    Modify,
-    /// Deleted.
-    Delete,
-    /// Written whole: created, or replaced without its old content being known.
-    Write,
-}
-
-/// One file an edit approval would change. Never carries file contents.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct EditedFile {
-    /// The path as the agent reported it.
-    pub path: String,
-    /// What happens to it, when the request says.
-    pub kind: Option<EditKind>,
-    /// Lines added, when known.
-    pub lines_added: Option<u32>,
-    /// Lines removed, when known.
-    pub lines_removed: Option<u32>,
 }
 
 /// Permission choices the request advertises beyond approve and decline. A response that uses
@@ -323,15 +200,6 @@ pub struct DecisionCard {
     /// The session-owned page where this user task takes place.
     #[uniffi(default)]
     pub browser_handoff: Option<BrowserHandoffPage>,
-}
-
-/// The page for a browser handoff request.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct BrowserHandoffPage {
-    /// Whether this page runs on the agent machine.
-    pub remote: bool,
-    /// The backend's tab id within the session.
-    pub tab_id: String,
 }
 
 /// One form answer.
@@ -462,61 +330,15 @@ fn size(value: u64) -> usize {
     usize::try_from(value).unwrap_or(usize::MAX)
 }
 
-impl From<FormOption> for core::FormOption {
-    fn from(option: FormOption) -> Self {
-        Self {
-            value: option.value,
-            label: option.label,
-            detail: option.detail,
-            preview: option.preview,
-        }
-    }
-}
-
-impl From<FieldKind> for core::FieldKind {
-    fn from(kind: FieldKind) -> Self {
-        match kind {
-            FieldKind::Text => Self::Text,
-            FieldKind::Number => Self::Number,
-            FieldKind::Integer => Self::Integer,
-            FieldKind::Boolean => Self::Boolean,
-            FieldKind::SingleChoice => Self::SingleChoice,
-            FieldKind::MultipleChoice => Self::MultipleChoice,
-        }
-    }
-}
-
-impl From<TextFormat> for core::TextFormat {
-    fn from(format: TextFormat) -> Self {
-        match format {
-            TextFormat::Email => Self::Email,
-            TextFormat::Uri => Self::Uri,
-            TextFormat::Date => Self::Date,
-            TextFormat::DateTime => Self::DateTime,
-        }
-    }
-}
-
-impl From<core::TextFormat> for TextFormat {
-    fn from(format: core::TextFormat) -> Self {
-        match format {
-            core::TextFormat::Email => Self::Email,
-            core::TextFormat::Uri => Self::Uri,
-            core::TextFormat::Date => Self::Date,
-            core::TextFormat::DateTime => Self::DateTime,
-        }
-    }
-}
-
 impl From<FormField> for core::FormField {
     fn from(field: FormField) -> Self {
         Self {
             key: field.key,
             title: field.title,
             detail: field.detail,
-            kind: field.kind.into(),
+            kind: field.kind,
             required: field.required,
-            options: field.options.into_iter().map(Into::into).collect(),
+            options: field.options,
             allows_custom: field.allows_custom,
             is_secret: field.is_secret,
             exact_text: field.exact_text,
@@ -526,33 +348,9 @@ impl From<FormField> for core::FormField {
             max_length: field.max_length.map(size),
             min_items: field.min_items.map(size),
             max_items: field.max_items.map(size),
-            format: field.format.map(Into::into),
+            format: field.format,
             default_value: field.default_value.map(Into::into),
             accepts_notes: field.accepts_notes,
-        }
-    }
-}
-
-impl From<core::FormOption> for FormOption {
-    fn from(option: core::FormOption) -> Self {
-        Self {
-            value: option.value,
-            label: option.label,
-            detail: option.detail,
-            preview: option.preview,
-        }
-    }
-}
-
-impl From<core::FieldKind> for FieldKind {
-    fn from(kind: core::FieldKind) -> Self {
-        match kind {
-            core::FieldKind::Text => Self::Text,
-            core::FieldKind::Number => Self::Number,
-            core::FieldKind::Integer => Self::Integer,
-            core::FieldKind::Boolean => Self::Boolean,
-            core::FieldKind::SingleChoice => Self::SingleChoice,
-            core::FieldKind::MultipleChoice => Self::MultipleChoice,
         }
     }
 }
@@ -563,9 +361,9 @@ impl From<core::FormField> for FormField {
             key: field.key,
             title: field.title,
             detail: field.detail,
-            kind: field.kind.into(),
+            kind: field.kind,
             required: field.required,
-            options: field.options.into_iter().map(Into::into).collect(),
+            options: field.options,
             allows_custom: field.allows_custom,
             is_secret: field.is_secret,
             exact_text: field.exact_text,
@@ -575,7 +373,7 @@ impl From<core::FormField> for FormField {
             max_length: field.max_length.map(count),
             min_items: field.min_items.map(count),
             max_items: field.max_items.map(count),
-            format: field.format.map(Into::into),
+            format: field.format,
             default_value: field.default_value.map(Into::into),
             accepts_notes: field.accepts_notes,
         }
@@ -608,61 +406,6 @@ impl From<core::DecisionKind> for DecisionKind {
     }
 }
 
-impl From<core::PersistMode> for PersistMode {
-    fn from(mode: core::PersistMode) -> Self {
-        match mode {
-            core::PersistMode::Session => Self::Session,
-            core::PersistMode::Always => Self::Always,
-        }
-    }
-}
-
-impl From<PersistMode> for core::PersistMode {
-    fn from(mode: PersistMode) -> Self {
-        match mode {
-            PersistMode::Session => Self::Session,
-            PersistMode::Always => Self::Always,
-        }
-    }
-}
-
-impl From<core::PermissionMode> for PermissionMode {
-    fn from(mode: core::PermissionMode) -> Self {
-        match mode {
-            core::PermissionMode::Default => Self::Default,
-            core::PermissionMode::AcceptEdits => Self::AcceptEdits,
-            core::PermissionMode::Plan => Self::Plan,
-            core::PermissionMode::BypassPermissions => Self::BypassPermissions,
-            core::PermissionMode::DontAsk => Self::DontAsk,
-            core::PermissionMode::Auto => Self::Auto,
-        }
-    }
-}
-
-impl From<PermissionMode> for core::PermissionMode {
-    fn from(mode: PermissionMode) -> Self {
-        match mode {
-            PermissionMode::Default => Self::Default,
-            PermissionMode::AcceptEdits => Self::AcceptEdits,
-            PermissionMode::Plan => Self::Plan,
-            PermissionMode::BypassPermissions => Self::BypassPermissions,
-            PermissionMode::DontAsk => Self::DontAsk,
-            PermissionMode::Auto => Self::Auto,
-        }
-    }
-}
-
-impl From<core::FileChangeKind> for EditKind {
-    fn from(kind: core::FileChangeKind) -> Self {
-        match kind {
-            core::FileChangeKind::Create => Self::Create,
-            core::FileChangeKind::Modify => Self::Modify,
-            core::FileChangeKind::Delete => Self::Delete,
-            core::FileChangeKind::Write => Self::Write,
-        }
-    }
-}
-
 impl From<core::PermissionOptions> for PermissionOptions {
     fn from(options: core::PermissionOptions) -> Self {
         Self {
@@ -674,27 +417,11 @@ impl From<core::PermissionOptions> for PermissionOptions {
                 .as_ref()
                 .map(|scope| scope.label().to_owned()),
             plan: options.plan,
-            command: options.command.map(|command| CommandApproval {
-                command: command.command,
-                cwd: command.cwd,
-                reason: command.reason,
-            }),
+            command: options.command,
             exec_policy_amendment: options.exec_policy_amendment,
-            persist_modes: options.persist_modes.into_iter().map(Into::into).collect(),
-            antigravity: options.antigravity.map(|agy| AntigravityPermission {
-                action_description: agy.action_description,
-                always_allow_pattern: agy.always_allow_pattern,
-            }),
-            file_changes: options
-                .file_changes
-                .into_iter()
-                .map(|change| EditedFile {
-                    path: change.path,
-                    kind: change.kind.map(Into::into),
-                    lines_added: change.lines_added,
-                    lines_removed: change.lines_removed,
-                })
-                .collect(),
+            persist_modes: options.persist_modes,
+            antigravity: options.antigravity,
+            file_changes: options.file_changes,
             suggestions: options
                 .suggestions
                 .iter()
@@ -703,7 +430,7 @@ impl From<core::PermissionOptions> for PermissionOptions {
                     persists: update.destination.persists(),
                 })
                 .collect(),
-            plan_modes: options.plan_modes.into_iter().map(Into::into).collect(),
+            plan_modes: options.plan_modes,
             native_delivery: options.native_delivery.map(Into::into),
         }
     }
@@ -712,11 +439,7 @@ impl From<core::PermissionOptions> for PermissionOptions {
 impl From<core::NativeDelivery> for NativeDelivery {
     fn from(delivery: core::NativeDelivery) -> Self {
         Self {
-            state: match delivery.state {
-                core::NativeDeliveryState::Ready => NativeDeliveryState::Ready,
-                core::NativeDeliveryState::Sending => NativeDeliveryState::Sending,
-                core::NativeDeliveryState::Unconfirmed => NativeDeliveryState::Unconfirmed,
-            },
+            state: delivery.state,
             attempt: delivery.attempt,
             verdict: match delivery.action {
                 Some(ElicitationAction::Accept) => Some(DeliveredVerdict::Accept),
@@ -758,10 +481,7 @@ impl DecisionCard {
             accepts_feedback,
             answered,
             agent_keeps_working: card.agent_keeps_working,
-            browser_handoff: card.browser_handoff.map(|page| BrowserHandoffPage {
-                remote: page.remote,
-                tab_id: page.tab_id,
-            }),
+            browser_handoff: card.browser_handoff,
         }
     }
 }
@@ -816,9 +536,9 @@ impl From<DecisionResponse> for core::DecisionResponse {
             DecisionResponse::ApproveDirectories => Self::ApproveDirectories,
             DecisionResponse::ApproveRemembering => Self::ApproveRemembering,
             DecisionResponse::ApproveCommandPolicy { policy } => Self::ApproveCommandPolicy(policy),
-            DecisionResponse::ApprovePersist { mode } => Self::ApprovePersist(mode.into()),
+            DecisionResponse::ApprovePersist { mode } => Self::ApprovePersist(mode),
             DecisionResponse::ApproveSuggestions => Self::ApproveSuggestions,
-            DecisionResponse::ApprovePlanMode { mode } => Self::ApprovePlanMode(mode.into()),
+            DecisionResponse::ApprovePlanMode { mode } => Self::ApprovePlanMode(mode),
             DecisionResponse::DeclineWithFeedback { feedback } => {
                 Self::DeclineWithFeedback(feedback)
             }
@@ -832,9 +552,9 @@ mod tests {
 
     #[test]
     fn validate_form_returns_the_field_key_with_the_problem() {
-        let mut title = core::FormField::new("title", "PR title", core::FieldKind::Text);
+        let mut title = core::FormField::new("title", "PR title", FieldKind::Text);
         title.max_length = Some(5);
-        let pr = core::FormField::new("pr", "PR", core::FieldKind::Integer);
+        let pr = core::FormField::new("pr", "PR", FieldKind::Integer);
         let fields: Vec<FormField> = vec![pr.into(), title.into()];
         let problem = validate_form(
             fields.clone(),

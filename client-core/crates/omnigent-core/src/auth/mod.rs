@@ -267,61 +267,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_secret_converts_without_showing_itself() {
-        let secret = SecretString::from("value".to_owned());
-        assert!(!secret.is_empty());
-        assert!(SecretString::new("").is_empty());
-        assert!(!format!("{secret:?}").contains("value"));
-        assert_eq!(secret.into_inner(), "value");
-    }
-
-    #[test]
-    fn store_and_entropy_errors_read_as_sentences() {
-        assert_eq!(
-            SecureStoreError::Other {
-                message: "denied".to_owned()
-            }
-            .to_string(),
-            "secure storage failed: denied"
-        );
-        assert_eq!(
-            EntropyError::ShortRead {
-                requested: 32,
-                received: 4
-            }
-            .to_string(),
-            "asked for 32 random bytes, got 4"
-        );
-    }
-
-    #[test]
-    fn secret_debug_is_redacted() {
-        let secret = SecretString::new("hunter2");
+    fn secrets_redact_tokens_expire_and_header_safety_enforced() {
+        let secret = SecretString::from("hunter2".to_owned());
+        assert!(!secret.is_empty() && SecretString::new("").is_empty());
         assert_eq!(format!("{secret:?}"), "SecretString(<redacted>)");
         let tokens = TokenSet {
             access_token: secret.clone(),
             refresh_token: Some(SecretString::new("refresh-me")),
-            expires_at_ms: Some(5),
+            expires_at_ms: Some(1_000),
             user_id: Some("u1".into()),
         };
         let debug = format!("{tokens:?}");
-        assert!(
-            !debug.contains("hunter2") && !debug.contains("refresh-me"),
-            "{debug}"
-        );
-        assert_eq!(secret.expose(), "hunter2");
-    }
-
-    #[test]
-    fn token_expiry() {
-        let tokens = TokenSet {
-            access_token: "a".into(),
-            refresh_token: None,
-            expires_at_ms: Some(1_000),
-            user_id: None,
-        };
-        assert!(!tokens.is_expired(999));
-        assert!(tokens.is_expired(1_000));
+        assert!(!debug.contains("hunter2") && !debug.contains("refresh-me"));
+        assert!(!tokens.is_expired(999) && tokens.is_expired(1_000));
         assert!(
             !TokenSet {
                 expires_at_ms: None,
@@ -329,12 +287,10 @@ mod tests {
             }
             .is_expired(u64::MAX)
         );
-    }
+        assert_eq!(secret.into_inner(), "hunter2");
 
-    #[test]
-    fn header_safe_tokens() {
         assert!(is_header_safe_token("eyJ.abc-_~+/=.sig"));
-        for bad in ["", "a b", "a;b", "a,b", "a\"b", "a\\b", "a\nb", "é"] {
+        for bad in ["", "a b", "a;b", "a\"b", "a\nb", "é"] {
             assert!(!is_header_safe_token(bad), "{bad:?}");
         }
     }

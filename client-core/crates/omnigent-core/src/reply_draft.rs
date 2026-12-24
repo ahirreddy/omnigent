@@ -3,6 +3,7 @@
 
 /// One quoted selection and the text typed before it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ReplyQuote {
     /// The text typed before the quote.
     pub before: String,
@@ -12,6 +13,7 @@ pub struct ReplyQuote {
 
 /// A draft with quote blocks.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ReplyDraft {
     /// The quotes, in order.
     pub quotes: Vec<ReplyQuote>,

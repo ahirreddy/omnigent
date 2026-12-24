@@ -59,6 +59,7 @@ const USER_ADDED_PREFIX: &str = "ui:";
 
 /// Where an agent stands (web `AgentActivity`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum AgentActivity {
     /// Starting up.
     Launching,
@@ -103,6 +104,7 @@ impl AgentActivity {
 
 /// What a sub-agent does, by its type, for its icon (web `iconForAgentType`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum AgentRole {
     /// Explores a codebase.
     Explore,

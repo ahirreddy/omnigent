@@ -2,6 +2,7 @@ import Foundation
 import OmnigentCoreFFI
 import OmnigentStores
 import OmnigentUIComponents
+import UniformTypeIdentifiers
 
 /// Builds the composer's view state from a ``ConversationStore`` and turns the composer's
 /// inputs into store calls.
@@ -47,7 +48,7 @@ enum ComposerAdapter {
       attachments: composer.attachments.items.map(attachment),
       configuration: configuration(composer, settings: settings),
       approvalModes: composer.approvalModeMenu.map(approvalModes),
-      slashCommands: composer.slashCommands.map(slashCommand),
+      slashCommands: composer.slashCommands,
       mentionCandidates: composer.mentionCandidates,
       queue: composer.queue.items.map(queued),
       submitWithCommandReturn: submitWithCommandReturn,
@@ -73,7 +74,7 @@ enum ComposerAdapter {
         lines: (comment.anchor.startLine ?? comment.anchor.line)...comment.anchor.line,
         body: comment.body)
     }
-    state.quotes = composer.quotes.map { ComposerQuote(before: $0.before, text: $0.text) }
+    state.quotes = composer.quotes
     state.approvalPickerRequest = composer.approvalPickerRequests
     state.asksToReplaceDraft = composer.pendingEdit != nil
     state.editLoads = composer.editLoads
@@ -91,9 +92,7 @@ enum ComposerAdapter {
   static func slashCommand(_ command: OmnigentCoreFFI.SlashCommand)
     -> OmnigentUIComponents.SlashCommand
   {
-    OmnigentUIComponents.SlashCommand(
-      name: command.name, prefix: command.prefix, description: command.description,
-      isSkill: command.isSkill)
+    command
   }
 
   /// Whether the session can never take a message from this viewer (read-only, archived, closed
@@ -106,24 +105,7 @@ enum ComposerAdapter {
   /// The approval-mode chip from the core's menu: clear names, the harness's own names, risk.
   static func approvalModes(_ menu: OmnigentCoreFFI.ApprovalModeMenu) -> ApprovalModes {
     ApprovalModes(
-      title: "\(menu.harness) approvals",
-      options: menu.options.map { option in
-        ApprovalModeOption(
-          id: option.value, label: option.title, detail: option.description,
-          harnessLabel: option.harnessTitle, risk: risk(option.risk),
-          isSwitchable: option.switchable)
-      },
-      selectedID: menu.selected)
-  }
-
-  static func risk(_ risk: OmnigentCoreFFI.ApprovalRisk) -> OmnigentUIComponents.ApprovalRisk {
-    switch risk {
-    case .readOnly: .readOnly
-    case .ask: .ask
-    case .autoEdit: .autoEdit
-    case .autoApprove: .autoApprove
-    case .fullAccess: .fullAccess
-    }
+      title: "\(menu.harness) approvals", options: menu.options, selectedID: menu.selected)
   }
 
   static func queued(_ item: MessageQueue.Item) -> QueuedMessage {
@@ -359,5 +341,401 @@ extension ComposerAdapter {
     case .needsResponse: "A request is waiting for you. Answer it to change these."
     case .idle, nil: nil
     }
+  }
+}
+
+// MARK: - Configuration
+
+extension ComposerAdapter {
+  static func configuration(
+    _ composer: ComposerStore, settings: OmnigentCoreFFI.SessionSettings?
+  ) -> ComposerConfiguration? {
+    guard let loaded = composer.configuration else { return settings.map(configuration) }
+    if let settings, !composer.acceptsTerminalSettings(settings) { return configuration(composer) }
+    if let settings,
+      (settings.agentId != nil && settings.agentId != loaded.agentId)
+        || (settings.harness != nil && settings.harness != loaded.harness)
+        || (settings.wrapper != nil && settings.wrapper != loaded.wrapper),
+      usesHarnessModelReport(harness: settings.harness, wrapper: settings.wrapper)
+        || usesHarnessModelReport(harness: loaded.harness, wrapper: loaded.wrapper)
+    {
+      return configuration(settings)
+    }
+    return configuration(composer, report: settings)
+  }
+
+  private static func showTerminalReports(
+    _ value: inout ComposerConfiguration, wrapper: String?,
+    effort: OmnigentCoreFFI.ReportedValue?, report: OmnigentCoreFFI.SessionSettings? = nil
+  ) {
+    guard usesHarnessModelReport(harness: value.harness, wrapper: wrapper) else { return }
+    if let report, report.harness != nil || report.wrapper != nil || report.baseModel != nil {
+      value.baseModel = report.baseModel
+    }
+    value.reportedEffort = (report?.reportedReasoningEffort ?? effort).map(
+      OmnigentUIComponents.ReportedValue.init)
+    value.usesModelReport = true
+    value.selectedModelId =
+      value.modelOptions.option(reported: value.baseModel)?.id ?? value.baseModel
+  }
+
+  static func configuration(_ settings: OmnigentCoreFFI.SessionSettings)
+    -> ComposerConfiguration
+  {
+    var configuration = ComposerConfiguration(
+      harness: settings.harness, selectedAgentId: settings.agentId,
+      modelOptions: settings.modelOptions.map(OmnigentUIComponents.ModelOption.init),
+      selectedModelId: settings.modelOverride.reportedID, baseModel: settings.baseModel,
+      selectedEffort: settings.reasoningEffort.reportedID)
+    showTerminalReports(
+      &configuration, wrapper: settings.wrapper, effort: settings.reportedReasoningEffort)
+    if settings.routingMode == "on" { configuration.smartRouting = .enabled }
+    return configuration
+  }
+
+  /// The model, effort and harness menus from the composer's loaded configuration (the
+  /// core's labels, model list with the host preview merged in, and harness verdicts).
+  static func configuration(
+    _ composer: ComposerStore, report: OmnigentCoreFFI.SessionSettings? = nil
+  ) -> ComposerConfiguration {
+    let current = composer.configuration
+    let models = composer.modelChoices.map { choice in
+      var row = OmnigentUIComponents.ModelOption(
+        id: choice.value, model: choice.model, displayName: choice.title,
+        defaultReasoningEffort: choice.defaultReasoningEffort,
+        supportedReasoningEfforts: composer.efforts(for: choice.value),
+        isDefault: choice.isDefault ?? false, hidden: choice.hidden ?? false)
+      row.catalogID = choice.id
+      return row
+    }
+    let harnesses = composer.harnessOptions.map { option in
+      OmnigentUIComponents.HarnessChoice(
+        id: option.choice.id, name: option.choice.title, harness: option.choice.harness,
+        builtin: option.choice.builtin,
+        unavailableReason: option.isCurrent ? nil : option.unavailableReason)
+    }
+    var configuration = ComposerConfiguration(
+      harness: current?.harness, agentName: composer.configurationLabels?.harness,
+      harnessChoices: harnesses, selectedAgentId: current?.agentId,
+      modelOptions: composer.supportsModelChoice ? models : [],
+      selectedModelId: current?.modelOverride, baseModel: current?.baseModel,
+      selectedEffort: composer.supportsEffortChoice ? current?.effort : nil,
+      isApplying: composer.isApplyingConfiguration,
+      errorMessage: composer.configurationError?.message)
+    if usesHarnessModelReport(harness: current?.harness, wrapper: current?.wrapper) {
+      configuration.selectedEffort = current?.effort
+    }
+    showTerminalReports(
+      &configuration, wrapper: current?.wrapper, effort: current?.reportedReasoningEffort,
+      report: report)
+    configuration.smartRouting = smartRouting(composer)
+    return configuration
+  }
+}
+
+extension OmnigentCoreFFI.ReportedValue {
+  fileprivate var reportedID: String? {
+    if case .value(let value) = self { return value }
+    return nil
+  }
+}
+
+// MARK: - MCP Panel
+
+/// The `/mcp` panel (the web's `McpServerMenu`): the core's rows in the web's words, and its
+/// buttons over ``McpPanelStore``.
+extension ComposerAdapter {
+  /// Live states a Reconnect can change, as in Claude Code's own `/mcp`.
+  static let reconnectableMcpStatuses: Set<String> = ["failed", "needs-auth"]
+
+  /// The panel for a started session; side chats have none, as on the web.
+  /// - Parameters:
+  ///   - store: The conversation.
+  ///   - server: The connected server, whose MCP settings page signs in to a registry service.
+  /// - Returns: The panel, or `nil`.
+  static func mcpPanel(_ store: ConversationStore, server: ConnectedServer?)
+    -> McpServersPanelState?
+  {
+    guard let header = store.header, header.settings?.isSideChat != true else { return nil }
+    let mcp = store.composer.mcp
+    guard !store.isOffline else {
+      return McpServersPanelState(status: "MCP server status is unavailable while offline.")
+    }
+    guard let panel = mcp.panel else {
+      return McpServersPanelState(isLoading: true, scopeID: mcp.scopeID)
+    }
+    var registrySignIn = server.flatMap { URL(string: $0.baseUrl) }
+    registrySignIn?.append(path: "settings/mcp")
+    let rows = panel.rows.map { row in
+      mcpRow(
+        row, reconnecting: mcp.reconnecting, failure: mcp.reconnectFailure,
+        canReconnect: !isReadOnly(store), registrySignIn: registrySignIn)
+    }
+    // With live status unavailable no row carries the harness's name, so the panel says it.
+    let failure = mcp.reconnectFailure.flatMap { failure in
+      panel.rows.contains { $0.liveName == failure.name }
+        ? nil : "Reconnecting \(failure.name) failed: \(failure.message)"
+    }
+    let signInError = mcp.signInFailed ? "The browser could not open the sign-in page." : nil
+    return McpServersPanelState(
+      rows: rows, status: panel.status, failure: signInError ?? failure, scopeID: mcp.scopeID)
+  }
+
+  /// One row: its symbol, account and live lines, and its button.
+  static func mcpRow(
+    _ row: McpPanelRow, reconnecting: String?, failure: McpPanelStore.ReconnectFailure?,
+    canReconnect: Bool, registrySignIn: URL?
+  ) -> McpServersPanelState.Row {
+    let live = row.live
+    var state = McpServersPanelState.Row(
+      id: row.key, name: row.name, detail: row.description, symbol: mcpSymbol(row))
+    if let account = row.account {
+      state.account = (live == nil ? "" : "Account: ") + mcpAccountLabel(account)
+      state.accountTone = account == .signInRequired ? .warning : .secondary
+    }
+    if let live {
+      state.live = "In this session: \(mcpLiveLabel(live))"
+      state.liveTone =
+        switch live.status {
+        case "failed": .failure
+        case "needs-auth": .warning
+        default: .secondary
+        }
+    }
+    let liveTrouble = live.map { reconnectableMcpStatuses.contains($0.status) } ?? false
+    // Signing in comes first; the row offers Reconnect once the account is connected.
+    if row.account == .signInRequired {
+      state.action = mcpSignIn(row.signIn, registrySignIn: registrySignIn)
+    } else if liveTrouble, canReconnect, let name = row.liveName {
+      state.action = .reconnect(
+        name: name, isReconnecting: reconnecting == name, isEnabled: reconnecting == nil)
+    }
+    // Once the row recovers, an old failure no longer describes it.
+    if liveTrouble, let failure, failure.name == row.liveName {
+      state.error = "Reconnect failed: \(failure.message)"
+    }
+    return state
+  }
+
+  /// The panel's reads and buttons.
+  /// - Parameters:
+  ///   - mcp: The panel's store.
+  ///   - signIn: Opens a sign-in page in the browser.
+  ///   - openSettings: Opens a server settings pane; `nil` hides the Settings links.
+  ///   - openHarness: Opens the Harnesses pane on a host and harness.
+  /// - Returns: The actions.
+  static func mcpActions(
+    _ mcp: McpPanelStore, signIn: @escaping @MainActor (URL) async -> Bool,
+    openSettings: (@MainActor (ServerSettingsPane) -> Void)?,
+    openHarness: (@MainActor (HarnessSettingsFocus) -> Void)? = nil
+  ) -> McpServersPanelActions {
+    var openHarnesses: (@MainActor () -> Void)?
+    if let openHarness {
+      // Go to Settings opens the session's harness on its host, as the web's link does.
+      openHarnesses = {
+        openHarness(
+          HarnessSettingsFocus(
+            harness: mcp.panel?.settingsHarness, hostID: mcp.panel?.settingsHostId))
+      }
+    } else if let openSettings {
+      openHarnesses = { openSettings(.harnesses) }
+    }
+    let scope = mcp.scopeID
+    return McpServersPanelActions(
+      watch: { await mcp.watch() },
+      perform: { action in
+        guard scope == mcp.scopeID else { return }
+        switch action {
+        case .signIn(let url): Task { await mcp.signIn { await signIn(url) } }
+        case .signInFromSettings: openSettings?(.mcp)
+        case .reconnect(let name, _, _): Task { await mcp.reconnect(name) }
+        }
+      },
+      openSettings: openHarnesses)
+  }
+
+  private static func mcpSignIn(_ signIn: McpSignIn?, registrySignIn: URL?)
+    -> McpServersPanelState.Action?
+  {
+    switch signIn {
+    case .url(let url): URL(string: url).map { .signIn($0) }
+    case .registry(_, let typed): typed ? .signInFromSettings : registrySignIn.map { .signIn($0) }
+    case nil: nil
+    }
+  }
+
+  private static func mcpSymbol(_ row: McpPanelRow) -> McpServersPanelState.Symbol {
+    switch row.live?.status {
+    case "failed": return .failed
+    case "pending": return .connecting
+    case "needs-auth": return .needsSignIn
+    default: break
+    }
+    if row.account == .signInRequired { return .needsSignIn }
+    if row.account == .unavailable { return .unavailable }
+    let connected = row.live.map { $0.status == "connected" } ?? (row.account == .connected)
+    return connected ? .connected : .idle
+  }
+
+  private static func mcpAccountLabel(_ account: McpAccount) -> String {
+    switch account {
+    case .connected: "Connected"
+    case .signInRequired: "Sign-in required"
+    case .unavailable: "Not available to your account"
+    }
+  }
+
+  private static func mcpLiveLabel(_ live: McpLiveState) -> String {
+    let label =
+      switch live.status {
+      case "connected": "Connected"
+      case "failed": "Failed"
+      case "needs-auth": "Needs sign-in"
+      case "pending": "Connecting\u{2026}"
+      case "disabled": "Disabled"
+      // The harness answered without this server: it is not loaded in the session.
+      case "not-loaded": "Not loaded"
+      default: live.status
+      }
+    guard live.status == "failed", let error = live.error else { return label }
+    return "\(label): \(error)"
+  }
+}
+
+// MARK: - Quick Answer
+
+/// The `/btw` answer over the composer, from the session's `quick-answer` section.
+extension ComposerAdapter {
+  /// The answer, until it is closed here.
+  /// - Parameter store: The conversation.
+  /// - Returns: The answer, or `nil`.
+  static func quickAnswer(_ store: ConversationStore) -> ComposerQuickAnswer? {
+    guard let section = store.sections.first(where: { $0.id == "quick-answer" }) else {
+      return nil
+    }
+    func detail(_ id: String) -> String? { section.details.first { $0.id == id }?.text }
+    let question = detail("question") ?? section.summary
+    let answer = detail("answer") ?? ""
+    let key = ComposerStore.quickAnswerKey(question: question, answer: answer)
+    guard key != store.composer.dismissedQuickAnswer else { return nil }
+    return ComposerQuickAnswer(
+      question: question, answer: answer, isTruncated: detail("truncated") != nil)
+  }
+
+  /// Closes the answer shown now.
+  /// - Parameter store: The conversation.
+  /// - Returns: The action.
+  static func dismissQuickAnswer(_ store: ConversationStore) -> @MainActor () -> Void {
+    {
+      guard let answer = quickAnswer(store) else { return }
+      store.composer.dismissQuickAnswer(
+        ComposerStore.quickAnswerKey(question: answer.question, answer: answer.answer))
+    }
+  }
+}
+
+/// A leading `!` in a native Claude Code or Codex session: the hint, and why a send is refused.
+extension ComposerAdapter {
+  /// `draft`'s shell hint, or `nil` when it is not a shell command. The composer asks as it
+  /// draws, so typing redraws the composer alone.
+  /// - Parameters:
+  ///   - store: The conversation.
+  ///   - draft: The text in the field.
+  /// - Returns: The hint.
+  static func shellHint(_ store: ConversationStore, draft: String) -> ComposerShellHint? {
+    store.composer.shellInput(text: draft, permissionLevel: store.header?.permissionLevel)
+  }
+}
+
+// MARK: - Usage
+
+/// What the composer reads from the core's usage section: how full the context is, and the
+/// model the session has been running on.
+extension ComposerAdapter {
+  /// How full the context window is, from the core's usage section; `nil` until both the
+  /// tokens in context and the window are reported.
+  static func contextFraction(_ sections: [OmnigentCoreFFI.EventSection]) -> Double? {
+    guard let tokens = contextTokens(sections) else { return nil }
+    return min(1, max(0, Double(tokens.used) / Double(tokens.window)))
+  }
+
+  /// The tokens in context and the window, from the core's usage section.
+  static func contextTokens(_ sections: [OmnigentCoreFFI.EventSection]) -> ContextTokens? {
+    guard let usage = sections.first(where: { $0.id == "usage" }) else { return nil }
+    func value(_ id: String) -> Double? {
+      usage.details.first { $0.id == id }.flatMap { Double($0.text) }
+    }
+    guard let tokens = value("context_tokens"), let window = value("context_window"),
+      tokens.isFinite, window.isFinite, window > 0
+    else { return nil }
+    return ContextTokens(used: count(tokens), window: count(window))
+  }
+
+  /// `value` as a count; the server's unsigned 64-bit numbers can be past what `Int` holds.
+  static func count(_ value: Double) -> Int {
+    let rounded = value.rounded()
+    if rounded >= 0x1p63 { return .max }
+    return rounded < -0x1p63 ? .min : Int(rounded)
+  }
+
+  /// The model the session's usage report says it has run on most.
+  static func modelInUse(_ sections: [OmnigentCoreFFI.EventSection]) -> String? {
+    sections.first { $0.id == "usage" }?.details.first { $0.id == "model_in_use" }?.text
+  }
+}
+
+// MARK: - Connection Reason
+
+extension ComposerAdapter {
+  /// The stream's state under the composer while it is not live. A closed or superseded
+  /// session has its own banner, so it shows nothing here.
+  static func connection(_ store: ConversationStore) -> ComposerConnectionNotice? {
+    guard !store.isClosed, store.supersededBy == nil,
+      let message = ConversationAdapter.connectionStatus(store)
+    else { return nil }
+    if store.isOffline { return ComposerConnectionNotice(message: message, isOffline: true) }
+    switch store.link {
+    case .closed, .stopped, .failed:
+      return ComposerConnectionNotice(message: message, isFailure: true)
+    default: return ComposerConnectionNotice(message: message)
+    }
+  }
+}
+
+/// Why the connection dropped, in one plain line for the connection lines: what the system said,
+/// without the layers that carried it ("Could not reach the server: connection failed:
+/// offline: ..."), or what the failure means when the system said nothing a person would.
+enum ConnectionReason {
+  /// The plain line for `error`.
+  static func text(_ error: CoreError) -> String {
+    switch error {
+    case .Transport(_, let message):
+      return sentence(innermost(message))
+    case .HttpStatus(let status, _):
+      return "The server answered HTTP \(status)."
+    case .Link(let kind, let message, _):
+      switch kind {
+      case .endOfStream, .socketClosed: return "The server closed the connection."
+      case .stalled: return "The server stopped responding."
+      default: return sentence(innermost(message))
+      }
+    default:
+      return sentence(error.message)
+    }
+  }
+
+  /// The last of the colon-separated layers: the system's own words.
+  private static func innermost(_ message: String) -> String {
+    let parts = message.components(separatedBy: ": ")
+    return parts.last { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? message
+  }
+
+  /// `text` as a sentence: a capital first letter and a closing period.
+  private static func sentence(_ text: String) -> String {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let first = trimmed.first else { return trimmed }
+    let capitalized = first.uppercased() + trimmed.dropFirst()
+    return [".", "!", "?", ")"].contains { capitalized.hasSuffix($0) }
+      ? capitalized : capitalized + "."
   }
 }

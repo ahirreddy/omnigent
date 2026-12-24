@@ -395,16 +395,6 @@ pub(crate) struct MemoryStore {
     pub(crate) set_failure: Mutex<Option<SecureStoreError>>,
     /// Deletes fail with this while set.
     pub(crate) delete_failure: Mutex<Option<SecureStoreError>>,
-    set_gate: Mutex<Option<oneshot::Receiver<()>>>,
-}
-
-impl MemoryStore {
-    /// The next write waits for the returned sender.
-    pub(crate) fn hold_set(&self) -> oneshot::Sender<()> {
-        let (release, gate) = oneshot::channel();
-        *lock(&self.set_gate) = Some(gate);
-        release
-    }
 }
 
 #[async_trait::async_trait]
@@ -420,11 +410,6 @@ impl SecureStore for MemoryStore {
     }
 
     async fn set(&self, key: SecureStoreKey, value: Vec<u8>) -> Result<(), SecureStoreError> {
-        let gate = lock(&self.set_gate).take();
-        if let Some(gate) = gate {
-            // A dropped sender frees the write too.
-            gate.await.unwrap_or(());
-        }
         let failure = lock(&self.set_failure).clone();
         if let Some(error) = failure {
             return Err(error);
@@ -480,14 +465,6 @@ impl Recorder {
 
     pub(crate) fn all(&self) -> Vec<CoreEvent> {
         lock(&self.events).clone()
-    }
-}
-
-/// A configuration that reports nothing, with `harness`.
-pub(crate) fn configuration_on(harness: &str) -> crate::configuration::SessionConfiguration {
-    crate::configuration::SessionConfiguration {
-        harness: Some(harness.to_owned()),
-        ..omnigent_core::config::session::SessionConfiguration::default().into()
     }
 }
 
@@ -575,20 +552,6 @@ impl Harness {
         })
     }
 
-    pub(crate) fn with_redirect(policy: UrlPolicy, oidc_redirect: OidcRedirect) -> Self {
-        Self::with_config(HostConfig {
-            url_policy: policy,
-            oidc_redirect,
-            databricks: None,
-            cache_directory: None,
-            timezone: None,
-        })
-    }
-
-    pub(crate) fn with_config(config: HostConfig) -> Self {
-        Self::with_transports(config, None)
-    }
-
     /// A harness whose core saves sessions under `directory`.
     pub(crate) fn with_cache(directory: &std::path::Path) -> Self {
         Self::with_config(HostConfig {
@@ -600,24 +563,7 @@ impl Harness {
         })
     }
 
-    /// A harness whose event streams go to `streams` instead of [`FakeStreams`].
-    pub(crate) fn with_streams(policy: UrlPolicy, streams: Arc<dyn EventStreamTransport>) -> Self {
-        Self::with_transports(
-            HostConfig {
-                url_policy: policy,
-                oidc_redirect: OidcRedirect::None,
-                databricks: None,
-                cache_directory: None,
-                timezone: None,
-            },
-            Some(streams),
-        )
-    }
-
-    fn with_transports(
-        config: HostConfig,
-        custom_streams: Option<Arc<dyn EventStreamTransport>>,
-    ) -> Self {
+    fn with_config(config: HostConfig) -> Self {
         let http = Arc::new(FakeHttp::default());
         let streams = Arc::new(FakeStreams::default());
         let sockets = Arc::new(FakeSockets::default());
@@ -627,7 +573,7 @@ impl Harness {
         let entropy = Arc::new(FixedEntropy::default());
         let core = ClientCore::new(
             http.clone(),
-            custom_streams.unwrap_or_else(|| streams.clone()),
+            streams.clone(),
             sockets.clone(),
             clock.clone(),
             scheduler.clone(),
@@ -833,20 +779,6 @@ impl Harness {
         )
     }
 
-    /// Moves time forward and fires due timers, leaving the work they spawned queued, so a test
-    /// can act between a timer firing and its work running.
-    pub(crate) fn advance_stopping_before_spawned_work(&mut self, ms: u64) {
-        self.clock.now.fetch_add(ms, Ordering::SeqCst);
-        self.scheduler.fire_due();
-        self.pool.run_until_stalled();
-    }
-
-    /// Moves time back, as a host clock that is not monotonic would.
-    pub(crate) fn rewind(&mut self, ms: u64) {
-        self.clock.now.fetch_sub(ms, Ordering::SeqCst);
-        self.pump();
-    }
-
     /// Moves time forward and fires due timers.
     pub(crate) fn advance(&mut self, ms: u64) {
         self.clock.now.fetch_add(ms, Ordering::SeqCst);
@@ -876,4 +808,60 @@ impl Harness {
             ),
         );
     }
+}
+
+/// The domain the core classifies as a Databricks workspace.
+const WORKSPACE_DOMAIN: &str = "databricks.com";
+
+/// The workspace Databricks tests connect to.
+pub(crate) fn workspace_host() -> String {
+    format!("https://dbc-1.cloud.{WORKSPACE_DOMAIN}")
+}
+
+pub(crate) fn databricks() -> Harness {
+    Harness::with_databricks(
+        UrlPolicy::Release,
+        Some(crate::connection::DatabricksOAuthSettings {
+            client_id: "omnigent-app".into(),
+            redirect_url: "https://login.databricks.com/mobile-redirect".into(),
+        }),
+    )
+}
+
+pub(crate) fn route_databricks(harness: &Harness, access: &str, expires_in: u64) {
+    harness.http.route(
+        "/oidc/.well-known/openid-configuration",
+        json(
+            200,
+            &serde_json::json!({
+                "issuer": format!("{}/oidc", workspace_host()),
+                "token_endpoint": format!("{}/oidc/v1/token", workspace_host()),
+            })
+            .to_string(),
+        ),
+    );
+    harness.http.route(
+        "/oidc/v1/token",
+        json(
+            200,
+            &serde_json::json!({
+                "access_token": access,
+                "refresh_token": format!("refresh-{access}"),
+                "token_type": "Bearer",
+                "expires_in": expires_in,
+            })
+            .to_string(),
+        ),
+    );
+    harness.http.route(
+        "/api/2.0/omnigent/v1/info",
+        json(200, r#"{"single_user":false,"accounts_enabled":false}"#),
+    );
+    harness
+        .http
+        .route("/api/2.0/omnigent/v1/me", json(200, r#"{"user_id":"ada"}"#));
+    harness.http.route(
+        "/api/2.0/omnigent/v1/sessions",
+        json(200, r#"{"object":"list","data":[],"has_more":false}"#),
+    );
 }

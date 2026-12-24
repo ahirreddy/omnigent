@@ -2,12 +2,16 @@ public import OmnigentPlatform
 
 #if os(macOS)
   public import AppKit
+#else
+  public import UIKit
+#endif
+
+#if os(macOS)
   /// AppKit text field configured for displaying content.
   public typealias ContentLabel = NSTextField
   /// AppKit button that supports pointer presses and accessibility activation.
   public typealias ContentButton = MacPressButton
 #else
-  public import UIKit
   /// UIKit label for displaying content.
   public typealias ContentLabel = UILabel
   /// UIKit button that delivers its primary action to accessibility clients.
@@ -335,3 +339,89 @@ public final class PressableContent: NativeSlot {
 ) -> ContentAction {
   CopyButton(text: text, label: label, showsLabel: showsLabel).makeView(in: context)
 }
+
+#if os(macOS)
+  /// Keeps the responder in place while tracking a press in a hosted view.
+  public class MacPressButton: NSButton {
+    /// Some AppKit containers expose the cell itself to assistive clients.
+    final class AccessibleCell: NSButtonCell {
+      override func accessibilityPerformPress() -> Bool {
+        (unsafe controlView as? MacPressButton)?.accessibilityPerformPress() ?? false
+      }
+    }
+
+    private var trackingPress = false
+
+    public override var isEnabled: Bool {
+      didSet { if !isEnabled { cancelPress() } }
+    }
+
+    func cancelPress() {
+      guard trackingPress else { return }
+      trackingPress = false
+      highlight(false)
+    }
+
+    public override func mouseDown(with event: NSEvent) {
+      guard isEnabled else { return }
+      trackingPress = true
+      highlight(true)
+    }
+
+    public override func mouseDragged(with event: NSEvent) {
+      guard trackingPress else { return }
+      highlight(bounds.contains(convert(event.locationInWindow, from: nil)))
+    }
+
+    public override func mouseUp(with event: NSEvent) {
+      guard trackingPress else { return }
+      cancelPress()
+      if bounds.contains(convert(event.locationInWindow, from: nil)) {
+        _ = accessibilityPerformPress()
+      }
+    }
+
+    public override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      cancelPress()
+    }
+
+    public override func accessibilityPerformPress() -> Bool {
+      isEnabled && sendAction(action, to: target)
+    }
+  }
+
+  /// The first menu item is the pull-down face. Populate the commands when AppKit requests them.
+  final class MacDeferredMenuButton: NSPopUpButton, NSMenuDelegate {
+    var entries: (() -> [TabMenuEntry])? { didSet { needsItems = true } }
+    private var needsItems = true
+
+    override init(frame: NSRect, pullsDown flag: Bool) {
+      super.init(frame: frame, pullsDown: flag)
+      menu?.delegate = self
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+      guard needsItems, let entries else { return }
+      needsItems = false
+      while menu.numberOfItems > 1 { menu.removeItem(at: menu.numberOfItems - 1) }
+      MacTabMenu.append(entries(), to: menu)
+    }
+  }
+
+  typealias MacTableRowChanges = NativeTableRowDiff
+#endif
+
+#if os(iOS)
+  /// Routes VoiceOver activation to the same primary action as a tap.
+  public class TouchPrimaryActionButton: UIButton {
+    public override func accessibilityActivate() -> Bool {
+      guard isEnabled, !isHidden, window != nil else { return false }
+      sendActions(for: .primaryActionTriggered)
+      return true
+    }
+  }
+#endif

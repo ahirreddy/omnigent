@@ -1,5 +1,7 @@
+public import AppKit
 public import Foundation
 internal import OWLProtocol
+public import Observation
 internal import os
 
 /// Receives the browser UI a page asks for (protocol 1.1). See DESIGN.md, "Browser UI over the
@@ -346,4 +348,587 @@ public final class WebColorRequest: WebPromptRequest {
   public func cancel() {
     reply(.colorReply, WireEncoder().bool(.accepted, false))
   }
+}
+
+/// What a file chooser lets the user pick.
+nonisolated public enum WebFileChooserMode: Sendable, Hashable {
+  /// One existing file.
+  case open
+  /// One or more existing files.
+  case openMultiple
+  /// A folder (`webkitdirectory`).
+  case openFolder
+  /// A new file to save (File System Access `showSaveFilePicker`).
+  case save
+
+  init(wire value: UInt64) {
+    switch OWLFileChooserMode(rawValue: value) {
+    case .openMultiple: self = .openMultiple
+    case .openFolder: self = .openFolder
+    case .save: self = .save
+    default: self = .open
+    }
+  }
+}
+
+/// One entry of an `accept` attribute.
+nonisolated public struct WebFileType: Sendable, Hashable, Decodable {
+  /// The MIME type or extension the page wrote, for example "image/*" or ".png".
+  public let filter: String
+  /// Extensions without the dot, for example ["png", "jpg"].
+  public let extensions: [String]
+  /// A description, possibly empty.
+  public let description: String
+}
+
+/// `<input type=file>` or a File System Access picker.
+public final class WebFileChooserRequest: WebPromptRequest {
+  /// What may be picked.
+  public let mode: WebFileChooserMode
+  /// The panel title, possibly empty.
+  public let title: String
+  /// A suggested path or file name, possibly empty.
+  public let defaultPath: String
+  /// Allowed types; empty allows everything.
+  public let acceptTypes: [WebFileType]
+
+  init(id: UInt64, webView: WebView, fields: WireDecoder) throws(WebLayerError) {
+    mode = WebFileChooserMode(wire: fields.u64(.fileChooserMode) ?? 0)
+    title = fields.string(.title) ?? ""
+    defaultPath = fields.string(.defaultText) ?? ""
+    acceptTypes = try WireJSON.decode(
+      [WebFileType].self, fields.string(.acceptTypes) ?? "[]", field: "AcceptTypes")
+    super.init(id: id, webView: webView)
+  }
+
+  /// Answers with the chosen files. Each must be a file URL.
+  public func choose(_ urls: [URL]) {
+    guard urls.allSatisfy(\.isFileURL), !urls.isEmpty else {
+      webView?.lastError = .invalidArgument("A file chooser answer needs at least one file URL.")
+      webView?.changed()
+      cancel()
+      return
+    }
+    reply(
+      .fileChooserReply,
+      WireEncoder().bool(.accepted, true).string(.paths, WireJSON.encode(urls.map(\.path))))
+  }
+
+  /// Cancels; the input keeps its previous files.
+  public func cancel() {
+    reply(.fileChooserReply, WireEncoder().bool(.accepted, false))
+  }
+}
+
+/// A download the page started. Choose where it goes, or cancel it.
+public final class WebDownloadRequest: WebPromptRequest {
+  /// Chromium's ID for the download.
+  public let downloadID: UInt32
+  /// What is downloaded.
+  public let url: URL?
+  /// The file name the server or page suggested.
+  public let suggestedName: String
+  /// The MIME type, possibly empty.
+  public let mimeType: String
+  /// The size, when known.
+  public let totalBytes: Int64?
+
+  init(id: UInt64, webView: WebView, fields: WireDecoder) {
+    downloadID = UInt32(truncatingIfNeeded: fields.u64(.downloadID) ?? 0)
+    url = fields.string(.URL).flatMap(URL.init(string:))
+    suggestedName = fields.string(.suggestedName) ?? ""
+    mimeType = fields.string(.mimeType) ?? ""
+    totalBytes = fields.i64(.totalBytes).flatMap { $0 >= 0 ? $0 : nil }
+    super.init(id: id, webView: webView)
+  }
+
+  /// Starts the download into `destination` (a file URL) and adds it to `Session.downloads`.
+  @discardableResult
+  public func save(to destination: URL) -> WebDownload? {
+    guard destination.isFileURL, let webView else {
+      self.webView?.lastError = .invalidArgument("A download destination must be a file URL.")
+      self.webView?.changed()
+      cancel()
+      return nil
+    }
+    let download = webView.session.downloads.started(by: self, viewID: webView.id, to: destination)
+    reply(.downloadReply, WireEncoder().bool(.accepted, true).string(.path, destination.path))
+    return download
+  }
+
+  /// Cancels before anything is written.
+  public func cancel() {
+    reply(.downloadReply, WireEncoder().bool(.accepted, false))
+  }
+}
+
+/// Where a download stands.
+nonisolated public enum WebDownloadState: Sendable, Hashable {
+  /// Receiving data.
+  case inProgress
+  /// Paused by the user.
+  case paused
+  /// Finished; the file is at `destination`.
+  case complete
+  /// Cancelled.
+  case cancelled
+  /// Failed, for example because the network dropped.
+  case interrupted
+
+  init(wire value: UInt64) {
+    switch OWLDownloadState(rawValue: value) {
+    case .complete: self = .complete
+    case .cancelled: self = .cancelled
+    case .interrupted: self = .interrupted
+    case .paused: self = .paused
+    default: self = .inProgress
+    }
+  }
+
+  /// Whether the download stopped for good.
+  public var isFinal: Bool { self == .complete || self == .cancelled || self == .interrupted }
+}
+
+/// One download, updated as the host reports progress.
+@Observable
+public final class WebDownload: Identifiable {
+  /// Chromium's ID for the download.
+  public let id: UInt32
+  /// What is downloaded.
+  public let url: URL?
+  /// The suggested file name.
+  public let suggestedName: String
+  /// Where the file goes.
+  public let destination: URL
+  /// Bytes received so far.
+  public internal(set) var receivedBytes: Int64 = 0
+  /// The size, when known.
+  public internal(set) var totalBytes: Int64?
+  /// Progress state.
+  public internal(set) var state = WebDownloadState.inProgress
+
+  @ObservationIgnored weak var session: Session?
+  @ObservationIgnored let viewID: UInt64
+
+  init(request: WebDownloadRequest, viewID: UInt64, destination: URL, session: Session) {
+    id = request.downloadID
+    url = request.url
+    suggestedName = request.suggestedName
+    totalBytes = request.totalBytes
+    self.destination = destination
+    self.viewID = viewID
+    self.session = session
+  }
+
+  /// Progress in `0...1`, when the size is known.
+  public var fractionCompleted: Double? {
+    guard let totalBytes, totalBytes > 0 else { return state == .complete ? 1 : nil }
+    return min(max(Double(receivedBytes) / Double(totalBytes), 0), 1)
+  }
+
+  /// Cancels the download.
+  public func cancel() throws(WebLayerError) { try control(.cancel) }
+  /// Pauses the download.
+  public func pause() throws(WebLayerError) { try control(.pause) }
+  /// Resumes a paused download.
+  public func resume() throws(WebLayerError) { try control(.resume) }
+
+  private func control(_ command: OWLDownloadCommand) throws(WebLayerError) {
+    guard !state.isFinal else { throw .promptFinished("download \(id) already stopped") }
+    guard let session else { throw .notReady }
+    try session.post(
+      .downloadControl, target: viewID,
+      WireEncoder().u64(.downloadID, UInt64(id)).u64(.downloadCommand, command.rawValue))
+  }
+}
+
+/// Every download in a session, newest first.
+@Observable
+public final class WebDownloadList {
+  /// The downloads.
+  public private(set) var items: [WebDownload] = []
+  /// Called when a download is added or changes state.
+  @ObservationIgnored public var onChange: ((WebDownload) -> Void)?
+  @ObservationIgnored weak var session: Session?
+
+  init() {}
+
+  func started(by request: WebDownloadRequest, viewID: UInt64, to destination: URL)
+    -> WebDownload?
+  {
+    guard let session else { return nil }
+    let download = WebDownload(
+      request: request, viewID: viewID, destination: destination, session: session)
+    items.insert(download, at: 0)
+    onChange?(download)
+    return download
+  }
+
+  func update(_ fields: WireDecoder) {
+    guard let raw = fields.u64(.downloadID) else {
+      Logger.session.error("DownloadUpdated without a DownloadID.")
+      return
+    }
+    guard let download = items.first(where: { $0.id == UInt32(truncatingIfNeeded: raw) }) else {
+      // Chromium reports progress before the destination is chosen; the record starts then.
+      Logger.session.debug("Progress for download \(raw) before it was accepted.")
+      return
+    }
+    download.receivedBytes = fields.i64(.receivedBytes) ?? download.receivedBytes
+    download.totalBytes = fields.i64(.totalBytes).flatMap { $0 >= 0 ? $0 : nil }
+    download.state = WebDownloadState(wire: fields.u64(.downloadState) ?? 0)
+    onChange?(download)
+  }
+
+  /// Removes finished downloads from the list. Files stay on disk.
+  public func clearFinished() {
+    items.removeAll { $0.state.isFinal }
+  }
+}
+
+/// JSON for the structured 1.1 fields (owl_protocol.h).
+nonisolated enum WireJSON {
+  static func decode<T: Decodable>(_ type: T.Type, _ json: String, field: String)
+    throws(WebLayerError) -> T
+  {
+    do {
+      return try JSONDecoder().decode(type, from: Data(json.utf8))
+    } catch {
+      throw .channelFailed("Field \(field) is not valid JSON: \(error.localizedDescription)")
+    }
+  }
+
+  /// Only plain strings, numbers, arrays and structs come here; failure is a programming error.
+  static func encode<T: Encodable>(_ value: T) -> String {
+    let result = Result { () throws(WebLayerError) in try encoded(value) }
+    guard case .success(let text) = result else { preconditionFailure("\(T.self): \(result)") }
+    return text
+  }
+
+  static func encoded<T: Encodable>(_ value: T) throws(WebLayerError) -> String {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    let data: Data
+    do {
+      data = try encoder.encode(value)
+    } catch {
+      throw .invalidArgument("JSON encoding of \(T.self) failed: \(error.localizedDescription)")
+    }
+    return try text(ofJSON: data)
+  }
+
+  static func text(ofJSON data: Data) throws(WebLayerError) -> String {
+    guard let text = String(bytes: data, encoding: .utf8) else {
+      throw .invalidArgument("JSONEncoder produced invalid UTF-8.")
+    }
+    return text
+  }
+}
+
+/// One item of the host's context menu model.
+nonisolated public struct WebMenuItem: Sendable, Hashable, Decodable {
+  /// What the item is.
+  public enum Kind: String, Sendable, Hashable, Decodable {
+    /// A plain command.
+    case command
+    /// A checkable command.
+    case check
+    /// A radio-group command.
+    case radio
+    /// A separator.
+    case separator
+    /// A submenu.
+    case submenu
+  }
+
+  /// Chromium's command ID; send it back to run the command.
+  public let id: Int
+  /// The item kind.
+  public let kind: Kind
+  /// The label, without mnemonics.
+  public let label: String
+  /// Whether the command is enabled.
+  public let enabled: Bool
+  /// Whether a check or radio item is on.
+  public let checked: Bool
+  /// Submenu items; empty for other kinds.
+  public let items: [Self]
+
+  private enum CodingKeys: String, CodingKey {
+    case id, kind, label, enabled, checked, items
+  }
+
+  /// Decodes one MenuItems entry; `items` is present only for submenus.
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    id = try container.decode(Int.self, forKey: .id)
+    kind = try container.decode(Kind.self, forKey: .kind)
+    label = try container.decode(String.self, forKey: .label)
+    enabled = try container.decode(Bool.self, forKey: .enabled)
+    checked = try container.decode(Bool.self, forKey: .checked)
+    items = try container.decodeIfPresent([Self].self, forKey: .items) ?? []
+  }
+}
+
+/// What was under the pointer when the menu opened.
+nonisolated public struct WebMenuContext: Sendable, Hashable, Decodable {
+  /// The link, if the menu opened on one.
+  public let linkURL: String
+  /// The image or media source, if any.
+  public let sourceURL: String
+  /// The page URL.
+  public let pageURL: String
+  /// The frame URL.
+  public let frameURL: String
+  /// The selected text.
+  public let selectionText: String
+  /// Whether the target is editable.
+  public let isEditable: Bool
+}
+
+/// A context menu the page opened (right-click, Control-click). The host built the items; the
+/// app can add its own (see `WebContextMenuPresenter`). Agent clicks never open one.
+public final class WebContextMenu: WebPromptRequest {
+  /// Where the menu opened, in view points (top-left origin).
+  public let location: CGPoint
+  /// The host's items.
+  public let items: [WebMenuItem]
+  /// The context the menu opened in.
+  public let context: WebMenuContext
+
+  init(id: UInt64, webView: WebView, fields: WireDecoder) throws(WebLayerError) {
+    location = CGPoint(x: fields.double(.X) ?? 0, y: fields.double(.Y) ?? 0)
+    items = try WireJSON.decode(
+      [WebMenuItem].self, fields.string(.menuItems) ?? "[]", field: "MenuItems")
+    context = try WireJSON.decode(
+      WebMenuContext.self, fields.string(.menuParams) ?? "{}", field: "MenuParams")
+    super.init(id: id, webView: webView)
+  }
+
+  /// Runs one of the host's commands.
+  public func select(commandID: Int) {
+    reply(.contextMenuReply, WireEncoder().i64(.commandID, Int64(commandID)))
+  }
+
+  /// Closes the menu without running a host command (also after running an app item).
+  public func dismiss() {
+    reply(.contextMenuReply, WireEncoder().i64(.commandID, -1))
+  }
+}
+
+/// An item the app adds to a page's context menu.
+public struct WebAppMenuItem {
+  /// The label.
+  public let title: String
+  /// Runs when chosen.
+  public let action: () -> Void
+
+  /// Creates an item.
+  public init(title: String, action: @escaping () -> Void) {
+    self.title = title
+    self.action = action
+  }
+}
+
+/// Shows a `WebContextMenu` as a native `NSMenu` and answers it with the chosen command.
+public enum WebContextMenuPresenter {
+  /// Pops the menu up at its location in `view` (the view showing the page). `appItems` go
+  /// first, above the host's items. The menu is answered when it closes.
+  public static func present(
+    _ menu: WebContextMenu, in view: NSView, appItems: [WebAppMenuItem] = []
+  ) {
+    let target = MenuTarget(menu: menu, appItems: appItems)
+    let nsMenu = makeMenu(menu, appItems: appItems, target: target)
+    // popUp blocks in a tracking loop until the menu closes.
+    let opened = nsMenu.popUp(positioning: nil, at: menuPoint(menu.location, in: view), in: view)
+    target.finish(menuOpened: opened)
+  }
+
+  /// The menu: the app's items, then the host's.
+  static func makeMenu(
+    _ menu: WebContextMenu, appItems: [WebAppMenuItem], target: MenuTarget
+  ) -> NSMenu {
+    let nsMenu = NSMenu(title: "")
+    nsMenu.autoenablesItems = false
+    for (index, item) in appItems.enumerated() {
+      let menuItem = NSMenuItem(
+        title: item.title, action: #selector(MenuTarget.runAppItem(_:)), keyEquivalent: "")
+      menuItem.tag = index
+      menuItem.target = target
+      nsMenu.addItem(menuItem)
+    }
+    if !appItems.isEmpty, !menu.items.isEmpty {
+      nsMenu.addItem(.separator())
+    }
+    add(menu.items, to: nsMenu, target: target)
+    return nsMenu
+  }
+
+  /// Builds the NSMenu items for host items. Exposed for tests.
+  static func add(_ items: [WebMenuItem], to menu: NSMenu, target: AnyObject) {
+    for item in items {
+      switch item.kind {
+      case .separator:
+        menu.addItem(.separator())
+      case .submenu:
+        let parent = NSMenuItem(title: item.label, action: nil, keyEquivalent: "")
+        let submenu = NSMenu(title: item.label)
+        submenu.autoenablesItems = false
+        add(item.items, to: submenu, target: target)
+        parent.submenu = submenu
+        parent.isEnabled = item.enabled
+        menu.addItem(parent)
+      case .command, .check, .radio:
+        let menuItem = NSMenuItem(
+          title: item.label, action: #selector(MenuTarget.runHostItem(_:)), keyEquivalent: "")
+        menuItem.tag = item.id
+        menuItem.target = target
+        menuItem.isEnabled = item.enabled
+        menuItem.state = item.checked ? .on : .off
+        menu.addItem(menuItem)
+      }
+    }
+  }
+
+  private static func menuPoint(_ location: CGPoint, in view: NSView) -> NSPoint {
+    view.isFlipped ? location : NSPoint(x: location.x, y: view.bounds.height - location.y)
+  }
+}
+
+/// Collects the choice; answers the host exactly once.
+final class MenuTarget: NSObject {
+  let menu: WebContextMenu
+  let appItems: [WebAppMenuItem]
+  var chosenHostCommand: Int?
+  var chosenAppItem: Int?
+
+  init(menu: WebContextMenu, appItems: [WebAppMenuItem]) {
+    self.menu = menu
+    self.appItems = appItems
+  }
+
+  @objc func runHostItem(_ sender: NSMenuItem) {
+    chosenHostCommand = sender.tag
+  }
+
+  @objc func runAppItem(_ sender: NSMenuItem) {
+    chosenAppItem = sender.tag
+  }
+
+  func finish(menuOpened: Bool) {
+    if !menuOpened {
+      Logger.view.error("The context menu could not be shown.")
+    }
+    if let command = chosenHostCommand {
+      menu.select(commandID: command)
+      return
+    }
+    menu.dismiss()
+    if let index = chosenAppItem, appItems.indices.contains(index) {
+      appItems[index].action()
+    }
+  }
+}
+
+/// Where a page asked a new browsing context to open.
+nonisolated public enum WebPopupDisposition: Sendable, Hashable {
+  /// The same view (rare; usually handled in place).
+  case currentTab
+  /// A new foreground tab (target=_blank, Command-Shift-click).
+  case foregroundTab
+  /// A new background tab (Command-click, middle-click).
+  case backgroundTab
+  /// A popup window (window.open with features).
+  case popup
+  /// A new window (Shift-click).
+  case window
+
+  init(wire value: UInt64) {
+    switch OWLDisposition(rawValue: value) {
+    case .currentTab: self = .currentTab
+    case .backgroundTab: self = .backgroundTab
+    case .popup: self = .popup
+    case .window: self = .window
+    default: self = .foregroundTab
+    }
+  }
+}
+
+/// Which page-opened windows are allowed. The host applies it synchronously.
+nonisolated public enum WebPopupPolicy: Sendable, Hashable {
+  /// Every window.open and target=_blank opens a view.
+  case allow
+  /// Only opens that follow a user gesture are allowed. The default.
+  case requireUserGesture
+  /// Every open is blocked and reported.
+  case block
+
+  var wire: OWLPopupPolicy {
+    switch self {
+    case .allow: .allow
+    case .requireUserGesture: .requireGesture
+    case .block: .block
+    }
+  }
+}
+
+/// A view the page opened. It shares the opener's profile and, for window.open and
+/// target=_blank, keeps `window.opener`.
+public struct WebPopup {
+  /// The new view. It is live, or about to be; embed it or close it.
+  public let webView: WebView
+  /// The view that opened it.
+  public let opener: WebView
+  /// The URL it is loading.
+  public let targetURL: URL?
+  /// Where the page wanted it.
+  public let disposition: WebPopupDisposition
+  /// Whether a user gesture opened it.
+  public let userGesture: Bool
+  /// The `window.open` target name, possibly empty.
+  public let frameName: String
+  /// The size window.open asked for, in points, when it asked.
+  public let requestedSize: CGSize?
+}
+
+/// A window the popup policy stopped.
+nonisolated public struct WebBlockedPopup: Sendable, Hashable {
+  /// The URL the page tried to open.
+  public let url: URL?
+  /// Where the page wanted it.
+  public let disposition: WebPopupDisposition
+  /// Whether it followed a user gesture.
+  public let userGesture: Bool
+  /// Why it was blocked.
+  public let reason: String
+}
+
+/// Declarative navigation rules a view enforces in the host for every navigation, including
+/// redirects and page-initiated ones. They match OmnigentBrowser's `AgentURLRules`.
+nonisolated public struct WebNavigationRules: Sendable, Hashable, Codable {
+  /// Allowed schemes, lowercase; empty allows all.
+  public var schemes: [String]
+  /// Host patterns that are allowed; empty allows every host the other rules allow. A pattern
+  /// matches the host and its subdomains.
+  public var allow: [String]
+  /// Host patterns that are always blocked. Deny wins over allow.
+  public var deny: [String]
+  /// Blocks IP literals outside public unicast space (cloud metadata, RFC 1918, link-local).
+  public var blockPrivateAddresses: Bool
+  /// Allows loopback hosts even when private addresses are blocked or an allow list is set.
+  public var allowLoopback: Bool
+
+  /// Creates rules.
+  public init(
+    schemes: [String] = ["http", "https"], allow: [String] = [], deny: [String] = [],
+    blockPrivateAddresses: Bool = true, allowLoopback: Bool = false
+  ) {
+    self.schemes = schemes
+    self.allow = allow
+    self.deny = deny
+    self.blockPrivateAddresses = blockPrivateAddresses
+    self.allowLoopback = allowLoopback
+  }
+
+  var json: String { WireJSON.encode(self) }
 }

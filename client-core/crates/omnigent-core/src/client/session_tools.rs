@@ -207,6 +207,7 @@ pub fn side_chat_inherited_before(
 
 /// How a session takes a goal.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum GoalControl {
     /// Through the goal endpoints, with progress and pause.
     Managed,
@@ -258,6 +259,7 @@ pub fn goal_control(
 
 /// The message that starts a goal on a [`GoalControl::Command`] session; `None` when blank.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn goal_command(condition: &str) -> Option<String> {
     let condition = condition.trim();
     (!condition.is_empty()).then(|| format!("{GOAL_COMMAND_PREFIX}{condition}"))
@@ -266,6 +268,7 @@ pub fn goal_command(condition: &str) -> Option<String> {
 /// `draft` with `selection` quoted after it as a Markdown block quote, then an empty paragraph
 /// to type the reply in (web `appendReplyQuote`, serialized). A blank selection changes nothing.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn reply_quote(draft: &str, selection: &str) -> String {
     let selection = selection.replace("\r\n", "\n").replace('\r', "\n");
     let selection = selection.trim_matches('\n');

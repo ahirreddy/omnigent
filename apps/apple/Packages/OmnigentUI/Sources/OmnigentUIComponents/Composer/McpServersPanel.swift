@@ -1,3 +1,4 @@
+import OmnigentCoreFFI
 import Foundation
 import OmnigentPlatform
 

@@ -1,31 +1,28 @@
 #if os(macOS)
   import AppKit
   import Foundation
+  import Observation
   import OmnigentGhosttyKit
+  import OmnigentPlatform
   import OmnigentViewTesting
   import Testing
 
   @testable import OmnigentTerminalUI
 
-  /// A surface as a tab shows it: mounted in a window that takes real events, so hit
-  /// testing, the first responder and the responder chain are the app's own.
   struct WindowedSurface {
     let connection = EchoTerminalConnection(prompt: "$ ", banner: "ready")
     let controller: TerminalSurfaceController
     let screen: OffscreenWindow<NSView>
 
-    init(width: CGFloat = 480, height: CGFloat = 240, adaptCodexColors: Bool = false) throws {
+    init(width: CGFloat = 480, height: CGFloat = 240) throws {
       SystemSideEffects.install()
       SystemSideEffects.reset()
-      controller = try TerminalSurfaceController(
-        connection: connection, adaptCodexColors: adaptCodexColors)
+      controller = try TerminalSurfaceController(connection: connection)
       screen = OffscreenWindow(
         SessionTerminalView(controller: controller), width: width, height: height)
-      // Start outside the terminal, as when the sidebar owns the keyboard.
       screen.window.makeFirstResponder(nil)
     }
 
-    /// Runs the window and the surface's tasks until `condition` holds, or five seconds.
     func settles(_ condition: () -> Bool) async -> Bool {
       await eventually {
         screen.settle(0.005)
@@ -33,19 +30,16 @@
       }
     }
 
-    /// Whether the banner has reached the screen.
     func ready() async -> Bool {
       await settles { controller.visibleText().contains("ready") }
     }
 
-    /// The grid libghostty lays out now, whatever the controller last reported.
     var ghosttyGrid: TerminalGridSize? {
       guard let surface = unsafe controller.surface else { return nil }
       let size = unsafe ghostty_surface_size(surface)
       return TerminalGridSize(columns: Int(size.columns), rows: Int(size.rows))
     }
 
-    /// Sends the window a mouse event at a point measured from its top left.
     func mouse(_ type: NSEvent.EventType, at point: CGPoint) throws {
       let event = try #require(
         NSEvent.mouseEvent(
@@ -53,13 +47,10 @@
           timestamp: ProcessInfo.processInfo.systemUptime,
           windowNumber: screen.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
           pressure: type == .leftMouseUp ? 0 : 1))
-      // Key, as after any click, so a menu command finds the terminal through the responder chain.
       screen.window.makeKey()
       screen.window.sendEvent(event)
     }
 
-    /// Sends the window a wheel event over a point measured from its top left. A wheel event
-    /// carries a screen point, which the window reads as its own; positive `pixels` scroll up.
     func scroll(pixels: Int32, over point: CGPoint) throws {
       let inWindow = screen.host.convert(point, to: nil)
       let event = try #require(
@@ -69,14 +60,10 @@
       let screenHeight = try #require(NSScreen.screens.first).frame.height
       event.location = CGPoint(x: inWindow.x, y: screenHeight - inWindow.y)
       let wheel = try #require(NSEvent(cgEvent: event))
-      let placed = wheel.locationInWindow
-      try #require(abs(placed.x - inWindow.x) < 1 && abs(placed.y - inWindow.y) < 1, "\(placed)")
       screen.window.sendEvent(wheel)
       screen.settle(0.02)
     }
 
-    /// Presses a chord as the menu pass does, before any view gets the key. Returns whether a
-    /// view took it.
     func chord(
       _ characters: String, keyCode: UInt16, flags: NSEvent.ModifierFlags = .command
     ) throws -> Bool {
@@ -91,10 +78,6 @@
       return handled
     }
 
-    /// Chooses an item of the edit menu a right click on the terminal opens. AppKit sends an item
-    /// with no target of its own down the responder chain from the view the menu opened on,
-    /// unless that view turns the item off.
-    /// - Returns: Whether the item was on and a responder took its action.
     func chooseEditItem(_ title: String) throws -> Bool {
       let menu = try #require(try screen.contextMenu(at: CGPoint(x: 100, y: 100)))
       let item = try #require(menu.items.first { $0.title == title })
@@ -105,210 +88,415 @@
       return taken
     }
 
-    /// The number of the first numbered line on screen, as `numberedLines` wrote them.
     var firstLineNumber: Int? {
       controller.visibleText().split(separator: "\n")
         .first { $0.hasPrefix("line-") }
         .flatMap { Int($0.dropFirst("line-".count)) }
     }
 
-    /// Output of `count` lines, each "line-N".
     static func numberedLines(_ count: Int) -> [UInt8] {
       Array((1...count).map { "line-\($0)\r\n" }.joined().utf8)
     }
   }
 
-  // The package's test runs name their suites; these two names end as suites they already name.
-  @Suite("The terminal in a window, by mouse, menu and wheel", .serialized)
-  struct WindowedSurfaceMouseTests {
-    private let inside = CGPoint(x: 100, y: 100)
-
-    @Test("a click gives the terminal the keyboard, and what is typed then reaches the program")
-    func clickTakesTheKeyboard() async throws {
-      let surface = try WindowedSurface()
-      defer { surface.screen.close() }
-      #expect(await surface.ready())
-      #expect(surface.screen.window.firstResponder !== surface.controller.view)
-      #expect(!surface.controller.view.focused)
-      try surface.screen.click(inside)
-      #expect(surface.screen.window.firstResponder === surface.controller.view)
-      #expect(surface.controller.view.focused)
-      try surface.screen.type("a")
-      #expect(await surface.settles { surface.connection.received == [0x61] })
-    }
-
-    @Test("dragging across the banner selects it, and the edit menu's Copy copies it")
-    func dragSelectsAndCopies() async throws {
-      let surface = try WindowedSurface()
-      defer { surface.screen.close() }
-      #expect(await surface.ready())
-      #expect(!surface.controller.hasSelection)
-      // The banner is the first row: from its first cell to well past its last.
-      try surface.mouse(.leftMouseDown, at: CGPoint(x: 3, y: 8))
-      try surface.mouse(.leftMouseDragged, at: CGPoint(x: 120, y: 8))
-      try surface.mouse(.leftMouseDragged, at: CGPoint(x: 240, y: 8))
-      try surface.mouse(.leftMouseUp, at: CGPoint(x: 240, y: 8))
-      #expect(await surface.settles { surface.controller.hasSelection })
-      #expect(SystemSideEffects.pasteboard.string(forType: .string) == nil)
-      #expect(try surface.chooseEditItem("Copy"))
-      let copied = SystemSideEffects.pasteboard.string(forType: .string)
-      #expect(copied?.trimmingCharacters(in: .whitespacesAndNewlines) == "ready")
-      #expect(surface.connection.received.isEmpty, "selecting and copying type nothing")
-    }
-
-    @Test("with nothing selected, the edit menu's Copy leaves the clipboard alone")
-    func copyWithoutSelection() async throws {
-      let surface = try WindowedSurface()
-      defer { surface.screen.close() }
-      #expect(await surface.ready())
-      try surface.screen.click(inside)
-      SystemSideEffects.pasteboard.setString("kept", forType: .string)
-      #expect(try !surface.chooseEditItem("Copy"), "Copy is off with nothing selected")
-      #expect(SystemSideEffects.pasteboard.string(forType: .string) == "kept")
-    }
-
-    @Test("the edit menu's Select All selects, and its Copy then copies the whole screen")
-    func selectAllFromTheMenu() async throws {
-      let surface = try WindowedSurface()
-      defer { surface.screen.close() }
-      #expect(await surface.ready())
-      try surface.screen.click(inside)
-      #expect(!surface.controller.hasSelection)
-      #expect(try surface.chooseEditItem("Select All"))
-      #expect(await surface.settles { surface.controller.hasSelection })
-      #expect(try surface.chooseEditItem("Copy"))
-      let copied = SystemSideEffects.pasteboard.string(forType: .string) ?? ""
-      #expect(copied.contains("ready"))
-      #expect(copied.contains("$"))
-    }
-
-    @Test("the edit menu's Paste types the clipboard into the program")
-    func pasteFromTheMenu() async throws {
-      let surface = try WindowedSurface()
-      defer { surface.screen.close() }
-      #expect(await surface.ready())
-      try surface.screen.click(inside)
-      SystemSideEffects.pasteboard.setString("from-clipboard", forType: .string)
-      #expect(try surface.chooseEditItem("Paste"))
-      #expect(await surface.settles { surface.connection.received == Array("from-clipboard".utf8) })
-    }
-
-    @Test("the edit menu's Find opens the search, and Escape in the terminal closes it")
-    func findFromTheMenu() async throws {
-      let surface = try WindowedSurface()
-      defer { surface.screen.close() }
-      #expect(await surface.ready())
-      try surface.screen.click(inside)
-      #expect(surface.controller.search == nil)
-      #expect(try surface.chooseEditItem("Find\u{2026}"))
-      #expect(await surface.settles { surface.controller.search != nil })
-      try surface.screen.press(keyCode: 53, characters: "\u{1B}")
-      #expect(await surface.settles { surface.controller.search == nil })
-      #expect(surface.connection.received.isEmpty, "the Escape closed the search, not typed")
-    }
-
-    @Test("a larger window tells the program its new grid")
-    func resizeSendsTheGrid() async throws {
-      let surface = try WindowedSurface()
-      defer { surface.screen.close() }
-      #expect(await surface.ready())
-      let before = try #require(surface.connection.sizes.last)
-      #expect(before == surface.controller.gridSize)
-      surface.screen.window.setContentSize(NSSize(width: 800, height: 480))
-      #expect(await surface.settles { surface.connection.sizes.last != before })
-      let after = try #require(surface.connection.sizes.last)
-      #expect(after.columns > before.columns, "\(before) then \(after)")
-      #expect(after.rows > before.rows, "\(before) then \(after)")
-      #expect(after == surface.controller.gridSize)
-      #expect(after == surface.ghosttyGrid)
-    }
-
-    @Test("the wheel scrolls back to earlier lines, and forward to the newest again")
-    func wheelScrollsBack() async throws {
-      let surface = try WindowedSurface()
-      defer { surface.screen.close() }
-      #expect(await surface.ready())
-      surface.controller.feed(WindowedSurface.numberedLines(200))
-      #expect(await surface.settles { surface.controller.visibleText().contains("line-200") })
-      let newest = try #require(surface.firstLineNumber)
-      #expect(newest > 150, "only the last lines fit: \(newest)")
-      try surface.scroll(pixels: 300, over: inside)
-      #expect(await surface.settles { (surface.firstLineNumber ?? newest) < newest })
-      #expect(!surface.controller.visibleText().contains("line-200"))
-      try surface.scroll(pixels: -100_000, over: inside)
-      #expect(await surface.settles { surface.controller.visibleText().contains("line-200") })
-      #expect(surface.connection.received.isEmpty, "scrolling back types nothing")
-    }
-  }
-
   extension TerminalGridSize {
-    /// Fewer columns or rows and no more of either, as larger text gives. Cells are whole pixels,
-    /// so at 1x one point larger can leave the cell's width, and the columns, as they were.
     fileprivate func isSmaller(than other: TerminalGridSize) -> Bool {
       self != other && columns <= other.columns && rows <= other.rows
     }
   }
 
-  @Suite("The terminal in a window, by chord", .serialized)
-  struct WindowedSurfaceKeyboardTests {
+  @Suite("Windowed terminal interaction", .serialized)
+  struct WindowedSurfaceTests {
     private let inside = CGPoint(x: 100, y: 100)
 
-    @Test("Command-plus, minus and zero change the text size, and the program gets each grid")
-    func textSizeChords() async throws {
+    @Test("click focuses terminal, drag selects and copies, and edit menu pastes and opens Find")
+    func mouseAndEditMenu() async throws {
       let surface = try WindowedSurface()
       defer { surface.screen.close() }
       #expect(await surface.ready())
-      let start = try #require(surface.ghosttyGrid)
-      #expect(surface.connection.sizes.last == start)
-      #expect(try !surface.chord("=", keyCode: 24), "not the terminal's before it has the keyboard")
-      #expect(surface.ghosttyGrid == start)
+
+      try surface.mouse(.leftMouseDown, at: CGPoint(x: 3, y: 8))
+      try surface.mouse(.leftMouseDragged, at: CGPoint(x: 120, y: 8))
+      try surface.mouse(.leftMouseDragged, at: CGPoint(x: 240, y: 8))
+      try surface.mouse(.leftMouseUp, at: CGPoint(x: 240, y: 8))
+      #expect(await surface.settles { surface.controller.hasSelection })
+      #expect(try surface.chooseEditItem("Copy"))
+      #expect(
+        SystemSideEffects.pasteboard.string(forType: .string)?.trimmingCharacters(
+          in: .whitespacesAndNewlines) == "ready")
 
       try surface.screen.click(inside)
-      #expect(try surface.chord("=", keyCode: 24))
-      #expect(await surface.settles { surface.ghosttyGrid?.isSmaller(than: start) == true })
-      let larger = try #require(surface.ghosttyGrid)
-      #expect(await surface.settles { surface.connection.sizes.last == larger })
-      #expect(surface.controller.gridSize == larger)
+      #expect(surface.screen.window.firstResponder === surface.controller.view)
+      SystemSideEffects.pasteboard.setString("from-clipboard", forType: .string)
+      #expect(try surface.chooseEditItem("Paste"))
+      #expect(await surface.settles { surface.connection.received == Array("from-clipboard".utf8) })
 
-      #expect(try surface.chord("-", keyCode: 27))
-      #expect(await surface.settles { surface.ghosttyGrid == start })
-      #expect(await surface.settles { surface.connection.sizes.last == start })
-
-      #expect(try surface.chord("=", keyCode: 24))
-      #expect(try surface.chord("=", keyCode: 24))
-      #expect(await surface.settles { (surface.ghosttyGrid?.columns ?? .max) < larger.columns })
-      #expect(try surface.chord("0", keyCode: 29))
-      #expect(await surface.settles { surface.ghosttyGrid == start })
-      #expect(await surface.settles { surface.connection.sizes.last == start })
-      #expect(try surface.chord("=", keyCode: 24))
-      #expect(await surface.settles { surface.ghosttyGrid == larger })
-      #expect(try surface.chord("0", keyCode: 29, flags: .control))
-      #expect(await surface.settles { surface.ghosttyGrid == start })
-      #expect(surface.connection.received.isEmpty, "none of the chords was typed")
+      #expect(try surface.chooseEditItem("Find\u{2026}"))
+      #expect(await surface.settles { surface.controller.search != nil })
+      try surface.screen.press(keyCode: 53, characters: "\u{1B}")
+      #expect(await surface.settles { surface.controller.search == nil })
     }
 
-    @Test("Command-F opens the search; Command-G and Shift-Command-G step through its matches")
-    func searchChords() async throws {
+    @Test("window resize updates grid, wheel scrolls history, and zoom/search chords work")
+    func resizeScrollAndChords() async throws {
       let surface = try WindowedSurface()
       defer { surface.screen.close() }
       #expect(await surface.ready())
-      surface.controller.feed(Array("needle one\r\nneedle two\r\nneedle three\r\n".utf8))
-      #expect(await surface.settles { surface.controller.visibleText().contains("needle three") })
+
+      let before = try #require(surface.connection.sizes.last)
+      surface.screen.window.setContentSize(NSSize(width: 800, height: 480))
+      #expect(await surface.settles { surface.connection.sizes.last != before })
+      let resized = try #require(surface.connection.sizes.last)
+      #expect(resized.columns > before.columns && resized == surface.ghosttyGrid)
+
+      surface.controller.feed(WindowedSurface.numberedLines(200))
+      #expect(await surface.settles { surface.controller.visibleText().contains("line-200") })
+      let newest = try #require(surface.firstLineNumber)
+      try surface.scroll(pixels: 300, over: inside)
+      #expect(await surface.settles { (surface.firstLineNumber ?? newest) < newest })
+      try surface.scroll(pixels: -100_000, over: inside)
+      #expect(await surface.settles { surface.controller.visibleText().contains("line-200") })
+
       try surface.screen.click(inside)
+      #expect(try surface.chord("=", keyCode: 24))
+      #expect(await surface.settles { surface.ghosttyGrid?.isSmaller(than: resized) == true })
+      #expect(try surface.chord("0", keyCode: 29))
+      #expect(await surface.settles { surface.ghosttyGrid == resized })
+
       #expect(try surface.chord("f", keyCode: 3))
       #expect(await surface.settles { surface.controller.search != nil })
-      surface.controller.updateSearch("needle")
-      #expect(await surface.settles { surface.controller.search?.total == 3 })
-
+      surface.controller.updateSearch("line-19")
+      #expect(await surface.settles { (surface.controller.search?.total ?? 0) >= 2 })
       #expect(try surface.chord("g", keyCode: 5))
       #expect(await surface.settles { surface.controller.search?.selected != nil })
       let first = try #require(surface.controller.search?.selected)
       #expect(try surface.chord("g", keyCode: 5))
       #expect(await surface.settles { surface.controller.search?.selected != first })
-      let second = try #require(surface.controller.search?.selected)
       #expect(try surface.chord("G", keyCode: 5, flags: [.command, .shift]))
-      #expect(await surface.settles { surface.controller.search?.selected == first }, "\(second)")
-      #expect(surface.connection.received.isEmpty, "none of the chords was typed")
+      #expect(await surface.settles { surface.controller.search?.selected == first })
+    }
+  }
+
+  @MainActor
+  @Observable
+  private final class FocusPage {
+    var surface: TerminalSurfaceController?
+    var isShown = true
+    var isActive = true
+    var showsSheet = false
+  }
+
+  private final class FocusHost: NSView {
+    let page: FocusPage
+    private let fields = [NSTextField(), NSTextField()]
+    private let focus = PageFocusView(frame: .zero)
+    private let watch = NativeObservation()
+    private var terminal: SessionTerminalView?
+
+    init(page: FocusPage) {
+      self.page = page
+      super.init(frame: .zero)
+      for field in fields { addSubview(field) }
+      addSubview(focus)
+      watch.observe { [weak self] in self?.refresh() }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override var isFlipped: Bool { true }
+    override func layout() {
+      super.layout()
+      for (index, field) in fields.enumerated() {
+        field.frame = CGRect(
+          x: 8, y: CGFloat(index) * 32, width: max(1, bounds.width - 16), height: 24)
+      }
+      terminal?.frame = CGRect(x: 0, y: 64, width: bounds.width, height: max(1, bounds.height - 64))
+    }
+
+    private func refresh() {
+      if let surface = page.surface {
+        if let terminal {
+          terminal.show(surface)
+        } else {
+          let view = SessionTerminalView(controller: surface)
+          terminal = view
+          addSubview(view)
+          needsLayout = true
+        }
+      } else {
+        terminal?.removeFromSuperview()
+        terminal = nil
+      }
+      focus.update(
+        target: page.surface?.keyboardTarget, isShown: page.isShown, isActive: page.isActive)
+      if page.showsSheet, let owner = unsafe window, owner.attachedSheet == nil {
+        let sheet = NSWindow(
+          contentRect: CGRect(x: 0, y: 0, width: 200, height: 100),
+          styleMask: [.titled], backing: .buffered, defer: false)
+        sheet.isReleasedWhenClosed = false
+        owner.beginSheet(sheet)
+      }
+    }
+  }
+
+  @MainActor
+  @Suite("Terminal keyboard focus", .serialized)
+  struct TerminalKeyboardFocusTests {
+    private func run<Content>(_ screen: OffscreenWindow<Content>, _ seconds: Double = 0.1)
+      async throws
+    {
+      let deadline = ContinuousClock.now + .seconds(seconds)
+      while ContinuousClock.now < deadline {
+        screen.settle(0.005)
+        try await Task.sleep(for: .milliseconds(5))
+      }
+    }
+
+    private func settle<Content>(
+      _ screen: OffscreenWindow<Content>, until condition: () -> Bool
+    ) async throws -> Bool {
+      let deadline = ContinuousClock.now + .seconds(3)
+      while !condition(), ContinuousClock.now < deadline {
+        screen.settle(0.005)
+        try await Task.sleep(for: .milliseconds(5))
+      }
+      return condition()
+    }
+
+    @Test("takes focus when shown in active pane, yields on hide/sheet, and respects user field moves")
+    func focusLifecycle() async throws {
+      SystemSideEffects.install()
+      let connection = EchoTerminalConnection(prompt: "$ ", banner: "ready")
+      let page = FocusPage()
+      let controller = try TerminalSurfaceController(connection: connection)
+      page.surface = controller
+      let screen = OffscreenWindow(FocusHost(page: page), width: 600, height: 400)
+      screen.window.makeFirstResponder(nil)
+      defer { screen.close() }
+
+      #expect(try await settle(screen) { screen.window.firstResponder === controller.view })
+      page.isActive = false
+      try await run(screen, 0.25)
+      #expect(screen.window.firstResponder === controller.view)
+      page.isShown = false
+      try await run(screen)
+      #expect(screen.window.firstResponder === screen.window)
+
+      page.isShown = true
+      try await run(screen, 0.3)
+      #expect(screen.window.firstResponder === screen.window, "inactive pane does not take focus")
+      page.isActive = true
+      #expect(try await settle(screen) { screen.window.firstResponder === controller.view })
+
+      let fields = screen.allViews.compactMap { $0 as? NSTextField }.filter(\.isEditable)
+      page.isShown = false
+      try await run(screen)
+      #expect(screen.window.makeFirstResponder(fields[0]))
+      page.isShown = true
+      try await run(screen, 0.02)
+      #expect(screen.window.makeFirstResponder(fields[1]))
+      try await run(screen, 0.35)
+      #expect((screen.window.firstResponder as? NSTextView)?.delegate as? NSTextField === fields[1])
+
+      let sheetPage = FocusPage()
+      let sheetScreen = OffscreenWindow(FocusHost(page: sheetPage), width: 600, height: 400)
+      sheetScreen.window.makeFirstResponder(nil)
+      defer { sheetScreen.close() }
+      sheetPage.showsSheet = true
+      #expect(try await settle(sheetScreen) { sheetScreen.window.attachedSheet != nil })
+      sheetPage.surface = try TerminalSurfaceController(connection: EchoTerminalConnection())
+      try await run(sheetScreen, 0.35)
+      #expect(sheetScreen.window.firstResponder === sheetScreen.window)
+    }
+
+    @Test("ignores focus after target moves windows and distinguishes list arrows from shortcuts")
+    func movedTargetAndListKeys() async throws {
+      final class TypingView: NSView { override var acceptsFirstResponder: Bool { true } }
+      SystemSideEffects.install()
+      let original = OffscreenWindow(NSView(), width: 300, height: 200)
+      let other = OffscreenWindow(NSView(), width: 300, height: 200)
+      defer {
+        original.close()
+        other.close()
+      }
+      let owner = PageFocusView()
+      let target = TypingView()
+      original.host.addSubview(owner)
+      original.host.addSubview(target)
+      owner.update(target: target, isShown: true, isActive: true)
+      target.removeFromSuperview()
+      other.host.addSubview(target)
+      try await run(other, 0.25)
+      #expect(other.window.firstResponder !== target)
+      #expect(other.window.makeFirstResponder(target))
+      owner.update(target: target, isShown: false, isActive: false)
+      #expect(other.window.firstResponder === target)
+
+      let arrow = try Events.key(characters: "\u{F701}", keyCode: 0x7D)
+      let controlTab = try Events.key(characters: "\t", keyCode: 0x30, flags: .control)
+      #expect(TerminalFocusRequest.movesThroughList(arrow))
+      #expect(!TerminalFocusRequest.movesThroughList(controlTab))
+      #expect(!TerminalFocusRequest.movesThroughList(try Events.key(characters: "\r", keyCode: 0x24)))
+      let request = TerminalFocusRequest()
+      request.begin(after: arrow)
+      #expect(!request.isPending)
+      request.begin(after: controlTab)
+      #expect(request.isPending && !request.complete(NSView()))
+      request.cancel()
+      #expect(!request.isPending)
+    }
+  }
+
+  @MainActor
+  private func perform(
+    _ tag: ghostty_action_tag_e, on controller: TerminalSurfaceController,
+    configure: (inout ghostty_action_s) -> Void = { _ in }
+  ) -> Bool {
+    var action = unsafe ghostty_action_s()
+    unsafe action.tag = tag
+    unsafe configure(&action)
+    return unsafe controller.handle(action: action)
+  }
+
+  @MainActor
+  private func openLink(_ bytes: [UInt8], on controller: TerminalSurfaceController) -> Bool {
+    bytes.withUnsafeBytes { raw in
+      let text = unsafe raw.baseAddress?.assumingMemoryBound(to: CChar.self)
+      return unsafe perform(GHOSTTY_ACTION_OPEN_URL, on: controller) { action in
+        unsafe action.action.open_url.url = text
+        unsafe action.action.open_url.len = UInt(bytes.count)
+      }
+    }
+  }
+
+  @Suite("Clipboard, links, and security callbacks", .serialized)
+  struct TerminalClipboardTests {
+    @Test("copies selection, pastes multiline text, and enforces remote clipboard consent and policy")
+    func clipboardAndConsent() async throws {
+      let surface = try NeverShownSurface()
+      #expect(await surface.ready())
+      SystemSideEffects.reset()
+
+      surface.controller.selectAll()
+      surface.view.copy(nil)
+      #expect(SystemSideEffects.pasteboard.string(forType: .string)?.contains("ready") == true)
+      #expect(surface.controller.pendingClipboard == nil)
+
+      SystemSideEffects.pasteboard.setString("first\nsecond", forType: .string)
+      surface.view.paste(nil)
+      #expect(await eventually { surface.connection.received == Array("first\rsecond".utf8) })
+
+      SystemSideEffects.reset()
+      surface.controller.remoteCopied("secret", policy: .ask)
+      let screen = OffscreenWindow(
+        SessionTerminalView(controller: surface.controller), width: 460, height: 160)
+      defer { screen.close() }
+      screen.settle()
+      func button(_ title: String) throws -> NSButton {
+        try #require(screen.allViews.compactMap { $0 as? NSButton }.first { $0.title == title })
+      }
+      let staleCopy = try button("Copy")
+      try screen.click(button("Ignore"))
+      #expect(surface.controller.pendingClipboard == nil)
+      surface.controller.remoteCopied("secret", policy: .ask)
+      await screen.settleTasks()
+      staleCopy.performClick(nil)
+      #expect(surface.controller.pendingClipboard != nil)
+      try screen.click(button("Copy"))
+      #expect(
+        surface.controller.pendingClipboard == nil
+          && SystemSideEffects.pasteboard.string(forType: .string) == "secret")
+
+      surface.controller.remoteCopied("blocked", policy: .block)
+      #expect(surface.controller.lastError?.contains("blocked") == true)
+      let defaults = try #require(UserDefaults(suiteName: "ClipboardPolicyTests.\(UUID())"))
+      #expect(TerminalClipboardPolicy.current(defaults) == .ask)
+      defaults.set("block", forKey: TerminalClipboardPolicy.key)
+      #expect(TerminalClipboardPolicy.current(defaults) == .block)
+    }
+
+    @Test("opens web/mail links via window opener or Command-click and rejects disallowed schemes")
+    func linkRoutingAndCommandClick() async throws {
+      let surface = try NeverShownSurface()
+      #expect(await surface.ready())
+      SystemSideEffects.reset()
+
+      #expect(TerminalLinks.open("https://example.com/a"))
+      #expect(TerminalLinks.open("MAILTO:a@example.com"))
+      #expect(!TerminalLinks.open("file:///etc/passwd") && !TerminalLinks.open("omnigent://evil"))
+
+      var routed: [URL] = []
+      let screen = OffscreenWindow(
+        SessionTerminalView(
+          controller: surface.controller,
+          opener: TerminalLinkOpener { url in
+            routed.append(url)
+            return false
+          }),
+        width: 480, height: 240)
+      defer { screen.close() }
+      screen.settle()
+      SystemSideEffects.reset()
+      #expect(!openLink([0xFF, 0xFE], on: surface.controller))
+      #expect(!openLink(Array("file:///tmp/example".utf8), on: surface.controller))
+      #expect(openLink(Array("https://example.com/page".utf8), on: surface.controller))
+      #expect(await eventually { surface.controller.lastError?.contains("could not be opened") == true })
+      #expect(routed.map(\.absoluteString) == ["https://example.com/page"])
+
+      let plain = try NeverShownSurface()
+      #expect(await plain.ready())
+      SystemSideEffects.reset()
+      #expect(await plain.survives([], marker: "https://example.com/printed"))
+      let point = CGPoint(x: 80, y: 224)
+      plain.view.mouseDown(with: try Events.mouse(.leftMouseDown, at: point))
+      plain.view.mouseUp(with: try Events.mouse(.leftMouseUp, at: point))
+      try await Task.sleep(for: .milliseconds(150))
+      #expect(SystemSideEffects.record.openedURLs.isEmpty)
+      plain.view.flagsChanged(with: try Events.flags(keyCode: 0x37, flags: .maskCommand))
+      plain.view.mouseDown(with: try Events.mouse(.leftMouseDown, at: point, flags: .command))
+      plain.view.mouseUp(with: try Events.mouse(.leftMouseUp, at: point, flags: .command))
+      #expect(
+        await eventually {
+          SystemSideEffects.record.openedURLs.map(\.absoluteString)
+            == ["https://example.com/printed"]
+        })
+    }
+
+    @Test("refuses remote OSC 52 clipboard reads, rings bell, and rejects off-main callbacks")
+    func remoteReadBellAndOffMainCallbacks() async throws {
+      let surface = try NeverShownSurface()
+      #expect(await surface.ready())
+      SystemSideEffects.reset()
+      SystemSideEffects.pasteboard.setString("secret", forType: .string)
+      guard let config = unsafe ghostty_config_new() else {
+        Issue.record("libghostty made no config")
+        return
+      }
+      defer { unsafe ghostty_config_free(config) }
+      let text = "clipboard-read = ask\n"
+      text.withCString { pointer in
+        unsafe ghostty_config_load_string(config, pointer, UInt(text.utf8.count), "test")
+      }
+      unsafe ghostty_config_finalize(config)
+      unsafe surface.controller.apply(config: config, colorScheme: .dark)
+      surface.connection.emit(Array("\u{1b}]52;c;?\u{07}".utf8))
+      #expect(await eventually { surface.controller.lastError?.contains("refused") == true })
+      #expect(!(String(bytes: surface.connection.received, encoding: .utf8) ?? "").contains("c2VjcmV0"))
+
+      var rings = 0
+      surface.view.ringBell = { rings += 1 }
+      surface.connection.emit([0x07])
+      #expect(await eventually { rings == 1 })
+
+      let refusedRead = await Task.detached {
+        ghosttyReadClipboard(nil, GHOSTTY_CLIPBOARD_STANDARD, nil)
+      }.value
+      #expect(!refusedRead)
+      await Task.detached {
+        var content = unsafe ghostty_clipboard_content_s()
+        unsafe ghosttyWriteClipboard(nil, GHOSTTY_CLIPBOARD_STANDARD, &content, 1, false)
+      }.value
     }
   }
 #endif

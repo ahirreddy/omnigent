@@ -6,22 +6,16 @@
 use std::collections::BTreeMap;
 
 use omnigent_core::harness_accounts as core;
+pub use omnigent_core::harness_accounts::{
+    AccountProvider as HarnessAccountProvider, CredentialAction as HarnessCredentialAction,
+    FixMode as HarnessFixMode, HarnessWarning as HarnessDetailWarning,
+    LoginStart as HarnessLoginStart, LoginState as HarnessLoginState,
+};
 use omnigent_core::harness_setup as setup;
 
 use crate::client::ClientCore;
 use crate::errors::CoreError;
 use crate::harness_setup::{HarnessAvailabilityEntry, HarnessSetupCatalog, SetupHost, entries};
-
-/// A provider a harness account uses.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct HarnessAccountProvider {
-    /// Provider id.
-    pub id: String,
-    /// Display label.
-    pub label: String,
-    /// `api_key`, `oauth`, ...
-    pub auth_type: String,
-}
 
 /// The non-secret account a harness is signed in with on a host.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
@@ -50,15 +44,7 @@ impl From<core::HarnessAccount> for HarnessAccount {
             email: account.email,
             org: account.org,
             plan: account.plan,
-            providers: account
-                .providers
-                .into_iter()
-                .map(|provider| HarnessAccountProvider {
-                    id: provider.id,
-                    label: provider.label,
-                    auth_type: provider.auth_type,
-                })
-                .collect(),
+            providers: account.providers,
             expired: account.expired,
         }
     }
@@ -71,15 +57,7 @@ impl From<HarnessAccount> for core::HarnessAccount {
             email: account.email,
             org: account.org,
             plan: account.plan,
-            providers: account
-                .providers
-                .into_iter()
-                .map(|provider| core::AccountProvider {
-                    id: provider.id,
-                    label: provider.label,
-                    auth_type: provider.auth_type,
-                })
-                .collect(),
+            providers: account.providers,
             expired: account.expired,
         }
     }
@@ -127,52 +105,6 @@ pub(crate) fn gateway_entries(map: BTreeMap<String, bool>) -> Vec<GatewayInferen
     map.into_iter()
         .map(|(harness, enabled)| GatewayInferenceEntry { harness, enabled })
         .collect()
-}
-
-/// What fixing a harness does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum HarnessFixMode {
-    /// Install it.
-    Install,
-    /// Install the latest version.
-    Update,
-    /// Sign in or add a credential.
-    Reconfigure,
-    /// Sign out and sign in with another account.
-    Switch,
-}
-
-impl From<core::FixMode> for HarnessFixMode {
-    fn from(mode: core::FixMode) -> Self {
-        match mode {
-            core::FixMode::Install => Self::Install,
-            core::FixMode::Update => Self::Update,
-            core::FixMode::Reconfigure => Self::Reconfigure,
-            core::FixMode::Switch => Self::Switch,
-        }
-    }
-}
-
-/// What a harness's credential row offers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum HarnessCredentialAction {
-    /// Sign out and sign in with another account.
-    SwitchAccount,
-    /// The sign-in expired: sign in again.
-    SignInAgain,
-    /// Add a credential or sign in.
-    Reconfigure,
-}
-
-/// The banner over a harness's details.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct HarnessDetailWarning {
-    /// What is wrong.
-    pub message: String,
-    /// The button.
-    pub action_label: String,
-    /// What it does.
-    pub mode: HarnessFixMode,
 }
 
 /// One harness's details on one host.
@@ -253,20 +185,12 @@ pub fn harness_detail(
         ready: detail.ready,
         status: detail.status,
         can_fix: detail.can_fix,
-        mode: detail.mode.into(),
-        warning: detail.warning.map(|warning| HarnessDetailWarning {
-            message: warning.message,
-            action_label: warning.action_label,
-            mode: warning.mode.into(),
-        }),
+        mode: detail.mode,
+        warning: detail.warning,
         credential_label: detail.credential.label,
         credential_description: detail.credential.description,
         credential_warning: detail.credential.warning,
-        credential_action: detail.credential.action.map(|action| match action {
-            core::CredentialAction::SwitchAccount => HarnessCredentialAction::SwitchAccount,
-            core::CredentialAction::SignInAgain => HarnessCredentialAction::SignInAgain,
-            core::CredentialAction::Reconfigure => HarnessCredentialAction::Reconfigure,
-        }),
+        credential_action: detail.credential.action,
         account: host.account(&harness).cloned().map(Into::into),
         supports_device_login: core::supports_device_login(&host, &harness),
         personal_login_command: core::personal_login_command(
@@ -320,7 +244,7 @@ impl From<HarnessHostSnapshot> for core::HostSnapshot {
             harnesses: snapshot.harnesses.map(|entries| {
                 entries
                     .into_iter()
-                    .map(|entry| (entry.harness, entry.availability.into()))
+                    .map(|entry| (entry.harness, entry.availability))
                     .collect()
             }),
             accounts: snapshot.accounts.map(account_map),
@@ -372,19 +296,6 @@ pub struct HarnessInstallOutcome {
     pub version: Option<String>,
 }
 
-/// A started device-code sign-in.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct HarnessLoginStart {
-    /// The sign-in id.
-    pub login_id: String,
-    /// Where to sign in; always `https`.
-    pub verification_url: String,
-    /// The one-time code.
-    pub user_code: String,
-    /// When the code expires, Unix seconds.
-    pub expires_at: i64,
-}
-
 /// What starting a device sign-in did.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum HarnessLoginStartOutcome {
@@ -398,21 +309,6 @@ pub enum HarnessLoginStartOutcome {
         /// Its id.
         login_id: String,
     },
-}
-
-/// A device sign-in's state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum HarnessLoginState {
-    /// Waiting for the user.
-    Pending,
-    /// Signed in.
-    Succeeded,
-    /// Failed.
-    Failed,
-    /// Cancelled.
-    Cancelled,
-    /// The code expired.
-    Expired,
 }
 
 /// A device sign-in's status.
@@ -493,13 +389,6 @@ impl From<core::HarnessStartup> for HarnessStartup {
     }
 }
 
-/// This machine's host id in the CLI's `config.yaml` text; `None` before one exists.
-#[must_use]
-#[uniffi::export]
-pub fn host_id_from_cli_config(config_yaml: String) -> Option<String> {
-    omnigent_core::session_environment::host_id_from_config(&config_yaml)
-}
-
 #[uniffi::export]
 impl ClientCore {
     /// Installs or updates `harness` on `host_id`, with the version installed. Never retried.
@@ -537,14 +426,9 @@ impl ClientCore {
             .start_harness_login(&host_id, &harness)
             .await
             .map(|outcome| match outcome {
-                core::LoginStartOutcome::Started(login) => HarnessLoginStartOutcome::Started {
-                    login: HarnessLoginStart {
-                        login_id: login.login_id,
-                        verification_url: login.verification_url,
-                        user_code: login.user_code,
-                        expires_at: login.expires_at,
-                    },
-                },
+                core::LoginStartOutcome::Started(login) => {
+                    HarnessLoginStartOutcome::Started { login }
+                }
                 core::LoginStartOutcome::Busy { login_id } => {
                     HarnessLoginStartOutcome::Busy { login_id }
                 }
@@ -567,13 +451,7 @@ impl ClientCore {
             .harness_login_status(&host_id, &harness, &login_id)
             .await
             .map(|status| HarnessLoginStatus {
-                state: match status.state {
-                    core::LoginState::Pending => HarnessLoginState::Pending,
-                    core::LoginState::Succeeded => HarnessLoginState::Succeeded,
-                    core::LoginState::Failed => HarnessLoginState::Failed,
-                    core::LoginState::Cancelled => HarnessLoginState::Cancelled,
-                    core::LoginState::Expired => HarnessLoginState::Expired,
-                },
+                state: status.state,
                 error: status.error,
                 snapshot: status.snapshot.into(),
             })

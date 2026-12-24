@@ -28,6 +28,7 @@ use crate::config::session::{ModelChoice, canonical_harness, harness_label, is_s
 
 /// What a host reports for one harness in `configured_harnesses`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum HarnessReadiness {
     /// `true`.
     Ready,
@@ -77,10 +78,10 @@ impl HarnessReadiness {
             HarnessAvailability::BinaryMissing => Self::BinaryMissing,
             HarnessAvailability::VersionTooLow => Self::VersionTooLow,
             HarnessAvailability::TmuxUnavailable => Self::TmuxUnavailable,
-            HarnessAvailability::Other(status) if status == "cli-unresponsive" => {
+            HarnessAvailability::Other { value: status } if status == "cli-unresponsive" => {
                 Self::CliUnresponsive
             }
-            HarnessAvailability::Other(_) => Self::Unknown,
+            HarnessAvailability::Other { .. } => Self::Unknown,
         }
     }
 }
@@ -187,13 +188,15 @@ pub struct CreationAgent {
 }
 
 /// Where the new-session picker lists an agent, as the web groups it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum AgentPickerSection {
     /// A native coding CLI or an ACP harness ("Harnesses"), never one of the caller's own agents.
     Harness,
     /// A built-in composed agent such as Polly ("Agents").
     Agent,
     /// A user-registered or uploaded agent ("Agents", under "Other…").
+    #[default]
     Custom,
 }
 
@@ -329,7 +332,8 @@ impl CreationAgent {
 }
 
 /// A directory offered as a session workspace.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CreationWorkspace {
     /// Absolute path.
     pub path: String,
@@ -338,7 +342,8 @@ pub struct CreationWorkspace {
 }
 
 /// What the user chose in the new-session form.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CreationSelection {
     /// Host id.
     pub host_id: String,
@@ -349,24 +354,32 @@ pub struct CreationSelection {
     /// The model's wire value, or `None` for the harness default.
     pub model: Option<String>,
     /// The reasoning effort, or `None` for the model default.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub reasoning_effort: Option<String>,
     /// The approval mode to launch in (a value of [`launch_approval_mode_menu`]), or `None` for
     /// the harness default.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub approval_mode: Option<String>,
     /// A git worktree to create or start in, or `None` to start in the workspace itself.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub git: Option<CreationGit>,
     /// Start a Codex session in Plan mode (see [`CreationCatalog::starts_in_plan_mode`]).
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub plan_mode: bool,
     /// The first-class project the session is filed in from its creation (`project_id`).
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub project_id: Option<String>,
     /// Smart Routing picks the model and effort each turn (see
     /// [`CreationCatalog::offers_smart_routing`]); no model or effort is pinned with it.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub smart_routing: bool,
     /// Server-configured MCP services the session starts with (`mcp_registry_services`), from
     /// [`launch_mcp_services`]; empty sends none.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub mcp_registry_services: Vec<String>,
     /// The saved workflow the session runs (`workflow_id`), so it lists among the workflow's
     /// runs.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub workflow_id: Option<String>,
 }
 
@@ -375,6 +388,7 @@ pub struct CreationSelection {
 /// The remembered or toggled `selected` ids that the registry still `offered` (its services'
 /// ids), in selection order. A service no longer offered stays remembered but is not sent.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn launch_mcp_services(selected: &[String], offered: &[String]) -> Vec<String> {
     let mut sent: Vec<String> = Vec::new();
     for id in selected {
@@ -388,6 +402,7 @@ pub fn launch_mcp_services(selected: &[String], offered: &[String]) -> Vec<Strin
 /// Why a launch with MCP services `selected` waits (the web's `selectionError`): the registry
 /// is still loading, or could not be read. `None` lets it go.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn launch_mcp_problem(
     selected: &[String],
     registry_loading: bool,
@@ -405,13 +420,16 @@ pub fn launch_mcp_problem(
 }
 
 /// The `git` block of a new external-host session.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CreationGit {
     /// The branch: a new worktree's, or an existing worktree's.
     pub branch_name: String,
     /// What a new worktree branches from; `None` for the repository default.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub base_branch: Option<String>,
     /// Start in an existing worktree (records its branch) instead of creating one.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub existing_worktree: bool,
 }
 
@@ -430,7 +448,8 @@ pub struct SandboxTarget {
 }
 
 /// One git worktree of a repository on a host (`GET /v1/hosts/{id}/worktrees`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct HostWorktree {
     /// Absolute path.
     pub path: String,
@@ -457,7 +476,8 @@ impl HostWorktree {
 }
 
 /// A file or folder on a host, for the new-session `@` menu.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct HostEntry {
     /// Absolute path.
     pub path: String,
@@ -468,7 +488,8 @@ pub struct HostEntry {
 }
 
 /// A directory on a host and the directories in it, for the folder browser.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct HostDirectoryListing {
     /// The listed directory; `None` when the host's home was listed and it held nothing.
     pub path: Option<String>,
@@ -1271,6 +1292,7 @@ pub(crate) fn sandbox_creation_body(
 /// A git branch name the server accepts: non-empty, no whitespace, control characters, `..`,
 /// `~^:?*[\\`, no leading `-` or `/`, no trailing `/`, `.` or `.lock`.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export(name = "is_valid_branch_name"))]
 pub fn is_branch_name(name: &str) -> bool {
     let name = name.trim();
     !name.is_empty()

@@ -1,4 +1,10 @@
+import CoreGraphics
 import Foundation
+import OmnigentCoreFFI
+
+#if os(macOS) || os(iOS)
+  import OmnigentPlatform
+#endif
 
 /// Deduplicate requests while a row stays within reach. A drawing can leave the cache
 /// by the time the reader scrolls back.
@@ -395,5 +401,449 @@ nonisolated struct TranscriptTableModel: Sendable {
     heights.record(height, for: row, version: version(at: index), width: width, estimate: estimate)
     guard let given = provided[row.id] else { return false }
     return abs(given.height - height) >= 0.5
+  }
+}
+
+// MARK: - TranscriptTableRows
+
+/// A validated sequence of settled table rows. Retained spans let a page prepend skip older comparisons.
+nonisolated final class TranscriptTableHistory: Sendable {
+  final class Identity: Sendable {}
+  struct Retained: Sendable {
+    let identity: Identity
+    let oldStart: Int
+    let newStart: Int
+  }
+  enum Rows: RandomAccessCollection, Sendable {
+    case segments([SegmentEntry])
+    case blocks([CLIBlockEntry])
+
+    var startIndex: Int { 0 }
+    var endIndex: Int {
+      switch self {
+      case .segments(let entries): entries.count
+      case .blocks(let blocks): blocks.count
+      }
+    }
+
+    subscript(index: Int) -> TranscriptTableRow {
+      switch self {
+      case .segments(let entries): TranscriptTableRow(.segment(entries[index]))
+      case .blocks(let blocks): TranscriptTableRow(.block(blocks[index]))
+      }
+    }
+  }
+
+  let identity = Identity()
+  let rows: Rows
+  let retained: Retained?
+
+  init(_ rows: Rows, retained: Retained? = nil) {
+    self.rows = rows
+    self.retained = retained
+  }
+}
+
+/// The table can share already folded and decorated turns between output updates.
+nonisolated struct TranscriptTableRows: RandomAccessCollection, Sendable {
+  var header: TranscriptTableRow?
+  var history: TranscriptTableHistory?
+  var tail: [TranscriptTableRow] = []
+  let startIndex = 0
+  var endIndex: Int { (header == nil ? 0 : 1) + (history?.rows.count ?? 0) + tail.count }
+
+  /// Open at the newest prompt unless the reader needs the actions at the end of the chat.
+  func openingPrompt(isCLI: Bool) -> Int? {
+    guard !isCLI, last?.showsPendingRequest != true else { return nil }
+    return lastIndex(where: \.isUserMessage)
+  }
+
+  func userMessage(_ direction: TranscriptNavigation.Direction, from visible: Range<Int>) -> String?
+  {
+    TranscriptNavigation.target(
+      direction, in: self, from: visible.clamped(to: startIndex..<endIndex).first,
+      isUserMessage: \.isUserMessage
+    )?.id
+  }
+
+  subscript(index: Int) -> TranscriptTableRow {
+    if index == 0, let header { return header }
+    let offset = index - (header == nil ? 0 : 1)
+    if let history, offset < history.rows.count { return history.rows[offset] }
+    return tail[offset - (history?.rows.count ?? 0)]
+  }
+}
+
+extension TranscriptTableModel {
+  /// During a history update the controller can still index the previous page.
+  func directMessageID(_ messageID: String, in displayed: TranscriptTableRows) -> String? {
+    guard let position = index(of: messageID), displayed.indices.contains(position) else {
+      return nil
+    }
+    let row = displayed[position]
+    return row.id == messageID && row.segment != nil ? messageID : nil
+  }
+
+  /// Read the displayed turn without materializing historical segments to find its start.
+  func responsePreview(after turnID: String) -> String {
+    let start = rowIndex.hasRepeatedIDs ? rows.firstIndex { $0.id == turnID } : index(of: turnID)
+    guard let start else { return "" }
+    let segments = rows[(start + 1)...].lazy.compactMap(\.segment)
+    return TurnRailModel.responsePreview(in: segments)
+  }
+}
+
+/// How the table's rows changed between two updates: one run of rows replaced (rows added at
+/// either end, a page of history above, a sent row's echo), and the rows kept whose content
+/// changed (a streamed answer, a decoration that moved).
+nonisolated struct TranscriptTableChange: Equatable, Sendable {
+  /// Old indices of the rows taken out.
+  var removed: Range<Int>
+  /// New indices of the rows put in their place.
+  var inserted: Range<Int>
+  /// New indices of kept rows whose content changed.
+  var changed: [Int]
+
+  var orderChanged: Bool { !removed.isEmpty || !inserted.isEmpty }
+  var isEmpty: Bool { !orderChanged && changed.isEmpty }
+
+  /// The change from `old` to `new`, matched by id from both ends.
+  static func between(_ old: TranscriptTableRows, _ new: TranscriptTableRows) -> Self {
+    if let retained = new.history?.retained, retained.identity === old.history?.identity,
+      old.tail.count == new.tail.count,
+      zip(old.tail, new.tail).allSatisfy({ $0.id == $1.id })
+    {
+      var changed = old.header == new.header ? [] : [0]
+      let tailStart = new.endIndex - new.tail.count
+      for index in new.tail.indices where old.tail[index] != new.tail[index] {
+        changed.append(tailStart + index)
+      }
+      return Self(
+        removed: 1..<(1 + retained.oldStart), inserted: 1..<(1 + retained.newStart),
+        changed: changed)
+    }
+    let shorter = min(old.count, new.count)
+    // The header can change independently of a reused history and always keeps its id.
+    let settledEnd = old.history.flatMap { $0 === new.history ? 1 + $0.rows.count : nil } ?? 0
+    var prefix = settledEnd
+    while prefix < shorter, old[prefix].id == new[prefix].id { prefix += 1 }
+    var suffix = 0
+    while suffix < shorter - prefix,
+      old[old.count - 1 - suffix].id == new[new.count - 1 - suffix].id
+    {
+      suffix += 1
+    }
+    var changed: [Int] = []
+    if settledEnd > 0, old.header != new.header { changed.append(0) }
+    for index in settledEnd..<prefix where old[index].content != new[index].content {
+      changed.append(index)
+    }
+    for offset in 0..<suffix {
+      let oldIndex = old.count - suffix + offset
+      let newIndex = new.count - suffix + offset
+      if old[oldIndex].content != new[newIndex].content { changed.append(newIndex) }
+    }
+    return Self(
+      removed: prefix..<(old.count - suffix), inserted: prefix..<(new.count - suffix),
+      changed: changed)
+  }
+}
+
+// MARK: - TranscriptTableUpdates
+
+#if os(macOS) || os(iOS)
+  struct TranscriptTableInputs {
+    let state: ConversationViewState
+    let liveRows: LiveTranscriptRows?
+    let pacer: TranscriptRowsPacer
+    let layout: TranscriptLayoutMemo
+    let controller: TranscriptListController
+    let actions: ConversationActions
+    let rail: TurnRailModel
+    let keys: TranscriptTableKeys
+    let isCLI: Bool
+
+    func setShown(_ isShown: Bool) {
+      pacer.setShown(isShown)
+      if isShown { pacer.nativeList?.flushPendingRows() }
+      controller.setShown(isShown)
+    }
+
+    func rows(for state: ConversationViewState) -> TranscriptTableRows {
+      layout.tableRows(for: state, isCLI: isCLI, offersOlder: actions.loadOlder != nil)
+    }
+
+    func locator(for state: ConversationViewState, rows: TranscriptTableRows) -> (String) -> String?
+    {
+      { [weak controller, layout] messageID in
+        controller?.model.directMessageID(messageID, in: rows)
+          ?? TranscriptFocus.entryID(forMessage: messageID, in: layout.entries(for: state))
+      }
+    }
+  }
+
+  /// Delivers paced history and streaming updates directly to the mounted native list.
+  @MainActor
+  final class TranscriptTableUpdates: TranscriptRowsSubscriber {
+    let controller: TranscriptListController
+    private var content: TranscriptTableInputs?
+    private var environment: NativeViewContext?
+    private var awaitsRows = false
+    private var awaitsNavigation = false
+    private struct Navigation: Equatable {
+      let turns: [TranscriptTurn]
+      let hasUserMessages: Bool
+    }
+
+    private var navigation: Navigation?
+
+    init(controller: TranscriptListController) { self.controller = controller }
+
+    func update(_ content: TranscriptTableInputs, environment: NativeViewContext) {
+      if self.content?.pacer !== content.pacer { detach() }
+      let previous = self.content?.state
+      self.content = content
+      self.environment = environment
+      content.pacer.nativeList = self
+      awaitsRows = true
+      guard !environment.isTabContentHidden else { return }
+      if let previous, previous.header.id == content.state.header.id,
+        content.state.historyReads > previous.historyReads, let reader = content.liveRows
+      {
+        content.pacer.showCompletedPage(from: reader)
+      }
+      flushPendingRows()
+    }
+
+    func detach() {
+      if let pacer = content?.pacer, pacer.nativeList === self { pacer.nativeList = nil }
+      content = nil
+      environment = nil
+      awaitsRows = false
+      navigation = nil
+    }
+
+    func rowsDidChange() {
+      guard !awaitsRows else { return }
+      awaitsRows = true
+      MainRunLoop.perform { [weak self] in
+        MainActor.assumeIsolated {
+          self?.flushPendingRows()
+        }
+      }
+    }
+
+    func flushPendingRows() {
+      guard awaitsRows, let content, content.pacer.isShown, let environment else { return }
+      awaitsRows = false
+      let state = content.pacer.state(
+        content.state, reading: content.liveRows, trackingPublications: false)
+      content.pacer.warmup.warm(state.rows)
+      let rows = content.rows(for: state)
+      controller.locateMessage = content.locator(for: state, rows: rows)
+      controller.update(
+        rows: rows, state: state, actions: content.actions,
+        isCLI: content.isCLI, environment: environment)
+      content.rail.surface?.refreshPreview()
+      let turns = content.layout.turns(for: state)
+      let several = state.rows.lazy.filter { $0.role == .user }.prefix(2).count == 2
+      let hasPendingLink = controller.linkedMessageID() != nil
+      let next = Navigation(turns: turns, hasUserMessages: several)
+      guard navigation != next || hasPendingLink else { return }
+      navigation = next
+      guard !awaitsNavigation else { return }
+      awaitsNavigation = true
+      MainRunLoop.perform { [weak self] in
+        MainActor.assumeIsolated { self?.publishNavigation() }
+      }
+    }
+
+    private func publishNavigation() {
+      awaitsNavigation = false
+      guard let content, let navigation else { return }
+      let turns = navigation.turns
+      let hasUserMessages = navigation.hasUserMessages
+      if controller.linkedMessageID() != nil, let state = controller.state {
+        let displayed = TranscriptTableKeys.Displayed(
+          session: state.header.id, revision: state.revision)
+        if content.keys.focusedRevision != displayed { content.keys.focusedRevision = displayed }
+      }
+      if content.rail.turns != turns {
+        content.rail.setTurns(turns)
+        controller.reportVisibleRows(force: true)
+      }
+      if content.keys.hasUserMessages != hasUserMessages {
+        content.keys.hasUserMessages = hasUserMessages
+      }
+    }
+  }
+#endif
+
+// MARK: - TranscriptTableHeader
+
+/// What the table transcript's top row shows: the history's state, and the banners above the
+/// first message.
+nonisolated struct TranscriptTableHeader: Hashable, Sendable {
+  enum History: Hashable, Sendable {
+    case none
+    case offersOlder
+    case loading
+
+    static let loadTitle = String(localized: "Load earlier messages")
+    static let loadSymbol = "clock.arrow.circlepath"
+    static let loadIdentifier = "load-older-messages"
+    static let loadingTitle = String(localized: "Loading earlier messages…")
+    static let loadingIdentifier = "history-loading"
+  }
+
+  /// The sole control in this header, including a spacer when there is no earlier history.
+  var historyControl: History? {
+    guard plan == nil, superseded == nil, empty == nil else { return nil }
+    return history
+  }
+
+  /// The history control or the initial Chat progress caption can occupy the whole header.
+  var usesNativeHistoryCell: Bool {
+    guard plan == nil, superseded == nil else { return false }
+    guard let empty else { return true }
+    return !isCLI && history == .none && empty.isHydrating
+  }
+
+  var isCLI = false
+  var history: History = .none
+  /// The newer session this one was superseded by.
+  var superseded: EventSection?
+  /// The CLI style's plan, which scrolls with the rows.
+  var plan: EventSection?
+  /// The conversation, while it has no rows to show (its empty or loading state).
+  var empty: ConversationViewState?
+}
+
+// MARK: - TranscriptTableFooter
+
+/// What the table transcript's last row shows: requests, the working line and failures.
+nonisolated struct TranscriptTableFooter: Hashable, Sendable {
+  struct Working: Hashable, Sendable {
+    var isBlocked: Bool
+    var startedAt: Date?
+  }
+
+  var isCLI = false
+  /// The unanswered requests, as a conversation with no rows.
+  var decisions: ConversationViewState?
+  var startup: EventSection?
+  var working: Working?
+  var turnFailure: String?
+  var sessionError: String?
+
+  private var hasOtherContent: Bool {
+    decisions != nil || startup != nil || turnFailure != nil || sessionError != nil
+  }
+
+  /// A CLI turn waiting for its next output, with no surrounding request or error controls.
+  var standaloneCLIWorking: Working? {
+    isCLI && !hasOtherContent && working?.isBlocked == false ? working : nil
+  }
+
+  /// More complex footers include interactive requests, startup, failures or CLI styling.
+  var usesNativeWorkingLine: Bool {
+    !hasOtherContent && (working == nil || (!isCLI && working?.isBlocked == false))
+  }
+}
+
+// MARK: - TranscriptRowIndex
+
+/// The table's ordered IDs and their lookup positions. Moving the origin lets a history page
+/// retain the positions of every row following the page.
+nonisolated struct TranscriptRowIndex: Sendable {
+  private(set) var ids: [String] = []
+  private var places: [String: Int] = [:]
+  private var origin = 0
+
+  var hasRepeatedIDs: Bool { places.count != ids.count }
+
+  func index(of id: String) -> Int? {
+    places[id].map { $0 - origin }
+  }
+
+  mutating func replace(_ removed: Range<Int>, with incoming: [String]) {
+    let hadRepeats = hasRepeatedIDs
+    for id in ids[removed] { places[id] = nil }
+    ids.replaceSubrange(removed, with: incoming)
+    let end = removed.lowerBound + incoming.count
+    let delta = incoming.count - removed.count
+    let changed: Range<Int>
+    if delta != 0 && removed.lowerBound < ids.count - end {
+      // The suffix moved by delta. Keep its stored positions and reindex the shorter prefix.
+      origin -= delta
+      changed = 0..<end
+    } else {
+      changed = removed.lowerBound..<(delta == 0 ? end : ids.count)
+    }
+    for index in changed { places[ids[index]] = index + origin }
+
+    // Ambiguous IDs keep the last occurrence in display order.
+    if hadRepeats || hasRepeatedIDs {
+      origin = 0
+      places.removeAll(keepingCapacity: true)
+      for index in ids.indices { places[ids[index]] = index }
+    }
+  }
+}
+
+// MARK: - TranscriptToolSummary
+
+#if os(macOS) || os(iOS)
+  /// A regular group omits elapsed time. The older portion of a watched run keeps its
+  /// duration even after only one execution is left in the summary.
+  nonisolated struct TranscriptToolGroup {
+    let entries: [ToolEntry]
+    let showsRunTiming: Bool
+
+    var timing: ToolGroupTiming? { showsRunTiming ? ToolGroupTiming(entries) : nil }
+  }
+
+  extension TranscriptTableRow {
+    /// The tool summary when it is a Worked fold's only item.
+    nonisolated static func toolGroup(in items: [TranscriptItem]) -> Self? {
+      guard items.count == 1, let item = items.first else { return nil }
+      let row = Self(.segment(.init(segment: .item(item), decorations: [:], duration: nil)))
+      return row.toolGroup == nil ? nil : row
+    }
+
+    nonisolated var toolGroup: TranscriptToolGroup? {
+      guard case .segment(let segment) = content else { return nil }
+      switch segment.segment {
+      case .item(.tools(_, let entries)) where entries.count > 1:
+        return TranscriptToolGroup(entries: entries, showsRunTiming: false)
+      case .item(.toolFragment(.summary(let entries))) where !entries.isEmpty:
+        return TranscriptToolGroup(entries: entries, showsRunTiming: true)
+      default: return nil
+      }
+    }
+  }
+#endif
+
+// MARK: - TranscriptScrollFeed
+
+/// The list controller publishes scroll changes to the jump button and selection popup.
+@MainActor
+final class TranscriptScrollFeed {
+  /// Where the viewport's top is, in points below the rows' top, after any move.
+  var offsetChanged: (CGFloat) -> Void = { _ in }
+  /// Whether the reader is scrolling.
+  var scrollPhaseChanged: (Bool) -> Void = { _ in }
+  /// The rows moved under the selection popup.
+  var selectionMoved: () -> Void = {}
+
+  /// The viewport moved to `offset`.
+  func moved(to offset: CGFloat) {
+    offsetChanged(offset)
+    selectionMoved()
+  }
+
+  /// The reader started or stopped scrolling.
+  func phaseChanged(_ isScrolling: Bool) {
+    scrollPhaseChanged(isScrolling)
   }
 }

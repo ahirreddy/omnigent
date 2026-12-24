@@ -5,7 +5,74 @@
 
   @testable import OmnigentDesktopUpdate
 
-  /// The wrapper over Sparkle's updater: starting it, what it forwards and which aborts it reports.
+  @MainActor
+  final class FakeSparkleDriver: SparkleUpdaterDriver {
+    enum Write: Equatable {
+      case automaticChecks(Bool)
+      case automaticDownloads(Bool)
+    }
+
+    var storedChecks: Bool
+    var storedDownloads: Bool
+    var canCheckForUpdates = true
+    var allowsAutomaticUpdates = true
+    var lastUpdateCheckDate: Date?
+    var startError: (any Error)?
+    private(set) var writes: [Write] = []
+    private(set) var startCount = 0
+    private(set) var checkCount = 0
+
+    init(checks: Bool = true, downloads: Bool = false) {
+      storedChecks = checks
+      storedDownloads = downloads
+    }
+
+    var automaticallyChecksForUpdates: Bool {
+      get { storedChecks }
+      set {
+        storedChecks = newValue
+        writes.append(.automaticChecks(newValue))
+      }
+    }
+
+    var automaticallyDownloadsUpdates: Bool {
+      get { storedDownloads }
+      set {
+        storedDownloads = newValue
+        writes.append(.automaticDownloads(newValue))
+      }
+    }
+
+    func start() throws {
+      startCount += 1
+      if let startError { throw startError }
+    }
+
+    func checkForUpdates() { checkCount += 1 }
+  }
+
+  @MainActor
+  final class IssueLog {
+    var issues: [SparkleUpdaterIssue] = []
+    var summaries: [String] { issues.map(Self.summary) }
+
+    func updater(_ driver: FakeSparkleDriver) -> SparkleUpdater {
+      SparkleUpdater(reportIssue: { self.issues.append($0) }, makeUpdater: { _ in driver })
+    }
+
+    static func summary(_ issue: SparkleUpdaterIssue) -> String {
+      switch issue {
+      case .startFailed(let error): "start failed: \(describe(error))"
+      case .updateAborted(let error): "update aborted: \(describe(error))"
+      }
+    }
+
+    static func describe(_ error: any Error) -> String {
+      let nsError = error as NSError
+      return "\(nsError.domain) \(nsError.code)"
+    }
+  }
+
   @MainActor
   @Suite("Sparkle updater")
   struct SparkleUpdaterTests {
@@ -13,18 +80,18 @@
       NSError(domain: SUSparkleErrorDomain, code: Int(code.rawValue))
     }
 
-    @Test("the app's updater is Sparkle's own for the main bundle, and it waits for start")
+    @Test("the app's updater targets the main bundle and waits for start")
     func appUpdater() throws {
       let log = IssueLog()
       let updater = SparkleUpdater(reportIssue: { log.issues.append($0) })
       let sparkle = try #require(updater.updater as? SPUUpdater)
       #expect(sparkle.hostBundle == Bundle.main)
       #expect(!sparkle.sessionInProgress)
-      #expect(!updater.canCheckForUpdates, "nothing can check before start")
+      #expect(!updater.canCheckForUpdates)
       #expect(log.issues.isEmpty)
     }
 
-    @Test("Sparkle's no-update outcome is dropped, and every other abort is reported")
+    @Test("Sparkle's no-update outcome is dropped while every other abort is reported")
     func aborts() throws {
       let log = IssueLog()
       let updater = SparkleUpdater(reportIssue: { log.issues.append($0) })
@@ -42,30 +109,25 @@
         ])
     }
 
-    @Test("start starts Sparkle once and reports nothing when it starts")
-    func startSucceeds() throws {
-      let driver = FakeSparkleDriver()
-      let log = IssueLog()
-      try log.updater(driver).start()
-      #expect(driver.startCount == 1)
-      #expect(log.issues.isEmpty)
-    }
+    @Test("start succeeds cleanly or reports and throws startFailed")
+    func startLifecycle() throws {
+      let okDriver = FakeSparkleDriver()
+      let okLog = IssueLog()
+      try okLog.updater(okDriver).start()
+      #expect(okDriver.startCount == 1 && okLog.issues.isEmpty)
 
-    @Test("a start Sparkle refuses is reported as startFailed and thrown")
-    func startFails() {
-      let driver = FakeSparkleDriver()
+      let failingDriver = FakeSparkleDriver()
       let refusal = sparkleError(.invalidFeedURLError)
-      driver.startError = refusal
-      let log = IssueLog()
-      let updater = log.updater(driver)
+      failingDriver.startError = refusal
+      let failLog = IssueLog()
+      let updater = failLog.updater(failingDriver)
       let thrown = #expect(throws: SparkleUpdaterIssue.self) { try updater.start() }
       let expected = "start failed: \(IssueLog.describe(refusal))"
       #expect(thrown.map(IssueLog.summary) == expected)
-      #expect(log.summaries == [expected])
-      #expect(driver.startCount == 1)
+      #expect(failLog.summaries == [expected] && failingDriver.startCount == 1)
     }
 
-    @Test("Check for Updates and the settings go straight to Sparkle")
+    @Test("Check for Updates and update preferences forward straight to Sparkle")
     func forwards() {
       let checked = Date(timeIntervalSince1970: 1_800_000_000)
       let driver = FakeSparkleDriver(checks: false, downloads: true)
@@ -73,17 +135,14 @@
       driver.allowsAutomaticUpdates = false
       driver.lastUpdateCheckDate = checked
       let updater = IssueLog().updater(driver)
-      #expect(!updater.canCheckForUpdates)
-      #expect(!updater.allowsAutomaticUpdates)
+      #expect(!updater.canCheckForUpdates && !updater.allowsAutomaticUpdates)
       #expect(updater.lastUpdateCheckDate == checked)
-      #expect(!updater.automaticallyChecksForUpdates)
-      #expect(updater.automaticallyDownloadsUpdates)
+      #expect(!updater.automaticallyChecksForUpdates && updater.automaticallyDownloadsUpdates)
       updater.automaticallyChecksForUpdates = true
       updater.automaticallyDownloadsUpdates = false
       #expect(driver.writes == [.automaticChecks(true), .automaticDownloads(false)])
       updater.checkForUpdates()
-      #expect(driver.checkCount == 1)
-      #expect(driver.startCount == 0, "checking never starts the scheduler")
+      #expect(driver.checkCount == 1 && driver.startCount == 0)
     }
   }
 #endif

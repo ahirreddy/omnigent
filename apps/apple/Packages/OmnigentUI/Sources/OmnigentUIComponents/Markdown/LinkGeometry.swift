@@ -1,6 +1,12 @@
 import CoreGraphics
 import Foundation
 
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
 /// A link's place in a text, as a layout numbers characters: by UTF-16 unit from the start of
 /// each paragraph, where a line break ends a paragraph and is not counted.
 /// ``LinkGeometry/spans(in:)`` finds them.
@@ -160,3 +166,172 @@ nonisolated enum LinkGeometry {
   }
 
 }
+
+#if os(macOS)
+  enum FileCitationMenu {
+    static func menu(_ copy: @escaping @MainActor () -> Void) -> NSMenu {
+      let target = TranscriptMenuAction(copy)
+      let item = NSMenuItem(
+        title: "Copy Path", action: #selector(TranscriptMenuAction.performAction(_:)),
+        keyEquivalent: "")
+      item.target = target
+      item.representedObject = target
+      item.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil)
+      let menu = NSMenu()
+      menu.addItem(item)
+      return menu
+    }
+  }
+#else
+  enum FileCitationMenu {
+    static func action(_ copy: @escaping @MainActor () -> Void) -> UIAction {
+      UIAction(title: "Copy Path", image: UIImage(systemName: "doc.on.doc")) { _ in copy() }
+    }
+  }
+#endif
+
+#if os(macOS)
+  /// Reassert the pointing hand after the window updates its cursors until the pointer leaves.
+  final class LinkHandTurns {
+    private var observer: CFRunLoopObserver?
+    private let turnEnded: @MainActor () -> Void
+
+    init(_ turnEnded: @escaping @MainActor () -> Void) {
+      self.turnEnded = turnEnded
+    }
+
+    /// Whether each turn's end is reported.
+    var isWatching = false {
+      didSet {
+        guard isWatching != oldValue else { return }
+        if isWatching { start() } else { stop() }
+      }
+    }
+
+    private func start() {
+      let turnEnded = turnEnded
+      let observer = CFRunLoopObserverCreateWithHandler(
+        nil, CFRunLoopActivity.beforeWaiting.rawValue, true, CFIndex.max
+      ) { _, _ in
+        MainActor.assumeIsolated { turnEnded() }
+      }
+      CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+      self.observer = observer
+    }
+
+    /// Reports a turn's end now, as the run loop does before it sleeps; for tests, whose loop
+    /// never sleeps.
+    func endTurn() {
+      guard isWatching else { return }
+      turnEnded()
+    }
+
+    private func stop() {
+      if let observer { CFRunLoopObserverInvalidate(observer) }
+      observer = nil
+    }
+
+    /// Where the pointer rests in `window` as a turn ends, or `nil` when the hand should be left
+    /// alone: a selection drag keeps the text's I-beam, and a window behind another app's sets
+    /// nothing. `location` stands in for the real pointer in tests.
+    func restingLocation(in window: NSWindow?, given location: (() -> NSPoint)?) -> NSPoint? {
+      guard NSEvent.pressedMouseButtons == 0, let window, window.isKeyWindow else { return nil }
+      return location?() ?? window.mouseLocationOutsideOfEventStream
+    }
+  }
+
+  protocol MacMarkdownLinkOwner: AnyObject {
+    var openURL: ((URL) -> Void)? { get }
+  }
+
+  /// The selectable label is also the delegate of its shared field editor.
+  class MacMarkdownLinkField: NSTextField, NSTextViewDelegate {
+    override static var cellClass: AnyClass? {
+      get { MacMarkdownLinkFieldCell.self }
+      set { super.cellClass = newValue }
+    }
+
+    weak var linkOwner: (any MacMarkdownLinkOwner)?
+    fileprivate var openURL: ((URL) -> Void)? { linkOwner?.openURL }
+
+    func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+      guard let url = link as? URL else { return false }
+      openURL?(url)
+      return true
+    }
+  }
+
+  private final class MacMarkdownLinkFieldCell: NSTextFieldCell {
+    override func accessibilityChildren() -> [Any] {
+      guard let field = unsafe controlView as? MacMarkdownLinkField else { return [] }
+      let text = attributedStringValue
+      return MessageTextDocument.links(in: text).map { link in
+        FieldLink(url: link.url, range: link.range, field: field, parent: self)
+      }
+    }
+  }
+
+  /// A link in the static text cell opens in the same transcript as a field-editor click.
+  private nonisolated final class FieldLink: NSAccessibilityElement {
+    private let url: URL
+    private let range: NSRange
+    private weak var field: MacMarkdownLinkField?
+
+    @MainActor init(url: URL, range: NSRange, field: MacMarkdownLinkField, parent: NSTextFieldCell)
+    {
+      self.url = url
+      self.range = range
+      self.field = field
+      super.init()
+      setAccessibilityRole(.link)
+      setAccessibilitySubrole(NSAccessibility.Subrole(rawValue: "AXTextLink"))
+      setAccessibilityLabel(field.attributedStringValue.attributedSubstring(from: range).string)
+      setAccessibilityURL(url)
+      setAccessibilityParent(parent)
+    }
+
+    override func accessibilityFrame() -> NSRect {
+      let field = field
+      let range = range
+      return MainActor.assumeIsolated {
+        guard let field, NSMaxRange(range) <= field.attributedStringValue.length else {
+          return .zero
+        }
+        return field.cell?.accessibilityFrame(for: range) ?? .zero
+      }
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+      let field = field
+      let url = url
+      let range = range
+      return MainActor.assumeIsolated {
+        guard let field, unsafe field.window != nil, let openURL = field.openURL,
+          MessageTextDocument.links(in: field.attributedStringValue).contains(where: {
+            $0.range == range && $0.url == url
+          })
+        else { return false }
+        openURL(url)
+        return true
+      }
+    }
+  }
+#endif
+
+#if os(iOS)
+  extension FileCitationMenu {
+    /// Resolve selections in the same UTF-16 coordinates used to build the native document.
+    static func selection(
+      _ range: NSRange, in citations: [(range: NSRange, path: String)],
+      copy: @escaping @MainActor (String) -> Void, suggestions: [UIMenuElement]
+    ) -> UIMenu? {
+      guard range.length > 0,
+        let path = citations.first(where: { NSIntersectionRange($0.range, range) == range })?.path
+      else { return nil }
+      var children = Array(suggestions.prefix(1))
+      children.append(UIMenu(options: .displayInline, children: [action { copy(path) }]))
+      children += suggestions.dropFirst()
+      return UIMenu(children: children)
+    }
+  }
+#endif

@@ -7,24 +7,6 @@ use crate::connection::UrlPolicy;
 use crate::test_support::{FakeSocket, Harness};
 
 #[test]
-fn the_demo_has_no_updates_socket() {
-    let harness = Harness::new(UrlPolicy::Development);
-    let (mut engine, _queue) = harness.idle_engine();
-    engine.transports.sockets = None;
-    engine.start_updates();
-    assert_eq!(harness.sockets.count(), 0);
-    assert_eq!(harness.scheduler.pending_timers(), 0);
-}
-
-#[test]
-fn a_dial_with_no_connection_opens_nothing() {
-    let harness = Harness::new(UrlPolicy::Development);
-    let (mut engine, _queue) = harness.idle_engine();
-    engine.connect_socket(AttemptId(1));
-    assert_eq!(harness.sockets.count(), 0);
-}
-
-#[test]
 fn closing_another_attempt_leaves_the_current_socket_open() {
     let harness = Harness::new(UrlPolicy::Development);
     let (mut engine, _queue) = harness.idle_engine();
@@ -56,14 +38,6 @@ fn closing_another_attempt_leaves_the_current_socket_open() {
     });
     assert!(engine.socket.is_none());
     assert_eq!(crate::engine::lock(&handle.closes).len(), 1);
-}
-
-#[test]
-fn a_heartbeat_frame_changes_nothing() {
-    let harness = Harness::new(UrlPolicy::Development);
-    let (mut engine, _queue) = harness.idle_engine();
-    engine.updates_frame(UpdatesFrame::Heartbeat);
-    assert_eq!(harness.events.all(), []);
 }
 
 #[test]

@@ -16,7 +16,12 @@ const TITLE_INSTRUCTIONS_PATH: &str = "/v1/settings/session-title-instructions";
 pub const DEFAULT_TITLE_INSTRUCTIONS_MAX_CHARS: u64 = 4000;
 
 /// The caller's saved title instructions and the limit the server enforces.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(uniffi::Record),
+    uniffi(name = "SessionTitleInstructionsRecord")
+)]
 pub struct SessionTitleInstructions {
     /// Saved guidance; `None` when only the server's or the default title prompt applies.
     pub instructions: Option<String>,

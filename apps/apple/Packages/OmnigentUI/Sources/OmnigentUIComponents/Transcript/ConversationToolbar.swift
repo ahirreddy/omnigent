@@ -1,4 +1,5 @@
 import Foundation
+import OmnigentCoreFFI
 import OmnigentPlatform
 
 #if os(macOS)
@@ -370,6 +371,372 @@ private final class ConversationControls: NativeSlot {
           .action(.init(title: "Close Pane", symbol: "xmark.rectangle") { close(focused) }))
       }
       return menu
+    }
+  }
+#endif
+
+// MARK: - SessionHarnessToolbar
+
+/// The focused conversation's pickers use the same choices and callbacks as its composer.
+struct SessionHarnessMenus {
+  let configuration: ConfigurationMenu?
+  let offersModel: Bool
+  let offersEffort: Bool
+  let approval: NativeApprovalMenu?
+
+  init?(state: ComposerViewState, actions: ComposerActions) {
+    guard state.purpose == .session, state.isEditable, !state.isReadOnly else { return nil }
+    configuration = state.configuration.map {
+      ConfigurationMenu(configuration: $0, actions: actions)
+    }
+    if let config = state.configuration {
+      offersModel =
+        (actions.selectModel != nil && !config.visibleModels.isEmpty)
+        || (actions.extras.setSmartRouting != nil && config.smartRouting != .unavailable)
+      offersEffort =
+        actions.selectEffort != nil && !config.efforts.isEmpty && !config.isSmartRoutingOn
+    } else {
+      offersModel = false
+      offersEffort = false
+    }
+    if let modes = state.approvalModes, let select = actions.extras.selectApprovalMode,
+      modes.options.contains(where: \.isSwitchable)
+    {
+      approval = NativeApprovalMenu(modes: modes, style: .footer, select: select)
+    } else {
+      approval = nil
+    }
+    if !offersModel && !offersEffort && approval == nil { return nil }
+  }
+}
+
+extension NativeViewContext {
+  var usesCompactHeightComposer: Bool {
+    get { self[CompactHeightComposer.self] }
+    set { self[CompactHeightComposer.self] = newValue }
+  }
+
+  private enum CompactHeightComposer: NativeContextKey {
+    static let defaultValue = false
+  }
+
+  var usesPhonePortraitComposer: Bool {
+    get { self[UsesPhonePortraitComposerOption.self] }
+    set { self[UsesPhonePortraitComposerOption.self] = newValue }
+  }
+
+  private enum UsesPhonePortraitComposerOption: NativeContextKey {
+    static let defaultValue: Bool = false
+  }
+  var showsModelInSessionToolbar: Bool {
+    get { self[ShowsModelInSessionToolbarOption.self] }
+    set { self[ShowsModelInSessionToolbarOption.self] = newValue }
+  }
+
+  private enum ShowsModelInSessionToolbarOption: NativeContextKey {
+    static let defaultValue: Bool = false
+  }
+  var showsApprovalsInSessionToolbar: Bool {
+    get { self[ShowsApprovalsInSessionToolbarOption.self] }
+    set { self[ShowsApprovalsInSessionToolbarOption.self] = newValue }
+  }
+
+  private enum ShowsApprovalsInSessionToolbarOption: NativeContextKey {
+    static let defaultValue: Bool = false
+  }
+
+  var usesVerticalSessionToolbar: Bool {
+    get { self[VerticalToolbar.self] }
+    set { self[VerticalToolbar.self] = newValue }
+  }
+
+  private enum VerticalToolbar: NativeContextKey {
+    static let defaultValue = false
+  }
+}
+
+#if os(iOS)
+  struct PhoneInspectorToggle {
+    @NativeValue var isPresented: Bool
+
+    var title: String { isPresented ? "Close right sidebar" : "Open right sidebar" }
+
+    func makeView(in context: NativeViewContext) -> NativeView {
+      let action = ContentAction(
+        title, symbol: isPresented ? "sidebar.trailing.fill" : "sidebar.trailing",
+        iconOnly: true, in: context
+      ) { isPresented.toggle() }
+      return action.named("toggle-inspector")
+    }
+
+    var menuEntry: TabMenuEntry {
+      .action(
+        .init(title: title, symbol: "sidebar.trailing", identifier: "toggle-inspector") {
+          isPresented.toggle()
+        })
+    }
+  }
+
+  struct SessionHarnessToolbar {
+    let menus: SessionHarnessMenus
+    let sessionID: String
+
+    func makeView(in context: NativeViewContext) -> NativeView {
+      let column = NativeStack(.vertical, spacing: 6, alignment: .center)
+      if let menu = menus.configuration {
+        let configuration = menu.configuration
+        if menus.offersModel {
+          let button = contentMenu("Model", symbol: "cpu", in: context) {
+            menu.availableChoices(menu.agentChoices + menu.modelChoices)
+          }
+          if let harness = configuration.harness ?? configuration.selectedAgent?.harness,
+            let image = AgentHarnessImageKey(
+              identifier: harness, scheme: context.colorScheme,
+              scale: context.displayScale
+            ).image()
+          {
+            button.configuration?.image = image.withRenderingMode(.alwaysOriginal)
+          }
+          button.isEnabled = !configuration.isApplying
+          button.accessibilityValue = configuration.modelTitle
+          column.append(button.named("session-toolbar-model"))
+        }
+        if menus.offersEffort {
+          let button = contentMenu(
+            "Reasoning effort", symbol: "gauge.with.dots.needle.67percent",
+            in: context
+          ) { menu.availableChoices(menu.effortChoices) }
+          button.isEnabled = !configuration.isApplying
+          button.accessibilityValue = configuration.effortTitle ?? configuration.defaultEffortTitle
+          column.append(button.named("session-toolbar-effort"))
+        }
+      }
+      if let approval = menus.approval {
+        let button = contentMenu(
+          "Approval mode", symbol: approval.modes.selected?.risk.systemImage ?? "shield",
+          in: context
+        ) { approval.toolbarEntries }
+        if approval.modes.selected?.risk == .fullAccess { button.tintColor = .systemOrange }
+        button.accessibilityValue = approval.modes.selected?.label ?? "Not reported"
+        column.append(button.named("session-toolbar-approvals"))
+      }
+      return column
+    }
+  }
+
+  extension NativeApprovalMenu {
+    var toolbarEntries: [TabMenuEntry] {
+      options.map { option in
+        .action(
+          .init(
+            title: option.label,
+            symbol: modes.selectedID == option.id ? "checkmark" : option.risk.systemImage,
+            identifier: "composer-approval-mode-\(option.id)", help: option.detail,
+            enabled: canSelect(option)
+          ) {
+            choose(option.id)
+          })
+      }
+    }
+  }
+#endif
+
+// MARK: - PresenceAvatars
+
+extension ConversationToolbar {
+  /// The others viewing the session, from its presence section.
+  static func otherViewers(_ state: ConversationViewState) -> [SectionReading.Viewer] {
+    guard let presence = state.section("presence") else { return [] }
+    return PresenceAvatars.others(SectionReading.viewers(presence), selfName: state.viewerName)
+  }
+}
+
+extension TitlebarTrailingItems {
+  /// The presence avatars' width, in button widths: one for an avatar, two for more.
+  static func presence(_ state: ConversationViewState, isRegular: Bool) -> Int {
+    guard isRegular else { return 0 }
+    return min(ConversationToolbar.otherViewers(state).count, 2)
+  }
+}
+
+/// Who else is viewing the session, in the toolbar (the web's `PresenceAvatars`): up to three
+/// avatars, idle ones dimmed, then "+N"; each names the viewer on hover. The viewer's own
+/// presence is left out, and nothing shows while no one else is here.
+struct PresenceAvatars {
+  let viewers: [SectionReading.Viewer]
+
+  /// The most avatars shown before "+N".
+  static let limit = 3
+
+  /// The viewers to show: everyone but `selfName`.
+  static func others(_ viewers: [SectionReading.Viewer], selfName: String?) -> [SectionReading
+    .Viewer]
+  {
+    viewers.filter { $0.name != selfName }
+  }
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let line = NativeStack(.horizontal, spacing: Theme.Spacing.extraSmall, alignment: .center)
+    for viewer in viewers.prefix(Self.limit) {
+      let avatar = AuthorAvatar(
+        name: viewer.name, initials: viewer.initials, size: 22, isIdle: viewer.isIdle
+      )
+      .makeView(in: context)
+      avatar.explain(viewer.isIdle ? "\(viewer.name) (idle)" : viewer.name)
+      line.append(avatar)
+    }
+    let overflow = viewers.dropFirst(Self.limit)
+    if !overflow.isEmpty {
+      let count = contentLabel(
+        "+\(overflow.count)", font: context.font(.caption2, weight: .semibold),
+        color: .secondaryText, lines: 1)
+      count.explain(overflow.map(\.name).joined(separator: ", "))
+      line.append(count)
+    }
+    line.describeContent("Also viewing: \(viewers.map(\.name).joined(separator: ", "))")
+    line.isHidden = viewers.isEmpty
+    return line.named("header-presence")
+  }
+}
+
+// MARK: - LiveTranscript
+
+extension TitlebarTrailingItems {
+  /// The conversation screen's trailing toolbar items, in button widths: Agent info, the
+  /// session menu, Share and the right-panel toggle, and a width for the gaps and margins of
+  /// the glass group that holds them.
+  static func count(
+    _ state: ConversationViewState, hasShare: Bool, tabsInTitlebar: Bool, isRegular: Bool
+  ) -> Int {
+    var items = 2
+    if let info = state.agentInfo, !(info.tools.isEmpty && info.policies.isEmpty) { items += 1 }
+    if tabsInTitlebar { items += 1 }
+    if hasShare, isRegular { items += 1 }
+    #if os(macOS)
+      if state.sandbox != nil { items += 1 }
+      if let browser = state.browserTarget { items += BrowserTargetChip.width(browser.choice) }
+    #endif
+    return items + presence(state, isRegular: isRegular)
+  }
+
+  /// The Chat / Terminal switch leading the trailing items (82 points and the gap beside it),
+  /// in button widths.
+  static let viewSwitch = 3
+}
+
+// MARK: - BrowserTargetMenu
+
+/// Which browser a session's agent drives through Chrome DevTools.
+nonisolated public enum BrowserTargetChoice: String, CaseIterable, Hashable, Sendable {
+  /// Omnigent picks, and asks once when both browsers would do.
+  case auto
+  /// The Mac app's browser, with the owner's logins.
+  case local
+  /// The browser on the agent's machine, which works while the Mac sleeps.
+  case remote
+
+  /// The menu's order: the two browsers, then letting Omnigent pick.
+  public static let menuOrder: [Self] = [.local, .remote, .auto]
+
+  /// The name the chip and the menu give it.
+  public var title: String {
+    switch self {
+    case .auto: "Auto"
+    case .local: "This Mac"
+    case .remote: "Agent\u{2019}s machine"
+    }
+  }
+
+  /// The SF Symbol beside the name.
+  public var systemImage: String {
+    switch self {
+    case .auto: "wand.and.stars"
+    case .local: "laptopcomputer"
+    case .remote: "cloud"
+    }
+  }
+}
+
+/// The session's browser choice, for the Mac toolbar's chip and the iOS title menu.
+nonisolated public struct BrowserTargetState: Hashable, Sendable {
+  /// The current choice.
+  public var choice: BrowserTargetChoice
+  /// Why this Mac's browser can't be chosen; `nil` when it can.
+  public var localUnavailableReason: String?
+
+  /// Why a session others can see or write to can't use the owner's browser. The server's 403
+  /// shows as this too.
+  public static let ownerOnly =
+    "Only the owner of an unshared session can use this Mac\u{2019}s browser."
+  /// That each browser keeps its own logins.
+  public static let separateLogins =
+    "Logins and cookies don\u{2019}t carry over between this Mac and the agent\u{2019}s machine."
+
+  /// Creates the state.
+  /// - Parameters:
+  ///   - choice: The current choice.
+  ///   - localUnavailableReason: Why This Mac is disabled; `nil` enables it.
+  public init(choice: BrowserTargetChoice, localUnavailableReason: String? = nil) {
+    self.choice = choice
+    self.localUnavailableReason = localUnavailableReason
+  }
+
+  /// Whether `option` can be picked: This Mac only where the session allows it.
+  public func allows(_ option: BrowserTargetChoice) -> Bool {
+    option != .local || localUnavailableReason == nil
+  }
+
+  /// What the chip says to VoiceOver and on hover.
+  var summary: String { "Browser: \(choice.title)" }
+}
+
+/// The browser choices with a check on the current one, then why This Mac is off (when it is)
+/// and that logins don't carry over.
+struct BrowserTargetMenuItems {
+  let state: BrowserTargetState
+  let choose: @MainActor (BrowserTargetChoice) -> Void
+
+  var entries: [TabMenuEntry] {
+    var menu = BrowserTargetChoice.menuOrder.map { option in
+      TabMenuEntry.action(
+        .init(
+          title: option.title, symbol: option == state.choice ? "checkmark" : option.systemImage,
+          identifier: "browser-target-\(option.rawValue)", enabled: state.allows(option)
+        ) {
+          if state.choice != option, state.allows(option) { choose(option) }
+        })
+    }
+    menu.append(.divider)
+    for note in [state.localUnavailableReason, BrowserTargetState.separateLogins].compactMap({ $0 })
+    {
+      menu.append(.action(.init(title: note, enabled: false) {}))
+    }
+    return menu
+  }
+
+  var submenu: TabMenuEntry {
+    .submenu(
+      state.summary, entries, symbol: state.choice.systemImage, identifier: "header-browser-target")
+  }
+}
+
+#if os(macOS)
+  struct BrowserTargetChip {
+    let state: BrowserTargetState
+    let choose: @MainActor (BrowserTargetChoice) -> Void
+    static func width(_ choice: BrowserTargetChoice) -> Int {
+      choice == .remote ? 4 : 3
+    }
+
+    func makeView(in context: NativeViewContext) -> NativeView {
+      let button = contentMenu(
+        state.choice.title, symbol: state.choice.systemImage, iconOnly: false, in: context
+      ) {
+        BrowserTargetMenuItems(state: state, choose: choose).entries
+      }
+      button.explain(state.summary)
+      button.describeContent(state.summary)
+      return button.named("header-browser-target")
     }
   }
 #endif

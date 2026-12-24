@@ -1,3 +1,4 @@
+import OmnigentCoreFFI
 public import OmnigentPlatform
 
 #if os(macOS)
@@ -299,5 +300,426 @@ private final class AutomationSwitch: NativeSlot {
     #else
       setPaused(!toggle.isOn)
     #endif
+  }
+}
+
+// MARK: - AutomationRunRowView
+
+/// A run opens its session. Pull requests and task controls have their own hit regions.
+struct AutomationRunRowView {
+  let run: AutomationRunRow
+  let open: (@MainActor () -> Void)?
+  var openPullRequest: (@MainActor (URL) -> Void)?
+  var taskActions = WorkflowDetailActions()
+
+  func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let view = AutomationRunContent(frame: .zero)
+    view.show(self, in: context)
+    return view
+  }
+
+  fileprivate var tasks: WorkflowRunRowState? { run.tasks.flatMap { $0.steps.isEmpty ? nil : $0 } }
+
+  fileprivate func header(in context: NativeViewContext) -> NativeView {
+    let compact = context.layoutWidth == .compact
+    let bar = NativeStack(
+      compact ? .vertical : .horizontal, spacing: compact ? 0 : Theme.Spacing.small,
+      alignment: compact ? .fill : .start)
+    let row = NativeStack(
+      .horizontal, spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.small),
+      alignment: run.failureReason == nil ? .center : .start)
+    row.append(SizedContent(indicator(in: context), width: 20, height: 20))
+    row.append(summary(in: context), share: 1)
+    if let open {
+      let button = PressableContent(row, label: run.timestamp, in: context, action: open)
+      button.button.identify("automation-run-\(run.id)")
+      bar.append(button, share: compact ? 0 : 1)
+    } else {
+      bar.append(row.named("automation-run-\(run.id)"), share: compact ? 0 : 1)
+    }
+    let controls = NativeStack(
+      .horizontal, spacing: Theme.Spacing.small,
+      insets: .init(
+        top: compact ? 0 : Theme.Spacing.small, leading: compact ? 40 : 0,
+        trailing: Theme.Spacing.small))
+    let summary = run.pullRequestSummary.flatMap { run.pullRequests.isEmpty ? nil : $0 }
+    if let summary { controls.append(pullRequests(summary, in: context)) }
+    if let tasks {
+      controls.append(WorkflowRunControls(run: tasks, actions: taskActions).makeView(in: context))
+    }
+    if summary != nil || tasks != nil { bar.append(controls) }
+    return bar
+  }
+
+  private func summary(in context: NativeViewContext) -> NativeView {
+    let font = context.font(.callout)
+    var values: [NativeView] = [contentLabel(run.timestamp, font: font)]
+    if let duration = run.duration {
+      values.append(contentLabel(duration, font: font, color: .secondaryText))
+    }
+    if let cost = run.sessionCost {
+      values.append(
+        contentLabel(cost, font: font, color: .secondaryText).named("automation-run-cost-\(run.id)")
+      )
+    }
+    if let label = run.statusLabel, !run.needsApproval {
+      values.append(contentLabel(label, font: font, color: .secondaryText))
+    }
+    let line = FlowLayout(spacing: Theme.Spacing.small, views: values)
+    let text = NativeStack(spacing: Theme.Spacing.tiny, views: [line])
+    let warning = Theme.warning.resolve(in: context)
+    if run.needsApproval {
+      text.append(
+        contentLabel("Session needs approval · Open to review", font: font, color: warning)
+          .named("automation-run-approval-\(run.id)"))
+    }
+    if let status = run.statusText {
+      let label = contentLabel(
+        "\(status.label): \(status.text)", font: font,
+        color: status.isFailure ? warning : .secondaryText, lines: 1)
+      label.explain(status.text)
+      text.append(label.named("automation-run-status-text-\(run.id)"))
+    }
+    if let reason = run.failureReason {
+      let prefix = run.failureStage.map { "\($0) · " } ?? ""
+      text.append(contentLabel(prefix + reason, font: font, color: .secondaryText))
+    }
+    return text
+  }
+
+  private func pullRequests(_ summary: String, in context: NativeViewContext) -> NativeView {
+    let button = contentMenu(summary, symbol: "arrow.triangle.pull", iconOnly: false, in: context) {
+      run.pullRequests.map { item in
+        let subtitle = "\(item.status) · \(item.repository) · \(item.origin)"
+        return .action(
+          .init(title: "\(item.number) \(item.title) — \(subtitle)") { openPullRequest?(item.url) })
+      }
+    }
+    button.describeContent("\(summary). Show pull requests")
+    return button.named("automation-run-prs-\(run.id)")
+  }
+
+  private func indicator(in context: NativeViewContext) -> NativeView {
+    let view: NativeView
+    let label: String
+    switch run.indicator {
+    case .failed:
+      view = contentIcon("exclamationmark.triangle.fill", color: .systemRed)
+      label = "Failed"
+    case .skipped:
+      view = contentIcon("calendar.badge.minus")
+      label = "Skipped"
+    case .inFlight:
+      view = inspectorSpinner(compact: true)
+      label = "In progress"
+    case .sessionRunning:
+      view = inspectorSpinner(compact: true)
+      label = "Session still running"
+    case .unread:
+      view = contentIcon("circle.fill", size: 8, color: Theme.unread.resolve(in: context))
+      label = "Unread"
+    case .completed, .queued:
+      view = contentIcon(
+        "circle.fill", size: 8, color: NativeColor.secondaryText.withAlphaComponent(0.4))
+      label = run.indicator == .completed ? "Completed" : "Queued"
+    }
+    view.explain(label)
+    view.describeContent(label)
+    return view
+  }
+}
+
+final class AutomationRunContent: NativeSlot {
+  private let body = NativeStack()
+  private let strip = NativeSlot()
+  private let highlight = NativeSlot()
+  private let hover = NativeSlot()
+  private var highlighted = false
+  private var opensSession = false
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    let background = NativeLayoutView(frame: .zero)
+    background.addSubview(highlight)
+    background.addSubview(hover)
+    body.backdrop = background
+    content = body
+    hover.isHidden = true
+    #if os(macOS)
+      addTrackingArea(
+        NSTrackingArea(
+          rect: .zero, options: [.inVisibleRect, .activeInKeyWindow, .mouseEnteredAndExited],
+          owner: self))
+    #endif
+  }
+
+  func show(_ model: AutomationRunRowView, in context: NativeViewContext) {
+    let run = model.run
+    opensSession = model.open != nil
+    var views = [model.header(in: context)]
+    if run.failureReason != nil, let detail = run.errorDetail {
+      let text = reviewText(detail, font: context.font(.callout), color: .secondaryText)
+      text.identify("automation-run-detail-\(run.id)")
+      views.append(
+        NativeStack(
+          insets: .init(
+            leading: 40, bottom: Theme.Spacing.small,
+            trailing: Theme.Spacing.medium), views: [text]))
+    }
+    if let tasks = model.tasks {
+      let config = WorkflowRunStrip(run: tasks, actions: model.taskActions)
+      if let mounted = strip.content {
+        config.update(mounted, in: context)
+      } else {
+        strip.content = config.makeView(in: context)
+      }
+      let padded = NativeStack(
+        insets: .init(
+          leading: 40, bottom: Theme.Spacing.small,
+          trailing: Theme.Spacing.medium), views: [strip])
+      views.append(padded)
+    } else {
+      strip.content = nil
+    }
+    body.setViews(views)
+    hover.content = ThemeBackdrop(.card(tint: .hover), in: context, radius: Theme.Radius.medium)
+    highlight.content = ThemeBackdrop(
+      .card(tint: .warning.opacity(0.18)), in: context, radius: Theme.Radius.medium)
+    setHighlighted(run.isHighlighted, animate: !context.accessibilityReduceMotion)
+  }
+
+  private func setHighlighted(_ active: Bool, animate: Bool) {
+    let fade = highlighted && !active && animate
+    highlighted = active
+    #if os(macOS)
+      if fade {
+        NSAnimationContext.runAnimationGroup { animation in
+          animation.duration = 1.2
+          highlight.animator().alphaValue = 0
+        }
+      } else {
+        highlight.alphaValue = active ? 1 : 0
+      }
+    #else
+      UIView.animate(withDuration: fade ? 1.2 : 0) { self.highlight.alpha = active ? 1 : 0 }
+    #endif
+  }
+
+  #if os(macOS)
+    override func mouseEntered(with event: NSEvent) { hover.isHidden = !opensSession }
+    override func mouseExited(with event: NSEvent) { hover.isHidden = true }
+  #endif
+}
+
+// MARK: - AutomationShareSheet
+
+/// "Share this automation" or "Share this workflow": the people and groups it is shared with,
+/// at Read access only, as the web's dialog for an automation or a workflow.
+nonisolated public struct AutomationShareState: Hashable, Sendable {
+  /// What is shared.
+  public enum Subject: Hashable, Sendable {
+    /// An automation: each run's session goes to the people below.
+    case automation
+    /// A saved workflow: they may view, run and copy it.
+    case workflow
+  }
+
+  /// One grantee.
+  public struct Person: Hashable, Sendable, Identifiable {
+    /// The id or email sent to the server.
+    public var id: String
+    /// Their name; the id follows when it differs.
+    public var name: String
+
+    /// Creates a person.
+    public init(id: String, name: String) {
+      self.id = id
+      self.name = name
+    }
+  }
+
+  /// Who it is shared with.
+  public var people: [Person]
+  /// The automation continues one session, whose shares the list replaces on each run.
+  public var continuesSession: Bool
+  /// The list is being read.
+  public var isLoading: Bool
+  /// A change is in flight.
+  public var isSaving: Bool
+  /// Why the list could not be read or the last change failed.
+  public var errorMessage: String?
+  /// What is shared.
+  public var subject: Subject
+
+  /// Creates the state.
+  public init(
+    people: [Person] = [], continuesSession: Bool = false, isLoading: Bool = false,
+    isSaving: Bool = false, errorMessage: String? = nil, subject: Subject = .automation
+  ) {
+    self.subject = subject
+    self.people = people
+    self.continuesSession = continuesSession
+    self.isLoading = isLoading
+    self.isSaving = isSaving
+    self.errorMessage = errorMessage
+  }
+}
+
+/// The automation share sheet.
+public struct AutomationShareSheet {
+  fileprivate let state: AutomationShareState
+  fileprivate let add: @MainActor (String) -> Void
+  fileprivate let remove: @MainActor (String) -> Void
+  fileprivate let done: @MainActor () -> Void
+
+  /// Creates the sheet.
+  /// - Parameters:
+  ///   - state: The grants.
+  ///   - add: Share with a person or group.
+  ///   - remove: Stop sharing with one.
+  ///   - done: Close.
+  public init(
+    state: AutomationShareState, add: @escaping @MainActor (String) -> Void,
+    remove: @escaping @MainActor (String) -> Void, done: @escaping @MainActor () -> Void
+  ) {
+    self.state = state
+    self.add = add
+    self.remove = remove
+    self.done = done
+  }
+
+  /// Creates the read-access controls for an automation or workflow.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let page = AutomationShareContent(frame: .zero)
+    update(page, in: context)
+    return page
+  }
+
+  /// Refreshes the list of recipients and available sharing actions.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? AutomationShareContent)?.show(self, in: context)
+  }
+
+  fileprivate var explanation: String {
+    switch state.subject {
+    case .automation: "Each run\u{2019}s session is shared with the people below, with Read access."
+    case .workflow:
+      "The people below can view this workflow, run it and make a copy. Their runs stay private."
+    }
+  }
+}
+
+private final class AutomationShareContent: NativeSlot {
+  private let sheet = InspectorFormSheet(frame: .zero)
+  private let person = NativeValue.local("")
+  private var input: AutomationShareSheet?
+  private var editor: ContentField?
+  private var add: ContentAction?
+  private let validation = NativeObservation()
+  private let people = NativeSlot()
+  private let error = NativeSlot()
+  private let descriptionBox = NativeSlot()
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    content = sheet
+    identify("automation-share-sheet")
+  }
+
+  func show(_ model: AutomationShareSheet, in context: NativeViewContext) {
+    input = model
+    if editor == nil { prepare(in: context) }
+    let state = model.state
+    sheet.title(
+      state.subject == .workflow ? "Share this workflow" : "Share this automation", in: context)
+    let explanation = NativeStack(
+      spacing: Theme.Spacing.small,
+      views: [
+        contentLabel(model.explanation, font: context.font(.body), color: .secondaryText)
+      ])
+    if state.continuesSession {
+      explanation.append(
+        context.formDetail(
+          "Sharing it replaces the shares on the session it continues with this list, including people added there by hand, even at Edit or Manage. The owner and General access are kept."
+        ))
+    }
+    descriptionBox.content = explanation
+    people.content = list(model, in: context)
+    error.content = state.errorMessage.map {
+      reviewText($0, font: context.font(.body), color: .systemRed)
+    }
+    error.isHidden = state.errorMessage == nil
+    let bar = InspectorFormSheet.strip()
+    bar.appendSpace()
+    bar.append(
+      InspectorFormSheet.action(
+        "Done", id: "automation-share-done", primary: true,
+        in: context, perform: model.done))
+    sheet.actions.content = bar
+    editor?.setEditable(context.isEnabled && !state.isSaving)
+    validation.bind { [person] in
+      person.value.trimmingCharacters(in: .whitespacesAndNewlines)
+    } update: { [weak self] text in
+      self?.add?.isEnabled = context.isEnabled && !state.isSaving && !text.isEmpty
+    }
+    invalidateMeasurement()
+  }
+
+  private func prepare(in context: NativeViewContext) {
+    let field = ContentField("alice@example.com", text: person, in: context)
+    field.identifyEditor("automation-share-add-person")
+    field.setVerbatim()
+    field.field.describeContent("Add people")
+    #if os(iOS)
+      field.field.textContentType = .emailAddress
+      field.field.keyboardType = .emailAddress
+    #endif
+    field.onSubmit = { [weak self] in self?.submit() }
+    let button = ContentAction("Add", in: context) { [weak self] in self?.submit() }
+    let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+    row.append(field, share: 1)
+    row.append(button.pageButton().named("automation-share-add"))
+    sheet.fields.append(descriptionBox)
+    sheet.fields.append(context.formSection("People", views: [people, row]))
+    sheet.fields.append(error)
+    editor = field
+    add = button
+  }
+
+  private func list(_ model: AutomationShareSheet, in context: NativeViewContext) -> NativeView {
+    let stack = NativeStack(spacing: Theme.Spacing.small)
+    if model.state.isLoading {
+      stack.append(
+        AutomationLoadingRow(title: "Loading…", verticalPadding: 0).makeView(in: context))
+    } else if model.state.people.isEmpty {
+      stack.append(context.formDetail("No grants yet."))
+    }
+    for person in model.state.people {
+      let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+      row.append(AuthorAvatar(name: person.name).makeView(in: context))
+      let identity = NativeStack(
+        spacing: Theme.Spacing.tiny, views: [contentLabel(person.name, font: context.font(.body))])
+      if person.name != person.id { identity.append(context.formDetail(person.id)) }
+      row.append(identity, share: 1)
+      row.append(context.formDetail("Read"))
+      let remove = ContentAction(
+        "Remove access", symbol: "xmark.circle", iconOnly: true, in: context
+      ) {
+        model.remove(person.id)
+      }
+      row.append(remove.named("automation-share-remove-\(person.id)"))
+      stack.append(row)
+    }
+    return stack
+  }
+
+  private func submit() {
+    guard let input, !input.state.isSaving,
+      !person.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    else {
+      return
+    }
+    input.add(person.value)
+    person.value = ""
   }
 }

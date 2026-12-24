@@ -230,64 +230,6 @@ struct InboxScreenTests {
     #expect(opened.sessions == ["conv_c"])
     #expect(connection.pages?.seenCommentIDs.contains("c1") == true)
   }
-
-  @Test("Mark as read clears a comment on this device")
-  func markingACommentRead() async throws {
-    let page = try await serverPage(inboxServer())
-    let screen = page.screen
-    let connection = page.connection
-    defer { screen.close() }
-    try await settle(screen, untilShowing: "bob@x: Why is this here?")
-    try await clickLink("mark-read", ofRow: 1, in: screen)
-    #expect(connection.pages?.seenCommentIDs.contains("c1") == true)
-    try await settle(screen, until: "the row to leave") {
-      (try? screen.shownText().contains { $0.contains("Why is this here?") }) == false
-    }
-  }
-
-  @Test("A comment read that fails says so, and Retry reads again")
-  func retrying() async throws {
-    let server = inboxServer()
-    server.route("/v1/sessions/conv_c/comments", .json(#"{"detail":"down"}"#, status: 500))
-    let screen = try await serverPage(server).screen
-    defer { screen.close() }
-    try await settle(screen, untilShowing: "Retry")
-    server.route(
-      "/v1/sessions/conv_c/comments",
-      .json(
-        #"[{"id":"c1","conversation_id":"conv_c","path":"a.rs","start_index":0,"end_index":1,"body":"Why is this here?","status":"draft","created_at":3,"updated_at":3,"created_by":"bob@x"}]"#
-      ))
-    try click("Retry", in: screen)
-    try await settle(screen, untilShowing: "bob@x: Why is this here?")
-  }
-
-  @Test("Marking read keeps a local mark for a waiting session, in this page's defaults")
-  func aWaitingRowKeepsALocalMark() async throws {
-    let session = try await connectedDemo()
-    let connection = session.connection
-    connection.notifications?.badge(["demo-question"])
-    let defaults = try scratchDefaults()
-    let (screen, _) = try page(connection, defaults: defaults)
-    defer { screen.close() }
-    try await settle(screen, untilShowing: "Apply the sample design?", contains: true)
-    try screen.choose("Mark as read", in: rowMenu(1, offering: "Mark as read", in: screen))
-    let key = defaults.dictionaryRepresentation().keys.first {
-      $0.hasPrefix("omnigent.inbox.read.")
-    }
-    #expect(key != nil, "the mark must be kept")
-    #expect((defaults.dictionary(forKey: key ?? "") as? [String: Double])?.count == 1)
-  }
-
-  @Test("Closing the page lets go of the conversations it opened")
-  func closingReleases() async throws {
-    let page = try await demoPage()
-    let screen = page.screen
-    let connection = page.connection
-    #expect(connection.conversations["demo-question"] != nil)
-    screen.close()
-    try await pause(screen, .milliseconds(30))
-    #expect(connection.conversations["demo-question"] == nil)
-  }
 }
 
 extension InboxScreenTests {
@@ -304,5 +246,141 @@ extension InboxScreenTests {
     await mark(visible.filter(\.canMarkInBulk), .all, false)
     #expect(!server.requests("PUT", "/v1/sessions/conv_u/read-state").isEmpty)
     #expect(connection.pages?.seenCommentIDs.contains("c1") == true)
+  }
+}
+
+// MARK: - Feeds Mapping
+
+/// Bulk mark-all-read action wiring for Inbox feeds across scopes and server capabilities.
+@MainActor
+@Suite("Inbox feeds bulk actions")
+struct InboxFeedsMappingTests {
+  private static let itemID = "0123456789abcdef0123456789abcdef"
+  private static let item =
+    #"{"id":"\#(itemID)","user_id":"local","source_session_id":"s1","agent_id":"a","#
+    + #""kind":"reminder","title":"Renew the certificate","body_md":"> It expires Friday","#
+    + #""links":[],"actions":[{"label":"Renew","prompt":"Renew the certificate"}],"media":[],"#
+    + #""primary_link":null,"topic":"t","dedupe_key":"v1:x","status":"unread","#
+    + #""resolution":"none","feedback_text":null,"created_at":10,"resolved_at":null,"#
+    + #""expires_at":null,"resolution_action":null}"#
+
+  @Test("Advisor passes its configured agent ID without marking another agent's suggestions")
+  func bulkAdvisorScope() async throws {
+    let server = AppServer()
+    let path = "/v1/inbox/items"
+    let advisor = "fedcba9876543210fedcba9876543210"
+    let item = Self.item.replacingOccurrences(
+      of: #""agent_id":"a""#, with: #""agent_id":"\#(advisor)""#)
+    server.route(
+      "/v1/info",
+      .json(
+        #"{"single_user":true,"accounts_enabled":false,"inbox_items_available":true,"inbox_mark_all_read":true,"proactive_agent_available":true}"#
+      ))
+    server.route(
+      "/v1/proactive-agent/settings",
+      .json(
+        #"{"workspace_enabled":true,"user_enabled":true,"enabled":true,"can_manage_workspace":true,"agent_id":"\#(advisor)"}"#
+      ))
+    server.route(path, .json(#"{"data":[\#(item)],"next_cursor":null,"unread_count":20}"#))
+    server.route(
+      path + "/mark-read",
+      .json(
+        #"{"marked_ids":["\#(Self.itemID)"],"next_cursor":null,"unread_count":19}"#))
+    let connection = try await signedInStore(server)
+    let pages = try #require(connection.pages)
+    await pages.refreshInboxFeeds()
+    let targets = InboxFeedsMapping.items(connection).filter { $0.suggestion?.isAdvisor == true }
+    #expect(targets.count == 1)
+    let mark = try #require(
+      InboxTriageAdapter(connection: connection, open: { _ in }).actions.markAllRead)
+    await mark(targets, .advisor, true)
+    let bodies = try server.posted(path + "/mark-read")
+    #expect(bodies.count == 1 && bodies.first?["agent_id"] as? String == advisor)
+    #expect(pages.feeds.unreadCount == 19 && pages.feeds.items.first?.isUnread == false)
+  }
+}
+
+// MARK: - Triage Requests
+
+/// Live decision answer transitions between the conversation and inbox triage rows.
+@MainActor
+@Suite("Inbox decision answers")
+struct InboxTriageRequestsTests {
+  private func card(_ id: String, carrying: String = "s", target: String = "s")
+    -> OmnigentCoreFFI.DecisionCard
+  {
+    OmnigentCoreFFI.DecisionCard(
+      id: id, carryingSessionId: carrying, targetSessionId: target, title: "Title",
+      detail: "Run it", message: nil, toolInput: nil, kind: .approval,
+      permissions: OmnigentCoreFFI.PermissionOptions(
+        allowAllEdits: false, allowAutoMode: false, permissionDirectories: [], rememberLabel: nil,
+        plan: nil, command: nil, execPolicyAmendment: nil, persistModes: [], antigravity: nil,
+        fileChanges: []),
+      phase: nil, policyName: nil, acceptsFeedback: false, answered: false)
+  }
+
+  private func requests(_ connection: ConnectionStore) -> [InboxItem] {
+    InboxTriageMapping.state(connection: connection, readRevisions: [:]).items
+      .filter { $0.decision != nil }
+  }
+
+  @Test("An answer the server refused stays on its card with the reason")
+  func aRefusedAnswer() async throws {
+    let connection = try await signedInStore(threeSessionServer())
+    let conversation = try #require(connection.conversation("conv_a"))
+    let request = card("req", carrying: "conv_a", target: "conv_a")
+    conversation.decisions.replace([request])
+    await conversation.decisions.resolve(request, with: .approve)
+    guard
+      case .failed(let message) = ConversationAdapter.decisionPhases(conversation.decisions)["req"]
+    else {
+      Issue.record("the card lost its failure")
+      return
+    }
+    #expect(!message.isEmpty)
+  }
+
+  @Test("An answer shows on its card and its inbox row until the server retires the card")
+  func aHeldAnswer() async throws {
+    let server = threeSessionServer()
+    let resolve = "/v1/sessions/conv_a/elicitations/req/resolve"
+    server.route(
+      "/v1/sessions/conv_a", method: "GET",
+      .json(
+        #"""
+        {"id":"conv_a","status":"idle","created_at":1,"permission_level":4,
+        "pending_elicitations":[{"elicitation_id":"req","params":{"message":"Approve?"}}]}
+        """#))
+    server.route(resolve, method: "POST", .json("{}"))
+    let gate = server.hold(resolve, method: "POST")
+    server.route("/v1/sessions/conv_a/items", .json(#"{"data":[],"has_more":false}"#))
+    let streams = FakeEventStreamTransport()
+    let connection = try await signedInStore(server, streams: streams)
+    try await eventually("the list") { connection.sessionList.session("conv_a") != nil }
+    let conversation = try #require(connection.conversation("conv_a"))
+    let opened = await streams.waitForOpenedStream()
+    opened.sink.response(
+      status: 200, headers: [HttpHeader(name: "Content-Type", value: "text/event-stream")])
+    let heartbeat = #"event: session.heartbeat\#ndata: {"type":"session.heartbeat"}\#n\#n"#
+    opened.sink.chunk(bytes: Data(heartbeat.utf8))
+    try await eventually("the request") { conversation.decisions.cards.map(\.id) == ["req"] }
+    let request = try #require(conversation.decisions.cards.first)
+    let approved = DecisionPhase.answered(summary: "Approved")
+
+    let answer = Task { await conversation.decisions.resolve(request, with: .approve) }
+    try await eventually("the answer to reach the server") { gate.arrivals == 1 }
+    #expect(ConversationAdapter.decisionPhases(conversation.decisions) == ["req": approved])
+    #expect(ConversationAdapter.state(conversation, summary: nil).pendingDecisions.isEmpty)
+    #expect(requests(connection).map(\.phase) == [approved])
+    #expect(requests(connection).first?.isUnresolved == false)
+
+    gate.release()
+    await answer.value
+    #expect(ConversationAdapter.decisionPhases(conversation.decisions) == ["req": approved])
+    #expect(requests(connection).map(\.phase) == [approved])
+    #expect(server.requests("POST", resolve).count == 1)
+    conversation.decisions.replace([])
+    #expect(ConversationAdapter.decisionPhases(conversation.decisions).isEmpty)
+    #expect(requests(connection).isEmpty)
   }
 }

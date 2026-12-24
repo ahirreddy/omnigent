@@ -33,6 +33,7 @@ pub const WORKSPACE_LENGTH_MESSAGE: &str =
 
 /// One repository a new sandbox clones.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SandboxRepo {
     /// `https://<host>/<path>` or `git@<host>:<path>`.
     pub url: String,
@@ -125,6 +126,7 @@ pub fn split_sandbox_workspace(workspace: &str) -> SandboxRepo {
 
 /// The `workspaces` of a sandbox create: each repository as `<url>[#<branch>]`, blanks dropped.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn compose_sandbox_workspaces(repos: &[SandboxRepo]) -> Vec<String> {
     repos
         .iter()
@@ -175,6 +177,7 @@ pub fn repo_identity(url: &str) -> String {
 /// Why `url` cannot be added to `selected`, or `None` when it can (blank is not addable but
 /// not a problem either).
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn sandbox_url_problem(url: &str, selected: &[SandboxRepo]) -> Option<String> {
     if url.trim().is_empty() {
         return None;
@@ -197,6 +200,7 @@ pub fn sandbox_url_problem(url: &str, selected: &[SandboxRepo]) -> Option<String
 
 /// The input a sandbox repository problem shows under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum SandboxRepoField {
     /// The repository URL.
     Repository,
@@ -206,6 +210,7 @@ pub enum SandboxRepoField {
 
 /// Why a sandbox's repository and branch can't be sent, and the input it belongs under.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SandboxRepoProblem {
     /// The input.
     pub field: SandboxRepoField,
@@ -218,14 +223,15 @@ pub struct SandboxRepoProblem {
 /// A blank repository is an empty sandbox, but a branch without one, a malformed URL or branch,
 /// or a pair too long for the server's label is not. `None` when they can be sent.
 #[must_use]
-pub fn sandbox_move_problem(url: &str, branch: &str) -> Option<SandboxRepoProblem> {
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn sandbox_move_problem(repository: &str, branch: &str) -> Option<SandboxRepoProblem> {
     let problem = |field, message: &str| {
         Some(SandboxRepoProblem {
             field,
             message: message.to_owned(),
         })
     };
-    if url.trim().is_empty() {
+    if repository.trim().is_empty() {
         return if branch.trim().is_empty() {
             None
         } else {
@@ -235,13 +241,13 @@ pub fn sandbox_move_problem(url: &str, branch: &str) -> Option<SandboxRepoProble
             )
         };
     }
-    if !is_valid_sandbox_repo_url(url) {
+    if !is_valid_sandbox_repo_url(repository) {
         return problem(
             SandboxRepoField::Repository,
             "Enter a repository URL like https://github.com/org/repo.",
         );
     }
-    if !fits_sandbox_workspace(url, branch) {
+    if !fits_sandbox_workspace(repository, branch) {
         return problem(SandboxRepoField::Repository, WORKSPACE_LENGTH_MESSAGE);
     }
     if !is_valid_sandbox_branch(branch) {
@@ -255,6 +261,7 @@ pub fn sandbox_move_problem(url: &str, branch: &str) -> Option<SandboxRepoProble
 
 /// Why `branch` of `url` cannot be used, or `None` when it can.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn sandbox_branch_problem(url: &str, branch: &str) -> Option<String> {
     if !is_valid_sandbox_branch(branch) {
         Some(INVALID_BRANCH_MESSAGE.into())
@@ -311,6 +318,7 @@ pub fn sandbox_option_label(provider: Option<&str>) -> String {
 
 /// How a new sandbox's model catalog for a harness stands (the preview's `status`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum SandboxModelStatus {
     /// Models are listed.
     #[default]
@@ -359,6 +367,7 @@ pub struct SandboxModelPreview {
 
 /// A server-defined sandbox profile (`GET /v1/sandbox-profiles`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SandboxProfile {
     /// Id.
     pub id: String,
@@ -373,7 +382,8 @@ pub struct SandboxProfile {
 }
 
 /// One page of sandbox profiles.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SandboxProfilePage {
     /// The profiles of the asked provider.
     pub profiles: Vec<SandboxProfile>,
@@ -383,6 +393,7 @@ pub struct SandboxProfilePage {
     pub has_more: bool,
     /// The profile the server starts the asked provider on when the user picked none
     /// (`default_profile_ids[provider]`).
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub default_profile_id: Option<String>,
 }
 
@@ -452,6 +463,7 @@ pub fn sandbox_profile_problem(
 
 /// A repository the caller's GitHub connection can see.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct GithubRepo {
     /// `owner/name`.
     pub full_name: String,
@@ -460,11 +472,13 @@ pub struct GithubRepo {
     /// Default branch, when known.
     pub default_branch: Option<String>,
     /// Private.
+    #[cfg_attr(feature = "uniffi", uniffi(name = "is_private"))]
     pub private: bool,
 }
 
 /// `GET /v1/connections/github/repos`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct GithubRepoList {
     /// GitHub is connected; otherwise `repos` is empty.
     pub connected: bool,

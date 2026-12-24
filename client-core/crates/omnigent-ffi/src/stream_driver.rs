@@ -27,14 +27,6 @@ use crate::sync::{Applied, ConversationSync};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DriverInstance(u64);
 
-#[cfg(test)]
-impl DriverInstance {
-    /// The instance of the first session an engine opens.
-    pub(crate) const fn first() -> Self {
-        Self(0)
-    }
-}
-
 /// The state of one open session.
 pub(crate) struct SessionDriver {
     pub(crate) instance: DriverInstance,

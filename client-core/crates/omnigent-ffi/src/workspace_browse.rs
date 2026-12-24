@@ -6,8 +6,8 @@ use crate::engine::lock;
 
 use super::{
     ClientCore, CoreError, WorkspaceDirectoryPage, WorkspaceFile, WorkspaceFileBytes,
-    WorkspaceFileDownload, WorkspacePathSearchResult, WorkspaceSave, core, data_table, entry,
-    path_error, preview, workspace_error,
+    WorkspaceFileDownload, WorkspacePathSearchResult, WorkspaceSave, core, data_table, path_error,
+    workspace_error,
 };
 use crate::runtime::Sessions;
 
@@ -113,18 +113,13 @@ impl WorkspaceBrowseLocation {
         if let Some(limit) = limit {
             query.limit = limit;
         }
-        let page = self
+        let mut page = self
             .sessions()?
             .list_workspace_directory(&self.session_id, &self.environment_id, query)
             .await
             .map_err(workspace_error)?;
-        let mut entries = page.entries;
-        core::sort_for_tree(&mut entries);
-        Ok(WorkspaceDirectoryPage {
-            directory: page.directory.as_str().to_owned(),
-            entries: entries.into_iter().map(entry).collect(),
-            next_cursor: page.next_cursor,
-        })
+        core::sort_for_tree(&mut page.entries);
+        Ok(page)
     }
     /// The file `path` and its preview (text with its facts, an image, or why it is binary).
     ///
@@ -141,7 +136,7 @@ impl WorkspaceBrowseLocation {
                 content_type: None,
                 byte_count: 0,
                 truncated: false,
-                preview: preview(shown),
+                preview: shown,
                 data_table: None,
             });
         }
@@ -151,7 +146,7 @@ impl WorkspaceBrowseLocation {
             .map_err(workspace_error)?;
         Ok(WorkspaceFile {
             data_table: core::file_data_table(&content).as_ref().map(data_table),
-            preview: preview(content.preview(&core::PreviewLimits::default())),
+            preview: content.preview(&core::PreviewLimits::default()),
             path: content.path.as_str().to_owned(),
             content_type: content.content_type,
             byte_count: content.byte_count,
@@ -200,8 +195,7 @@ impl WorkspaceBrowseLocation {
                 }));
             }
         };
-        let download = self
-            .sessions()?
+        self.sessions()?
             .download_workspace_file(
                 &self.session_id,
                 &self.environment_id,
@@ -209,14 +203,7 @@ impl WorkspaceBrowseLocation {
                 range,
             )
             .await
-            .map_err(workspace_error)?;
-        Ok(WorkspaceFileDownload {
-            path: download.path.as_str().to_owned(),
-            content_type: download.content_type,
-            offset: download.offset,
-            total_length: download.total_length,
-            bytes: download.bytes,
-        })
+            .map_err(workspace_error)
     }
     /// Saves `content` as the file `path`. With `base` (the text the edit started from), the
     /// file is read first and a change by someone else since is returned as a conflict, with
@@ -261,16 +248,9 @@ impl WorkspaceBrowseLocation {
         if let Some(limit) = limit {
             search.limit = limit;
         }
-        let result = self
-            .sessions()?
+        self.sessions()?
             .search_workspace_paths(&self.session_id, &self.environment_id, search)
             .await
-            .map_err(workspace_error)?;
-        Ok(WorkspacePathSearchResult {
-            directory: result.directory.as_str().to_owned(),
-            entries: result.entries.into_iter().map(entry).collect(),
-            has_more: result.has_more,
-            truncated: result.truncated,
-        })
+            .map_err(workspace_error)
     }
 }

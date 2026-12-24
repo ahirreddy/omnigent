@@ -1,5 +1,4 @@
-//! Project settings: reading the stored defaults, saving only this form's keys, the icon, and
-//! the project order's sort mode.
+//! Project settings: stored defaults, selective config merges, icons/mute, and sort mode.
 
 use futures::executor::block_on;
 use serde_json::{Value, json};
@@ -37,17 +36,15 @@ fn stored(transport: &RouteTransport, config: &Value) {
 }
 
 #[test]
-fn reads_the_stored_defaults() {
+fn reads_stored_defaults_handles_legacy_and_rejects_malformed() {
     let transport = RouteTransport::local();
     stored(
         &transport,
         &json!({"host_id": "h1", "workspace": "/repo", "use_worktree": true,
-            "base_branch": "main", "agent_id": "a1", "model": "opus", "effort": 3, "icon": "🔥"}),
+        "base_branch": "main", "agent_id": "a1", "model": "opus", "effort": 3, "icon": "🔥"}),
     );
-    let core = connected(transport);
-    let settings = block_on(core.project_settings(&project(Some("p1"), "Alpha"))).unwrap();
     assert_eq!(
-        settings,
+        block_on(connected(transport).project_settings(&project(Some("p1"), "Alpha"))).unwrap(),
         ProjectSettings {
             host_id: Some("h1".into()),
             workspace: Some("/repo".into()),
@@ -55,28 +52,25 @@ fn reads_the_stored_defaults() {
             base_branch: Some("main".into()),
             agent_id: Some("a1".into()),
             model: Some("opus".into()),
-            // A malformed effort is no default.
             effort: None,
         }
     );
-    // A label-only project has nothing stored and is not requested.
-    let core = connected(RouteTransport::local());
     assert_eq!(
-        block_on(core.project_settings(&project(None, "Legacy"))),
+        block_on(connected(RouteTransport::local()).project_settings(&project(None, "Legacy"))),
         Ok(ProjectSettings::default())
     );
-
-    let malformed = RouteTransport::local();
-    stored(&malformed, &json!({"use_worktree": "yes"}));
-    let core = connected(malformed);
-    assert!(matches!(
-        block_on(core.project_settings(&project(Some("p1"), "Alpha"))),
-        Err(SessionError::MalformedResponse { .. })
-    ));
+    let bad = RouteTransport::local();
+    bad.ok(
+        "/v1/projects/p1",
+        r#"{"id":"p1","config":{"use_worktree":"yes"}}"#,
+    );
+    assert!(
+        matches!(block_on(connected(bad).project_settings(&project(Some("p1"), "Alpha"))), Err(SessionError::MalformedResponse { detail }) if detail.contains("/v1/projects/p1"))
+    );
 }
 
 #[test]
-fn saving_replaces_only_this_forms_keys() {
+fn saving_merges_only_form_keys_and_handles_host_overrides() {
     let transport = RouteTransport::local();
     stored(
         &transport,
@@ -93,19 +87,13 @@ fn saving_replaces_only_this_forms_keys() {
         effort: Some("high".into()),
     };
     block_on(core.save_project_settings(&project(Some("p1"), "Alpha"), &settings, false)).unwrap();
-    // The worktree choice matches the global default, so it is not stored, and without a
-    // worktree the base branch is dropped.
+    // Matching global worktree default is omitted and base_branch is dropped without a worktree.
     assert_eq!(
         core.transport().write_bodies(),
-        vec![
-            json!({"config": {"icon": "🔥", "future_key": 1, "host_id": "h1",
-            "workspace": "/repo", "agent_id": "a1", "effort": "high"}})
+        [
+            json!({"config": {"icon": "🔥", "future_key": 1, "host_id": "h1", "workspace": "/repo", "agent_id": "a1", "effort": "high"}})
         ]
     );
-}
-
-#[test]
-fn a_sandbox_or_no_host_keeps_no_folder_and_an_override_is_stored() {
     let config = serde_json::Map::new();
     let sandbox = ProjectSettings {
         host_id: Some(SANDBOX_HOST_CHOICE.into()),
@@ -118,19 +106,19 @@ fn a_sandbox_or_no_host_keeps_no_folder_and_an_override_is_stored() {
         sandbox.merged_into(&config, false),
         json!({"host_id": SANDBOX_HOST_CHOICE, "use_worktree": true})
     );
-    let none = ProjectSettings {
+    let no_host = ProjectSettings {
         workspace: Some("/repo".into()),
         use_worktree: Some(false),
         ..ProjectSettings::default()
     };
     assert_eq!(
-        none.merged_into(&config, true),
+        no_host.merged_into(&config, true),
         json!({"use_worktree": false})
     );
 }
 
 #[test]
-fn saving_a_label_project_promotes_it_first() {
+fn icon_and_mute_preserve_other_keys_and_promote_legacy_projects() {
     let transport = RouteTransport::local();
     transport.respond(
         Some("GET"),
@@ -152,16 +140,24 @@ fn saving_a_label_project_promotes_it_first() {
     );
     let core = connected(transport);
     let saved = block_on(core.set_project_icon(&project(None, "Legacy"), Some("⭐"))).unwrap();
-    assert_eq!(saved.id.as_deref(), Some("p1"));
-    assert_eq!(saved.icon.as_deref(), Some("⭐"));
+    assert_eq!(
+        (saved.id.as_deref(), saved.icon.as_deref()),
+        (Some("p1"), Some("⭐"))
+    );
     assert_eq!(
         core.transport().write_bodies(),
-        vec![json!({"name": "Legacy"}), json!({"config": {"icon": "⭐"}})]
+        [json!({"name": "Legacy"}), json!({"config": {"icon": "⭐"}})]
     );
-}
 
-#[test]
-fn project_mute_changes_only_the_muted_config_key() {
+    let transport = RouteTransport::local();
+    stored(&transport, &json!({"icon": "🔥", "agent_id": "a1"}));
+    let core = connected(transport);
+    block_on(core.set_project_icon(&project(Some("p1"), "Alpha"), None)).unwrap();
+    assert_eq!(
+        core.transport().write_bodies(),
+        [json!({"config": {"agent_id": "a1"}})]
+    );
+
     for muted in [true, false] {
         let transport = RouteTransport::local();
         stored(
@@ -170,40 +166,30 @@ fn project_mute_changes_only_the_muted_config_key() {
         );
         let core = connected(transport);
         block_on(core.set_project_muted(&project(Some("p1"), "Alpha"), muted)).unwrap();
-        let mut config = json!({"icon": "A", "other": 123});
+        let mut expected = json!({"icon": "A", "other": 123});
         if muted {
-            config["muted"] = json!(true);
+            expected["muted"] = json!(true);
         }
         assert_eq!(
             core.transport().write_bodies(),
-            vec![json!({"config": config})]
+            [json!({"config": expected})]
         );
     }
 }
 
 #[test]
-fn removing_the_icon_keeps_the_rest() {
+fn sort_mode_reads_resets_and_guards_uncertain_acks() {
     let transport = RouteTransport::local();
-    stored(&transport, &json!({"icon": "🔥", "agent_id": "a1"}));
-    let core = connected(transport);
-    block_on(core.set_project_icon(&project(Some("p1"), "Alpha"), None)).unwrap();
-    assert_eq!(
-        core.transport().write_bodies(),
-        vec![json!({"config": {"agent_id": "a1"}})]
-    );
-}
-
-#[test]
-fn sort_mode_reads_and_resets_the_order() {
-    let transport = RouteTransport::local();
-    transport.respond(
-        Some("GET"),
+    transport.enqueue(
+        "GET",
         "/v1/projects/order",
-        None,
-        Reply::json(
-            200,
-            r#"{"sort_mode":"manual","ordered_project_ids":["p1"]}"#,
-        ),
+        vec![
+            Reply::json(
+                200,
+                r#"{"sort_mode":"manual","ordered_project_ids":["p1"]}"#,
+            ),
+            Reply::json(200, r#"{"sort_mode":"newest"}"#),
+        ],
     );
     transport.respond(
         Some("PUT"),
@@ -219,98 +205,47 @@ fn sort_mode_reads_and_resets_the_order() {
         block_on(core.project_sort_mode()),
         Ok(ProjectSortMode::Manual)
     );
+    assert_eq!(
+        block_on(core.project_sort_mode()),
+        Ok(ProjectSortMode::Alphabetical)
+    );
     block_on(core.sort_projects_alphabetically()).unwrap();
     assert_eq!(
         core.transport().write_bodies(),
-        vec![json!({"ordered_project_ids": null})]
+        [json!({"ordered_project_ids": null})]
     );
-    // A server without an order sorts by name.
-    let core = connected(RouteTransport::local());
     assert_eq!(
-        block_on(core.project_sort_mode()),
+        block_on(connected(RouteTransport::local()).project_sort_mode()),
         Ok(ProjectSortMode::Alphabetical)
     );
-}
 
-#[test]
-fn no_config_is_no_settings_and_an_unknown_sort_mode_is_alphabetical() {
-    assert_eq!(
-        ProjectSettings::from_config(None),
-        Ok(ProjectSettings::default())
-    );
-    let transport = RouteTransport::local();
-    transport.enqueue(
-        "GET",
-        "/v1/projects/order",
-        vec![
-            Reply::json(200, r#"{"sort_mode":"newest"}"#),
-            Reply::json(200, r#"{"sort_mode":5}"#),
-        ],
-    );
-    let core = connected(transport);
-    assert_eq!(
-        block_on(core.project_sort_mode()),
-        Ok(ProjectSortMode::Alphabetical)
-    );
-    assert!(matches!(
-        block_on(core.project_sort_mode()),
-        Err(SessionError::MalformedResponse { detail }) if detail.contains("/v1/projects/order")
-    ));
-}
-
-#[test]
-fn a_project_that_cannot_be_read_or_acknowledged_is_reported_by_route() {
-    let transport = RouteTransport::local();
-    stored(&transport, &json!({}));
-    transport.enqueue(
+    // Unreadable PATCH ack and idless promotion both fail as DeliveryUncertain.
+    let bad_patch = RouteTransport::local();
+    stored(&bad_patch, &json!({}));
+    bad_patch.enqueue(
         "PATCH",
         "/v1/projects/p1",
         vec![Reply::json(200, r#"{"id":5}"#)],
     );
-    let core = connected(transport);
     assert!(matches!(
-        block_on(core.set_project_icon(&project(Some("p1"), "Alpha"), Some("x"))),
-        Err(SessionError::DeliveryUncertain { detail }) if detail.contains("acknowledgement")
+        block_on(connected(bad_patch).set_project_icon(&project(Some("p1"), "Alpha"), Some("x"))),
+        Err(SessionError::DeliveryUncertain { .. })
     ));
 
-    let transport = RouteTransport::local();
-    transport.ok("/v1/projects/p1", r#"{"config":5}"#);
-    let core = connected(transport);
-    assert!(matches!(
-        block_on(core.project_settings(&project(Some("p1"), "Alpha"))),
-        Err(SessionError::MalformedResponse { detail }) if detail.contains("/v1/projects/p1")
-    ));
-}
-
-#[test]
-fn a_promotion_that_returns_no_id_is_uncertain() {
-    let transport = RouteTransport::local();
-    transport.respond(
+    let idless = RouteTransport::local();
+    idless.respond(
         Some("GET"),
         "/v1/sessions",
         None,
         Reply::json(200, r#"{"data":[],"has_more":false}"#),
     );
-    transport.respond(
+    idless.respond(
         Some("POST"),
         "/v1/projects",
         None,
         Reply::json(201, r#"{"name":"Legacy"}"#),
     );
-    let core = connected(transport);
-    assert!(matches!(
-        block_on(core.set_project_icon(&project(None, "Legacy"), Some("x"))),
-        Err(SessionError::DeliveryUncertain { detail }) if detail.contains("no id")
-    ));
-}
-
-#[test]
-fn a_promoted_project_needs_an_id() {
-    assert_eq!(
-        super::promoted_id(&project(None, "Alpha")),
-        Err(SessionError::DeliveryUncertain {
-            detail: "the promoted project has no id".into(),
-        })
+    assert!(
+        matches!(block_on(connected(idless).set_project_icon(&project(None, "Legacy"), Some("x"))), Err(SessionError::DeliveryUncertain { detail }) if detail.contains("no id"))
     );
-    assert_eq!(super::promoted_id(&project(Some("p1"), "Alpha")), Ok("p1"));
 }

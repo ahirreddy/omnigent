@@ -1,3 +1,5 @@
+import Foundation
+import OmnigentCoreFFI
 import OmnigentPlatform
 
 #if os(macOS)
@@ -377,5 +379,302 @@ extension CLIPalette {
     copy[keyPath: keyPath].canvas = canvas.color
     copy[keyPath: keyPath].canvasGlow = false
     return copy
+  }
+}
+
+// MARK: - CLIColorMath
+
+/// A gamma-encoded sRGB (or Display P3) color with WCAG luminance and contrast, for deriving
+/// CLI colors that keep their contrast on every theme.
+nonisolated struct SRGB: Hashable, Sendable, CustomStringConvertible {
+  var red: Double
+  var green: Double
+  var blue: Double
+  /// 1 for Display P3, 0 for sRGB; a `Double` rather than a `Bool` to keep the layout dense.
+  private var displayP3: Double = 0
+
+  /// The components are Display P3 (terminal colors measured from a P3 screenshot).
+  var isDisplayP3: Bool {
+    get { displayP3 != 0 }
+    set { displayP3 = newValue ? 1 : 0 }
+  }
+
+  static let white = Self(red: 1, green: 1, blue: 1)
+  static let black = Self(red: 0, green: 0, blue: 0)
+
+  init(red: Double, green: Double, blue: Double, isDisplayP3: Bool = false) {
+    self.red = min(max(red, 0), 1)
+    self.green = min(max(green, 0), 1)
+    self.blue = min(max(blue, 0), 1)
+    self.isDisplayP3 = isDisplayP3
+  }
+
+  /// A 24-bit `0xRRGGBB` value.
+  init(hex: UInt32, isDisplayP3: Bool = false) {
+    self.init(
+      red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255,
+      blue: Double(hex & 0xFF) / 255, isDisplayP3: isDisplayP3)
+  }
+
+  /// Components of a fixed palette color.
+  init(_ color: NativeColor) {
+    let resolved = color.components
+    self.init(
+      red: Double(resolved.red), green: Double(resolved.green), blue: Double(resolved.blue))
+  }
+
+  var color: NativeColor {
+    if isDisplayP3 {
+      return NativeColor(displayP3Red: red, green: green, blue: blue, alpha: 1)
+    }
+    return NativeColor(red: red, green: green, blue: blue, alpha: 1)
+  }
+
+  /// `#rrggbb`.
+  var description: String {
+    let channels = [red, green, blue].map { Int(($0 * 255).rounded()) }
+    return "#"
+      + channels.map { value in
+        let digits = String(value, radix: 16)
+        return digits.count == 1 ? "0" + digits : digits
+      }.joined()
+  }
+
+  /// WCAG relative luminance.
+  var luminance: Double {
+    func linear(_ channel: Double) -> Double {
+      channel <= 0.040_45 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+    }
+    // Display P3 shares the sRGB transfer curve; only the primaries' weights differ.
+    if isDisplayP3 {
+      return 0.2290 * linear(red) + 0.6917 * linear(green) + 0.0793 * linear(blue)
+    }
+    return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
+  }
+
+  var isDark: Bool { luminance < 0.18 }
+
+  /// The WCAG contrast ratio between two colors, 1 to 21.
+  static func contrast(_ first: Self, _ second: Self) -> Double {
+    let lighter = max(first.luminance, second.luminance)
+    let darker = min(first.luminance, second.luminance)
+    return (lighter + 0.05) / (darker + 0.05)
+  }
+
+  /// This color moved `amount` (0 to 1) of the way to `other`.
+  func mixed(with other: Self, by amount: Double) -> Self {
+    let weight = min(max(amount, 0), 1)
+    return Self(
+      red: red + (other.red - red) * weight, green: green + (other.green - green) * weight,
+      blue: blue + (other.blue - blue) * weight, isDisplayP3: isDisplayP3)
+  }
+
+  /// The closest color to this one, moving its lightness away from `backgrounds`, that reaches
+  /// `minimum` contrast against every one of them. The hue stays; only lightness changes.
+  func ensuringContrast(_ minimum: Double, against backgrounds: [Self]) -> Self {
+    func passes(_ color: Self) -> Bool {
+      backgrounds.allSatisfy { Self.contrast(color, $0) >= minimum }
+    }
+    guard !passes(self) else { return self }
+    let brightest = backgrounds.map(\.luminance).max() ?? 0
+    // Lighten on dark backgrounds and darken on light ones; try the other way if that fails.
+    let preferred: Self = brightest < 0.18 ? .white : .black
+    for target in [preferred, preferred == .white ? Self.black : .white] {
+      var step = 0.02
+      while step <= 1 {
+        let candidate = mixed(with: target, by: step)
+        if passes(candidate) { return candidate }
+        step += 0.02
+      }
+    }
+    return preferred
+  }
+}
+
+extension CLIPalette {
+  /// Reuse the default palette when a context has no override.
+  static let fallback = Self(theme: .omni, dark: true, increasedContrast: false)
+}
+
+// MARK: - CLIFontSize
+
+/// The CLI font size after Dynamic Type, for metrics that follow the text (marker columns).
+struct CLIFontSize {
+  let points: CGFloat
+
+  init(_ context: NativeViewContext) {
+    points = context.transcriptAppearance.fontSize * context.bodyScale
+  }
+
+  /// The space the CLI font adds between a text's lines, as a share of its size.
+  nonisolated static let lineSpacingRatio: CGFloat = 0.22
+  /// One monospaced character's advance, as a share of the size.
+  nonisolated static let characterRatio: CGFloat = 0.602
+  /// One line's own height, as a share of the size.
+  nonisolated static let lineHeightRatio: CGFloat = 1.22
+
+  /// One monospaced character's advance.
+  var character: CGFloat { points * Self.characterRatio }
+  /// The space between two lines of one text.
+  var lineSpacing: CGFloat { points * Self.lineSpacingRatio }
+  /// One line's own height, without the spacing.
+  var lineHeight: CGFloat { points * Self.lineHeightRatio }
+  /// One line, with the CLI line spacing.
+  var line: CGFloat { lineHeight + lineSpacing }
+  /// The gap that leaves exactly one empty line between two texts.
+  var blankLine: CGFloat { line + lineSpacing }
+}
+
+// MARK: - TranscriptColumnInsets
+
+/// The CLI's hanging markers and turn ticks occupy only the leading edge.
+struct TranscriptColumnInsets {
+  let leading: CGFloat
+  let trailing: CGFloat
+
+  init(layoutWidth: LayoutWidth, hasHinge: Bool, cliPoints: CGFloat? = nil) {
+    let gutter: CGFloat
+    if let cliPoints {
+      gutter = CLIMetrics.gutter(points: cliPoints, layoutWidth: layoutWidth)
+      leading = gutter + (layoutWidth == .regular ? TurnRail.restingEdge : 0)
+    } else {
+      gutter = Theme.Spacing.chatGutter(layoutWidth, hasHinge: hasHinge)
+      leading = gutter
+    }
+    trailing = hasHinge ? Theme.Spacing.small : gutter
+  }
+}
+
+/// CLI layout metrics, in points.
+nonisolated enum CLIMetrics {
+  @MainActor static func gutter(points: CGFloat, layoutWidth: LayoutWidth) -> CGFloat {
+    let markers = points * CLIFontSize.characterRatio * CGFloat(markerColumns)
+    return max(layoutWidth == .compact ? compactGutter : gutter, markers + Theme.Spacing.extraSmall)
+  }
+
+  /// Horizontal padding at regular width.
+  static let gutter: CGFloat = 16
+  /// Horizontal padding at compact width.
+  static let compactGutter: CGFloat = 10
+  /// The vertical gap between blocks: one blank terminal line.
+  static let blockGap: CGFloat = 14
+  /// The user band's vertical padding.
+  static let bandPadding: CGFloat = 14
+  /// The width of the `•` / `›` marker column, in character widths.
+  static let markerColumns = 2
+}
+
+/// The native CLI text column, including space for turn markers and the regular-width rail.
+struct TranscriptTableCLIColumn: Equatable {
+  let leading: CGFloat
+  let width: CGFloat
+
+  init(
+    rowWidth: CGFloat, points: CGFloat, layoutWidth: LayoutWidth, maxWidth: CGFloat,
+    scale: CGFloat, snap: CGFloat? = nil, contentCeiling: CGFloat? = nil, hasHinge: Bool = false
+  ) {
+    let sides = TranscriptColumnInsets(
+      layoutWidth: layoutWidth, hasHinge: hasHinge, cliPoints: points)
+    let limit = layoutWidth == .compact ? CGFloat.infinity : maxWidth
+    var content = max(0, min(limit, rowWidth - sides.leading - sides.trailing))
+    var placed = content
+    if let snap {
+      if let contentCeiling, content >= contentCeiling {
+        content = contentCeiling
+      } else if content < limit {
+        content = (content / snap).rounded(.down) * snap
+        placed = content
+      }
+    }
+    let padded = placed + sides.leading + sides.trailing
+    let origin = max(0, (rowWidth - padded) / 2) + sides.leading
+    let scale = max(1, scale)
+    leading = (origin * scale).rounded() / scale
+    width = content
+  }
+}
+
+// MARK: - CLITextStyle
+
+/// What CLI text is built with as TextKit text: the monospaced font's size, the pixels per point
+/// a text's height rounds up to, and the CLI's colors. Equal styles build equal text.
+nonisolated struct CLITextStyle: Hashable, Sendable {
+  var points: CGFloat
+  var scale: CGFloat
+  var palette: CLIPalette
+  /// The session's commands and skills, whose leading one a prompt tints.
+  var promptCommands: [SlashCommand] = []
+  /// The composer's tint, which a prompt's leading command takes; `nil` tints none.
+  var commandTint: SRGB?
+
+  var metrics: CLITextMetrics { CLITextMetrics(points: points, scale: scale) }
+}
+
+/// Maps monospaced CLI line and column metrics to TextKit's line height and spacing.
+nonisolated struct CLITextMetrics: Equatable, Sendable {
+  let points: CGFloat
+  let scale: CGFloat
+  /// A CLI line uses rounded ascent and the ceiling of the descent.
+  let lineHeight: CGFloat
+  /// The same line as TextKit sets it: its ascent and descent rounded.
+  let textKitLineHeight: CGFloat
+
+  init(points: CGFloat, scale: CGFloat) {
+    self.points = points
+    self.scale = max(scale, 1)
+    let font = PlatformFont.monospacedSystemFont(ofSize: points, weight: .regular)
+    let ascent = font.ascender.rounded()
+    lineHeight = ascent + (-font.descender).rounded(.up)
+    textKitLineHeight = ascent + (-font.descender).rounded()
+  }
+
+  /// One monospaced character, as the CLI's columns count it.
+  var character: CGFloat { points * CLIFontSize.characterRatio }
+  /// The space between two lines of one text.
+  var lineSpacing: CGFloat { points * CLIFontSize.lineSpacingRatio }
+  /// The line height the CLI views estimate (``CLIFontSize/lineHeight``).
+  var estimatedLineHeight: CGFloat { points * CLIFontSize.lineHeightRatio }
+  /// The gap between two blocks: one line (``CLIFontSize/line``).
+  var line: CGFloat { estimatedLineHeight + lineSpacing }
+  /// The gap that leaves one empty line between two texts (``CLIFontSize/blankLine``).
+  var blankLine: CGFloat { line + lineSpacing }
+  /// From one line's top to the next's.
+  var pitch: CGFloat { lineHeight + lineSpacing }
+  /// Extra spacing to keep TextKit lines on the CLI pitch.
+  var textKitSpacing: CGFloat { pitch - textKitLineHeight }
+
+  /// `value` rounded up to a display pixel.
+  func ceiled(_ value: CGFloat) -> CGFloat {
+    (value * scale - 0.001).rounded(.up) / scale
+  }
+
+  /// `value` on the nearest pixel.
+  func rounded(_ value: CGFloat) -> CGFloat {
+    (value * scale).rounded() / scale
+  }
+
+  /// The height of the lines and the gaps between them.
+  func textHeight(lines: Int) -> CGFloat {
+    let count = CGFloat(max(1, lines))
+    return ceiled(count * lineHeight + (count - 1) * lineSpacing)
+  }
+
+  /// The CLI font with `weight`, italic when `italic`.
+  func font(weight: PlatformFont.Weight = .regular, italic: Bool = false) -> PlatformFont {
+    let base = PlatformFont.monospacedSystemFont(ofSize: points, weight: weight)
+    return italic ? MessageTextPlatform.italic(base) : base
+  }
+}
+
+nonisolated extension SRGB {
+  /// The color as the platform's text draws it.
+  var platformColor: PlatformColor {
+    #if os(macOS)
+      if isDisplayP3 { return NSColor(displayP3Red: red, green: green, blue: blue, alpha: 1) }
+      return NSColor(srgbRed: red, green: green, blue: blue, alpha: 1)
+    #else
+      if isDisplayP3 { return UIColor(displayP3Red: red, green: green, blue: blue, alpha: 1) }
+      return UIColor(red: red, green: green, blue: blue, alpha: 1)
+    #endif
   }
 }

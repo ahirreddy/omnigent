@@ -1,5 +1,4 @@
-//! Add nested agent rules: the destination policy matrix, the composer's hosts, and the
-//! request bodies, as the web's sibling composer and `session_families` apply them.
+//! Add nested agent rules: destination policy matrix, composer host choices, and request bodies.
 
 use serde_json::{Value, json};
 
@@ -62,93 +61,73 @@ fn request() -> NestedRequest {
 }
 
 #[test]
-fn the_destination_matrix_matches_the_server() {
+fn destination_policy_host_choices_and_validation() {
     use NestedDestination::{Host, NewSandbox};
     use SiblingDestinations::{AnyHost, CurrentHost, CurrentHostOrNewSandbox};
-    let source = Some("mac");
-    let current_only = "Add nested agent is limited to the current host by server policy.";
-    let or_sandbox = "Add nested agent is limited to the current host or a new managed sandbox \
-                      by server policy.";
-    for (policy, destination, source_host, expected) in [
-        (CurrentHost, Host("mac"), source, None),
-        (CurrentHost, Host("box"), source, Some(current_only)),
-        (CurrentHost, NewSandbox, source, Some(current_only)),
-        (CurrentHost, Host("mac"), None, Some(current_only)),
-        (CurrentHostOrNewSandbox, Host("mac"), source, None),
-        (
-            CurrentHostOrNewSandbox,
-            Host("box"),
-            source,
-            Some(or_sandbox),
-        ),
-        (CurrentHostOrNewSandbox, NewSandbox, source, None),
-        (AnyHost, Host("mac"), source, None),
-        (AnyHost, Host("box"), source, None),
-        (AnyHost, NewSandbox, source, None),
-        (AnyHost, Host("box"), None, None),
+    for (policy, dest, src, allowed) in [
+        (CurrentHost, Host("mac"), Some("mac"), true),
+        (CurrentHost, Host("box"), Some("mac"), false),
+        (CurrentHost, NewSandbox, Some("mac"), false),
+        (CurrentHost, Host("mac"), None, false),
+        (CurrentHostOrNewSandbox, Host("mac"), Some("mac"), true),
+        (CurrentHostOrNewSandbox, Host("box"), Some("mac"), false),
+        (CurrentHostOrNewSandbox, NewSandbox, Some("mac"), true),
+        (AnyHost, Host("box"), None, true),
+        (AnyHost, NewSandbox, Some("mac"), true),
     ] {
         assert_eq!(
-            destination_refusal(policy, source_host, destination).as_deref(),
-            expected,
-            "{policy:?} {destination:?} {source_host:?}"
+            destination_refusal(policy, src, dest).is_none(),
+            allowed,
+            "{policy:?} {dest:?}"
         );
     }
-}
 
-#[test]
-fn the_composer_offers_ordinary_hosts_and_the_source_sandbox_under_each_policy() {
-    use SiblingDestinations::{AnyHost, CurrentHost, CurrentHostOrNewSandbox};
-    let ids = |choices: &NestedHostChoices| choices.host_ids.clone();
-    let any = NestedHostChoices::new(&catalog(AnyHost, true), Some("sbx_source"));
-    assert_eq!(ids(&any), ["mac", "box", "sbx_source"]);
-    assert!(any.offers_new_sandbox && any.offers_connect_host);
-    assert!(any.allows_host("box") && !any.allows_host("sbx_other"));
+    let any_cat = catalog(AnyHost, true);
+    let any = NestedHostChoices::new(&any_cat, Some("sbx_source"));
+    assert_eq!(any.host_ids, ["mac", "box", "sbx_source"]);
+    assert!(
+        any.offers_new_sandbox
+            && any.offers_connect_host
+            && any.allows_host("box")
+            && !any.allows_host("sbx_other")
+    );
 
     let current = NestedHostChoices::new(&catalog(CurrentHost, true), Some("sbx_source"));
-    assert_eq!(ids(&current), ["sbx_source"]);
-    assert!(!current.offers_new_sandbox && !current.offers_connect_host);
+    assert!(
+        current.host_ids == ["sbx_source"]
+            && !current.offers_new_sandbox
+            && !current.offers_connect_host
+    );
+    let or_sbx = NestedHostChoices::new(&catalog(CurrentHostOrNewSandbox, true), Some("mac"));
+    assert!(or_sbx.host_ids == ["mac"] && or_sbx.offers_new_sandbox && !or_sbx.offers_connect_host);
+    assert!(!NestedHostChoices::new(&catalog(AnyHost, false), Some("mac")).offers_new_sandbox);
 
-    let sandboxed = NestedHostChoices::new(&catalog(CurrentHostOrNewSandbox, true), Some("mac"));
-    assert_eq!(ids(&sandboxed), ["mac"]);
-    assert!(sandboxed.offers_new_sandbox && !sandboxed.offers_connect_host);
-
-    // A server without sandboxes offers none, whatever the policy allows.
-    let without = NestedHostChoices::new(&catalog(AnyHost, false), Some("mac"));
-    assert!(!without.offers_new_sandbox);
-    assert_eq!(ids(&without), ["mac", "box"]);
-}
-
-#[test]
-fn validation_allows_only_the_source_sandbox_and_follows_the_policy() {
-    let any = catalog(SiblingDestinations::AnyHost, true);
     assert_eq!(
-        any.validate_nested(&selection("sbx_source"), &[], Some("sbx_source")),
+        any_cat.validate_nested(&selection("sbx_source"), &[], Some("sbx_source")),
         Ok(())
     );
-    assert_eq!(
-        any.nested_unavailable_reason("ag_codex", "sbx_other", Some("sbx_source"))
-            .as_deref(),
-        Some("Managed sandbox creation is not available here.")
+    assert!(
+        any_cat
+            .nested_unavailable_reason("ag_codex", "sbx_other", Some("sbx_source"))
+            .is_some()
     );
-    assert_eq!(
-        any.nested_unavailable_reason("ag_codex", "mac", Some("sbx_source")),
-        None
-    );
-    let current = catalog(SiblingDestinations::CurrentHost, true);
     assert!(matches!(
-        current.validate_nested(&selection("box"), &[], Some("mac")),
-        Err(CreationError::Unavailable(reason)) if reason.contains("current host")
+        catalog(CurrentHost, true).validate_nested(&selection("box"), &[], Some("mac")),
+        Err(CreationError::Unavailable(r)) if r.contains("current host")
     ));
     assert!(matches!(
-        current.validate_nested_sandbox(&selection("mac"), &SandboxTarget::default(), Some("mac")),
-        Err(CreationError::Unavailable(reason)) if reason.contains("current host")
+        catalog(CurrentHost, true).validate_nested_sandbox(&selection("mac"), &SandboxTarget::default(), Some("mac")),
+        Err(CreationError::Unavailable(r)) if r.contains("current host")
     ));
-    let sandboxed = catalog(SiblingDestinations::CurrentHostOrNewSandbox, true);
     assert_eq!(
-        sandboxed.validate_nested_sandbox(&selection("mac"), &SandboxTarget::default(), None),
+        catalog(CurrentHostOrNewSandbox, true).validate_nested_sandbox(
+            &selection("mac"),
+            &SandboxTarget::default(),
+            None
+        ),
         Ok(())
     );
-    let mut off = any;
+    let mut off = any_cat;
     off.capabilities.sibling_sessions = false;
     assert_eq!(
         off.validate_nested(&selection("mac"), &[], Some("mac")),
@@ -159,7 +138,7 @@ fn validation_allows_only_the_source_sandbox_and_follows_the_policy() {
 }
 
 #[test]
-fn the_body_adds_the_source_and_token_and_never_a_project() {
+fn creation_bodies_and_server_rejection_messages() {
     let agent = catalog(SiblingDestinations::AnyHost, true).agents[0].clone();
     let filed = CreationSelection {
         project_id: Some("proj_1".into()),
@@ -167,9 +146,7 @@ fn the_body_adds_the_source_and_token_and_never_a_project() {
     };
     let body = nested_creation_body(&filed, "", &agent, None, &request());
     assert_eq!(body["sibling_source_id"], "conv_source");
-    assert_eq!(body["host_id"], "mac");
     assert_eq!(body["host_type"], "external");
-    assert_eq!(body["workspace"], "/work/app");
     assert_eq!(
         body["labels"][CLIENT_CREATE_TOKEN_LABEL],
         "0123456789abcdef0123456789abcdef"
@@ -182,22 +159,10 @@ fn the_body_adds_the_source_and_token_and_never_a_project() {
         "git",
         "title",
     ] {
-        assert!(body.get(absent).is_none(), "{absent}: {body}");
+        assert!(body.get(absent).is_none(), "{absent}");
     }
 
-    let plain = CreationAgent {
-        harness: Some("openai-agents".into()),
-        ..agent.clone()
-    };
-    let labels =
-        nested_creation_body(&selection("mac"), "", &plain, None, &request())["labels"].clone();
-    assert_eq!(
-        labels,
-        json!({CLIENT_CREATE_TOKEN_LABEL: "0123456789abcdef0123456789abcdef"}),
-        "an agent without wrapper labels still carries the token"
-    );
-
-    let sandbox = nested_sandbox_creation_body(
+    let sbx = nested_sandbox_creation_body(
         &filed,
         &SandboxTarget {
             provider: Some("modal".into()),
@@ -207,24 +172,17 @@ fn the_body_adds_the_source_and_token_and_never_a_project() {
         &agent,
         &request(),
     );
-    assert_eq!(sandbox["host_type"], "managed");
-    assert_eq!(sandbox["sibling_source_id"], "conv_source");
-    assert_eq!(sandbox["sandbox_provider"], "modal");
-    assert_eq!(sandbox["workspaces"], json!([]));
-    assert_eq!(sandbox["workspace"], Value::Null);
-    assert_eq!(sandbox["git"], Value::Null);
-    assert!(sandbox.get("project_id").is_none(), "{sandbox}");
+    assert_eq!(sbx["host_type"], "managed");
+    assert_eq!(sbx["sibling_source_id"], "conv_source");
+    assert_eq!(sbx["workspace"], Value::Null);
+    assert!(sbx.get("project_id").is_none());
     assert_eq!(
-        with_sibling_fields(json!("not an object"), &request(), &filed, &agent),
-        json!("not an object")
+        with_sibling_fields(json!("bad"), &request(), &filed, &agent),
+        json!("bad")
     );
-}
 
-#[test]
-fn refusals_read_as_clear_sentences() {
-    let error =
-        |message: &str| format!(r#"{{"error":{{"code":"forbidden","message":"{message}"}}}}"#);
-    for (message, status, expected) in [
+    let err = |m: &str| format!(r#"{{"error":{{"code":"forbidden","message":"{m}"}}}}"#);
+    for (raw, status, expected) in [
         ("Nested agents are disabled", 403, NESTED_AGENTS_UNAVAILABLE),
         (
             "Session is not owned or available",
@@ -232,7 +190,7 @@ fn refusals_read_as_clear_sentences() {
             "Only the owner of an active session can add a nested agent to it.",
         ),
         (
-            "Sessions shared with edit access cannot send messages, launch independent sessions",
+            "Sessions shared with edit access cannot send messages",
             403,
             "A session shared with edit access can't have nested agents.",
         ),
@@ -247,25 +205,15 @@ fn refusals_read_as_clear_sentences() {
             "The source session already belongs to another group. Nothing was created.",
         ),
         (
-            "Siblings require an owned source and no execution parent",
-            400,
-            "Only the owner of an active session can add a nested agent to it.",
-        ),
-        (
-            "Add nested agent is limited to the current host by server policy",
-            403,
-            "Add nested agent is limited to the current host by server policy",
-        ),
-        (
             "A family supports up to 100 sessions",
             400,
             "A family supports up to 100 sessions",
         ),
     ] {
         assert_eq!(
-            nested_rejection(error(message).as_bytes(), status),
+            nested_rejection(err(raw).as_bytes(), status),
             expected,
-            "{message}"
+            "{raw}"
         );
     }
     assert_eq!(

@@ -86,6 +86,47 @@ extension NativeView {
     if frame != rect { frame = rect }
   }
 
+  /// Places the view at explicit coordinates, clamping negative dimensions to zero.
+  public func place(x left: CGFloat, y top: CGFloat, width: CGFloat, height: CGFloat) {
+    place(in: CGRect(x: left, y: top, width: max(0, width), height: max(0, height)))
+  }
+
+  /// Attaches `child` when `visible` is true and detaches it otherwise.
+  public func display(_ child: NativeView, when visible: Bool) {
+    if visible {
+      #if os(macOS)
+        if unsafe child.superview !== self { addSubview(child) }
+      #else
+        if child.superview !== self { addSubview(child) }
+      #endif
+    } else {
+      child.removeFromSuperview()
+    }
+  }
+
+  /// Embeds `controller` under the nearest ancestor view controller and adds its view.
+  public func attachChildController(_ controller: NativeViewController) {
+    guard let owner = containingController, controller.parent !== owner else { return }
+    if controller.parent != nil { detachChildController(controller) }
+    owner.addChild(controller)
+    #if os(macOS)
+      if unsafe controller.view.superview !== self { addSubview(controller.view) }
+    #else
+      if controller.view.superview !== self { addSubview(controller.view) }
+      controller.didMove(toParent: owner)
+    #endif
+  }
+
+  /// Removes an embedded child view controller and its view from this hierarchy.
+  public func detachChildController(_ controller: NativeViewController) {
+    guard controller.parent != nil else { return }
+    #if os(iOS)
+      controller.willMove(toParent: nil)
+    #endif
+    controller.view.removeFromSuperview()
+    controller.removeFromParent()
+  }
+
   /// Direction of the actual control, including a window's local override.
   public var isLayoutRightToLeft: Bool {
     #if os(macOS)
@@ -111,6 +152,17 @@ extension NativeView {
       (self as? NSButton)?.cell?.setAccessibilityIdentifier(identifier)
     #else
       accessibilityIdentifier = identifier
+    #endif
+  }
+
+  /// Sets both stable accessibility identity and spoken accessibility label.
+  public func identify(_ id: String?, label: String) {
+    identify(id)
+    #if os(macOS)
+      setAccessibilityLabel(label)
+      (self as? NSControl)?.cell?.setAccessibilityLabel(label)
+    #else
+      accessibilityLabel = label
     #endif
   }
 }
@@ -217,4 +269,98 @@ extension NativeView {
     guard let content, !content.isHidden else { return .zero }
     return content.contentSizeThatFits(width: limit.width, height: limit.height)
   }
+}
+
+/// A layout surface that tracks observable model reads, appearance/trait updates, and RTL layout.
+@MainActor open class NativeObservedSurface: NativeLayoutView {
+  private var render: (@MainActor () -> Void)?
+  private let observation = NativeObservation()
+  private var supplied: NativeViewContext?
+
+  /// Resolved window traits or the caller-supplied override context.
+  public private(set) var context = NativeViewContext()
+
+  /// Reading direction resolved from ``context``.
+  public var isRightToLeft: Bool { context.isRightToLeft }
+
+  public override init(frame: CGRect) {
+    super.init(frame: frame)
+    #if os(iOS)
+      registerForTraitChanges([
+        UITraitUserInterfaceStyle.self, UITraitDisplayScale.self, UITraitLayoutDirection.self,
+        UITraitPreferredContentSizeCategory.self, UITraitHorizontalSizeClass.self,
+      ]) { (view: Self, _: UITraitCollection) in
+        view.refresh()
+      }
+    #endif
+  }
+
+  /// Connects an observed render pass with an optional context override.
+  public func bind(_ context: NativeViewContext?, render: @escaping @MainActor () -> Void) {
+    supplied = context
+    self.render = render
+    refresh()
+  }
+
+  /// Updates ``context`` from explicit overrides or current window traits and re-runs observation.
+  open func refresh() {
+    context = supplied ?? NativeViewContext(view: self)
+    if supplied != nil {
+      #if os(macOS)
+        if userInterfaceLayoutDirection != context.layoutDirection {
+          userInterfaceLayoutDirection = context.layoutDirection
+        }
+      #else
+        let direction: UISemanticContentAttribute =
+          context.isRightToLeft ? .forceRightToLeft : .forceLeftToRight
+        if semanticContentAttribute != direction { semanticContentAttribute = direction }
+      #endif
+    }
+    appearanceDidChange()
+    guard let render else { return }
+    observation.observe { [weak self] in
+      render()
+      self?.requestLayout()
+    }
+  }
+
+  /// Applies an explicit view context override and refreshes the surface.
+  public func use(_ context: NativeViewContext) {
+    self.context = context
+    supplied = context
+    refresh()
+    requestLayout()
+  }
+
+  /// Places `child` from the leading edge, mirroring automatically in RTL layouts.
+  public func position(
+    _ child: NativeView, leading: CGFloat, top: CGFloat, width: CGFloat, height: CGFloat
+  ) {
+    child.place(
+      x: isRightToLeft ? bounds.width - leading - width : leading, y: top,
+      width: width, height: height)
+  }
+
+  /// Hook invoked whenever resolved appearance or traits refresh.
+  open func appearanceDidChange() {}
+
+  /// Hook invoked when the view attaches to or detaches from a window.
+  open func attached(_ visible: Bool) {}
+
+  #if os(macOS)
+    open override func viewDidChangeEffectiveAppearance() {
+      super.viewDidChangeEffectiveAppearance()
+      if supplied == nil { refresh() }
+    }
+
+    open override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      attached(unsafe window != nil)
+    }
+  #else
+    open override func didMoveToWindow() {
+      super.didMoveToWindow()
+      attached(window != nil)
+    }
+  #endif
 }

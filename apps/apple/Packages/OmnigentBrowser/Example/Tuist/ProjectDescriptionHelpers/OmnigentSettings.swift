@@ -1,1 +1,0 @@
-../../../../../Tuist/ProjectDescriptionHelpers/OmnigentSettings.swift

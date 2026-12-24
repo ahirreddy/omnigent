@@ -1,34 +1,13 @@
 //! Phone attachment and Mac-side request authorization for paired workspaces.
 
 use omnigent_core::auth::endpoint::ServerEndpoint;
-use omnigent_core::paired_workspace::PairedRequestKind as CoreKind;
+pub use omnigent_core::paired_workspace::PairedRequestKind;
 
 use crate::client::{AuthState, ClientCore, Inner};
 use crate::engine::{Link, Msg, lock};
 use crate::errors::CoreError;
 use crate::events::{AuthenticationMode, ConnectedServer, ConnectionPhase};
 use crate::http::HttpRequest;
-
-/// The transport the paired phone requests on the Mac.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum PairedRequestKind {
-    /// One HTTP response.
-    Http,
-    /// Live server-sent session events.
-    EventStream,
-    /// A live session updates or terminal socket.
-    WebSocket,
-}
-
-impl From<PairedRequestKind> for CoreKind {
-    fn from(kind: PairedRequestKind) -> Self {
-        match kind {
-            PairedRequestKind::Http => Self::Http,
-            PairedRequestKind::EventStream => Self::EventStream,
-            PairedRequestKind::WebSocket => Self::WebSocket,
-        }
-    }
-}
 
 impl Inner {
     pub(crate) fn direct_auth(&self) -> Result<std::sync::MutexGuard<'_, AuthState>, CoreError> {
@@ -169,7 +148,7 @@ impl ClientCore {
         Ok(self
             .inner
             .sessions
-            .prepare_paired_workspace_request(&account_id, generation, kind.into(), request.into())?
+            .prepare_paired_workspace_request(&account_id, generation, kind, request.into())?
             .into())
     }
 }

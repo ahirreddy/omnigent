@@ -78,6 +78,7 @@ pub fn this_machine_host_id<'a>(
 /// reports it: 32 lowercase hex characters, without the legacy `host_` prefix or a UUID's
 /// dashes. `None` before the CLI generated one, or when it is not a UUID.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export(name = "host_id_from_cli_config"))]
 pub fn host_id_from_config(config_yaml: &str) -> Option<String> {
     let mut in_host = false;
     let mut child_indent = None;

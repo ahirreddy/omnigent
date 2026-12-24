@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
 
@@ -361,5 +362,159 @@ extension ExtensionPageController {
     case .stale:
       throw BundleFailure(message: "Extension \(kind) failed to load (404)", isStale: true)
     }
+  }
+}
+
+// MARK: - Page Adapter
+
+/// An extension's page at `/extensions/<extension id>/<route>`: a spinner while the extensions
+/// are read, the page once its extension lists it, else "Page not found", as the web's
+/// `ExtensionPageRoute`. The page mounts while it shows and is torn down when it leaves.
+struct ExtensionPageAdapter: PageAdapter {
+  let connection: ConnectionStore
+  let extensionID: String
+  let route: String
+  /// Shows a destination: another page of the extension, or a session.
+  let show: @MainActor (SidebarDestination) -> Void
+  /// Opens New session, filed into a project when given.
+  let newSession: @MainActor (ProjectSummary?) -> Void
+
+  var local = NativeValue<ExtensionPageController?>.local(nil)
+  var identity: AnyHashable { ObjectIdentifier(connection) }
+
+  func render(in page: PageAdapterContent<Self>) {
+    let open = page.context.openURL
+    page.load("mount", key: mountKey) { mount(open: open) }
+    if let controller = local.value {
+      page.show(
+        ExtensionPageView(
+          state: controller.state, channel: controller.channel,
+          actions: ExtensionPageActions(
+            retry: { controller.retry() },
+            themeChanged: { controller.themeChanged(dark: $0) })))
+    } else {
+      page.show(
+        ExtensionPageView(
+          state: ExtensionPageState(title: "", phase: isReading ? .loading : .notFound),
+          channel: ExtensionFrameChannel(), actions: .inert))
+    }
+  }
+
+  func stop() { local.value?.stop() }
+
+  private var resolved: (Extension, ExtensionPage)? {
+    connection.extensions?.page(extensionID: extensionID, route: route)
+  }
+
+  private var isReading: Bool { connection.extensions?.isLoading == true }
+
+  /// Changes when the page changes or its extension is first listed.
+  private var mountKey: String {
+    "\(extensionID)/\(route)/\(resolved?.1.id ?? "")"
+  }
+
+  private func mount(open: @escaping @MainActor (URL) -> Void) {
+    let controller = local.value
+    guard let resolved else {
+      controller?.stop()
+      local.value = nil
+      return
+    }
+    let (item, page) = resolved
+    if let controller, controller.matches(item, page) {
+      controller.start()
+      return
+    }
+    controller?.stop()
+    let made = Self.controller(
+      item, page: page, connection: connection,
+      routes: ExtensionNavigationRoutes(
+        show: show, newSession: newSession, openExternal: open))
+    local.value = made
+    made.start()
+  }
+
+  /// A mount of `page` over the connection's core, extensions and lists.
+  static func controller(
+    _ item: Extension, page: ExtensionPage, connection: ConnectionStore,
+    routes: ExtensionNavigationRoutes
+  ) -> ExtensionPageController {
+    let server = connection.connectedServer
+    let storage = server.map {
+      ExtensionUserStorage(server: $0.baseUrl, userID: $0.userId, extensionID: item.id)
+    }
+    let services = LiveExtensionHostServices(
+      extensionItem: item, connection: connection, routes: routes, storage: storage)
+    let extensions = connection.extensions
+    let core = connection.core
+    let controller = ExtensionPageController(
+      extensionItem: item, page: page,
+      bundle: ExtensionBundleSource(
+        read: { extensionID, url in
+          guard let core else { throw LiveExtensionHostServices.unavailable("Extension bundle") }
+          return try await core.extensionAsset(extensionId: extensionID, url: url)
+        },
+        refresh: { await extensions?.reload() ?? [] }),
+      services: services)
+    services.isDark = { [weak controller] in controller?.isDark ?? false }
+    return controller
+  }
+}
+
+// MARK: - User Storage
+
+/// What an extension keeps for its user (`storage.user`), on this device, by server, user and
+/// extension, with the web's limits: 256 KB and 128 keys an extension, 32 KB a value (the core
+/// checks keys and values). Each extension's values are one defaults entry of JSON texts.
+@MainActor
+final class ExtensionUserStorage {
+  /// The most an extension may keep, in UTF-8 bytes of its values' JSON.
+  static let maxBytes = 256 * 1024
+  /// The most keys an extension may keep.
+  static let maxKeys = 128
+
+  private let defaults: UserDefaults
+  private let key: String
+
+  /// Storage for one extension of one user on one server.
+  /// - Parameters:
+  ///   - server: The server's base URL.
+  ///   - userID: The signed-in user.
+  ///   - extensionID: The extension.
+  ///   - defaults: Where values are kept.
+  init(server: String, userID: String, extensionID: String, defaults: UserDefaults = .standard) {
+    self.defaults = defaults
+    let parts = [server, userID, extensionID].map {
+      $0.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? $0
+    }
+    key = "omnigent.extension-storage.v1/" + parts.joined(separator: "/")
+  }
+
+  private var values: [String: String] {
+    defaults.dictionary(forKey: key) as? [String: String] ?? [:]
+  }
+
+  /// The value under `key` as JSON text, or `nil` when there is none.
+  func get(_ key: String) -> String? {
+    values[key]
+  }
+
+  /// Keeps `write`'s value under its key.
+  /// - Throws: `QuotaExceeded` when it would take the extension past its limits.
+  func set(_ write: ExtensionStorageWrite) throws(ExtensionHostFault) {
+    var stored = values
+    stored[write.key] = write.json
+    let bytes = stored.values.reduce(0) { $0 + $1.utf8.count }
+    guard bytes <= Self.maxBytes, stored.count <= Self.maxKeys else {
+      throw .Failed(code: "QuotaExceeded", message: "Extension storage quota exceeded")
+    }
+    defaults.set(stored, forKey: key)
+  }
+
+  /// Removes the value under `key`, if any.
+  func delete(_ key: String) {
+    var stored = values
+    guard stored.removeValue(forKey: key) != nil else { return }
+    defaults.set(stored, forKey: self.key)
   }
 }

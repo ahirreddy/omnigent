@@ -37,6 +37,7 @@ pub fn is_terminal_first(labels: &BTreeMap<String, String>) -> bool {
 /// Whether the caller may attach interactively. `None` means permissions are disabled
 /// (single-user), where the caller is the owner.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export(name = "terminal_can_type"))]
 pub const fn can_type(permission_level: Option<i64>) -> bool {
     match permission_level {
         None => true,

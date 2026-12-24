@@ -9,7 +9,19 @@
 use std::sync::Arc;
 
 use omnigent_core::remote_browser as core;
+pub use omnigent_core::remote_browser::{
+    BrowserBackend as RemoteBrowserBackend, BrowserProfile as RemoteBrowserProfile,
+    BrowserTab as RemoteBrowserTab, ChromePage as ChromeBrowserPage,
+    ChromeState as ChromeBrowserState, ClosedReason as RemoteBrowserClosedReason,
+    CursorImage as RemoteCursorImage, ParameterSets as H264ParameterSets,
+    Placement as RemotePlacement, VideoFrame,
+};
 use omnigent_protocol::remote_browser as wire;
+pub use omnigent_protocol::remote_browser::{
+    CreatedBy as TabCreator, DialogKind as RemoteDialogKind, DialogOpened as RemoteBrowserDialog,
+    Handoff as RemoteBrowserHandoff, NavState as RemoteBrowserNav, Owner as ControlOwner,
+    Stats as RemoteBrowserStats, TabClosedReason as RemoteTabClosedReason, TextRange as ImeRange,
+};
 
 use crate::client::ClientCore;
 use crate::errors::CoreError;
@@ -112,30 +124,6 @@ pub const fn remote_browser_mode(permission_level: Option<i64>) -> RemoteBrowser
     }
 }
 
-/// Who owns a tab.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum ControlOwner {
-    /// The agent.
-    Agent,
-    /// The user.
-    User,
-    /// A value newer than this client.
-    Unknown {
-        /// The value as sent.
-        value: String,
-    },
-}
-
-impl From<wire::Owner> for ControlOwner {
-    fn from(owner: wire::Owner) -> Self {
-        match owner {
-            wire::Owner::Agent => Self::Agent,
-            wire::Owner::User => Self::User,
-            wire::Owner::Unknown { value } => Self::Unknown { value },
-        }
-    }
-}
-
 /// Which connection holds the user's control, from this attach's point of view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum ControlHolder {
@@ -145,99 +133,6 @@ pub enum ControlHolder {
     This,
     /// Another connection (for example the same user on another device).
     Other,
-}
-
-/// Who created a tab.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum TabCreator {
-    /// The agent.
-    Agent,
-    /// The user.
-    User,
-    /// A value newer than this client.
-    Unknown {
-        /// The value as sent.
-        value: String,
-    },
-}
-
-impl From<wire::CreatedBy> for TabCreator {
-    fn from(creator: wire::CreatedBy) -> Self {
-        match creator {
-            wire::CreatedBy::Agent => Self::Agent,
-            wire::CreatedBy::User => Self::User,
-            wire::CreatedBy::Unknown { value } => Self::Unknown { value },
-        }
-    }
-}
-
-/// One remote browser tab of a session.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct RemoteBrowserTab {
-    /// Tab id, used in every browser route.
-    pub id: String,
-    /// The owning session, when the payload names one.
-    pub session_id: Option<String>,
-    /// Display name.
-    pub name: String,
-    /// URL.
-    pub url: String,
-    /// Title.
-    pub title: String,
-    /// Loading.
-    pub loading: bool,
-    /// Owner.
-    pub owner: ControlOwner,
-    /// The agent asked the user to take over.
-    pub needs_attention: bool,
-    /// Browser profile.
-    pub profile: String,
-    /// Creator.
-    pub created_by: TabCreator,
-    /// History back possible.
-    pub can_go_back: bool,
-    /// History forward possible.
-    pub can_go_forward: bool,
-    /// A thumbnail to show before attaching.
-    pub thumbnail_url: Option<String>,
-}
-
-impl From<core::BrowserTab> for RemoteBrowserTab {
-    fn from(tab: core::BrowserTab) -> Self {
-        Self {
-            id: tab.id,
-            session_id: tab.session_id,
-            name: tab.name,
-            url: tab.url,
-            title: tab.title,
-            loading: tab.loading,
-            owner: tab.owner.into(),
-            needs_attention: tab.needs_attention,
-            profile: tab.profile,
-            created_by: tab.created_by.into(),
-            can_go_back: tab.can_go_back,
-            can_go_forward: tab.can_go_forward,
-            thumbnail_url: tab.thumbnail_url,
-        }
-    }
-}
-
-/// A browser profile on the session's machine.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct RemoteBrowserProfile {
-    /// Name.
-    pub name: String,
-    /// Whether its host runs; `None` when unknown.
-    pub running: Option<bool>,
-}
-
-/// A pending agent handoff.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct RemoteBrowserHandoff {
-    /// The elicitation id.
-    pub id: String,
-    /// What the agent asks the user to do.
-    pub reason: String,
 }
 
 /// Control ownership.
@@ -268,7 +163,7 @@ pub enum RemoteBrowserAgentActivity {
 impl From<wire::ControlState> for RemoteBrowserControl {
     fn from(control: wire::ControlState) -> Self {
         Self {
-            owner: control.owner.into(),
+            owner: control.owner,
             holder: match control.holder {
                 None => ControlHolder::Nobody,
                 Some(wire::Holder::This) => ControlHolder::This,
@@ -276,10 +171,7 @@ impl From<wire::ControlState> for RemoteBrowserControl {
                 Some(wire::Holder::Other | wire::Holder::Unknown { .. }) => ControlHolder::Other,
             },
             user_id: control.user_id,
-            handoff: control.handoff.map(|handoff| RemoteBrowserHandoff {
-                id: handoff.id,
-                reason: handoff.reason,
-            }),
+            handoff: control.handoff,
             agent: control.agent.and_then(|agent| match agent {
                 wire::AgentActivity::Active => Some(RemoteBrowserAgentActivity::Active),
                 wire::AgentActivity::Idle => Some(RemoteBrowserAgentActivity::Idle),
@@ -288,52 +180,6 @@ impl From<wire::ControlState> for RemoteBrowserControl {
             }),
         }
     }
-}
-
-/// Navigation state.
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct RemoteBrowserNav {
-    /// URL.
-    pub url: String,
-    /// Title.
-    pub title: String,
-    /// Loading.
-    pub loading: bool,
-    /// Load progress, 0–1.
-    pub progress: f64,
-    /// History back possible.
-    pub can_go_back: bool,
-    /// History forward possible.
-    pub can_go_forward: bool,
-    /// Favicon.
-    pub favicon_url: Option<String>,
-}
-
-impl From<wire::NavState> for RemoteBrowserNav {
-    fn from(nav: wire::NavState) -> Self {
-        Self {
-            url: nav.url,
-            title: nav.title,
-            loading: nav.loading,
-            progress: nav.progress,
-            can_go_back: nav.can_go_back,
-            can_go_forward: nav.can_go_forward,
-            favicon_url: nav.favicon_url,
-        }
-    }
-}
-
-/// A decoded custom cursor.
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct RemoteCursorImage {
-    /// PNG bytes.
-    pub png: Vec<u8>,
-    /// Hotspot x in image px.
-    pub hotspot_x: f64,
-    /// Hotspot y in image px.
-    pub hotspot_y: f64,
-    /// Image px per CSS px.
-    pub scale: f64,
 }
 
 /// The cursor to draw locally.
@@ -699,140 +545,6 @@ impl From<RemoteBrowserSettingsUpdate> for wire::SettingsUpdate {
     }
 }
 
-/// Stream statistics.
-#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
-pub struct RemoteBrowserStats {
-    /// Frames per second sent.
-    pub fps: f64,
-    /// Kilobits per second sent.
-    pub kbps: f64,
-    /// Median encode time.
-    pub encode_ms_p50: f64,
-    /// 95th percentile encode time.
-    pub encode_ms_p95: f64,
-    /// Unacked frames.
-    pub in_flight_frames: u32,
-    /// Unacked bytes.
-    pub in_flight_bytes: u64,
-    /// Host CPU, in cores.
-    pub host_cpu: f64,
-}
-
-impl From<wire::Stats> for RemoteBrowserStats {
-    fn from(stats: wire::Stats) -> Self {
-        Self {
-            fps: stats.fps,
-            kbps: stats.kbps,
-            encode_ms_p50: stats.encode_ms_p50,
-            encode_ms_p95: stats.encode_ms_p95,
-            in_flight_frames: stats.in_flight_frames,
-            in_flight_bytes: stats.in_flight_bytes,
-            host_cpu: stats.host_cpu,
-        }
-    }
-}
-
-/// A JS dialog's kind.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum RemoteDialogKind {
-    /// `alert()`.
-    Alert,
-    /// `confirm()`.
-    Confirm,
-    /// `prompt()`.
-    Prompt,
-    /// Leave-page confirmation.
-    BeforeUnload,
-    /// File picker.
-    FileChooser,
-    /// A kind newer than this client.
-    Unknown {
-        /// The value as sent.
-        value: String,
-    },
-}
-
-/// An open JS dialog.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct RemoteBrowserDialog {
-    /// Id for `reply_dialog`.
-    pub id: String,
-    /// Kind.
-    pub kind: RemoteDialogKind,
-    /// The page's message.
-    pub message: String,
-    /// `prompt()`'s default text.
-    pub default_text: Option<String>,
-    /// The page origin.
-    pub origin: Option<String>,
-}
-
-impl From<wire::DialogOpened> for RemoteBrowserDialog {
-    fn from(dialog: wire::DialogOpened) -> Self {
-        use wire::DialogKind as K;
-        Self {
-            id: dialog.id,
-            kind: match dialog.kind {
-                K::Alert => RemoteDialogKind::Alert,
-                K::Confirm => RemoteDialogKind::Confirm,
-                K::Prompt => RemoteDialogKind::Prompt,
-                K::BeforeUnload => RemoteDialogKind::BeforeUnload,
-                K::FileChooser => RemoteDialogKind::FileChooser,
-                K::Unknown { value } => RemoteDialogKind::Unknown { value },
-            },
-            message: dialog.message,
-            default_text: dialog.default_text,
-            origin: dialog.origin,
-        }
-    }
-}
-
-/// Why a tab ended.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum RemoteTabClosedReason {
-    /// Closed by the agent, the user or the session's end.
-    Closed,
-    /// The renderer crashed.
-    Crashed,
-    /// The browser host exited.
-    HostExit,
-    /// A reason newer than this client.
-    Unknown {
-        /// The value as sent.
-        value: String,
-    },
-}
-
-impl From<wire::TabClosedReason> for RemoteTabClosedReason {
-    fn from(reason: wire::TabClosedReason) -> Self {
-        match reason {
-            wire::TabClosedReason::Closed => Self::Closed,
-            wire::TabClosedReason::Crashed => Self::Crashed,
-            wire::TabClosedReason::HostExit => Self::HostExit,
-            wire::TabClosedReason::Unknown { value } => Self::Unknown { value },
-        }
-    }
-}
-
-/// Why an attach closed without an error.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum RemoteBrowserClosedReason {
-    /// The tab is gone: show "This remote tab ended · Reopen".
-    TabEnded {
-        /// What the host said, when it said it first.
-        reason: Option<RemoteTabClosedReason>,
-        /// The close reason.
-        detail: String,
-    },
-    /// The server or host closed the attach on purpose.
-    ServerClosed {
-        /// The close code.
-        code: u16,
-        /// The reason.
-        reason: String,
-    },
-}
-
 /// A failure that stops the attach until it is started again.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum RemoteBrowserFailure {
@@ -938,19 +650,7 @@ impl From<core::ConnectionState> for RemoteBrowserConnection {
                 failures,
                 delay_ms,
             },
-            S::Closed { reason } => Self::Closed {
-                reason: match reason {
-                    core::ClosedReason::TabEnded { reason, detail } => {
-                        RemoteBrowserClosedReason::TabEnded {
-                            reason: reason.map(Into::into),
-                            detail,
-                        }
-                    }
-                    core::ClosedReason::ServerClosed { code, reason } => {
-                        RemoteBrowserClosedReason::ServerClosed { code, reason }
-                    }
-                },
-            },
+            S::Closed { reason } => Self::Closed { reason },
             S::Stopped => Self::Stopped,
             S::Failed { error } => Self::Failed {
                 message: error.to_string(),
@@ -1003,55 +703,6 @@ pub trait SandboxChromeTransport: Send + Sync {
         account_id: String,
         sink: Arc<crate::host::MessageSink>,
     ) -> Result<Arc<dyn crate::host::WebSocketHandle>, crate::http::TransportError>;
-}
-
-/// The preferred protocol for new remote tabs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum RemoteBrowserBackend {
-    /// A session's Chrome stream.
-    Chrome,
-    /// The individually allocated v1 tabs.
-    HostedTab,
-}
-
-/// A Chrome page belonging to the current session.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ChromeBrowserPage {
-    /// Opaque host identifier.
-    pub id: String,
-    /// Page title.
-    pub title: String,
-    /// Page address.
-    pub url: String,
-}
-
-/// Page controls on the current Chrome connection.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ChromeBrowserState {
-    /// The host can create and close pages.
-    pub tab_controls: bool,
-    /// Currently shown page.
-    pub selected: Option<String>,
-    /// Available pages.
-    pub pages: Vec<ChromeBrowserPage>,
-}
-
-impl From<&core::ChromeState> for ChromeBrowserState {
-    fn from(chrome: &core::ChromeState) -> Self {
-        Self {
-            selected: chrome.selected.clone(),
-            tab_controls: chrome.tab_controls,
-            pages: chrome
-                .pages
-                .iter()
-                .map(|page| ChromeBrowserPage {
-                    id: page.id.clone(),
-                    title: page.title.clone(),
-                    url: page.url.clone(),
-                })
-                .collect(),
-        }
-    }
 }
 
 /// A user operation on the host's Chrome pages.
@@ -1128,48 +779,6 @@ pub struct RemoteBrowserSnapshot {
     pub stats: Option<RemoteBrowserStats>,
     /// Open JS dialogs, oldest first.
     pub dialogs: Vec<RemoteBrowserDialog>,
-}
-
-/// One SPS and one PPS, without start codes.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct H264ParameterSets {
-    /// Sequence parameter set.
-    pub sps: Vec<u8>,
-    /// Picture parameter set.
-    pub pps: Vec<u8>,
-}
-
-/// One H.264 access unit for the hardware decoder.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct VideoFrame {
-    /// The stream; a new one starts at every keyframe.
-    pub stream_id: u32,
-    /// An IDR: decoding can start here.
-    pub keyframe: bool,
-    /// Host capture time, µs.
-    pub pts_us: u64,
-    /// SPS and PPS, on every keyframe.
-    pub params: Option<H264ParameterSets>,
-    /// The parameter sets changed: rebuild the format description first.
-    pub format_changed: bool,
-    /// Slice NAL units with 4-byte big-endian lengths (`CMSampleBuffer` data).
-    pub avcc: Vec<u8>,
-}
-
-impl From<core::VideoFrame> for VideoFrame {
-    fn from(frame: core::VideoFrame) -> Self {
-        Self {
-            stream_id: frame.stream_id,
-            keyframe: frame.keyframe,
-            pts_us: frame.pts_us,
-            params: frame.params.map(|params| H264ParameterSets {
-                sps: params.sps,
-                pps: params.pps,
-            }),
-            format_changed: frame.format_changed,
-            avcc: frame.avcc,
-        }
-    }
 }
 
 /// Which JPEG.
@@ -1300,15 +909,6 @@ pub enum ImeOp {
     Cancel,
 }
 
-/// A UTF-16 range.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct ImeRange {
-    /// Start.
-    pub start: u32,
-    /// End.
-    pub end: u32,
-}
-
 /// IME input.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ImeInput {
@@ -1337,21 +937,6 @@ pub enum NavOp {
     Stop,
 }
 
-/// Where the video sits in a local view.
-#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
-pub struct RemotePlacement {
-    /// Left, view points.
-    pub x: f64,
-    /// Top, view points.
-    pub y: f64,
-    /// Width, view points.
-    pub width: f64,
-    /// Height, view points.
-    pub height: f64,
-    /// View points per CSS px.
-    pub scale: f64,
-}
-
 /// Aspect-fits `viewport` into a view; `None` for an empty view.
 #[must_use]
 #[uniffi::export]
@@ -1360,13 +945,7 @@ pub fn remote_viewport_placement(
     view_width: f64,
     view_height: f64,
 ) -> Option<RemotePlacement> {
-    core::place(&viewport.into(), view_width, view_height).map(|placement| RemotePlacement {
-        x: placement.x,
-        y: placement.y,
-        width: placement.width,
-        height: placement.height,
-        scale: placement.scale,
-    })
+    core::place(&viewport.into(), view_width, view_height)
 }
 
 /// The viewport "Fit to window" requests for a view of this size (DPR 2 for sharp text).
@@ -1456,7 +1035,6 @@ impl ClientCore {
         self.sessions()
             .list_remote_browsers(&session_id)
             .await
-            .map(|tabs| tabs.into_iter().map(Into::into).collect())
             .map_err(remote_browser_error)
     }
 
@@ -1474,7 +1052,6 @@ impl ClientCore {
         self.sessions()
             .create_remote_browser(&session_id, url.as_deref(), profile.as_deref())
             .await
-            .map(Into::into)
             .map_err(remote_browser_error)
     }
 
@@ -1507,15 +1084,6 @@ impl ClientCore {
         self.sessions()
             .list_remote_browser_profiles(&session_id)
             .await
-            .map(|profiles| {
-                profiles
-                    .into_iter()
-                    .map(|profile| RemoteBrowserProfile {
-                        name: profile.name,
-                        running: profile.running,
-                    })
-                    .collect()
-            })
             .map_err(remote_browser_error)
     }
 
@@ -1537,14 +1105,10 @@ impl ClientCore {
     ///
     /// [`CoreError::Session`] on a failed or malformed server info read.
     pub async fn remote_browser_backend(&self) -> Result<Option<RemoteBrowserBackend>, CoreError> {
-        Ok(self
-            .sessions()
+        self.sessions()
             .remote_browser_backend()
-            .await?
-            .map(|backend| match backend {
-                core::BrowserBackend::Chrome => RemoteBrowserBackend::Chrome,
-                core::BrowserBackend::HostedTab => RemoteBrowserBackend::HostedTab,
-            }))
+            .await
+            .map_err(CoreError::from)
     }
 
     /// Online managed hosts, for the Sandbox browser option.

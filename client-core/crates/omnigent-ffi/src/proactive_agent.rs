@@ -1,30 +1,13 @@
 //! Omni Advisor: the caller's and the workspace's switches, the admin's prompt and Run now. The
 //! rules are `omnigent_core::proactive_agent`.
 
-use omnigent_core::proactive_agent::{
-    self as core, AdvisorPrompt, AdvisorRuns, AdvisorScope, AdvisorSettings,
+use omnigent_core::proactive_agent::{self as core, AdvisorRuns, AdvisorSettings};
+pub use omnigent_core::proactive_agent::{
+    AdvisorPrompt as AdvisorPromptRecord, AdvisorScope as AdvisorScopeRecord,
 };
 
 use crate::client::ClientCore;
 use crate::errors::CoreError;
-
-/// Whose switch a change flips.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum AdvisorScopeRecord {
-    /// The caller's own.
-    Me,
-    /// Everyone's (admins, or a single-user owner).
-    Workspace,
-}
-
-impl From<AdvisorScopeRecord> for AdvisorScope {
-    fn from(scope: AdvisorScopeRecord) -> Self {
-        match scope {
-            AdvisorScopeRecord::Me => Self::Me,
-            AdvisorScopeRecord::Workspace => Self::Workspace,
-        }
-    }
-}
 
 /// Whether the advisor runs for the caller, and who may change that.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
@@ -56,27 +39,6 @@ impl From<AdvisorSettings> for AdvisorSettingsRecord {
     }
 }
 
-/// The advisor's prompt for every user.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct AdvisorPromptRecord {
-    /// The prompt in use.
-    pub prompt: String,
-    /// The built-in prompt.
-    pub default_prompt: String,
-    /// An admin replaced the built-in prompt.
-    pub overridden: bool,
-}
-
-impl From<AdvisorPrompt> for AdvisorPromptRecord {
-    fn from(prompt: AdvisorPrompt) -> Self {
-        Self {
-            prompt: prompt.prompt,
-            default_prompt: prompt.default_prompt,
-            overridden: prompt.overridden,
-        }
-    }
-}
-
 /// What Run now did.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct AdvisorRunsRecord {
@@ -100,13 +62,6 @@ impl From<AdvisorRuns> for AdvisorRunsRecord {
 #[uniffi::export]
 pub fn advisor_name() -> String {
     core::ADVISOR_NAME.to_owned()
-}
-
-/// The Run now field's users: split on commas and white space, each once, in order.
-#[must_use]
-#[uniffi::export]
-pub fn advisor_run_users(text: String) -> Vec<String> {
-    core::parse_run_users(&text)
 }
 
 #[uniffi::export]
@@ -136,7 +91,7 @@ impl ClientCore {
         enabled: bool,
     ) -> Result<AdvisorSettingsRecord, CoreError> {
         self.sessions()
-            .set_advisor_enabled(scope.into(), enabled)
+            .set_advisor_enabled(scope, enabled)
             .await
             .map(Into::into)
             .map_err(CoreError::from)
@@ -151,7 +106,6 @@ impl ClientCore {
         self.sessions()
             .advisor_prompt()
             .await
-            .map(Into::into)
             .map_err(CoreError::from)
     }
 
@@ -167,7 +121,6 @@ impl ClientCore {
         self.sessions()
             .save_advisor_prompt(prompt.as_deref())
             .await
-            .map(Into::into)
             .map_err(CoreError::from)
     }
 

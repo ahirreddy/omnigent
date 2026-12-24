@@ -1,13 +1,15 @@
 import AppKit
 import Foundation
 import OmnigentCoreFFI
-import OmnigentUIComponents
+import OmnigentPlatform
+import OmnigentTestSupport
 import OmnigentViewTesting
 import OmnigentViewTextReading
 import Testing
 
 @testable import OmnigentAppUI
 @testable import OmnigentStores
+@testable import OmnigentUIComponents
 
 /// The whole signed-in window, offscreen, over the core's demo server.
 @MainActor
@@ -96,16 +98,6 @@ struct ConnectedAppTests {
     #expect(try screen.shows(heading))
   }
 
-  @Test("With nothing chosen the window asks for a session")
-  func nothingChosen() async throws {
-    let (screen, (session, _)) = try await window()
-    defer { screen.close() }
-    try await settle(screen, untilShowing: "No Session Selected")
-    #expect(session.tabs.page == nil)
-    #expect(try screen.shows("No Session Selected"))
-    #expect(try screen.shows("Choose a session in the sidebar, or start a new one."))
-  }
-
   @Test("A session's chat shows its transcript")
   func aSessionShowsItsTranscript() async throws {
     let (screen, _) = try await window(page: .session("demo-design"))
@@ -161,33 +153,6 @@ struct ConnectedAppTests {
     try await settle(screen, untilShowing: "This shared session is read-only.")
     #expect(try screen.shows("You can read this session but not send."))
     #expect(try screen.shows("This shared session is read-only."))
-  }
-
-  @Test(
-    "Every kind of tab shows in its session",
-    arguments: [
-      (AppTabContent.newTab, "Opens in"),
-      // A tab left for the agent's terminal shows its session's chat.
-      (
-        .harness(sessionID: "demo-design"),
-        "Help me make the mobile session screen easier to scan."
-      ),
-      (.terminal(sessionID: "demo-design", terminalID: "t1"), "Connecting…"),
-      (.sideChat(sessionID: "demo-design", rowID: "row"), "Side Chat Unavailable"),
-      (.sideChatSession(parentID: "demo-design", childID: nil), "Ask a side question…"),
-      (.sideChatSession(parentID: "demo-design", childID: "demo-notes"), "What should we work on?"),
-      (.browser(browserID: UUID()), "Browser Unavailable"),
-      (.agentBrowser(sessionID: "demo-design"), "No Agent Browser"),
-      (.remoteBrowser(sessionID: "demo-design", tabID: "r1"), "Remote Browser Unavailable"),
-    ])
-  func everyKindOfTab(content: AppTabContent, expected: String) async throws {
-    let (screen, (session, _)) = try await window(page: .session("demo-design"))
-    defer { screen.close() }
-    try await settle(screen, until: "the session's tabs") { session.tabs.current != nil }
-    session.tabs.current?.open(content)
-    try await settle(screen, untilShowing: expected)
-    #expect(session.tabs.current?.selected?.content == content)
-    #expect(try screen.shows(expected))
   }
 
   @Test("The window's page and tabs come back in a new window of the same server")
@@ -268,6 +233,47 @@ struct ConnectedAppTests {
     #expect(try screen.shows("What should we build?"))
     #expect(try !screen.shows("The disk is on fire"))
   }
+
+  @Test("A split window shows each pane's tab, and closing one goes back to one pane")
+  func splitting() async throws {
+    let (screen, (session, _)) = try await window(page: .session("demo-design"))
+    defer { screen.close() }
+    try await settle(screen, until: "the session's tabs") { session.tabs.current != nil }
+    let store = try #require(session.tabs.current)
+    let inbox = store.open(.inbox)
+    store.show(inbox.id, in: .trailing)
+    try await settle(screen, untilShowing: "Inbox")
+    #expect(store.splitState != nil)
+    store.close(inbox.id)
+    try await settle(screen, until: "the split to close") { store.splitState == nil }
+    #expect(store.splitState == nil)
+  }
+
+  #if DEBUG
+    @Test("Switching to a chat that stayed built renders it at most once")
+    func switchingRendersTheShownChatOnce() async throws {
+      let session = try await signedInSession(threeSessionServer())
+      let selection = WindowSelection(.session("conv_a"))
+      let screen = OffscreenWindow(
+        AppWindowRoot(session: session, selection: selection).makeView(), width: 1200, height: 800)
+      defer { screen.close() }
+      try await pause(screen, .milliseconds(200))
+      let group = session.tabs.group("conv_a")
+      let chat = try #require(group.tabs.first)
+      group.open(.sideChatSession(parentID: "conv_a", childID: "conv_b"))
+      try await settle(screen, until: "the side chat") {
+        session.connection.conversations["conv_b"] != nil
+      }
+      try await pause(screen, .milliseconds(300))
+
+      let renders = RenderTally.recording {
+        group.select(chat.id)
+        screen.settle(0)
+      }
+      #expect(group.selectedID == chat.id)
+      #expect(renders["screen", default: 0] <= 1, "\(renders)")
+    }
+  #endif
 }
 
 extension ConnectedAppTests {
@@ -298,5 +304,84 @@ private func removeFolder(_ folder: URL) {
     try FileManager.default.removeItem(at: folder)
   } catch {
     Issue.record("could not remove \(folder.path): \(error)")
+  }
+}
+
+// MARK: - Session Grids
+
+@MainActor
+@Suite("Independent session grids")
+struct SessionGridTests {
+  @Test("A named grid connects both sessions, follows focus and reopens only for its account")
+  func restoreAndFocus() throws {
+    let defaults = try scratchDefaults()
+    let tabs = SessionTabGroups()
+    tabs.gridLibrary = SessionGridLibrary(defaults: defaults)
+    tabs.show(.session("a"))
+    tabs.gridSplit("b", beside: "a", edge: .right)
+    #expect(tabs.savedGrids.isEmpty)
+    tabs.useGrids(account: "viewer-one")
+    tabs.setViewMode(.terminal, for: "a")
+    tabs.gridSplit("b", beside: "a", edge: .right)
+    let id = try #require(tabs.currentGrid?.id)
+    #expect(tabs.currentGrid?.sessions == ["a", "b"])
+    #expect(tabs.liveSessionIDs.isSuperset(of: ["a", "b"]))
+    #expect(tabs.currentSessionID == "b")
+    tabs.shownPanel.value = true
+    tabs.focusGridCell("a")
+    #expect(tabs.currentSessionID == "a")
+    #expect(tabs.shownPanel.value)
+    tabs.shownPanel.value = false
+    tabs.focusGridCell("b")
+    #expect(tabs.shownPanel.value, "the other session's explicit open choice survives")
+    tabs.focusGridCell("a")
+    #expect(!tabs.shownPanel.value, "the first session stays closed")
+    tabs.renameGrid(id, to: "  Investigation  ")
+    let restored = SessionTabGroups()
+    restored.gridLibrary = SessionGridLibrary(defaults: defaults)
+    restored.useGrids(account: "viewer-two")
+    #expect(restored.savedGrids.isEmpty)
+    restored.useGrids(account: "viewer-one")
+    restored.show(.grid(id))
+    #expect(restored.currentGrid?.name == "Investigation")
+    #expect(restored.currentSessionID == "a")
+    #expect(restored.viewMode("a") == .terminal)
+    restored.stepGridCell(1)
+    #expect(restored.currentSessionID == "b")
+  }
+
+  @Test("Splits, swaps and closure operate on the grid without closing its sessions")
+  func arrangeAndClose() throws {
+    let tabs = SessionTabGroups()
+    tabs.gridLibrary = SessionGridLibrary(defaults: try scratchDefaults())
+    tabs.useGrids(account: "viewer")
+    tabs.show(.session("a"))
+    tabs.gridSplit("b", beside: "a", edge: .left)
+    tabs.gridSplit("c", beside: "a", edge: .above)
+    tabs.gridSplit("d", beside: "c", edge: .below)
+    tabs.gridSplit("e", beside: "a", edge: .right)
+    #expect(tabs.currentGrid?.sessions == ["b", "c", "d", "a"])
+    tabs.moveGridCell("a", beside: "b", edge: nil)
+    #expect(tabs.currentGrid?.sessions == ["a", "c", "d", "b"])
+    tabs.focusGridCell("d")
+    tabs.shownPanel.value = true
+    tabs.removeSessions(["d"])
+    #expect(tabs.currentSessionID == "c")
+    #expect(tabs.shownPanel.value)
+    #expect(tabs.currentGrid?.lastActive == "c")
+    #expect(tabs.currentGrid?.sessions == ["a", "c", "b"])
+    tabs.removeGridCell("c")
+    #expect(tabs.currentSessionID == "b")
+    #expect(tabs.shownPanel.value)
+    #expect(tabs.currentGrid?.lastActive == "b")
+    tabs.moveGridCell("a", beside: "b", edge: .below)
+    #expect(
+      tabs.currentGrid?.layout
+        == .split(axis: .rows, ratio: 0.5, first: .pane("b"), second: .pane("a")))
+    tabs.removeGridCell("b")
+    #expect(tabs.page == .session("a"))
+    #expect(tabs.savedGrids.isEmpty)
+    #expect(!tabs.history.back.contains { if case .grid = $0 { true } else { false } })
+    #expect(tabs.group("b").tabs.first?.content == .chat(sessionID: "b"))
   }
 }

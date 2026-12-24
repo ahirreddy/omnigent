@@ -71,7 +71,8 @@ impl Default for PreviewLimits {
 }
 
 /// Line terminators found in a text file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum LineEnding {
     /// `\n` only, or no line break at all.
     Lf,
@@ -82,7 +83,8 @@ pub enum LineEnding {
 }
 
 /// Recognized raster image formats.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum ImageFormat {
     /// PNG.
     Png,
@@ -150,6 +152,7 @@ impl ImageFormat {
 
 /// A syntax-highlighting hint, from the file name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[allow(missing_docs, reason = "variant names are the language names")]
 pub enum SyntaxLanguage {
     Bash,
@@ -225,7 +228,8 @@ impl SyntaxLanguage {
 }
 
 /// Why a file is not shown as text or an image.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum BinaryReason {
     /// The bytes are not UTF-8.
     NotText,
@@ -236,21 +240,25 @@ pub enum BinaryReason {
 }
 
 /// What a viewer shows for a file.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum FilePreview {
     /// Text, possibly clipped.
-    Text(TextPreview),
+    Text {
+        /// The text and its facts.
+        preview: TextPreview,
+    },
     /// A complete image.
     Image {
         /// The format, by magic number.
         format: ImageFormat,
         /// The image bytes.
-        bytes: Vec<u8>,
+        data: Vec<u8>,
     },
     /// A PDF ([`super::media::is_pdf_file`]), as the server returned it.
     Pdf {
         /// The bytes returned.
-        bytes: Vec<u8>,
+        data: Vec<u8>,
         /// The server returned only part of it, which a PDF reader cannot open.
         truncated: bool,
     },
@@ -259,7 +267,7 @@ pub enum FilePreview {
         /// Its format.
         format: ModelFormat,
         /// The bytes returned.
-        bytes: Vec<u8>,
+        data: Vec<u8>,
         /// The server returned only part of it, which no model reader can open.
         truncated: bool,
     },
@@ -269,7 +277,7 @@ pub enum FilePreview {
         /// Its format.
         format: SpreadsheetFormat,
         /// The bytes returned.
-        bytes: Vec<u8>,
+        data: Vec<u8>,
         /// The server returned only part of it, which neither format can be read from.
         truncated: bool,
     },
@@ -299,7 +307,8 @@ impl FilePreview {
     clippy::struct_excessive_bools,
     reason = "independent facts a viewer shows; mirrored one to one as an FFI record"
 )]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct TextPreview {
     /// The text shown, without a byte-order mark.
     pub text: String,
@@ -332,14 +341,14 @@ impl FileContent {
             matches!(&self.body, FileBody::Binary(bytes) if ImageFormat::sniff(bytes).is_some());
         if !image && is_pdf_file(self.path.as_str(), content_type) {
             return FilePreview::Pdf {
-                bytes: self.bytes(),
+                data: self.bytes(),
                 truncated: self.truncated,
             };
         }
         if !image && let Some(format) = model_format(self.path.as_str(), content_type) {
             return FilePreview::Model {
                 format,
-                bytes: self.bytes(),
+                data: self.bytes(),
                 truncated: self.truncated,
             };
         }
@@ -347,7 +356,7 @@ impl FileContent {
         if !image && let Some(format) = spreadsheet_format(self.path.as_str()) {
             return FilePreview::Spreadsheet {
                 format,
-                bytes: self.bytes(),
+                data: self.bytes(),
                 truncated: self.truncated,
             };
         }
@@ -359,7 +368,7 @@ impl FileContent {
                 },
                 Some(format) => FilePreview::Image {
                     format,
-                    bytes: bytes.clone(),
+                    data: bytes.clone(),
                 },
                 None => FilePreview::Binary {
                     reason: BinaryReason::NotText,
@@ -370,7 +379,9 @@ impl FileContent {
                 reason: BinaryReason::NulBytes,
                 byte_count: self.byte_count,
             },
-            FileBody::Text(text) => FilePreview::Text(self.text_preview(text, limits)),
+            FileBody::Text(text) => FilePreview::Text {
+                preview: self.text_preview(text, limits),
+            },
         }
     }
 
@@ -510,7 +521,7 @@ mod tests {
 
     fn text(preview: FilePreview) -> TextPreview {
         match preview {
-            FilePreview::Text(text) => text,
+            FilePreview::Text { preview } => preview,
             other => panic!("expected text, got {other:?}"),
         }
     }
@@ -637,7 +648,7 @@ mod tests {
             content.preview(&PreviewLimits::default()),
             FilePreview::Image {
                 format: ImageFormat::Png,
-                bytes: png
+                data: png
             }
         );
         content.truncated = true;

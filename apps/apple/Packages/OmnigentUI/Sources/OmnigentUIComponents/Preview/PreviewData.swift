@@ -1,4 +1,5 @@
 import Foundation
+import OmnigentCoreFFI
 
 // Sample data reads best as one long literal table.
 // swiftlint:disable file_length type_body_length function_parameter_count

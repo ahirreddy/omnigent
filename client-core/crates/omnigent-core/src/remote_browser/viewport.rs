@@ -9,6 +9,8 @@ use super::input::{MAX_DPR, MAX_VIEWPORT_EDGE, MIN_DPR, MIN_VIEWPORT_EDGE};
 
 /// Where the video sits inside a local view, in the view's points.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "RemotePlacement"))]
 pub struct Placement {
     /// Left edge.
     pub x: f64,

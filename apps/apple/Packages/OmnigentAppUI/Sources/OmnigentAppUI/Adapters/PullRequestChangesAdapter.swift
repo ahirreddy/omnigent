@@ -328,3 +328,314 @@ private struct ChangesPage: PageAdapter {
   }
 
 }
+
+// MARK: - Files
+
+/// A changed file's header actions: the conversation count, earlier comments, Viewed, and
+/// opening the file on its provider (the web's `PullRequestFileActions` and
+/// `pullRequestFileUrl`).
+extension PullRequestChangesAdapter {
+  /// Where a file opens on its provider: the repositories and the revision the list shows.
+  struct FileLinks {
+    /// The provider's id.
+    var provider: String?
+    /// The source (possibly fork) repository's page.
+    var headRepository: String?
+    /// The base repository's page.
+    var baseRepository: String?
+    /// The head shown, or the open commit.
+    var head: String?
+    /// The base shown; a commit's patch has none.
+    var base: String?
+  }
+
+  static func headerActions(
+    _ panel: SessionPanelStore, file: StackedDiffFile, viewed: PullRequestViewedState,
+    reviewing: Bool
+  ) -> PullRequestFileActionsView {
+    var state = fileActions(panel, file: file)
+    let earlier =
+      reviewing && hasEarlierComments(panel, path: file.path, previous: file.previousPath)
+    state.hasEarlierComments = earlier
+    state.earlierCommentsShown = panel.changesView.shownEarlierComments.contains(file.path)
+    if reviewing {
+      let threads = panel.reviewThreads.value?.threads ?? []
+      state.conversations = threads.count {
+        ($0.path == file.path || $0.path == file.previousPath)
+          && (!$0.outdated || state.earlierCommentsShown)
+      }
+      if panel.viewedAvailable {
+        state.offersViewed = true
+        state.viewed = viewed.viewed.contains(file.path)
+        state.changedSinceViewed = viewed.changed.contains(file.path)
+      }
+    }
+    let shown = state.earlierCommentsShown
+    var toggleEarlier: (@MainActor () -> Void)?
+    var toggleViewed: (@MainActor () -> Void)?
+    if earlier { toggleEarlier = { panel.setEarlierCommentsShown(file.path, !shown) } }
+    if state.offersViewed { toggleViewed = { panel.toggleViewed(file.path) } }
+    return PullRequestFileActionsView(
+      state: state,
+      toggleEarlier: toggleEarlier, toggleViewed: toggleViewed)
+  }
+
+  private static func hasEarlierComments(
+    _ panel: SessionPanelStore, path: String, previous: String?
+  ) -> Bool {
+    let threads = panel.reviewThreads.value?.threads ?? []
+    return threads.contains { ($0.path == path || $0.path == previous) && $0.outdated }
+      || panel.openLocalComments.contains { $0.path == path && panel.isEarlier($0) }
+  }
+
+  /// Copy path, Copy previous path and Open in the provider at the revision the list shows:
+  /// deleted files open at the base, others at the head; a commit's files at that commit.
+  static func fileActions(_ panel: SessionPanelStore, file: StackedDiffFile)
+    -> PullRequestFileActionsState
+  {
+    let info = panel.detail.value
+    let providerName = info?.providerName ?? "GitHub"
+    let baseRepository = repositoryURL(
+      provider: info?.provider, pullRequest: panel.openPullRequest ?? "")
+    let head: String? =
+      if case .commit(let sha) = panel.changesMode { sha } else { panel.changes.value?.headSha }
+    let basis = panel.activeStackPatch == nil ? nil : panel.desiredStackDiff
+    let parentRepository = basis.flatMap { basis -> String? in
+      guard let name = basis.parentRepository, let repository = baseRepository,
+        var parts = URLComponents(string: repository),
+        name.wholeMatch(of: /[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+/) != nil,
+        name.split(separator: "/").allSatisfy({ $0 != "." && $0 != ".." })
+      else { return nil }
+      parts.path = "/" + name
+      return parts.url?.absoluteString
+    }
+    let links = FileLinks(
+      provider: info?.provider, headRepository: info?.pullRequest?.headRepositoryUrl,
+      baseRepository: basis == nil ? baseRepository : parentRepository,
+      head: basis == nil ? head : info?.pullRequest?.headSha,
+      base: basis?.parentHead ?? (panel.showsPatchView ? nil : panel.changes.value?.baseSha))
+    let reason: String
+    if basis == nil, panel.showsPatchView, file.kind == .deleted {
+      if case .commit = panel.changesMode {
+        reason = "Deleted in this commit"
+      } else {
+        reason = "Deleted since that commit"
+      }
+    } else {
+      let source = file.kind == .deleted ? links.baseRepository : links.headRepository
+      reason = openUnavailable(
+        provider: providerName, supported: baseRepository != nil, source: source)
+    }
+    return PullRequestFileActionsState(
+      path: file.path, previousPath: file.renamedFrom, openLabel: "Open in \(providerName)",
+      openURL: fileURL(links, file: file), openUnavailable: reason)
+  }
+
+  /// Why a file's Open action is unavailable (the web's `openUnavailableReason`).
+  static func openUnavailable(provider: String, supported: Bool, source: String?) -> String {
+    if !supported { return "Opening files isn\u{2019}t supported for \(provider)" }
+    guard let source else { return "Source repository unavailable" }
+    if !source.hasPrefix("https://") { return "Repository URL isn\u{2019}t secure" }
+    return "Revision unknown"
+  }
+
+  /// The web page of the repository a PR URL belongs to (the web's `pullRequestRepoUrl`).
+  static func repositoryURL(provider: String?, pullRequest url: String) -> String? {
+    let markers = [
+      "github": "/pull/", "gitlab": "/-/merge_requests/", "azure_devops": "/pullrequest/",
+    ]
+    guard let provider, let marker = markers[provider],
+      let range = url.range(of: marker, options: .backwards)
+    else { return nil }
+    let repo = String(url[..<range.lowerBound])
+    let rest = url[range.upperBound...]
+    let number = rest.prefix { $0.isNumber }
+    let after = rest.dropFirst(number.count)
+    guard repo.hasPrefix("http://") || repo.hasPrefix("https://"), !number.isEmpty,
+      after.isEmpty || after.first.map({ "/?#".contains($0) }) == true,
+      repo.count > (repo.hasPrefix("https://") ? 8 : 7)
+    else { return nil }
+    return repo
+  }
+
+  /// What `encodeURIComponent` leaves unescaped.
+  private static let uriComponent = CharacterSet(
+    charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()")
+
+  /// The provider page of a changed file (the web's `pullRequestFileUrl`); `nil` when the
+  /// repository or revision is unknown or not served over HTTPS.
+  static func fileURL(_ links: FileLinks, file: StackedDiffFile) -> URL? {
+    let deleted = file.kind == .deleted
+    guard let repo = deleted ? links.baseRepository : links.headRepository,
+      let sha = deleted ? links.base : links.head, repo.hasPrefix("https://")
+    else { return nil }
+    let path = deleted ? (file.renamedFrom ?? file.path) : file.path
+    let encoded = path.split(separator: "/", omittingEmptySubsequences: false)
+      .map { $0.addingPercentEncoding(withAllowedCharacters: uriComponent) ?? String($0) }
+      .joined(separator: "/")
+    let address: String? =
+      switch links.provider {
+      case "github": "\(repo)/blob/\(sha)/\(encoded)"
+      case "gitlab": "\(repo)/-/blob/\(sha)/\(encoded)"
+      case "azure_devops": "\(repo)?path=/\(encoded)&version=GC\(sha)"
+      default: nil
+      }
+    return address.flatMap(URL.init(string:))
+  }
+}
+
+// MARK: - Parts
+
+/// The Changes tab's notices, find bar, commits and the comments no file shows.
+extension PullRequestChangesAdapter {
+  static func notices(_ inputs: Inputs, into state: inout PullRequestChangesState) {
+    let panel = inputs.panel
+    let files = inputs.files
+    let view = panel.changesView
+    let reviewing = panel.isReviewing
+    if reviewing, panel.detail.value?.capabilities.reviewThreads == true {
+      let page = panel.reviewThreads.value
+      state.hasMoreThreads = page?.hasMore == true
+      state.reviewNotice =
+        panel.reviewThreads.error.map {
+          "Couldn\u{2019}t load review conversations: \($0.message)"
+        } ?? page?.warning
+    }
+    if panel.changesMode != .commits, !panel.showsPatchView, let list = panel.changes.value,
+      list.hasMore || list.warning != nil
+    {
+      state.listingNotice = list.warning ?? "The changed-file list is incomplete."
+    }
+    if view.find.isOpen, inputs.listing.patchReady, inputs.listing.error == nil {
+      let patchCount = files.count { $0.diff != nil }
+      let withoutText = files.count - patchCount
+      let truncated = !panel.showsPatchView && panel.changes.value?.hasMore == true
+      let total =
+        panel.showsPatchView
+        ? files.count : panel.changes.value?.totalCount.map { Int($0) } ?? files.count
+      if truncated || withoutText > 0 {
+        state.coverageNote =
+          "Search covers the fetched patch: \(patchCount) of \(total) files"
+          + (withoutText > 0 ? ", \(withoutText) without text" : "")
+      }
+    }
+    let changedListed = files.contains { inputs.viewed.changed.contains($0.path) }
+    state.showsResetNotice =
+      reviewing && changedListed && view.dismissedResetHead != panel.renderedHead
+  }
+
+  static func findState(
+    _ view: PullRequestChangesTabState, results: (visible: DiffFindResult, hidden: DiffFindResult),
+    active: Int?
+  ) -> PullRequestFindState {
+    var find = PullRequestFindState()
+    find.isOpen = view.find.isOpen
+    find.query = view.find.query
+    find.matchCase = view.find.matchCase
+    find.regex = view.find.regex
+    find.total = results.visible.matches.count
+    find.status = DiffFind.status(
+      query: view.find.query, result: results.visible, position: active.map { $0 + 1 } ?? 0)
+    let hidden = results.hidden.matches.count
+    if hidden > 0 {
+      find.hidden = "+\(hidden)\(results.hidden.truncated ? "+" : "") in hidden files"
+    }
+    return find
+  }
+
+  static func commitsState(_ panel: SessionPanelStore) -> PullRequestCommitsState {
+    var state = PullRequestCommitsState()
+    state.limit = pullRequestCommitsLimit()
+    state.query = panel.changesView.commitQuery
+    state.numberPrefix = panel.detail.value?.numberPrefix ?? "#"
+    switch panel.commits {
+    case .idle: state.isUnavailable = !panel.commitsSupported
+    case .loading: state.isLoading = true
+    case .failed(let error): state.error = error.message
+    case .loaded(let commits):
+      state.commits = commits.commits
+      state.hasMore = commits.hasMore
+    }
+    return state
+  }
+
+  static func changesSince(_ panel: SessionPanelStore) -> PullRequestChangesSinceState {
+    var state = PullRequestChangesSinceState()
+    let head = panel.changes.value?.headSha
+    let commits = panel.commits.value
+    let rows = commits?.commits ?? []
+    state.commits = rows.filter { $0.sha != head }.reversed()
+    state.numberPrefix = panel.detail.value?.numberPrefix ?? "#"
+    state.selected = panel.sinceSha
+    if let since = panel.sinceSha {
+      state.label =
+        rows.first { $0.sha == since }.map { "Since \($0.shortSha)" } ?? "Since a commit"
+    }
+    state.isLoading = panel.commits.isLoading
+    state.error = panel.commits.error?.message
+    if commits?.hasMore == true {
+      state.limitNote = "Only the first \(pullRequestCommitsLimit()) commits are listed"
+    }
+    return state
+  }
+
+  /// "Earlier conversations and unavailable diffs": threads and local comments whose file the
+  /// diff can't show.
+  static func unavailableSection(
+    _ panel: SessionPanelStore, files: [StackedDiffFile],
+    permissions: ReviewThreadsAdapter.Permissions, in environment: NativeViewContext = .init()
+  ) -> WorkspaceReviewSlot? {
+    guard panel.isReviewing, let info = panel.detail.value else { return nil }
+    let context = ReviewThreadsAdapter.placement(
+      panel, info: info, permissions: permissions, in: environment)
+    let known = { (path: String) in
+      files.contains { $0.path == path || $0.previousPath == path || $0.diff?.oldPath == path }
+    }
+    let threads = context.threads.filter { !known($0.path) }
+    let comments = context.localComments.filter { comment in
+      !files.contains { $0.path == comment.path }
+    }
+    var paths: [String] = []
+    for path in threads.map(\.path) + comments.map(\.path) where !paths.contains(path) {
+      paths.append(path)
+    }
+    guard !paths.isEmpty else { return nil }
+    let groups = paths.map { path in
+      group(path, threads: threads, comments: comments, panel: panel, context: context)
+    }
+    return PullRequestUnavailableCommentsView(groups: groups).reviewSlot(in: environment)
+  }
+
+  private static func group(
+    _ path: String, threads: [ReviewThread], comments: [LocalReviewComment],
+    panel: SessionPanelStore, context: ReviewThreadsAdapter.Placement
+  ) -> PullRequestUnavailableComments {
+    let isShown = panel.changesView.shownEarlierComments.contains(path)
+    let hasEarlier =
+      threads.contains { $0.path == path && $0.outdated }
+      || comments.contains { $0.path == path && panel.isEarlier($0) }
+    let actions: NativeView? =
+      hasEarlier
+      ? ContentAction(
+        isShown ? "Hide earlier comments" : "Show earlier comments", in: context.environment
+      ) {
+        panel.setEarlierCommentsShown(path, !isShown)
+      } : nil
+    let shownThreads = threads.filter { $0.path == path && (!$0.outdated || isShown) }
+      .map { thread in
+        ReviewThreadsAdapter.withContext(
+          ReviewThreadsAdapter.threadState(
+            thread, reply: context.replies[thread.id], canEdit: context.permissions.canEdit,
+            caps: context.caps),
+          thread)
+      }
+    let shownLocal = comments.filter { $0.path == path && (!panel.isEarlier($0) || isShown) }
+      .map { ReviewThreadsAdapter.localState($0, earlier: panel.isEarlier($0), context: context) }
+    return PullRequestUnavailableComments(
+      path: path, actions: actions,
+      comments: PullRequestReviewThreadsView(
+        threads: shownThreads, localComments: shownLocal, actions: context.actions,
+        localActions: context.localActions
+      ).makeView(in: context.environment))
+  }
+}

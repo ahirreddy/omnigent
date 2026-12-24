@@ -18,7 +18,8 @@ pub const REVIEW_HARNESSES: [(&str, &str); 3] = [
 ];
 
 /// One harness's part of the review.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ImportReviewHarness {
     /// The harness (`claude-native`).
     pub harness: String,
@@ -38,7 +39,8 @@ pub struct ImportReviewHarness {
 }
 
 /// A host's review.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ImportReview {
     /// The host's name.
     pub host_name: String,

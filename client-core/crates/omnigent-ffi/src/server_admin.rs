@@ -3,11 +3,13 @@
 //! Capabilities, members, default policies, sharing, archived sessions, the MCP registry,
 //! provider connections, password change and local session import.
 
-use omnigent_core::server_admin::{
-    self as core, DefaultPolicy as CorePolicy, McpService as CoreMcpService,
-    SharingSettings as CoreSharing,
+use omnigent_core::server_admin::{self as core, McpService as CoreMcpService};
+pub use omnigent_core::server_admin::{
+    DefaultPolicy as DefaultPolicyRecord, ImportResult as ImportResultRecord,
+    Member as ServerMemberRecord, ProviderConnection as ProviderConnectionRecord,
+    SharingSettings as SharingSettingsRecord, SharingUpdate as SharingUpdateRecord,
 };
-use omnigent_core::user_settings::SessionTitleInstructions;
+pub use omnigent_core::user_settings::SessionTitleInstructions as SessionTitleInstructionsRecord;
 
 use crate::client::ClientCore;
 use crate::errors::CoreError;
@@ -83,137 +85,6 @@ impl From<core::ServerSettingsInfo> for ServerSettingsInfo {
     }
 }
 
-/// One account on the server.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct ServerMemberRecord {
-    /// User id.
-    pub id: String,
-    /// An administrator.
-    pub is_admin: bool,
-    /// Created, Unix seconds.
-    pub created_at: Option<i64>,
-    /// Last sign-in, Unix seconds.
-    pub last_login_at: Option<i64>,
-    /// Signs in with a password.
-    pub has_password: bool,
-}
-
-impl From<core::Member> for ServerMemberRecord {
-    fn from(member: core::Member) -> Self {
-        Self {
-            id: member.id,
-            is_admin: member.is_admin,
-            created_at: member.created_at,
-            last_login_at: member.last_login_at,
-            has_password: member.has_password,
-        }
-    }
-}
-
-/// A server-wide default policy.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct DefaultPolicyRecord {
-    /// Id; `None` for a config-file policy.
-    pub id: Option<String>,
-    /// Name.
-    pub name: String,
-    /// Handler path or URL.
-    pub handler: String,
-    /// Applies to new sessions.
-    pub enabled: bool,
-    /// From the config file: read-only.
-    pub from_config: bool,
-}
-
-impl From<CorePolicy> for DefaultPolicyRecord {
-    fn from(policy: CorePolicy) -> Self {
-        Self {
-            id: policy.id,
-            name: policy.name,
-            handler: policy.handler,
-            enabled: policy.enabled,
-            from_config: policy.from_config,
-        }
-    }
-}
-
-/// Server-wide sharing, each setting with whether it is editable here.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct SharingSettingsRecord {
-    /// `on`, `read_only`, `restricted_read_only` or `off`.
-    pub mode: String,
-    /// The mode can be changed here.
-    pub mode_editable: bool,
-    /// Modes, most permissive first.
-    pub mode_options: Vec<String>,
-    /// Public links may be granted.
-    pub public_sharing: bool,
-    /// Public sharing can be changed here.
-    pub public_sharing_editable: bool,
-    /// The most a public link grants.
-    pub public_max_level: Option<String>,
-    /// The public level can be changed here.
-    pub public_max_level_editable: bool,
-    /// Public levels.
-    pub public_max_level_options: Vec<String>,
-    /// Which new sessions start public.
-    pub default_public_sessions: Option<String>,
-    /// The default can be changed here.
-    pub default_public_sessions_editable: bool,
-    /// Defaults.
-    pub default_public_sessions_options: Vec<String>,
-    /// Where a nested agent may start; `None` on a server that predates the setting.
-    #[uniffi(default)]
-    pub nested_agent_destinations: Option<String>,
-    /// The destinations can be changed here.
-    #[uniffi(default)]
-    pub nested_agent_destinations_editable: bool,
-    /// Destinations, as the server lists them.
-    #[uniffi(default)]
-    pub nested_agent_destinations_options: Vec<String>,
-}
-
-impl From<CoreSharing> for SharingSettingsRecord {
-    fn from(sharing: CoreSharing) -> Self {
-        Self {
-            mode: sharing.mode,
-            mode_editable: sharing.mode_editable,
-            mode_options: sharing.mode_options,
-            public_sharing: sharing.public_sharing,
-            public_sharing_editable: sharing.public_sharing_editable,
-            public_max_level: sharing.public_max_level,
-            public_max_level_editable: sharing.public_max_level_editable,
-            public_max_level_options: sharing.public_max_level_options,
-            default_public_sessions: sharing.default_public_sessions,
-            default_public_sessions_editable: sharing.default_public_sessions_editable,
-            default_public_sessions_options: sharing.default_public_sessions_options,
-            nested_agent_destinations: sharing.nested_agent_destinations,
-            nested_agent_destinations_editable: sharing.nested_agent_destinations_editable,
-            nested_agent_destinations_options: sharing.nested_agent_destinations_options,
-        }
-    }
-}
-
-/// A partial sharing change; at least one field must be set.
-#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
-pub struct SharingUpdateRecord {
-    /// A new mode.
-    #[uniffi(default)]
-    pub mode: Option<String>,
-    /// Allow or disallow public links.
-    #[uniffi(default)]
-    pub public_sharing: Option<bool>,
-    /// A new public level.
-    #[uniffi(default)]
-    pub public_max_level: Option<String>,
-    /// A new default for new sessions.
-    #[uniffi(default)]
-    pub default_public_sessions: Option<String>,
-    /// Where nested agents may start.
-    #[uniffi(default)]
-    pub nested_agent_destinations: Option<String>,
-}
-
 /// One MCP registry service.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct McpServiceRecord {
@@ -253,27 +124,6 @@ impl From<CoreMcpService> for McpServiceRecord {
     }
 }
 
-/// A provider account connection.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct ProviderConnectionRecord {
-    /// `github` or `databricks`.
-    pub provider: String,
-    /// Connected.
-    pub connected: bool,
-    /// The connected account.
-    pub account: Option<String>,
-}
-
-impl From<core::ProviderConnection> for ProviderConnectionRecord {
-    fn from(connection: core::ProviderConnection) -> Self {
-        Self {
-            provider: connection.provider,
-            connected: connection.connected,
-            account: connection.account,
-        }
-    }
-}
-
 /// A host that can import its local sessions.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct ImportHostRecord {
@@ -290,19 +140,6 @@ pub struct ImportSourceRecord {
     pub id: String,
     /// The display name.
     pub title: String,
-}
-
-/// What an import did.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ImportResultRecord {
-    /// Newly imported.
-    pub imported: u64,
-    /// Skipped: imported before.
-    pub already_imported: u64,
-    /// Not imported.
-    pub failed: u64,
-    /// Why each failure happened.
-    pub failures: Vec<String>,
 }
 
 /// One page of archived sessions.
@@ -361,24 +198,6 @@ pub fn min_password_length() -> u32 {
     u32::try_from(core::MIN_PASSWORD_CHARS).unwrap_or(u32::MAX)
 }
 
-/// The caller's saved guidance for automatic session titles.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct SessionTitleInstructionsRecord {
-    /// Saved guidance; `None` when only the server's or the default title prompt applies.
-    pub instructions: Option<String>,
-    /// The longest guidance the server accepts, in characters.
-    pub max_chars: u64,
-}
-
-impl From<SessionTitleInstructions> for SessionTitleInstructionsRecord {
-    fn from(saved: SessionTitleInstructions) -> Self {
-        Self {
-            instructions: saved.instructions,
-            max_chars: saved.max_chars,
-        }
-    }
-}
-
 #[uniffi::export]
 impl ClientCore {
     /// Turns the admin view on (the server's default) or off for the next connect, as the web's
@@ -411,7 +230,6 @@ impl ClientCore {
         self.sessions()
             .session_title_instructions()
             .await
-            .map(Into::into)
             .map_err(CoreError::from)
     }
 
@@ -427,7 +245,6 @@ impl ClientCore {
         self.sessions()
             .save_session_title_instructions(instructions.as_deref())
             .await
-            .map(Into::into)
             .map_err(CoreError::from)
     }
 
@@ -437,11 +254,7 @@ impl ClientCore {
     ///
     /// [`CoreError::Session`]: `Forbidden` for a non-admin; the read errors.
     pub async fn server_members(&self) -> Result<Vec<ServerMemberRecord>, CoreError> {
-        self.sessions()
-            .members()
-            .await
-            .map(|members| members.into_iter().map(Into::into).collect())
-            .map_err(CoreError::from)
+        self.sessions().members().await.map_err(CoreError::from)
     }
 
     /// Removes an account.
@@ -490,7 +303,6 @@ impl ClientCore {
         self.sessions()
             .default_policies()
             .await
-            .map(|policies| policies.into_iter().map(Into::into).collect())
             .map_err(CoreError::from)
     }
 
@@ -507,7 +319,6 @@ impl ClientCore {
         self.sessions()
             .set_default_policy_enabled(&policy_id, enabled)
             .await
-            .map(Into::into)
             .map_err(CoreError::from)
     }
 
@@ -532,7 +343,6 @@ impl ClientCore {
         self.sessions()
             .sharing_settings()
             .await
-            .map(Into::into)
             .map_err(CoreError::from)
     }
 
@@ -546,17 +356,9 @@ impl ClientCore {
         &self,
         update: SharingUpdateRecord,
     ) -> Result<SharingSettingsRecord, CoreError> {
-        let update = core::SharingUpdate {
-            mode: update.mode,
-            public_sharing: update.public_sharing,
-            public_max_level: update.public_max_level,
-            default_public_sessions: update.default_public_sessions,
-            nested_agent_destinations: update.nested_agent_destinations,
-        };
         self.sessions()
             .update_sharing(&update)
             .await
-            .map(Into::into)
             .map_err(CoreError::from)
     }
 
@@ -589,7 +391,7 @@ impl ClientCore {
         limit: u32,
     ) -> Result<ArchivedSessionPage, CoreError> {
         self.sessions()
-            .archived_project_page(&project.into(), after.as_deref(), limit)
+            .archived_project_page(&project, after.as_deref(), limit)
             .await
             .map(Into::into)
             .map_err(CoreError::from)
@@ -681,7 +483,6 @@ impl ClientCore {
         self.sessions()
             .provider_connection(&provider)
             .await
-            .map(Into::into)
             .map_err(CoreError::from)
     }
 
@@ -735,12 +536,6 @@ impl ClientCore {
         self.sessions()
             .import_local_sessions(&host_id, &source, limit, session_id.as_deref())
             .await
-            .map(|result| ImportResultRecord {
-                imported: result.imported,
-                already_imported: result.already_imported,
-                failed: result.failed,
-                failures: result.failures,
-            })
             .map_err(CoreError::from)
     }
 }

@@ -10,6 +10,8 @@ use crate::http::HttpTransport;
 
 /// The session host's merge queue read for one pull request.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "PullRequestMergeQueue"))]
 pub struct MergeQueue {
     /// Whether the provider uses a queue for this base branch.
     pub enabled: Option<bool>,

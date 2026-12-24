@@ -11,6 +11,7 @@ use super::{
 /// Where a task stands. A started step runs only while the session works; a step with no status
 /// is ready once every step it depends on is done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum StepState {
     /// Waits for the steps it depends on.
     Waiting,
@@ -45,7 +46,8 @@ impl StepState {
 }
 
 /// An item of the agent's own task list, as its harness reports it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct NativeTask {
     /// The task's id (Claude's task ids), else `task-<n>` by its place in the list.
     pub id: String,
@@ -58,7 +60,8 @@ pub struct NativeTask {
 }
 
 /// Where an item of the agent's own list stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum NativeTaskStatus {
     /// Not started.
     Pending,

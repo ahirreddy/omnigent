@@ -2,6 +2,7 @@
 //! live sign-in link of a session's terminal. The REST calls are the core client's.
 
 use omnigent_core::host_switch as core;
+pub use omnigent_core::host_switch::SignInLink as SessionSignInLink;
 
 use crate::client::ClientCore;
 use crate::creation::CreationGit;
@@ -19,17 +20,6 @@ pub enum SandboxMoveOutcome {
         /// Why.
         error: CoreError,
     },
-}
-
-/// The sign-in prompt the session's terminal shows now.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct SessionSignInLink {
-    /// A sign-in is waiting in the terminal.
-    pub pending: bool,
-    /// The page to open (http or https only), while one is pending.
-    pub url: Option<String>,
-    /// The one-time code the page asks for, when there is one.
-    pub code: Option<String>,
 }
 
 #[uniffi::export]
@@ -128,10 +118,9 @@ impl ClientCore {
         workspace: String,
         git: Option<CreationGit>,
     ) -> Result<String, CoreError> {
-        let git = git.map(|git| omnigent_core::creation::CreationGit {
-            branch_name: git.branch_name,
-            base_branch: git.base_branch.filter(|base| !base.trim().is_empty()),
-            existing_worktree: git.existing_worktree,
+        let git = git.map(|mut git| {
+            git.base_branch = git.base_branch.filter(|base| !base.trim().is_empty());
+            git
         });
         self.sessions()
             .resume_session_on_host(&session_id, &host_id, &workspace, git.as_ref())
@@ -152,11 +141,6 @@ impl ClientCore {
         self.sessions()
             .session_sign_in_link(&session_id)
             .await
-            .map(|link: core::SignInLink| SessionSignInLink {
-                pending: link.pending,
-                url: link.url,
-                code: link.code,
-            })
             .map_err(CoreError::from)
     }
 }

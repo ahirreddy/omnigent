@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 
 /// A permission mode Claude can run in (`PermissionMode` in the Agent SDK).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum PermissionMode {
     /// `default`: asks before edits and commands.
     Default,

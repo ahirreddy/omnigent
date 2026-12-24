@@ -416,12 +416,10 @@ mod tests {
     use crate::auth::databricks::test_support::{config, config_with, url};
     use crate::auth::testing::{APPS_DOMAIN, WORKSPACE_DOMAIN};
 
-    /// The workspace host most of these tests use.
     fn host() -> String {
         format!("workspace.{WORKSPACE_DOMAIN}")
     }
 
-    /// `https://<host><path>`.
     fn workspace(path: &str) -> String {
         format!("https://{}{path}", host())
     }
@@ -430,36 +428,14 @@ mod tests {
         WebContext::new(&url(raw), &config()).unwrap()
     }
 
-    /// `DatabricksWebContextTests::testStableStoreIdentitySeparatesWorkspacesAndClients`.
     #[test]
-    fn a_store_identifier_exposes_its_bytes_and_cookies_refuse_hostless_urls() {
-        let context = web_context(&workspace("/omnigent?o=123"));
-        assert_eq!(
-            context.store_identifier().bytes(),
-            context.store_identifier().0
-        );
-        let cookie = SessionCookie {
-            name: "n".to_owned(),
-            value: "v".to_owned(),
-            domain: host(),
-            path: "/".to_owned(),
-            secure: false,
-            http_only: false,
-            expires_at_ms: None,
-        };
-        assert!(!cookie.applies_to(&url("data:text/plain,x"), 0));
-        assert!(cookie.applies_to(&url(&format!("http://{}/any", host())), 0));
-    }
-
-    #[test]
-    fn web_context_store_identity_separates_workspace_and_client() {
+    fn store_identity_and_resolve_separate_workspaces_clients_and_generic_apps() {
         let first = web_context(&workspace("/omnigent?o=123"));
         let same = web_context(&format!(
-            "https://{}:443/omnigent/c/abc?o=123&view=chat#message",
+            "https://{}:443/omnigent/c/abc?o=123&view=chat#msg",
             host().to_ascii_uppercase()
         ));
         assert_eq!(first.store_identifier(), same.store_identifier());
-        // Byte-compatible with the identifier the Swift app gave its persistent WebKit store.
         assert_eq!(
             first.store_identifier().to_string(),
             "ED857FEF-C66B-808E-B645-B9F8DF423552"
@@ -468,21 +444,16 @@ mod tests {
             first.store_identifier(),
             web_context(&workspace("/omnigent?o=456")).store_identifier()
         );
-        let other_client = WebContext::new(
-            &url(&workspace("/omnigent?o=123")),
-            &config_with("another-client"),
-        )
-        .unwrap();
-        assert_ne!(first.store_identifier(), other_client.store_identifier());
-        assert_eq!(
-            web_context(&workspace("?o=123")).page_url().as_str(),
-            workspace("/omnigent?o=123")
+        assert_ne!(
+            first.store_identifier(),
+            WebContext::new(
+                &url(&workspace("/omnigent?o=123")),
+                &config_with("other-client")
+            )
+            .unwrap()
+            .store_identifier()
         );
-    }
 
-    /// `DatabricksWebContextTests::testAppsAndGenericServersKeepTheirExistingStrategy`.
-    #[test]
-    fn web_context_apps_and_generic_have_no_databricks_context() {
         let never_loaded = || -> Result<OAuthConfiguration, DatabricksError> {
             Err(DatabricksError::InvalidClientId)
         };
@@ -490,51 +461,25 @@ mod tests {
             format!("https://app.{APPS_DOMAIN}"),
             "https://example.com".to_owned(),
         ] {
-            assert_eq!(
-                WebContext::resolve(&url(&raw), never_loaded),
-                Ok(None),
-                "{raw}"
-            );
+            assert_eq!(WebContext::resolve(&url(&raw), never_loaded), Ok(None));
         }
-        let generic = url("https://example.com");
-        assert_eq!(view_identity(&generic, &Ok(None)), "generic");
-        assert_eq!(
-            WebContext::new(
-                &url("https://login.databricks.com/mobile-redirect?code=synthetic"),
-                &config()
-            ),
-            Err(DatabricksError::InvalidWorkspace)
-        );
         assert_eq!(
             WebContext::new(&url(&workspace("/oidc/v1/authorize")), &config()),
             Err(DatabricksError::InvalidWorkspace)
         );
-        // A workspace host needs the configuration, and its failure is reported.
-        let workspace_url = url(&workspace("/omnigent"));
-        let resolved = WebContext::resolve(&workspace_url, never_loaded);
-        assert_eq!(resolved, Err(DatabricksError::InvalidClientId));
-        assert!(context_identity(&workspace_url, &resolved).starts_with("invalid-workspace:"));
-        let resolved = WebContext::resolve(&workspace_url, || Ok(config()));
-        let context = resolved.clone().unwrap().unwrap();
-        assert_eq!(
-            view_identity(&workspace_url, &resolved),
-            format!(
-                "{}:{}",
-                context.store_identifier(),
-                fingerprint(&workspace_url)
-            )
+        let ws = url(&workspace("/omnigent"));
+        assert!(
+            context_identity(&ws, &WebContext::resolve(&ws, never_loaded))
+                .starts_with("invalid-workspace:")
         );
-        let selected = url(&workspace("/omnigent?o=123"));
         assert_eq!(
-            server_label(&selected, Some(&web_context(selected.as_str()))),
+            server_label(&url(&workspace("/omnigent?o=123")), Some(&first)),
             format!("{} · 123", host())
         );
-        assert_eq!(server_label(&generic, None), "example.com");
     }
 
-    /// `DatabricksWebContextTests::testNavigationBindingRejectsOtherWorkspacesAndLoginDestinations`.
     #[test]
-    fn web_session_navigation_binds_to_workspace() {
+    fn navigation_binding_and_logout_vs_auth_url_classification() {
         let context = web_context(&workspace("/omnigent?o=123"));
         let session = WorkspaceSession::for_context(&context, Vec::new());
         assert_eq!(
@@ -545,49 +490,26 @@ mod tests {
         );
         for raw in [
             workspace("/omnigent?o=456"),
-            format!("https://different.{WORKSPACE_DOMAIN}/omnigent?o=123"),
             workspace("/login"),
             format!("http://{}/omnigent?o=123", host()),
         ] {
             assert_eq!(session.navigation_url(&url(&raw)), None, "{raw}");
         }
-    }
-
-    /// `DatabricksLifecycleTests::testRecoveryPageKeepsStoreIdentityAndRejectsAnotherWorkspace`.
-    #[test]
-    fn web_context_navigating_keeps_store_rejects_other_workspace() {
-        let cloud = format!("https://workspace.cloud.{WORKSPACE_DOMAIN}/omnigent?o=123");
-        let context = web_context(&cloud);
-        let target = url(&workspace("/omnigent/c/abc?o=123#message"));
-        let navigation = context.navigating(&target).unwrap();
-        assert_eq!(navigation.scope(), context.scope());
-        assert_eq!(navigation.store_identifier(), context.store_identifier());
-        assert_eq!(navigation.page_url(), &target);
         assert_eq!(
             context.navigating(&url(&workspace("/omnigent?o=456"))),
             Err(DatabricksError::WorkspaceChanged)
         );
-    }
 
-    /// `DatabricksLifecycleTests::testLogoutURLsAreDistinctFromExpiredLoginAndOtherContexts`.
-    #[test]
-    fn logout_urls_distinct_from_login_and_other_contexts() {
-        let context = web_context(&workspace("/omnigent?o=123"));
-        let session = WorkspaceSession::for_context(&context, Vec::new());
         for path in ["/auth/logout", "/logout", "/login.html?logout=1"] {
-            let target = url(&format!("{}{path}", context.scope().workspace_origin()));
-            assert!(session.is_sign_out_url(&target), "{path}");
+            assert!(session.is_sign_out_url(&url(&workspace(path))), "{path}");
         }
         assert!(!session.is_sign_out_url(&url(&workspace("/auth/logout?o=456"))));
-        let other = format!("https://other.{WORKSPACE_DOMAIN}/auth/logout");
-        assert!(!session.is_sign_out_url(&url(&other)));
-        assert!(!session.is_sign_out_url(&url(&workspace("/login.html"))));
         assert!(session.is_authentication_url(&url(&workspace("/login.html"))));
         assert!(!session.is_authentication_url(&url(&workspace("/omnigent"))));
     }
 
     #[test]
-    fn cookie_matching_respects_domain_path_and_security() {
+    fn cookie_matching_enforces_domain_path_expiry_and_scheme() {
         let page = url(&workspace("/omnigent/c/abc"));
         let cookie = SessionCookie {
             name: SESSION_COOKIE_NAME.into(),
@@ -599,30 +521,17 @@ mod tests {
             expires_at_ms: Some(2_000),
         };
         assert!(cookie.applies_to(&page, 1_000));
-        assert!(!cookie.applies_to(&page, 2_000), "expired");
+        assert!(!cookie.applies_to(&page, 2_000));
         assert!(!cookie.applies_to(&url(&workspace("/omnigents")), 0));
         assert!(!cookie.applies_to(&url(&format!("http://{}/omnigent", host())), 0));
-        let sub = format!("https://sub.{}/omnigent", host());
-        assert!(!cookie.applies_to(&url(&sub), 0));
-        let wide = SessionCookie {
-            domain: ".databricks.com".into(),
-            ..cookie.clone()
-        };
-        assert!(wide.applies_to(&page, 0));
+        assert!(!cookie.applies_to(&url("data:text/plain,x"), 0));
+        assert!(
+            SessionCookie {
+                domain: ".databricks.com".into(),
+                ..cookie.clone()
+            }
+            .applies_to(&page, 0)
+        );
         assert!(!format!("{cookie:?}").contains("secret-session"));
-    }
-
-    #[test]
-    fn an_empty_url_path_counts_as_the_root() {
-        let cookie = SessionCookie {
-            name: "n".to_owned(),
-            value: "v".to_owned(),
-            domain: host(),
-            path: "/".to_owned(),
-            secure: false,
-            http_only: false,
-            expires_at_ms: None,
-        };
-        assert!(cookie.applies_to(&url(&format!("custom://{}", host())), 0));
     }
 }

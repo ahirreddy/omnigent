@@ -26,7 +26,7 @@ let package = Package(
   dependencies: [
     .package(url: "https://github.com/facebook/zstd.git", exact: "1.5.7"),
     .package(url: "https://github.com/swiftlang/swift-cmark.git", exact: "0.9.0"),
-    // The shared loading caption.
+    .package(path: "../OmnigentCoreFFI"),
     .package(path: "../OmnigentPlatform"),
     .package(path: "../OmnigentViewTesting"),
   ],
@@ -34,6 +34,7 @@ let package = Package(
     .target(
       name: "OmnigentWorkspaceUI",
       dependencies: [
+        .product(name: "OmnigentCoreFFI", package: "OmnigentCoreFFI"),
         .product(name: "OmnigentPlatform", package: "OmnigentPlatform"),
         .product(name: "libzstd", package: "zstd"),
         .product(name: "cmark-gfm", package: "swift-cmark"),
@@ -47,6 +48,8 @@ let package = Package(
     .testTarget(
       name: "OmnigentWorkspaceUITests",
       dependencies: [
+        .product(name: "OmnigentCoreFFI", package: "OmnigentCoreFFI"),
+        .product(name: "OmnigentPlatform", package: "OmnigentPlatform"),
         .product(name: "OmnigentViewTesting", package: "OmnigentViewTesting"),
         .product(name: "OmnigentViewTextReading", package: "OmnigentViewTesting"),
         "OmnigentWorkspaceUI",

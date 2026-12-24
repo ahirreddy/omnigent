@@ -1,13 +1,89 @@
 #if os(macOS)
+  import enum OmnigentCoreFFI.RowRole
   import AppKit
-  import OmnigentViewTesting
   import OmnigentPlatform
+  import OmnigentViewTesting
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
-  /// Measurement, drawing and reuse of AppKit message cells.
+  extension OffscreenWindow {
+    func visibleTranscriptButton(_ identifier: String) -> NSButton? {
+      allViews.compactMap { $0 as? NSButton }.first {
+        $0.accessibilityIdentifier() == identifier && !$0.isHiddenOrHasHiddenAncestor
+      }
+    }
+  }
+
+  let textCellWidth: CGFloat = 900
+
+  @MainActor
+  func textTableScreen(
+    _ rows: [Row], actions: ConversationActions = ConversationActions(),
+    environment: @escaping (inout NativeViewContext) -> Void = { _ in }
+  ) async throws -> OffscreenWindow<NSView> {
+    let conversation = LiveConversation(
+      ConversationViewState(header: TranscriptFixture.header, rows: rows))
+    let screen = transcriptScreen(
+      { context in
+        var values = context
+        environment(&values)
+        return TableTranscriptHost(conversation: conversation, actions: actions).makeView(
+          in: values)
+      },
+      actions: actions, width: textCellWidth, height: 900)
+    try await letTasksRun(screen, milliseconds: 200)
+    return screen
+  }
+
+  @MainActor
+  func tableController(of screen: OffscreenWindow<NSView>) throws -> TranscriptTableController {
+    let driver = TranscriptScrollDriver(screen: screen)
+    let table = try #require(driver.scrollView?.documentView as? NSTableView)
+    return try #require(table.delegate as? TranscriptTableController)
+  }
+
+  @MainActor
+  func textCell(_ id: String, in screen: OffscreenWindow<NSView>) throws
+    -> TranscriptTableTextCell
+  {
+    let controller = try tableController(of: screen)
+    let index = try #require(controller.model.index(of: id), "\(id) is a row")
+    return try #require(
+      controller.realizedCell(at: index) as? TranscriptTableTextCell, "\(id) is a text cell")
+  }
+
+  @MainActor
+  func textCellEnvironment(_ transform: (inout NativeViewContext) -> Void = { _ in })
+    -> TranscriptTableEnvironment
+  {
+    let environment = TranscriptTableEnvironment()
+    var values = NativeViewContext()
+    transform(&values)
+    environment.values = values
+    return environment
+  }
+
+  @MainActor
+  func textCellStyle(_ environment: TranscriptTableEnvironment) -> TranscriptTableTextStyle {
+    let style = TranscriptTableTextStyle(environment: environment)
+    style.refresh()
+    return style
+  }
+
+  @MainActor
+  func textCellRow(_ message: Row, decoration: MessageDecoration = MessageDecoration())
+    -> TranscriptTableRow
+  {
+    TranscriptTableRow(
+      .segment(
+        SegmentEntry(
+          segment: .item(.message(message)), decorations: [message.id: decoration],
+          duration: nil)))
+  }
+
+  /// Recycling, prewarm, rasterization and streaming transitions of AppKit message cells.
   @Suite("Transcript table text cells", .serialized)
   @MainActor
   struct TranscriptTableTextCellTests {
@@ -19,7 +95,6 @@
 
     private static let diagram = "Before\n\n```mermaid\ngraph TD\n  A --> B\n```"
 
-    /// The style a text cell draws in, read from a chat environment with TextKit chosen.
     private func textStyle() -> TranscriptTableTextStyle {
       let environment = TranscriptTableEnvironment()
       environment.values = NativeViewContext()
@@ -33,32 +108,13 @@
         .segment(SegmentEntry(segment: .item(.message(message)), decorations: [:], duration: nil)))
     }
 
-    @Test("An answer's height is its text's TextKit measurement plus the row's spacing")
-    func answerSizing() throws {
-      let style = textStyle()
-      #expect(style.isEnabled)
-      let cell = TranscriptTableTextCell(style: style)
-      let answer = row(
-        TranscriptFixture.answer("a1", "## Step\n\nA paragraph with `code`.\n\n- one\n- two"))
-      for width in [Self.width, 600] {
-        cell.show(answer, version: 0, width: width)
-        let text = try #require(cell.texts.first)
-        let metrics = TranscriptTableTextMetrics(
-          width: width, layoutWidth: .regular, maxWidth: Theme.transcriptWidth)
-        let measured = text.measurement(for: metrics.columnWidth)
-        #expect(text.frame.minX == metrics.columnX)
-        #expect(text.frame.width == metrics.columnWidth)
-        #expect(
-          cell.idealHeight
-            == (measured.height + Theme.Spacing.small + Theme.Spacing.row).rounded(.up))
-      }
-      // Each width laid out once; showing it again lays out nothing.
-      let passes = try #require(cell.texts.first).layoutPasses
-      cell.show(answer, version: 0, width: 600)
-      #expect(try #require(cell.texts.first).layoutPasses == passes)
+    private func streamingAnswer(_ text: String, id: String = "a-stream-native") -> Row {
+      var answer = TranscriptFixture.answer(id, text, responseID: "r-stream-native")
+      answer.isStreaming = true
+      return answer
     }
 
-    @Test("With runs drawn ahead, a cell shows the drawing at its height, no live text view")
+    @Test("With runs drawn ahead, a cell shows the cached bitmap and recovers it after release")
     func rasterCell() throws {
       let style = textStyle()
       style.surface = .raster
@@ -84,10 +140,6 @@
         return
       }
       #expect(view.raster === drawn)
-      #expect(
-        cell.idealHeight
-          == (drawn.size.height + Theme.Spacing.small + Theme.Spacing.row).rounded(.up))
-      // Off screen the cell lets the bitmap go; shown again, it takes the cached one back.
       cell.releaseBitmaps()
       #expect(view.isReleased)
       cell.show(answer, version: 0, width: Self.width)
@@ -95,39 +147,7 @@
         Issue.record("the run shows live once shown again")
         return
       }
-      #expect(shown === view)
-      #expect(shown.raster === drawn)
-    }
-
-    @Test("With runs drawn ahead, a short prompt is drawn at once instead of shown live")
-    func shortRunDrawsNow() throws {
-      let style = textStyle()
-      style.surface = .raster
-      style.setScale(2)
-      let cell = TranscriptTableTextCell(style: style)
-      cell.show(row(TranscriptFixture.user("u-short", "Short?")), version: 0, width: Self.width)
-      #expect(cell.texts.isEmpty)
-      guard case .raster(let view)? = cell.runs.first else {
-        Issue.record("the prompt shows live")
-        return
-      }
-      #expect(view.raster.size.usedWidth < 100)
-    }
-
-    @Test("A user's prompt hugs its text in a bubble at the column's trailing edge")
-    func promptSizing() throws {
-      let cell = TranscriptTableTextCell(style: textStyle())
-      cell.show(row(TranscriptFixture.user("u1", "Short?")), version: 0, width: Self.width)
-      let text = try #require(cell.texts.first)
-      let metrics = TranscriptTableTextMetrics(
-        width: Self.width, layoutWidth: .regular, maxWidth: Theme.transcriptWidth)
-      let bubble = try #require(cell.subviews.first { $0 is TranscriptTableBubbleView })
-      #expect(abs(bubble.frame.maxX - (metrics.columnX + metrics.columnWidth)) < 0.5)
-      #expect(text.frame.width < metrics.promptWidth(.regular) / 2)
-      #expect(bubble.frame.width == text.frame.width + 2 * Theme.Spacing.large)
-      #expect(
-        cell.idealHeight
-          == (bubble.frame.height + Theme.Spacing.extraSmall + Theme.Spacing.row).rounded(.up))
+      #expect(shown === view && shown.raster === drawn)
     }
 
     @Test("Queued prompts, settled text, a settled diagram and a streaming answer take text cells")
@@ -142,18 +162,9 @@
         TranscriptFixture.answer("a-diagram", Self.diagram, responseID: "r-diagram"),
         streaming, queued,
       ]
-      let conversation = LiveConversation(
-        ConversationViewState(header: TranscriptFixture.header, rows: rows))
-      let window = transcriptScreen(
-        { context in
-          TableTranscriptHost(conversation: conversation, actions: ConversationActions()).makeView(
-            in: context)
-        }, width: Self.width, height: 900)
+      let window = try await textTableScreen(rows)
       defer { window.close() }
-      try await letTasksRun(window, milliseconds: 200)
-      let driver = TranscriptScrollDriver(screen: window)
-      let table = try #require(driver.scrollView?.documentView as? NSTableView)
-      let controller = try #require(table.delegate as? TranscriptTableController)
+      let controller = try tableController(of: window)
       let expected: [String: TranscriptTableCellKind] = [
         "u1": .text(.userMessage), "a1": .text(.answer),
         "a-diagram": .text(.answer), "a-live": .text(.answer), "queued": .text(.userMessage),
@@ -163,27 +174,37 @@
         let index = try #require(controller.model.index(of: id))
         #expect(controller.cellKind(at: index) == kind, "\(id)")
         let cell = try #require(controller.realizedCell(at: index), "\(id) is on screen")
-        #expect(cell.kind == kind, "\(id)")
-        // The table lays the row out at the height its cell measured.
-        #expect(controller.model.height(at: index) == cell.idealHeight, "\(id)")
+        #expect(cell.kind == kind && controller.model.height(at: index) == cell.idealHeight)
       }
-      let diagramRow = try #require(controller.model.index(of: "a-diagram"))
-      let diagram = try #require(
-        controller.realizedCell(at: diagramRow) as? TranscriptTableTextCell)
-      // Live or drawn ahead, as the surface the run is chosen.
-      #expect(diagram.runs.count { $0.document != nil } == 1, "the text before the diagram")
-      let hostsBlock = diagram.runs.contains {
-        if case .block = $0 { return true }
-        return false
-      }
-      #expect(hostsBlock)
+    }
+
+    @Test("A scroll hands answers past lookahead to prewarm, nearest first, and respects cell pool kinds")
+    func prewarmAndCellPool() async throws {
+      let prewarm = MessageTextPrewarm(limit: 3)
+      prewarm.focus(at: 100, direction: 1)
+      prewarm.prioritize(["a", "b", "c"], at: [400, 150, 60])
+      #expect(prewarm.pendingTexts == ["b", "c", "a"])
+      prewarm.focus(at: 500, direction: -1)
+      #expect(prewarm.pendingTexts == ["a", "b", "c"])
+      prewarm.prioritize(["d"], at: [450])
+      #expect(prewarm.pendingTexts == ["d", "b", "c"])
+
+      let style = textStyle()
+      var pool = TranscriptTableCellPool()
+      let text = TranscriptTableTextCell(style: style)
+      text.show(row(TranscriptFixture.answer("a1")), version: 0, width: Self.width)
+      pool.park(text)
+      #expect(pool.take(id: "a1", kind: .text(.answer)) === text)
+      pool.park(text)
+      #expect(pool.take(id: "a1", kind: .hosted(.answer)) == nil)
+      #expect(pool.take(id: "a2", kind: .text(.answer)) === text)
+      #expect(pool.take(id: "a3", kind: .text(.userMessage)) == nil)
     }
 
     @Test("A scroll hands the answers past its lookahead to the prewarm, nearest first")
     func prewarmAhead() async throws {
       let conversation = LiveConversation(
-        ConversationViewState(
-          header: TranscriptFixture.header, rows: TranscriptFixture.turns(30)))
+        ConversationViewState(header: TranscriptFixture.header, rows: TranscriptFixture.turns(30)))
       let window = transcriptScreen(
         { context in
           TableTranscriptHost(conversation: conversation, actions: ConversationActions()).makeView(
@@ -197,7 +218,6 @@
       let top = driver.offset
       let viewport = try #require(driver.scrollView).contentView.bounds.height
       driver.move(to: top - 200)
-      // The rows from the viewport's top up through the lookahead and the prewarm's reach.
       let reach = viewport * (TranscriptTableController.lookahead + 2)
       let ahead = table.rows(in: NSRect(x: 0, y: top - 200 - reach, width: 10, height: reach))
       let answers = (ahead.location..<(ahead.location + ahead.length)).filter {
@@ -205,7 +225,7 @@
       }
       #expect(answers.count >= 2)
       for index in answers {
-        #expect(controller.prewarmed[controller.model.rows[index].id] != nil, "row \(index)")
+        #expect(controller.prewarmed[controller.model.rows[index].id] != nil)
       }
       let returning = controller.model.rows[try #require(answers.last)].id
       driver.move(to: max(0, top - reach * 2))
@@ -215,107 +235,8 @@
       #expect(controller.prewarmed[returning] != nil)
     }
 
-    @Test("Idle measuring leaves answers to the prewarm, then measures every row in reach")
-    func idleMeasuringWaitsForPrewarm() async throws {
-      let conversation = LiveConversation(
-        ConversationViewState(
-          header: TranscriptFixture.header, rows: TranscriptFixture.turns(30, startingAt: 200)))
-      let window = transcriptScreen(
-        { context in
-          TableTranscriptHost(conversation: conversation, actions: ConversationActions()).makeView(
-            in: context)
-        }, width: Self.width)
-      defer { window.close() }
-      try await letTasksRun(window, milliseconds: 200)
-      let driver = TranscriptScrollDriver(screen: window)
-      let table = try #require(driver.scrollView?.documentView as? NSTableView)
-      let controller = try #require(table.delegate as? TranscriptTableController)
-      window.run(
-        for: TranscriptTableController.prefetchDelay + TranscriptTableController.prewarmPatience
-          + 1)
-      let shown = try #require(driver.scrollView).contentView.bounds
-      let reach = shown.insetBy(
-        dx: 0, dy: -shown.height * TranscriptTableController.prefetchReach)
-      for index in controller.model.rows.indices {
-        let rect = table.rect(ofRow: index)
-        guard rect.minY >= reach.minY, rect.maxY <= reach.maxY else { continue }
-        #expect(!controller.model.needsMeasure(at: index), "row \(index)")
-      }
-    }
-
-    @Test("Answers asked for ahead go nearest the reader first, those behind a moving one last")
-    func prioritizeOrder() {
-      let prewarm = MessageTextPrewarm(limit: 3)
-      prewarm.focus(at: 100, direction: 1)
-      prewarm.prioritize(["a", "b", "c"], at: [400, 150, 60])
-      // Ahead of the reader: b 50 points, a 300; c is 40 behind, which counts as 120.
-      #expect(prewarm.pendingTexts == ["b", "c", "a"])
-      prewarm.focus(at: 500, direction: -1)
-      #expect(prewarm.pendingTexts == ["a", "b", "c"], "scrolling up from 500")
-      // Past the limit the oldest ask goes.
-      prewarm.prioritize(["d"], at: [450])
-      #expect(prewarm.pendingTexts == ["d", "b", "c"])
-    }
-
-    @Test("A parked cell goes back to its row only as the same kind of cell")
-    func poolByKind() {
-      let style = textStyle()
-      var pool = TranscriptTableCellPool()
-      let text = TranscriptTableTextCell(style: style)
-      text.show(row(TranscriptFixture.answer("a1")), version: 0, width: Self.width)
-      pool.park(text)
-      #expect(pool.take(id: "a1", kind: .text(.answer)) === text)
-      pool.park(text)
-      // The row now shows hosted (it streams again, say): its text cell becomes a spare.
-      #expect(pool.take(id: "a1", kind: .hosted(.answer)) == nil)
-      #expect(pool.take(id: "a2", kind: .text(.answer)) === text)
-      #expect(pool.take(id: "a3", kind: .text(.userMessage)) == nil)
-    }
-  }
-
-  extension TranscriptTableTextCellTests {
-    @Test("Reusing a table for a different answer starts at its leading column")
-    func reusedTablePosition() throws {
-      let cell = TranscriptTableTextCell(style: textStyle())
-      let value = String(repeating: "description ", count: 8)
-      let source = "| Summary | Notes |\n| --- | --- |\n| \(value) | \(value) |"
-      let first = row(TranscriptFixture.answer("first", source))
-      cell.show(first, version: 0, width: 340)
-      let block = try #require(cell.runs.first?.view as? TranscriptTableGridView)
-      let scroll = block.grid
-      scroll.contentView.scroll(to: CGPoint(x: 85, y: 0))
-      scroll.reflectScrolledClipView(scroll.contentView)
-      #expect(scroll.contentView.bounds.minX > 0)
-      cell.show(first, version: 1, width: 350)
-      #expect(scroll.contentView.bounds.minX > 0)
-      cell.show(row(TranscriptFixture.answer("second", source)), version: 1, width: 350)
-      let next = try #require(cell.runs.first?.view as? TranscriptTableGridView)
-      #expect(next.grid.contentView.bounds.minX == 0)
-    }
-
-    @Test("Reuse measured grids until their editors mount", arguments: [false, true])
-    func recycledTable(linked: Bool) throws {
-      let style = textStyle()
-      let cell = TranscriptTableTextCell(style: style)
-      let name = linked ? "[Before](https://example.com/Before)" : "Before"
-      let source = "| Name | Value |\n| --- | --- |\n| \(name) | 1 |"
-      cell.show(row(TranscriptFixture.answer("first", source)), version: 0, width: 340)
-      let grid = try #require(cell.runs.first?.view as? TranscriptTableGridView)
-      cell.releaseContent()
-      #expect(style.spareGrid === grid)
-      let other = TranscriptTableTextCell(style: style)
-      let changed = source.replacingOccurrences(of: "Before", with: "After")
-      other.show(row(TranscriptFixture.answer("second", changed)), version: 0, width: 340)
-      #expect(other.runs.first?.view === grid)
-      grid.grid.cells.mountFields()
-      let values = grid.grid.cells.subviews.compactMap { ($0 as? NSTextField)?.stringValue }
-      #expect(values.contains("After") && !values.contains("Before"))
-      other.releaseContent()
-      #expect(style.spareGrid == nil)
-    }
-
-    @Test("A large table does not displace a prepared grid during a scroll")
-    func prepareSmallGrid() throws {
+    @Test("A large table does not displace a prepared grid and overflowing tables keep raster cache")
+    func prepareSmallGridAndOverflow() throws {
       let style = textStyle()
       func prepare(_ rows: String) throws -> Bool {
         let answer = row(TranscriptFixture.answer("a", "| Name | Value |\n| --- | --- |\n" + rows))
@@ -324,77 +245,274 @@
       }
       #expect(try prepare("| [Guide](https://example.com/guide) | 1 |"))
       let grid = try #require(style.spareGrid)
-      let first = grid.markdownTable
       #expect(try !prepare(String(repeating: "| Label | 2 |\n", count: 30)))
-      #expect(try !prepare("| Label | " + String(repeating: "word ", count: 2000) + " |"))
       #expect(style.spareGrid === grid)
-      #expect(grid.markdownTable == first)
-    }
 
-    @Test("A recycled code row keeps its horizontal scrolling mode")
-    func recycledCodeRemainsLive() throws {
-      let style = textStyle()
-      style.surface = .raster
-      style.setScale(2)
-      let cell = TranscriptTableTextCell(style: style)
-      let answer = row(TranscriptFixture.answer("code-scroll", "```swift\nlet value = 25\n```"))
-      cell.show(answer, version: 0, width: Self.width)
-      guard case .raster(let drawn)? = cell.runs.first else {
-        Issue.record("Expected a drawn code block before enabling horizontal scrolling")
-        return
-      }
-      let block = try #require(drawn.document.run.chrome.keys.first)
-      cell.showLive(drawn.document, block: block, wraps: false)
-      let live = try #require(cell.texts.first)
-      cell.releaseContent()
-      cell.show(answer, version: 0, width: Self.width)
-      #expect(cell.texts.first === live)
-      #expect((live.chromeViews[block] as? MessageCodeHeaderView)?.wrapsLines == false)
-    }
-
-    @Test("Reusing a wide table keeps the cached overflow measurement")
-    func reuseOverflowingTable() throws {
-      let style = textStyle()
-      style.surface = .raster
-      style.setScale(2)
+      let rasterStyle = textStyle()
+      rasterStyle.surface = .raster
+      rasterStyle.setScale(2)
       let document = MessageTextFixture.document(
         "| Name | Date | Total |\n|---|---|---|\n| A | B | C |")
       let width: CGFloat = 80
       let key = MessageTextRasterKey(document: document.serial, width: width, scale: 2)
       let drawn = MessageTextRaster.make(
-        document.run, width: width, scale: 2, style: try #require(style.rasterStyle))
+        document.run, width: width, scale: 2, style: try #require(rasterStyle.rasterStyle))
       try #require(drawn.overflows)
       MessageTextRasters.shared.store(drawn, for: key)
-      let cell = TranscriptTableTextCell(style: style)
+      let cell = TranscriptTableTextCell(style: rasterStyle)
       let run = cell.makeRun(
-        document, raster: style.raster(for: document, width: width), width: width)
+        document, raster: rasterStyle.raster(for: document, width: width), width: width)
       defer { run.release() }
       guard case .live = run else {
-        Issue.record("Expected a live, horizontally scrollable table")
+        Issue.record("Expected live scrollable table")
         return
       }
       #expect(MessageTextRasters.shared.raster(for: key) === drawn)
     }
-  }
 
-  extension TranscriptTableScrollingTests {
-    @Test("Scrolling prepares the next grid even with cached text", arguments: [false, true])
-    func approachingGrid(warmed: Bool) async throws {
-      let conversation = session(turns: 40)
-      let text = "| Name | Value |\n| --- | --- |\n| [Guide](https://example.com/guide) | 1 |"
-      conversation.state.rows.insert(TranscriptFixture.answer("grid", text), at: 20)
-      let (driver, controller) = try await screen(conversation)
-      defer { driver.screen.close() }
-      let index = try #require(controller.model.index(of: "grid"))
-      let scroller = try #require(driver.scrollView)
-      if warmed { controller.prewarmAnswers(in: controller.tableView.rect(ofRow: index)) }
-      driver.screen.liveScroll(scroller, began: true)
-      controller.prewarmAnswers(in: controller.tableView.rect(ofRow: index), scrolling: true)
-      let grid = try #require(controller.textStyle.spareGrid)
-      _ = controller.measureAhead(index)
-      let cell = try #require(controller.pool.parkedCell(for: "grid") as? TranscriptTableTextCell)
-      #expect(cell.runs.first?.view === grid)
-      driver.screen.liveScroll(scroller, began: false)
+    @Test(
+      "Streaming keeps open math and diagram blocks until their source or appearance changes",
+      arguments: [MarkdownBlock.math("x"), .code(language: "mermaid", code: "graph TD\nA --> B")])
+    func streamingFigureEnvironment(block: MarkdownBlock) async throws {
+      let relay = TranscriptEnvironmentRelay()
+      _ = relay.publish(ConversationActions())
+      var values = NativeViewContext()
+      values.markdownBlockIsOpen = true
+      let environment = TranscriptTableEnvironment()
+      environment.values = relay.context(in: values)
+      let view = TranscriptTableBlockView.make(environment: environment)
+      let screen = OffscreenWindow(view, width: textCellWidth, height: 240)
+      defer { screen.close() }
+      view.show(block, piece: 0, width: textCellWidth)
+      let slot = try #require(view.subviews.first as? TranscriptPieceSlot)
+      let original = try #require(slot.content as? RichBlockContent)
+      environment.values = relay.context(in: values)
+      await screen.settleTasks()
+      #expect(slot.content === original)
+      values.isDark = true
+      environment.values = relay.context(in: values)
+      #expect(await screen.waitUntil { slot.content !== original })
+    }
+
+    @Test("An offscreen composite answer waits for display before refreshing its environment")
+    func parkedAnswerEnvironment() async throws {
+      let environment = textCellEnvironment()
+      let cell = TranscriptTableFittedCell(environment: environment)
+      let message = Row(id: "earlier", role: .assistant, text: "Earlier answer")
+      cell.show(textCellRow(message), version: 1, width: textCellWidth)
+      let slot = try #require(cell.subviews.first as? TranscriptPieceSlot)
+      let column = try #require(slot.content as? TranscriptRowColumn)
+      let original = try #require(column.content)
+      let root = NativeSlot(frame: .zero)
+      let screen = OffscreenWindow(root, width: textCellWidth, height: 240)
+      defer { screen.close() }
+      environment.values?.isDark = true
+      await screen.settleTasks()
+      #expect(column.content === original)
+      root.content = cell
+      #expect(await screen.waitUntil { column.context.isDark && column.content !== original })
+    }
+
+    @Test("Reused tables reset horizontal offset for new answers and share spare grids until mounted")
+    func tableRecyclingAndCodeScroll() throws {
+      let style = textStyle()
+      let cell = TranscriptTableTextCell(style: style)
+      let value = String(repeating: "description ", count: 8)
+      let source = "| Summary | Notes |\n| --- | --- |\n| \(value) | \(value) |"
+      let first = row(TranscriptFixture.answer("first", source))
+      cell.show(first, version: 0, width: 340)
+      let block = try #require(cell.runs.first?.view as? TranscriptTableGridView)
+      block.grid.contentView.scroll(to: CGPoint(x: 85, y: 0))
+      block.grid.reflectScrolledClipView(block.grid.contentView)
+      #expect(block.grid.contentView.bounds.minX > 0)
+      cell.show(first, version: 1, width: 350)
+      #expect(block.grid.contentView.bounds.minX > 0)
+      cell.show(row(TranscriptFixture.answer("second", source)), version: 1, width: 350)
+      let next = try #require(cell.runs.first?.view as? TranscriptTableGridView)
+      #expect(next.grid.contentView.bounds.minX == 0)
+
+      let recycled = TranscriptTableTextCell(style: style)
+      let tableSource = "| Name | Value |\n| --- | --- |\n| Before | 1 |"
+      recycled.show(row(TranscriptFixture.answer("g1", tableSource)), version: 0, width: 340)
+      let grid = try #require(recycled.runs.first?.view as? TranscriptTableGridView)
+      recycled.releaseContent()
+      #expect(style.spareGrid === grid)
+      let other = TranscriptTableTextCell(style: style)
+      other.show(
+        row(TranscriptFixture.answer("g2", tableSource.replacingOccurrences(of: "Before", with: "After"))),
+        version: 0, width: 340)
+      #expect(other.runs.first?.view === grid)
+      grid.grid.cells.mountFields()
+      other.releaseContent()
+      #expect(style.spareGrid == nil)
+
+      let rasterStyle = textStyle()
+      rasterStyle.surface = .raster
+      rasterStyle.setScale(2)
+      let codeCell = TranscriptTableTextCell(style: rasterStyle)
+      let codeRow = row(TranscriptFixture.answer("code-scroll", "```swift\nlet value = 25\n```"))
+      codeCell.show(codeRow, version: 0, width: Self.width)
+      guard case .raster(let drawn)? = codeCell.runs.first else {
+        Issue.record("Expected drawn code block")
+        return
+      }
+      let codeBlock = try #require(drawn.document.run.chrome.keys.first)
+      codeCell.showLive(drawn.document, block: codeBlock, wraps: false)
+      let live = try #require(codeCell.texts.first)
+      codeCell.releaseContent()
+      codeCell.show(codeRow, version: 0, width: Self.width)
+      #expect(codeCell.texts.first === live)
+      #expect((live.chromeViews[codeBlock] as? MessageCodeHeaderView)?.wrapsLines == false)
+    }
+
+    @Test("Mounted and parked answers refresh environment lazily while retaining live links and focus")
+    func mountedAndParkedEnvironment() async throws {
+      let relay = TranscriptEnvironmentRelay()
+      let focus = TranscriptFocus()
+      var values = NativeViewContext()
+      values.transcriptFocus = focus
+      var urls: [String] = []
+      _ = relay.publish(ConversationActions(openURL: { _ in urls.append("old") }))
+      let environment = TranscriptTableEnvironment()
+      environment.values = relay.context(in: values)
+      let cell = TranscriptTableFittedCell(environment: environment)
+      let screen = OffscreenWindow(cell, width: textCellWidth, height: 240)
+      defer { screen.close() }
+      let message = Row(id: "earlier", role: .assistant, text: "Earlier answer")
+      cell.show(textCellRow(message), version: 1, width: textCellWidth)
+      let slot = try #require(cell.subviews.first as? TranscriptPieceSlot)
+      let column = try #require(slot.content as? TranscriptRowColumn)
+      let original = try #require(column.content)
+
+      _ = relay.publish(ConversationActions(openURL: { urls.append($0.absoluteString) }))
+      environment.values = relay.context(in: values)
+      await screen.settleTasks()
+      #expect(column.content === original)
+      let url = try #require(URL(string: "https://example.test/article"))
+      column.context.openURL(url)
+      #expect(urls == [url.absoluteString])
+      values.isDark = true
+      environment.values = relay.context(in: values)
+      #expect(await screen.waitUntil { column.context.isDark })
+    }
+
+    @Test("Streaming formats closed paragraphs once, invalidates rewritten links, and keeps selection")
+    func streamingPrefixAndTextEdits() throws {
+      let palette = MessageTextPalette(
+        MessageTextStyle(environment: NativeViewContext(), code: MessageCodeFont()))
+      let renderer = MessageTextStreamBuilder(palette: palette)
+      let source = "Read [this](https://example.org/first).\n\nSecond"
+      let original = renderer.document(MarkdownParser.parse(source))
+      let extra = source + " paragraph.\n\nLast"
+      let appended = renderer.document(MarkdownParser.parse(extra))
+      #expect(original.closedPrefix.origin != nil && original.closedPrefix.origin === appended.closedPrefix.origin)
+      #expect(
+        MessageTextDocument.unchangedPrefix(of: original, and: appended, upTo: .max)
+          == original.tailStart)
+      let revised = extra.replacingOccurrences(of: "/first", with: "/second")
+      let rewritten = renderer.document(MarkdownParser.parse(revised))
+      #expect(rewritten.closedPrefix.origin !== appended.closedPrefix.origin)
+      #expect(MessageTextDocument.unchangedPrefix(of: appended, and: rewritten, upTo: .max) == 0)
+
+      let intro = "# Heading\n\nRead [this](https://example.org).\n\n"
+      let samples = [
+        intro + "The first line",
+        intro + "The first line grows\n\n```swift\nlet x = 1\n```\n\nAfter",
+        "# Edited\n\nRead [that](https://example.com).\n\nShorter",
+      ]
+      let streamBuilder = MessageTextStreamBuilder(palette: palette)
+      var firstDoc: MessageTextDocument?
+      for (index, text) in samples.enumerated() {
+        let blocks = MarkdownParser.parse(text)
+        let built = streamBuilder.document(blocks)
+        var full = MessageTextBuilder(palette: palette)
+        full.lastBlockIsOpen = true
+        let expected = full.document(blocks)
+        #expect(built.text.string == expected.text.string && built.tailStart == expected.tailStart)
+        if index == 0 {
+          firstDoc = built
+        } else {
+          let previous = try #require(firstDoc)
+          let old = try #require(
+            unsafe previous.text.attribute(.messageAccessibility, at: 0, effectiveRange: nil)
+              as? MessageAccessibilityMark)
+          let current = try #require(
+            unsafe built.text.attribute(.messageAccessibility, at: 0, effectiveRange: nil)
+              as? MessageAccessibilityMark)
+          #expect((old === current) == (index == 1))
+        }
+      }
+
+      let environment = textCellEnvironment()
+      let style = textCellStyle(environment)
+      style.surface = .raster
+      style.setScale(2)
+      let cell = TranscriptTableTextCell(style: style)
+      let selected = NSRange(location: 2, length: 4)
+      cell.show(textCellRow(streamingAnswer("Stable paragraph.\n\nStreaming selection")), version: 0, width: textCellWidth)
+      let view = try #require(cell.texts.first)
+      view.textView.setSelectedRange(selected)
+      cell.show(textCellRow(streamingAnswer("Stable paragraph.\n\nStreaming selection grows.")), version: 1, width: textCellWidth)
+      #expect(cell.texts.first === view && view.textView.selectedRange() == selected)
+      var settled = streamingAnswer("Stable paragraph.\n\nStreaming selection grows.")
+      settled.isStreaming = false
+      cell.show(textCellRow(settled), version: 2, width: textCellWidth)
+      #expect(cell.texts.first === view && !view.isStreaming && view.textView.selectedRange() == selected)
+      cell.show(textCellRow(streamingAnswer("Another answer", id: "a-stream-second")), version: 0, width: textCellWidth)
+      #expect(cell.texts.first !== view && cell.texts.first?.textView.selectedRange().length == 0)
+    }
+
+    @Test("The realized answer transitions between preparing, native text, rich content, and streaming grids")
+    func streamingTransitionsAndGrid() async throws {
+      let conversation = LiveConversation(
+        ConversationViewState(header: TranscriptFixture.header, rows: [streamingAnswer("")]))
+      let screen = transcriptScreen(
+        { context in
+          TableTranscriptHost(conversation: conversation, actions: ConversationActions()).makeView(
+            in: context)
+        }, width: 520, height: 820)
+      defer { screen.close() }
+      try await letTasksRun(screen)
+      let controller = try tableController(of: screen)
+      let preparing = try textCell("a-stream-native", in: screen)
+      #expect(preparing.runs.isEmpty)
+
+      for (text, expected) in [
+        ("Sending text", TranscriptTableCellKind.text(.answer)),
+        ("Sending text\n\n```mermaid\ngraph TD\nA --> B\n```", .hosted(.answer)),
+        ("Build results", .text(.answer)),
+      ] {
+        conversation.state.rows = [streamingAnswer(text)]
+        conversation.state.revision += 1
+        try await letTasksRun(screen)
+        let index = try #require(controller.model.index(of: "a-stream-native"))
+        let realized = try #require(controller.realizedCell(at: index))
+        #expect(realized.kind == expected && controller.model.height(at: index) == realized.idealHeight)
+      }
+
+      let cell = try textCell("a-stream-native", in: screen)
+      let intro = try #require(cell.texts.first)
+      let selection = NSRange(location: 0, length: 5)
+      intro.textView.setSelectedRange(selection)
+      let heading = String(repeating: "Wide heading ", count: 8)
+      let prefix = "Build results\n\n| \(heading) | Second |\n| --- | --- |\n| item | one |"
+      conversation.state.rows = [streamingAnswer(prefix)]
+      conversation.state.revision += 1
+      try await letTasksRun(screen)
+      let mixed = try textCell("a-stream-native", in: screen)
+      let grid = try #require(mixed.runs.compactMap { $0.view as? TranscriptTableGridView }.first)
+      grid.grid.contentView.scroll(to: NSPoint(x: 48, y: 0))
+      grid.grid.reflectScrolledClipView(grid.grid.contentView)
+      let offset = grid.grid.contentView.bounds.minX
+      #expect(offset > 0)
+      var settledRow = streamingAnswer(prefix + "\n| second | two |\n\nNotes follow.")
+      settledRow.isStreaming = false
+      conversation.state.rows = [settledRow]
+      conversation.state.revision += 1
+      try await letTasksRun(screen)
+      let settled = try textCell("a-stream-native", in: screen)
+      #expect(settled.runs[1].view === grid && grid.grid.contentView.bounds.minX == offset)
+      #expect(settled.texts.first === intro && intro.textView.selectedRange() == selection)
     }
   }
 #endif

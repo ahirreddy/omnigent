@@ -99,7 +99,8 @@ pub fn destination_refusal(
 }
 
 /// What the Add nested agent composer offers.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct NestedHostChoices {
     /// The hosts it may start on, in the catalog's order.
     pub host_ids: Vec<String>,
@@ -146,7 +147,8 @@ impl NestedHostChoices {
 }
 
 /// The sibling fields of one nested create.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct NestedRequest {
     /// The session the new one starts beside.
     pub source_id: String,

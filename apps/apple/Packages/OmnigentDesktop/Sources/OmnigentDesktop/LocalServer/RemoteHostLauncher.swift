@@ -191,7 +191,7 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
       + Self.shellCommand([executable] + management.extendArguments + [mode])
   }
 
-  func scriptHeader(_ instanceName: String) throws -> String {
+  private func scriptHeader(_ instanceName: String) throws -> String {
     guard instanceName.isEmpty || instanceNaming != nil, InstanceNaming.accepts(instanceName)
     else { throw LauncherError.invalidName }
     var header = "#!/bin/sh\nset -e"
@@ -236,4 +236,405 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
       }
     }
   }
+}
+
+private nonisolated enum InventoryKey: CodingKey {
+  case statusArguments, preferences, portHistory, linuxResources, tools, aliasDiscovery
+}
+
+extension RemoteHostLauncher {
+  /// Local commands used by the live host manager.
+  nonisolated public struct Inventory: Decodable, Sendable {
+    let statusArguments: [String]
+    /// Optional provider-wide preferences exposed by its CLI.
+    public let preferences: Preferences?
+
+    /// Optional config and SSH sources that describe aliases, independently of power selectors.
+    public let aliasDiscovery: AliasDiscovery?
+
+    /// Where this provider remembers earlier port mappings.
+    public let portHistory: PortHistory?
+
+    /// Enables live CPU, RAM, swap and filesystem readings for Linux instances.
+    public let linuxResources: Bool
+    /// Tools offered in each instance's action menu.
+    public let tools: [Tool]
+
+    /// Reads optional capabilities from the local profile.
+    public init(from decoder: any Decoder) throws {
+      let values = try decoder.container(keyedBy: InventoryKey.self)
+      statusArguments = try values.decode([String].self, forKey: .statusArguments)
+      aliasDiscovery = try values.decodeIfPresent(AliasDiscovery.self, forKey: .aliasDiscovery)
+      preferences = try values.decodeIfPresent(Preferences.self, forKey: .preferences)
+      portHistory = try values.decodeIfPresent(PortHistory.self, forKey: .portHistory)
+      linuxResources = try values.decodeIfPresent(Bool.self, forKey: .linuxResources) ?? false
+      tools = try values.decodeIfPresent([Tool].self, forKey: .tools) ?? []
+    }
+
+    var isValid: Bool {
+      !statusArguments.isEmpty
+        && tools.allSatisfy { !$0.id.isEmpty && !$0.title.isEmpty && !$0.arguments.isEmpty }
+        && Set(tools.map(\.id)).count == tools.count && preferences?.isValid != false
+        && portHistory?.isValid != false && aliasDiscovery?.isValid != false
+    }
+
+  }
+
+  /// The provider's report for a single local instance selector.
+  nonisolated public struct MachineStatus: Decodable, Sendable {
+    /// The state as reported, including unfamiliar or transitional states.
+    public let status: String
+    /// The region in which the instance is located.
+    public let region: String?
+    /// The SSH hostname, which is also available on some stopped machines.
+    public let sshHostName: String?
+    /// Details returned when the provider has allocated a machine.
+    public let instance: Instance?
+
+    static func decode(_ output: String) throws -> Self {
+      // The CLI can print progress lines before the JSON document.
+      let decoder = JSONDecoder()
+      decoder.keyDecodingStrategy = .convertFromSnakeCase
+      for line in output.indices
+      where output[line] == "{"
+        && (line == output.startIndex || output[output.index(before: line)].isNewline)
+      {
+        if let end = output[line...].lastIndex(of: "}") {
+          do {
+            let value = try decoder.decode(Self.self, from: Data(output[line...end].utf8))
+            if !value.status.isEmpty { return value }
+          } catch { continue }
+        }
+      }
+      throw StatusError.unreadable
+    }
+  }
+
+  /// Maps display labels to the provider command that reads and updates settings.
+  nonisolated public struct Preferences: Decodable, Sendable {
+    let arguments: [String]
+    /// Titles indexed by the provider's setting key.
+    public let fields: [String: String]
+    var isValid: Bool {
+      !arguments.isEmpty && !fields.isEmpty
+        && fields.allSatisfy { !$0.key.isEmpty && !$0.value.isEmpty }
+    }
+  }
+
+  /// One provider command which inherits the selected instance's environment.
+  nonisolated public struct Tool: Decodable, Sendable {
+    /// Stable identifier used by activity history.
+    public let id: String
+    /// User-facing menu title.
+    public let title: String
+    let arguments: [String]
+    /// Description shown before performing a consequential action.
+    public let confirmation: String?
+  }
+  /// Compute allocation details.
+  nonisolated public struct Instance: Decodable, Sendable {
+    /// The actual hardware type.
+    public let instanceType: String?
+    /// Provider timestamp for this boot.
+    public let launchTime: String?
+    /// Provider timestamp for automatic shutdown.
+    public let shutdownTime: String?
+  }
+
+  /// Queries the provider without launching or connecting to the instance.
+  public func status(instanceName: String) async throws -> MachineStatus {
+    guard let inventory = management?.inventory else { throw LauncherError.invalidConfiguration }
+    return try await MachineStatus.decode(
+      readOutput(instanceName: instanceName, arguments: inventory.statusArguments))
+  }
+
+  /// Reads a setting, or updates it and reads back the value accepted by the provider.
+  public func preference(_ key: String, setting value: String? = nil) async throws -> String {
+    guard let preferences = management?.inventory?.preferences, preferences.fields[key] != nil
+    else {
+      throw LauncherError.invalidConfiguration
+    }
+    let arguments = preferences.arguments + [key]
+    if let value {
+      guard !value.isEmpty else { throw LauncherError.invalidConfiguration }
+      _ = try await readOutput(instanceName: "", arguments: arguments + [value])
+    }
+    return try await readOutput(instanceName: "", arguments: arguments)
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  private func readOutput(instanceName: String, arguments: [String]) async throws -> String {
+    guard instanceName.isEmpty || instanceNaming != nil, InstanceNaming.accepts(instanceName) else {
+      throw LauncherError.invalidName
+    }
+    var environment = ProcessInfo.processInfo.environment
+    if let key = instanceNaming?.environmentVariable {
+      environment[key] = instanceName.isEmpty ? nil : instanceName
+    }
+    let command = URL(filePath: executable)
+    let directory = command.deletingLastPathComponent().path
+    let path = environment["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
+    environment["PATH"] = directory + ":" + path
+    let result = try await LocalCommand.run(
+      LocalProcessLaunch(
+        executable: command, arguments: arguments,
+        environment: environment, workingDirectory: FileManager.default.homeDirectoryForCurrentUser),
+      runner: PosixSpawnProcessRunner(), clock: SystemLocalServerClock(), timeout: .seconds(35),
+      cancelOnDismiss: true)
+    guard result.exit == .exited(0) else {
+      throw StatusError.failed(result.exit.summary)
+    }
+    return result.standardOutput
+  }
+
+  private enum StatusError: LocalizedError {
+    case unreadable
+    case failed(String)
+    var errorDescription: String? {
+      switch self {
+      case .unreadable: "The provider returned an unreadable status."
+      case .failed(let detail): "Provider command failed (\(detail))."
+      }
+    }
+  }
+
+  /// Home-relative sources for a provider's configured hosts and SSH aliases.
+  nonisolated public struct AliasDiscovery: Decodable, Sendable {
+    let configPath: String
+    let sshDirectory: String
+    let prefix: String
+
+    var isValid: Bool {
+      [configPath, sshDirectory].allSatisfy { path in
+        !path.isEmpty && !path.hasPrefix("/") && !path.split(separator: "/").contains("..")
+      } && prefix.wholeMatch(of: /^[A-Za-z0-9][A-Za-z0-9_-]*$/) != nil
+    }
+
+    private func accepts(_ stem: String) -> Bool {
+      guard stem == prefix || stem.hasPrefix(prefix + "-") || stem.hasPrefix(prefix + "_") else {
+        return false
+      }
+      return stem.wholeMatch(of: /^[A-Za-z0-9_.-]+$/) != nil
+    }
+
+    /// Reads exact SSH destinations for the configured instances, ignoring other namespaces.
+    @concurrent public func configuredAliases(
+      home: URL = FileManager.default.homeDirectoryForCurrentUser,
+      parse: @Sendable (String) throws -> [String]
+    ) async throws -> Set<String> {
+      let source: String
+      do {
+        source = try String(contentsOf: home.appending(path: configPath), encoding: .utf8)
+      } catch CocoaError.fileReadNoSuchFile { return [] } catch CocoaError.fileNoSuchFile {
+        return []
+      }
+      let keys = try parse(source)
+      return Set(keys.filter(accepts).map { $0 + ".ssh" })
+    }
+
+    /// Maps SSH configuration filenames to their modification dates without reading their contents.
+    @concurrent public func sshAliases(
+      home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) async throws -> [String: Date] {
+      let files: [URL]
+      do {
+        files = try FileManager.default.contentsOfDirectory(
+          at: home.appending(path: sshDirectory), includingPropertiesForKeys: nil)
+      } catch CocoaError.fileReadNoSuchFile { return [:] } catch CocoaError.fileNoSuchFile {
+        return [:]
+      }
+      var result: [String: Date] = [:]
+      for file in files
+      where file.pathExtension == "ssh" && accepts(file.deletingPathExtension().lastPathComponent) {
+        do {
+          let values = try file.resolvingSymlinksInPath().resourceValues(forKeys: [
+            .isRegularFileKey, .contentModificationDateKey,
+          ])
+          if values.isRegularFile == true {
+            result[file.lastPathComponent] = values.contentModificationDate
+          }
+        } catch CocoaError.fileReadNoSuchFile { continue } catch CocoaError.fileNoSuchFile {
+          continue
+        }
+      }
+      return result
+    }
+  }
+
+  /// How the local CLI selects an instance and remembers its hostname.
+  nonisolated public struct InstanceNaming: Decodable, Sendable {
+    let environmentVariable: String
+    let directoryPrefix: String
+    let hostnameFile: String
+    let instanceMarkerFile: String?
+
+    var isValid: Bool {
+      let identifier = /^[A-Za-z_][A-Za-z0-9_]*$/
+      let component = /^[.A-Za-z0-9_-]+$/
+      return environmentVariable.wholeMatch(of: identifier) != nil
+        && [directoryPrefix, hostnameFile, instanceMarkerFile].compactMap { $0 }.allSatisfy {
+          $0 != "." && $0 != ".." && $0.wholeMatch(of: component) != nil
+        }
+    }
+
+    static func accepts(_ name: String) -> Bool {
+      name.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "-_".contains($0)) }
+    }
+
+    /// Known CLI instances on this Mac, including the unnamed default. Cache presence does
+    /// not indicate that a machine is online or registered with a particular server.
+    public func knownInstances(home: URL = FileManager.default.homeDirectoryForCurrentUser) throws
+      -> [(name: String, hostname: String)]
+    {
+      let manager = FileManager.default
+      let entries = try manager.contentsOfDirectory(at: home, includingPropertiesForKeys: nil)
+      var result: [(name: String, hostname: String)] = []
+      for directory in entries {
+        let component = directory.lastPathComponent
+        guard component == directoryPrefix || component.hasPrefix(directoryPrefix + "-") else {
+          continue
+        }
+        let name = String(component.dropFirst(directoryPrefix.count + 1))
+        guard component == directoryPrefix || !name.isEmpty, Self.accepts(name) else { continue }
+        let values = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard values.isDirectory == true, values.isSymbolicLink != true else { continue }
+        let file = directory.appending(path: hostnameFile)
+        let remembered =
+          instanceMarkerFile.map { manager.fileExists(atPath: directory.appending(path: $0).path) }
+          == true
+        do {
+          let metadata = try file.resourceValues(forKeys: [
+            .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey,
+          ])
+          guard metadata.isRegularFile == true, metadata.isSymbolicLink != true,
+            let size = metadata.fileSize, size <= 1024
+          else { continue }
+          let host = try String(contentsOf: file, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+          if RemoteHostLauncher.hostname(fromTerminalTitle: "omni-host:" + host) != nil {
+            result.append((name, host))
+          }
+        } catch CocoaError.fileReadNoSuchFile {
+          if remembered { result.append((name, "")) }
+        } catch CocoaError.fileNoSuchFile {
+          if remembered { result.append((name, "")) }
+        }
+      }
+      return result.sorted { $0.name < $1.name }
+    }
+  }
+}
+
+private nonisolated struct MappingCache: Decodable {
+  let instances: [String: [String: Entry]]
+  struct Entry: Decodable {
+    let localPort: UInt16?
+    let decidedAt: String?
+  }
+}
+
+extension RemoteHostLauncher {
+  /// A previous port assignment for a remote service.
+  nonisolated public struct PortMapping: Sendable {
+    /// Port on this Mac.
+    public let local: UInt16
+    /// Port on the host.
+    public let remote: UInt16
+    fileprivate let date: String?
+  }
+
+  /// A provider's on-disk record of earlier port mappings.
+  nonisolated public struct PortHistory: Decodable, Sendable {
+    let relativePath: String
+    let defaultKey: String
+    let namedPrefix: String
+
+    var isValid: Bool {
+      !relativePath.isEmpty && !relativePath.hasPrefix("/")
+        && !relativePath.split(separator: "/").contains("..")
+        && !defaultKey.isEmpty && !namedPrefix.isEmpty
+    }
+
+    /// Returns the selected instance's saved mappings, newest first.
+    @concurrent public func mappings(
+      for name: String, home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) async throws
+      -> [PortMapping]
+    {
+      let data: Data
+      do { data = try Data(contentsOf: home.appending(path: relativePath)) } catch CocoaError
+        .fileReadNoSuchFile
+      { return [] }
+      let decoder = JSONDecoder()
+      decoder.keyDecodingStrategy = .convertFromSnakeCase
+      let cache = try decoder.decode(MappingCache.self, from: data)
+      let key = name.isEmpty ? defaultKey : namedPrefix + name
+      let ports = cache.instances[key] ?? [:]
+      return ports.compactMap { (key, entry) -> PortMapping? in
+        guard let remote = UInt16(key), remote > 0, let local = entry.localPort, local > 0 else {
+          return nil
+        }
+        return PortMapping(local: local, remote: remote, date: entry.decidedAt)
+      }.sorted { left, right in
+        if left.date == right.date { return left.remote < right.remote }
+        return (left.date ?? "") > (right.date ?? "")
+      }
+    }
+  }
+
+  /// A utilization reading reported by a Linux instance. Memory and disks are measured in bytes.
+  nonisolated public struct Resource: Decodable, Sendable {
+    /// Resource label, including the mount point for disks.
+    public let name: String
+    /// Used amount.
+    public let used: Double
+    /// Available capacity, including the used amount.
+    public let total: Double
+  }
+
+  /// Reads resource counters over the selected instance's SSH connection.
+  public func resources(instanceName: String) async throws -> [Resource] {
+    guard management?.inventory?.linuxResources == true else {
+      throw LauncherError.invalidConfiguration
+    }
+    let command = Self.shellCommand(["python3", "-c", Self.resourceProbe])
+    let args =
+      sshArguments + [
+        "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
+        "-o", "ClearAllForwardings=yes", command,
+      ]
+    let output = try await readOutput(instanceName: instanceName, arguments: args)
+    guard let line = output.split(whereSeparator: \.isNewline).last else {
+      throw CocoaError(.fileReadCorruptFile)
+    }
+    return try JSONDecoder().decode([Resource].self, from: Data(line.utf8))
+  }
+
+  private static let resourceProbe = """
+    import json, os, shutil, time
+    from pathlib import Path
+    def cpu():
+        values = list(map(int, Path('/proc/stat').read_text().splitlines()[0].split()[1:9]))
+        return sum(values), values[3] + values[4]
+    before, idle = cpu()
+    time.sleep(0.25)
+    after, now_idle = cpu()
+    ticks = max(after - before, 1)
+    rows = [dict(name='CPU', used=100 * (1 - (now_idle - idle) / ticks), total=100)]
+    mem = {line.split(':')[0]: int(line.split()[1]) * 1024
+           for line in Path('/proc/meminfo').read_text().splitlines()}
+    for label, total, free in [('Memory', 'MemTotal', 'MemAvailable'), ('Swap', 'SwapTotal', 'SwapFree')]:
+        rows.append(dict(name=label, used=mem[total] - mem[free], total=mem[total]))
+    devices = set()
+    for mount in ['/', os.path.expanduser('~'), '/persistent', '/home/ephemeral']:
+        if not os.path.isdir(mount):
+            continue
+        device = os.stat(mount).st_dev
+        if device in devices:
+            continue
+        devices.add(device)
+        usage = shutil.disk_usage(mount)
+        rows.append(dict(name='Disk ' + mount, used=usage.used, total=usage.total))
+    print(json.dumps(rows))
+    """
 }

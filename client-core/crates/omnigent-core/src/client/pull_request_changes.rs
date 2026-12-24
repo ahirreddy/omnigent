@@ -36,6 +36,8 @@ pub struct Revision<'a> {
 
 /// How a file changed in the pull request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "PullRequestFileStatus"))]
 pub enum ChangedFileStatus {
     /// Added.
     Created,
@@ -59,7 +61,9 @@ impl ChangedFileStatus {
 }
 
 /// One file the pull request changes, as the provider lists it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "PullRequestChangedFile"))]
 pub struct ChangedFile {
     /// The current path (the new name of a renamed file).
     pub path: String,
@@ -74,7 +78,8 @@ pub struct ChangedFile {
 }
 
 /// The pull request's changed files, as the Changes list shows them.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PullRequestChanges {
     /// `false` when the session has no workspace to read them from.
     pub available: bool,
@@ -93,7 +98,8 @@ pub struct PullRequestChanges {
 }
 
 /// One file's full text before and after the pull request, for expanding context.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PullRequestFileContents {
     /// The file.
     pub path: String,
@@ -104,7 +110,8 @@ pub struct PullRequestFileContents {
 }
 
 /// Another pull request whose head is a commit, such as a stacked PR's parent.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CommitHeadOf {
     /// Its number.
     pub number: u64,
@@ -115,7 +122,8 @@ pub struct CommitHeadOf {
 }
 
 /// One commit of the pull request.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PullRequestCommit {
     /// The full commit id.
     pub sha: String,
@@ -130,7 +138,8 @@ pub struct PullRequestCommit {
 }
 
 /// The pull request's commits, oldest first.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PullRequestCommits {
     /// At most [`PULL_REQUEST_COMMITS_LIMIT`].
     pub commits: Vec<PullRequestCommit>,

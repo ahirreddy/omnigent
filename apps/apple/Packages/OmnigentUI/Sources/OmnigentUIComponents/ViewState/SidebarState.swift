@@ -1,5 +1,6 @@
 import Foundation
 public import OmnigentAuthUI
+public import OmnigentCoreFFI
 
 /// The web's sidebar "Group by" choice.
 nonisolated public enum SessionGrouping: String, Hashable, Sendable, CaseIterable, Codable {
@@ -395,5 +396,355 @@ public struct SidebarActions {
     self.undo = undo
     self.dismissUndo = dismissUndo
     self.viewArchived = viewArchived
+  }
+}
+
+// MARK: - SidebarChromeState
+
+/// One server this window can switch to (native multi-server windows).
+nonisolated public struct ServerChoice: Hashable, Sendable, Identifiable {
+  /// Stable id (the origin).
+  public var id: String
+  /// Display name.
+  public var name: String
+  /// The server URL.
+  public var url: String
+  /// Signed in or reachable.
+  public var isConnected: Bool
+  /// Provided by the user's organization (a managed server), not a recent one.
+  public var isOrganization: Bool
+
+  /// Creates a server choice.
+  /// - Parameters:
+  ///   - id: Id.
+  ///   - name: Name.
+  ///   - url: URL.
+  ///   - isConnected: Connected.
+  ///   - isOrganization: Provided by the organization.
+  public init(
+    id: String, name: String, url: String, isConnected: Bool = true, isOrganization: Bool = false
+  ) {
+    self.id = id
+    self.name = name
+    self.url = url
+    self.isConnected = isConnected
+    self.isOrganization = isOrganization
+  }
+}
+
+/// A transient banner offering Undo after pin, unpin or archive (the web's toasts).
+nonisolated public struct UndoBanner: Hashable, Sendable, Identifiable {
+  /// What the banner undoes.
+  public enum Kind: Hashable, Sendable {
+    /// "Unpinned session".
+    case unpinned
+    /// "Pinned session".
+    case pinned
+    /// "Archived N session(s)", with View archived.
+    case archived(count: Int)
+    /// The user deleted a saved sidebar view.
+    case deletedView(String)
+  }
+
+  /// Stable id.
+  public var id: String
+  /// What happened.
+  public var kind: Kind
+  /// A caveat under the message, such as a worktree that Undo cannot bring back.
+  public var note: String?
+
+  /// Creates a banner.
+  /// - Parameters:
+  ///   - id: Id.
+  ///   - kind: What happened.
+  ///   - note: A caveat.
+  public init(id: String, kind: Kind, note: String? = nil) {
+    self.id = id
+    self.kind = kind
+    self.note = note
+  }
+
+  /// The banner text, in the web's words.
+  public var message: String {
+    switch kind {
+    case .deletedView(let name): "Deleted view “\(name)”"
+    case .unpinned: "Unpinned session"
+    case .pinned: "Pinned session"
+    case .archived(let count): count == 1 ? "Archived 1 session" : "Archived \(count) sessions"
+    }
+  }
+}
+
+// MARK: - SidebarDestination
+
+/// What the sidebar selects; the detail column shows it.
+nonisolated public enum SidebarDestination: Hashable, Sendable {
+  /// The new-session page ("What should we build?").
+  case newSession
+  /// The Inbox.
+  case inbox
+  /// The Canvas.
+  case canvas
+  /// Automations (scheduled tasks).
+  case automations
+  /// Saved workflows.
+  case workflows
+  /// Usage and spend.
+  case usage
+  /// An extension's page, by the extension and the page's route.
+  case extensionPage(extensionID: String, route: String)
+  /// A project's board, by its folder id (``SessionProject/id``).
+  case project(String)
+  /// A saved desktop session grid.
+  case grid(String)
+  /// A session.
+  case session(String)
+  /// The new-session page adding a nested agent beside a session ("Add nested agent").
+  case nestedSession(sourceID: String)
+
+  /// The selected session id, if a session is selected.
+  public var sessionID: String? {
+    if case .session(let id) = self { return id }
+    return nil
+  }
+
+  /// The project whose board is shown, by its folder id.
+  public var projectID: String? {
+    if case .project(let id) = self { return id }
+    return nil
+  }
+}
+
+// MARK: - SidebarLive
+
+/// Everything one sidebar row draws for its session.
+nonisolated public struct SidebarRowContent: Hashable, Sendable {
+  /// The session, with its attention.
+  public var session: SessionSummary
+  /// Facts the summary lacks.
+  public var info: SessionRowInfo
+  /// It has activity the user has not seen.
+  public var isUnread: Bool
+  /// Pending decisions the user can answer; `nil` when it does not need them.
+  public var requests: Int?
+
+  /// Creates a row's content.
+  /// - Parameters:
+  ///   - session: The session.
+  ///   - info: Facts the summary lacks.
+  ///   - isUnread: Unread.
+  ///   - requests: Pending decisions.
+  public init(
+    session: SessionSummary, info: SessionRowInfo = SessionRowInfo(), isUnread: Bool = false,
+    requests: Int? = nil
+  ) {
+    self.session = session
+    self.info = info
+    self.isUnread = isUnread
+    self.requests = requests
+  }
+}
+
+/// The counts on the sidebar's top rows.
+nonisolated public struct SidebarCounts: Hashable, Sendable {
+  /// The Inbox badge.
+  public var inbox: Int
+  /// The Inbox holds at least ``inbox`` items: the server stopped counting, or older
+  /// automations are not checked yet. The badge then reads "N+".
+  public var inboxIsAtLeast = false
+  /// The quick filters' counts. A missing filter shows none.
+  public var filters: [SessionFilter: Int]
+
+  /// Creates counts.
+  /// - Parameters:
+  ///   - inbox: The Inbox badge.
+  ///   - inboxIsAtLeast: The Inbox holds at least that many.
+  ///   - filters: The quick filters' counts.
+  public init(inbox: Int = 0, inboxIsAtLeast: Bool = false, filters: [SessionFilter: Int] = [:]) {
+    self.inbox = inbox
+    self.inboxIsAtLeast = inboxIsAtLeast
+    self.filters = filters
+  }
+
+  /// The Inbox badge's text, as the web's: "3", "3+" or a lone "+"; `nil` for none.
+  public var inboxBadge: String? {
+    guard inbox > 0 || inboxIsAtLeast else { return nil }
+    return (inbox > 0 ? "\(inbox)" : "") + (inboxIsAtLeast ? "+" : "")
+  }
+}
+
+/// What the sidebar reads as it is now instead of from its state, so that one session's new text,
+/// status or mark draws that session's row and not the list. Each reader is called in the body of
+/// the view that shows the value, which is then the only view the value's change draws again.
+public struct SidebarLive {
+  private final class RowSource {}
+  private(set) var rowSource: AnyObject
+
+  /// One session's row; `nil` once the session is gone. Its draft is read only when
+  /// `showsDraft`, so a row that hides the mark is not drawn for it.
+  public var row: @MainActor (_ sessionID: String, _ showsDraft: Bool) -> SidebarRowContent? {
+    didSet { rowSource = RowSource() }
+  }
+  /// The counts on the top rows.
+  public var counts: @MainActor () -> SidebarCounts
+  private var readInboxBadge: (@MainActor () -> String?)?
+  private var readFilterCount: (@MainActor (SessionFilter) -> Int?)?
+
+  /// Creates the readers.
+  /// - Parameters:
+  ///   - rowSource: The store shared by equivalent row readers across sidebar updates.
+  ///   - row: One session's row.
+  ///   - counts: The top rows' counts.
+  ///   - inboxBadge: A reader that observes just the Inbox.
+  ///   - filterCount: A reader that observes just the given filter.
+  public init(
+    rowSource: AnyObject? = nil,
+    row: @escaping @MainActor (_ sessionID: String, _ showsDraft: Bool) -> SidebarRowContent?,
+    counts: @escaping @MainActor () -> SidebarCounts,
+    inboxBadge: (@MainActor () -> String?)? = nil,
+    filterCount: (@MainActor (SessionFilter) -> Int?)? = nil
+  ) {
+    self.rowSource = rowSource ?? RowSource()
+    self.row = row
+    self.counts = counts
+    readInboxBadge = inboxBadge
+    readFilterCount = filterCount
+  }
+
+  @MainActor func inboxBadge() -> String? {
+    if let readInboxBadge { return readInboxBadge() }
+    return counts().inboxBadge
+  }
+
+  @MainActor func filterCount(_ filter: SessionFilter) -> Int? {
+    if let readFilterCount { return readFilterCount(filter) }
+    return counts().filters[filter]
+  }
+}
+
+extension SidebarViewState {
+  /// A session's row as this state has it: what is drawn without ``SidebarLive``.
+  /// - Parameter session: The session.
+  /// - Returns: Its row.
+  public func rowContent(_ session: SessionSummary) -> SidebarRowContent {
+    SidebarRowContent(
+      session: session, info: rowInfo[session.id] ?? SessionRowInfo(),
+      isUnread: list.unreadIds.contains(session.id), requests: list.attentionCounts[session.id])
+  }
+
+  /// The top rows' counts as this state has them.
+  public var counts: SidebarCounts {
+    SidebarCounts(inbox: inboxCount, filters: list.filterCounts)
+  }
+}
+
+/// The sidebar's sections and the order of their rows: what only drawing the list can change.
+nonisolated public struct SidebarArrangement: Equatable, Sendable {
+  private var titles: [String]
+  private var rows: [[String]]
+
+  /// The arrangement `state` draws.
+  /// - Parameter state: The sidebar's state.
+  public init(_ state: SidebarViewState) {
+    let index = SidebarFamilies.Index(state.list.sessions)
+    let sections = SidebarSections.sections(state, index: index)
+    titles = sections.map(\.title)
+    rows =
+      sections.map { $0.sessions.map(\.id) }
+      + state.projects.map { SidebarSections.sessions(of: $0, in: state, index: index).map(\.id) }
+  }
+}
+
+// MARK: - SidebarPaging
+
+/// The sidebar's paging: the main list's "Load more" and each project folder's pages.
+nonisolated public struct SidebarPaging: Hashable, Sendable {
+  /// More sessions exist on the server after the loaded ones.
+  public var hasMore: Bool
+  /// Sessions read so far, including those hidden by the current filter.
+  public var loadedCount = 0
+  /// A page of them is loading.
+  public var isLoading: Bool
+  /// Folders whose first page was read, by folder id.
+  public var loadedProjects: Set<String>
+  /// Folders with members left on the server, by folder id.
+  public var projectsWithMore: Set<String>
+  /// Folders reading a page, by folder id.
+  public var loadingProjects: Set<String>
+
+  /// Creates paging state.
+  /// - Parameters:
+  ///   - hasMore: More sessions exist.
+  ///   - isLoading: A page is loading.
+  ///   - loadedProjects: Folders whose first page was read.
+  ///   - projectsWithMore: Folders with members left.
+  ///   - loadingProjects: Folders reading a page.
+  public init(
+    hasMore: Bool = false, isLoading: Bool = false, loadedProjects: Set<String> = [],
+    projectsWithMore: Set<String> = [], loadingProjects: Set<String> = []
+  ) {
+    self.hasMore = hasMore
+    self.isLoading = isLoading
+    self.loadedProjects = loadedProjects
+    self.projectsWithMore = projectsWithMore
+    self.loadingProjects = loadingProjects
+  }
+}
+
+/// How many rows a folder shows per Show more, as the web's.
+nonisolated enum ProjectFolderPaging {
+  static let pageSize = 10
+  /// Show all: every member, and every page read.
+  static let all = Int.max
+
+  /// The folder's rows: `shown` of its loaded sessions, rounded up to keep the open session
+  /// visible (the web never leaves it hidden).
+  /// - Parameters:
+  ///   - count: Loaded members.
+  ///   - shown: Rows Show more has revealed.
+  ///   - selectedIndex: The open session's index among the members, if it is one.
+  /// - Returns: How many rows to list.
+  static func visibleCount(count: Int, shown: Int, selectedIndex: Int?) -> Int {
+    var limit = max(shown, pageSize)
+    if let selectedIndex, selectedIndex >= limit {
+      limit += ((selectedIndex + 1 - limit + pageSize - 1) / pageSize) * pageSize
+    }
+    return min(count, limit)
+  }
+}
+
+/// The projects whose open folder lists every session (the project menu's Show All Sessions),
+/// kept across launches.
+nonisolated enum ProjectShowAll {
+  static let key = "omnigent:sidebar-show-all-projects"
+
+  static func shows(
+    _ projectID: String, account: String? = nil, in defaults: UserDefaults = .standard
+  ) -> Bool {
+    ids(account: account, in: defaults).contains(projectID)
+  }
+
+  /// The rows a folder lists before any Show more: all of them, or one page.
+  static func shown(
+    _ projectID: String, account: String? = nil, in defaults: UserDefaults = .standard
+  ) -> Int {
+    shows(projectID, account: account, in: defaults) ? ProjectFolderPaging.all : 0
+  }
+
+  static func set(
+    _ projectID: String, _ isOn: Bool, account: String? = nil, in defaults: UserDefaults = .standard
+  ) {
+    var ids = ids(account: account, in: defaults)
+    if isOn { ids.insert(projectID) } else { ids.remove(projectID) }
+    defaults.set(
+      ids.sorted().joined(separator: "\n"),
+      forKey: SidebarNavigationOrder.scoped(key, account: account))
+  }
+
+  private static func ids(account: String?, in defaults: UserDefaults) -> Set<String> {
+    Set(
+      (defaults.string(forKey: SidebarNavigationOrder.scoped(key, account: account)) ?? "").split(
+        separator: "\n"
+      ).map(String.init))
   }
 }

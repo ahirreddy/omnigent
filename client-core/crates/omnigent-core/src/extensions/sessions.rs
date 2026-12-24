@@ -18,6 +18,8 @@ const STATUSES: [&str; 4] = ["idle", "running", "waiting", "failed"];
 
 /// Where a page starts and how many sessions it has.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "ExtensionSessionPageRequest"))]
 pub struct SessionPageRequest {
     /// The cursor of the page before; `None` for the first page.
     pub after: Option<String>,
@@ -67,6 +69,7 @@ pub fn session_page_request(
 
 /// One session as an extension sees it.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ExtensionSessionRow {
     /// Id.
     pub id: String,
@@ -109,6 +112,8 @@ impl ExtensionSessionRow {
 
 /// A page of the server's session list.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "ExtensionSessionRows"))]
 pub struct SessionRows {
     /// The sessions, newest change first; none is unread yet.
     pub rows: Vec<ExtensionSessionRow>,

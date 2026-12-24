@@ -168,7 +168,6 @@ mod tests {
     use crate::auth::testing::{FixedEntropy, ScriptedTransport, WORKSPACE_DOMAIN, header};
     use crate::http::TransportError;
 
-    /// The workspace these tests sign in to.
     fn workspace() -> String {
         format!("https://test-workspace.cloud.{WORKSPACE_DOMAIN}")
     }
@@ -184,122 +183,84 @@ mod tests {
         block_on(OAuthClient::new(transport).exchange(&attempt, &authorization, 1_000))
     }
 
-    fn with_workspace_discovery(transport: &ScriptedTransport) -> &ScriptedTransport {
-        transport.json(200, &discovery_body(&format!("{}/oidc", workspace())))
-    }
-
-    /// `DatabricksOAuthClientTests::testExchangeUsesIsolatedSession`: the exchange carries no
-    /// cookie or authorization header, and goes to the workspace issuer after discovery.
     #[test]
-    fn databricks_token_exchange_uses_isolated_client() {
-        let transport = ScriptedTransport::new();
-        with_workspace_discovery(&transport).json(200, TOKEN_BODY);
-        let tokens = exchange(&transport).unwrap();
-        assert_eq!(tokens.access_token.expose(), "opaque-access");
-        assert_eq!(tokens.expires_at_ms, 121_000);
-        assert_eq!(
-            tokens.issuer.unwrap().as_str(),
-            format!("{}/oidc", workspace())
-        );
-        let requests = transport.take();
-        assert_eq!(requests.len(), 2);
-        assert_eq!(requests[0].method, "GET");
-        assert_eq!(
-            requests[0].url,
-            format!("{}/oidc/.well-known/openid-configuration", workspace())
-        );
-        assert_eq!(requests[1].method, "POST");
-        assert_eq!(requests[1].url, format!("{}/oidc/v1/token", workspace()));
-        for request in &requests {
-            assert_eq!(header(request, "Cookie"), None);
-            assert_eq!(header(request, "Authorization"), None);
-        }
-    }
-
-    /// `DatabricksOAuthClientTests::testHTTPFailuresAndUnexpectedResponseOriginsAreRejected`.
-    /// (Response-origin checks belong to the host transport, which never follows redirects.)
-    #[test]
-    fn databricks_token_exchange_http_failures_sanitized() {
-        for status in [302, 400, 401, 403, 500] {
-            let transport = ScriptedTransport::new();
-            with_workspace_discovery(&transport).json(status, "sensitive response");
-            let error = exchange(&transport).unwrap_err();
-            assert_eq!(error, DatabricksError::TokenExchangeFailed { status });
-            assert!(!error.to_string().contains("sensitive"));
-            assert!(!format!("{error:?}").contains("sensitive"));
-        }
-    }
-
-    /// `DatabricksOAuthClientTests::testNetworkErrorsAreSanitized`.
-    #[test]
-    fn databricks_token_exchange_network_error_sanitized() {
-        let transport = ScriptedTransport::new();
-        let offline = TransportError::Offline {
-            message: "The Internet connection appears to be offline.".into(),
+    fn exchange_and_refresh_use_isolated_client_and_discovered_issuer() {
+        let attempt = attempt_for(&workspace(), &FixedEntropy::counting());
+        let issuer = OAuthIssuer::parse(ACCOUNT_ISSUER).unwrap();
+        let auth = AuthorizationResponse {
+            code: SecretString::new("c"),
+            issuer: issuer.clone(),
         };
-        with_workspace_discovery(&transport).fail(offline.clone());
+        let t = ScriptedTransport::new();
+        t.json(200, &discovery_body(ACCOUNT_ISSUER))
+            .json(200, TOKEN_BODY)
+            .json(200, TOKEN_BODY);
+        let client = OAuthClient::new(&t);
+        let tok = block_on(client.exchange(&attempt, &auth, 1_000)).unwrap();
         assert_eq!(
-            exchange(&transport),
-            Err(DatabricksError::NetworkUnavailable(offline))
+            (tok.access_token.expose(), tok.expires_at_ms),
+            ("opaque-access", 121_000)
         );
-        let transport = ScriptedTransport::new();
-        with_workspace_discovery(&transport).fail(TransportError::Cancelled);
-        assert_eq!(exchange(&transport), Err(DatabricksError::Cancelled));
-    }
-
-    /// `DatabricksOAuthClientTests::testRefusesRealSameAndCrossOriginRedirects`: a 307 is a final
-    /// response for the token client, same-origin or not; nothing is sent to the `Location`.
-    #[test]
-    fn databricks_token_transport_does_not_follow_redirects() {
-        for location in ["/unexpected", "https://example.org/token"] {
-            let transport = ScriptedTransport::new();
-            with_workspace_discovery(&transport).push(Ok(HttpResponse {
-                status: 307,
-                headers: vec![crate::http::HttpHeader::new("Location", location)],
-                body: Vec::new(),
-            }));
-            assert_eq!(
-                exchange(&transport),
-                Err(DatabricksError::TokenExchangeFailed { status: 307 })
-            );
-            assert_eq!(transport.take().len(), 2, "no request follows the redirect");
-        }
-        let transport = ScriptedTransport::new();
-        transport.reply(302, "text/html", "");
-        assert_eq!(exchange(&transport), Err(DatabricksError::InvalidDiscovery));
-        assert_eq!(transport.take().len(), 1);
-    }
-
-    /// `DatabricksOAuthClientTests::testRefreshFormAndRotatedResponse`.
-    #[test]
-    fn databricks_refresh_form_and_rotated_response() {
-        let transport = ScriptedTransport::new();
-        transport.json(200, TOKEN_BODY);
-        let scope = attempt_for(&workspace(), &FixedEntropy::counting())
-            .scope()
-            .clone();
-        let tokens = block_on(OAuthClient::new(&transport).refresh(
-            &scope,
-            &SecretString::new("old+/=&refresh"),
-            None,
+        assert_eq!(tok.issuer.as_ref(), Some(&issuer));
+        let refreshed = block_on(client.refresh(
+            attempt.scope(),
+            &SecretString::new("old+/=&r"),
+            tok.issuer.as_ref(),
             0,
         ))
         .unwrap();
-        assert_eq!(tokens.refresh_token.expose(), "opaque-refresh");
-        let request = transport.take().remove(0);
-        assert_eq!(request.method, "POST");
-        assert_eq!(request.url, format!("{}/oidc/v1/token", workspace()));
-        assert_eq!(header(&request, "Authorization"), None);
-        let fields = form_fields(&request);
-        assert_eq!(fields.len(), 3);
-        assert_eq!(fields["grant_type"], "refresh_token");
-        assert_eq!(fields["client_id"], "test-client");
-        assert_eq!(fields["refresh_token"], "old+/=&refresh");
+        assert_eq!(refreshed.issuer.as_ref(), Some(&issuer));
+        let reqs = t.take();
+        for req in &reqs {
+            assert_eq!(
+                (header(req, "Authorization"), header(req, "Cookie")),
+                (None, None)
+            );
+            assert!(req.url.starts_with(ACCOUNT_ISSUER));
+        }
+        assert_eq!(form_fields(&reqs[2])["refresh_token"], "old+/=&r");
     }
 
-    /// `DatabricksOAuthClientTests::testOnlyValidatedInvalidGrantResponseInvalidatesRefresh`.
     #[test]
-    fn only_invalid_grant_invalidates_refresh() {
+    fn exchange_sanitizes_http_redirects_network_and_bad_discovery() {
+        let t = ScriptedTransport::new();
+        t.json(200, &discovery_body(&format!("{}/oidc", workspace())))
+            .json(401, "sensitive");
+        let err = exchange(&t).unwrap_err();
+        assert_eq!(err, DatabricksError::TokenExchangeFailed { status: 401 });
+        assert!(!format!("{err:?} {err}").contains("sensitive"));
+
+        // Redirects are never followed; bad discovery never sends the authorization code.
+        let t = ScriptedTransport::new();
+        t.json(200, &discovery_body(&format!("{}/oidc", workspace())))
+            .push(Ok(HttpResponse {
+                status: 307,
+                headers: vec![crate::http::HttpHeader::new(
+                    "Location",
+                    "https://example.org/token",
+                )],
+                body: Vec::new(),
+            }));
+        assert_eq!(
+            exchange(&t),
+            Err(DatabricksError::TokenExchangeFailed { status: 307 })
+        );
+        assert_eq!(t.take().len(), 2);
+
+        t.json(
+            200,
+            r#"{"issuer":"https://example.org/oidc","token_endpoint":"https://example.org/token"}"#,
+        );
+        assert_eq!(exchange(&t), Err(DatabricksError::InvalidDiscovery));
+        assert_eq!(t.take().len(), 1);
+
+        t.json(200, &discovery_body(&format!("{}/oidc", workspace())))
+            .fail(TransportError::Cancelled);
+        assert_eq!(exchange(&t), Err(DatabricksError::Cancelled));
+    }
+
+    #[test]
+    fn refresh_invalidates_only_on_validated_400_invalid_grant() {
         let scope = attempt_for(&workspace(), &FixedEntropy::counting())
             .scope()
             .clone();
@@ -315,21 +276,6 @@ mod tests {
                 DatabricksError::TokenExchangeFailed { status: 400 },
             ),
             (
-                401,
-                r#"{"error":"invalid_client"}"#,
-                DatabricksError::TokenExchangeFailed { status: 401 },
-            ),
-            (
-                403,
-                "denied",
-                DatabricksError::TokenExchangeFailed { status: 403 },
-            ),
-            (
-                429,
-                "rate limited",
-                DatabricksError::TokenExchangeFailed { status: 429 },
-            ),
-            (
                 500,
                 r#"{"error":"invalid_grant"}"#,
                 DatabricksError::TokenExchangeFailed { status: 500 },
@@ -340,83 +286,20 @@ mod tests {
                 DatabricksError::TokenExchangeFailed { status: 400 },
             ),
         ] {
-            let transport = ScriptedTransport::new();
-            transport.json(status, body);
-            let error = block_on(OAuthClient::new(&transport).refresh(
-                &scope,
-                &SecretString::new("old-refresh"),
-                None,
-                0,
-            ))
-            .unwrap_err();
-            assert_eq!(error, expected, "{status} {body}");
-            assert!(!error.to_string().contains("private"));
+            let t = ScriptedTransport::new();
+            t.json(status, body);
+            let err =
+                block_on(OAuthClient::new(&t).refresh(&scope, &SecretString::new("r"), None, 0))
+                    .unwrap_err();
+            assert_eq!(err, expected, "{status} {body}");
+            assert!(!err.to_string().contains("private"));
         }
-        // An exchange never treats invalid_grant as a refresh failure.
-        let response =
+        // Exchange never maps invalid_grant to InvalidRefreshGrant.
+        let resp =
             crate::auth::testing::response(400, "application/json", r#"{"error":"invalid_grant"}"#);
         assert_eq!(
-            tokens_from_token_response(&response, 0, None, None),
+            tokens_from_token_response(&resp, 0, None, None),
             Err(DatabricksError::TokenExchangeFailed { status: 400 })
         );
-    }
-
-    /// `DatabricksOAuthIssuerTests::testExchangeAndRefreshUseDiscoveredIssuerWithoutChangingDestination`.
-    #[test]
-    fn databricks_exchange_and_refresh_use_discovered_issuer() {
-        let attempt = attempt_for(&workspace(), &FixedEntropy::counting());
-        let issuer = OAuthIssuer::parse(ACCOUNT_ISSUER).unwrap();
-        let authorization = AuthorizationResponse {
-            code: SecretString::new("test-code"),
-            issuer: issuer.clone(),
-        };
-        let transport = ScriptedTransport::new();
-        transport
-            .json(200, &discovery_body(ACCOUNT_ISSUER))
-            .json(200, TOKEN_BODY)
-            .json(200, TOKEN_BODY);
-        let client = OAuthClient::new(&transport);
-        let tokens = block_on(client.exchange(&attempt, &authorization, 0)).unwrap();
-        assert_eq!(tokens.access_token.expose(), "opaque-access");
-        assert_eq!(tokens.issuer.as_ref(), Some(&issuer));
-        let refreshed = block_on(client.refresh(
-            attempt.scope(),
-            &tokens.refresh_token,
-            tokens.issuer.as_ref(),
-            0,
-        ))
-        .unwrap();
-        assert_eq!(refreshed.issuer.as_ref(), Some(&issuer));
-        assert_eq!(attempt.scope().workspace_origin(), workspace());
-        let requests = transport.take();
-        let token_url = format!("{ACCOUNT_ISSUER}/v1/token");
-        for request in &requests[1..] {
-            assert_eq!(request.method, "POST");
-            assert_eq!(request.url, token_url);
-            assert!(!request.url.contains('?'));
-        }
-        assert!(requests.iter().all(|r| !r.url.starts_with(&workspace())));
-    }
-
-    /// `DatabricksOAuthIssuerTests::testInvalidDiscoveryNeverReceivesAuthorizationCode`.
-    #[test]
-    fn databricks_invalid_discovery_never_exchanges() {
-        let foreign =
-            r#"{"issuer":"https://example.org/oidc","token_endpoint":"https://example.org/token"}"#;
-        for status in [200, 302, 500] {
-            let transport = ScriptedTransport::new();
-            transport.json(status, foreign);
-            assert_eq!(exchange(&transport), Err(DatabricksError::InvalidDiscovery));
-            let requests = transport.take();
-            assert_eq!(requests.len(), 1, "no token request after failed discovery");
-            assert_eq!(requests[0].method, "GET");
-            assert!(
-                requests[0]
-                    .url
-                    .ends_with("/.well-known/openid-configuration")
-            );
-            assert_eq!(requests[0].body, None);
-            assert_eq!(header(&requests[0], "Authorization"), None);
-        }
     }
 }

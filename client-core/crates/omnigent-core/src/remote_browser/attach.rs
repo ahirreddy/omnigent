@@ -144,6 +144,8 @@ pub struct TimerToken {
 
 /// Why the attach closed without an error.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "RemoteBrowserClosedReason"))]
 pub enum ClosedReason {
     /// 4404: the tab is gone.
     TabEnded {

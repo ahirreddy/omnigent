@@ -3,6 +3,10 @@ use std::sync::Arc;
 
 use omnigent_core::workspace::DiffOptions;
 use omnigent_core::workspace_comparison::ComparisonSnapshot;
+pub use omnigent_core::workspace_comparison::{
+    ComparisonCapabilities as WorkspaceComparisonCapabilities,
+    RevisionSources as WorkspaceRevisionSources, RevisionSuggestion as WorkspaceRevisionSuggestion,
+};
 
 use crate::client::ClientCore;
 use crate::errors::CoreError;
@@ -10,35 +14,6 @@ use crate::workspace::{FileDiff, WorkspaceChanges, changes, workspace_error};
 
 fn failure(error: omnigent_core::SessionError) -> CoreError {
     workspace_error(error.into())
-}
-
-/// Available comparison choices for the active session.
-#[derive(Debug, uniffi::Record)]
-pub struct WorkspaceComparisonCapabilities {
-    /// Branch point comparisons.
-    pub branch_point: bool,
-    /// Hand-typed refs and the most recent commit comparison.
-    pub revisions: bool,
-    /// Names this host can suggest.
-    pub suggestions: WorkspaceRevisionSources,
-}
-
-/// Sources of typed revision suggestions.
-#[derive(Debug, uniffi::Record)]
-pub struct WorkspaceRevisionSources {
-    /// Branch/tag suggestions.
-    pub refs: bool,
-    /// Commit suggestions.
-    pub commits: bool,
-}
-
-/// A suggested branch, tag or commit.
-#[derive(Debug, uniffi::Record)]
-pub struct WorkspaceRevisionSuggestion {
-    /// Accepted Git revision.
-    pub revision: String,
-    /// Optional commit subject.
-    pub subject: String,
 }
 
 /// Comparison listing bound to the session and the commits reported by its host.
@@ -73,19 +48,10 @@ impl ClientCore {
         &self,
         session_id: String,
     ) -> Result<WorkspaceComparisonCapabilities, CoreError> {
-        let caps = self
-            .sessions()
+        self.sessions()
             .comparison_capabilities(&session_id)
             .await
-            .map_err(failure)?;
-        Ok(WorkspaceComparisonCapabilities {
-            branch_point: caps.branch_point,
-            revisions: caps.revisions,
-            suggestions: WorkspaceRevisionSources {
-                refs: caps.suggestions.refs,
-                commits: caps.suggestions.commits,
-            },
-        })
+            .map_err(failure)
     }
     /// An explicit base and head (empty for the working copy), or the default branch point.
     ///
@@ -113,17 +79,10 @@ impl ClientCore {
         session_id: String,
         commits: bool,
     ) -> Result<Vec<WorkspaceRevisionSuggestion>, CoreError> {
-        Ok(self
-            .sessions()
+        self.sessions()
             .comparison_suggestions(&session_id, commits)
             .await
-            .map_err(failure)?
-            .into_iter()
-            .map(|v| WorkspaceRevisionSuggestion {
-                revision: v.revision,
-                subject: v.subject,
-            })
-            .collect())
+            .map_err(failure)
     }
     /// The exact file sides in the supplied comparison.
     ///

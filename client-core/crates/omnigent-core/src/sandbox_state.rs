@@ -13,6 +13,8 @@ use crate::session_environment::sandbox_label;
 
 /// A stage of a sandbox launch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "SandboxLaunchStage"))]
 pub enum LaunchStage {
     /// Creating the sandbox.
     Provisioning,
@@ -84,6 +86,7 @@ impl LaunchStage {
 /// A sandbox launch as the server last reported it. One that is [`LaunchStage::Ready`] still
 /// says the session runs in a sandbox, and which provider's.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SandboxLaunch {
     /// The stage.
     pub stage: LaunchStage,
@@ -146,6 +149,7 @@ impl SandboxLaunch {
 
 /// The profile a sandbox launched with, as the session names it (`sandbox_profile`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SandboxProfileName {
     /// The profile's provider.
     pub provider: String,
@@ -173,6 +177,7 @@ impl SandboxProfileName {
 
 /// What a session reports about its sandbox.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SandboxSignals {
     /// The launch as last reported, a finished one included.
     pub launch: Option<SandboxLaunch>,
@@ -198,6 +203,7 @@ pub struct SandboxSignals {
 
 /// Where a sandbox is in its life.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum SandboxPhase {
     /// A launch is under way.
     Launching,
@@ -221,6 +227,7 @@ pub enum SandboxPhase {
 
 /// Something a client can ask of a sandbox session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum SandboxOperation {
     /// Wake the sandbox, or relaunch it, and start its agent (`retry_session`).
     Wake,
@@ -230,6 +237,7 @@ pub enum SandboxOperation {
 
 /// What the server did with an operation it took.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum SandboxOperationOutcome {
     /// It is bringing the sandbox and its agent back.
     Started,
@@ -241,6 +249,7 @@ pub enum SandboxOperationOutcome {
 
 /// One operation as a button: its title and why it does not apply now.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SandboxOperationState {
     /// The operation.
     pub operation: SandboxOperation,
@@ -256,6 +265,7 @@ pub struct SandboxOperationState {
 
 /// A session's sandbox, ready to show.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SandboxState {
     /// Where it is in its life.
     pub phase: SandboxPhase,
@@ -403,6 +413,7 @@ impl SandboxSignals {
 
 /// The sandbox of a session reporting `signals`; `None` for a session that has none.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn sandbox_state(signals: &SandboxSignals) -> Option<SandboxState> {
     if !signals.is_sandboxed() {
         return None;

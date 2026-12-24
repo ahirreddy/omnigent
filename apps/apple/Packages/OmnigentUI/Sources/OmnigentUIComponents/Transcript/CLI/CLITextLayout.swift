@@ -1,4 +1,6 @@
 import Foundation
+import OmnigentCoreFFI
+import OmnigentPlatform
 import Synchronization
 
 #if os(macOS)
@@ -391,5 +393,378 @@ nonisolated enum CLITextLayout {
             return .fill(rect.offsetBy(dx: -leading, dy: -textTop), color, opacity: opacity)
           }))
     }
+  }
+}
+
+// MARK: - CLITextPrewarm
+
+/// Builds and lays out CLI texts off the main actor, once a CLI text cell has shown the style
+/// and width they draw at, and draws those asked for ahead (``MessageTextRaster``): a row
+/// about to scroll in then only takes its drawing, and a row far from view is measured from
+/// its built document. The table transcript asks for the rows near the reader, nearest first.
+nonisolated final class CLITextPrewarm: Sendable {
+  static let shared = CLITextPrewarm(limit: 256)
+
+  /// The style and width CLI texts lay out at, and, to draw them ahead, the scale and colors.
+  struct Context: Sendable {
+    var style: CLITextStyle
+    var width: CGFloat
+    var palette: MessageTextPalette
+    var scale: CGFloat = 0
+    var raster: MessageTextRasterStyle?
+  }
+
+  /// How many texts lay out at once: one per three cores, up to three.
+  static let workers = min(3, max(1, ProcessInfo.processInfo.activeProcessorCount / 3))
+
+  private let queue: MessageTextPrewarmQueue<Context>
+  /// Specs whose key doesn't spell them out (tool work), by key, until they lay out.
+  private let specs: SpecTable
+
+  /// Specs by key, shared with the queue's workers.
+  private final class SpecTable: Sendable {
+    let entries = Mutex<[String: CLITextSpec]>([:])
+  }
+
+  init(
+    limit: Int, documents: CLITextDocuments = .shared, rasters: MessageTextRasters = .shared,
+    workers: Int = CLITextPrewarm.workers
+  ) {
+    let table = SpecTable()
+    specs = table
+    queue = MessageTextPrewarmQueue(limit: limit, workers: workers) { key, draws, context in
+      let spec = CLITextSpec(key: key) ?? table.entries.withLock { $0.removeValue(forKey: key) }
+      guard let spec else { return }
+      Self.prepare(spec, draws: draws, context: context, documents: documents, rasters: rasters)
+    }
+  }
+
+  /// Notes the style, width and drawing a cell showed its text at; a change lays out the texts
+  /// asked for so far again.
+  func note(_ context: Context) {
+    queue.setContext(context) { current in
+      current.style == context.style && current.width == context.width
+        && current.scale == context.scale && (current.raster != nil) == (context.raster != nil)
+        && current.palette.style == context.palette.style
+    }
+  }
+
+  /// Asks for texts about to show, at their places in the transcript, the nearest first.
+  func prioritize(_ specs: [CLITextSpec], at positions: [Double]) {
+    queue.prioritize(register(specs), at: positions)
+  }
+
+  /// Queues texts to lay out, not draw, behind those asked for ahead, in order.
+  func offer(_ specs: [CLITextSpec]) {
+    for key in register(specs) { queue.offer(key) }
+  }
+
+  /// Keeps the specs whose keys don't spell them out, for the workers.
+  /// - Returns: Their keys.
+  private func register(_ specs: [CLITextSpec]) -> [String] {
+    let keys = specs.map(\.key)
+    self.specs.entries.withLock { kept in
+      // A bounded table: the oldest asks are the queue's to drop too.
+      if kept.count > 1_024 { kept.removeAll() }
+      for (key, spec) in zip(keys, specs) where CLITextSpec(key: key) == nil {
+        kept[key] = spec
+      }
+    }
+    return keys
+  }
+
+  /// Where the reader is and which way they scroll (+1 down, -1 up, 0 still).
+  func focus(at position: Double, direction: Int) {
+    queue.focus(at: position, direction: direction)
+  }
+
+  /// The context texts lay out in, once a cell has shown one.
+  var context: Context? { queue.context }
+
+  /// The texts waiting, in the order they would go now, for tests.
+  var pendingSpecs: [CLITextSpec] {
+    let keys = queue.pendingTexts
+    return specs.entries.withLock { kept in
+      keys.compactMap { CLITextSpec(key: $0) ?? kept[$0] }
+    }
+  }
+
+  private static func prepare(
+    _ spec: CLITextSpec, draws: Bool, context: Context, documents: CLITextDocuments,
+    rasters: MessageTextRasters
+  ) {
+    let document = documents.document(
+      for: CLITextKey(spec: spec, style: context.style, width: context.width),
+      palette: context.palette)
+    guard draws, let style = context.raster, context.scale > 0 else { return }
+    let rasterKey = MessageTextRasterKey(
+      document: document.text.serial, width: context.width, scale: context.scale)
+    guard !rasters.contains(rasterKey) else { return }
+    rasters.store(
+      MessageTextRaster.make(
+        document.text.run, width: context.width, scale: context.scale, style: style),
+      for: rasterKey)
+  }
+}
+
+// MARK: - NativeCLIText
+
+/// Standalone CLI blocks share the transcript cells’ width-keyed TextKit documents.
+final class NativeCLIText: NativeLayoutView {
+  let markdown = MarkdownRenderMemo()
+  private var stream = MarkdownStream(convert: SourceTinting.spans)
+  private let run = NativeMessageRun(frame: .zero)
+  private var context = NativeViewContext()
+  private var spec = CLITextSpec.plain("")
+  private var style: CLITextStyle?
+  private var palette: MessageTextPalette?
+  private var visible: CLITextDocument?
+  var onMore: (@MainActor (String) -> Void)?
+  private var overlays: [NativeView] = []
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    addSubview(run)
+  }
+
+  convenience init(_ spec: CLITextSpec, in context: NativeViewContext) {
+    self.init(frame: .zero)
+    show(spec, in: context)
+  }
+
+  func show(_ source: CLISourceText, in context: NativeViewContext) {
+    let spans: [SourceTinting.Span]
+    if !source.tintsMarkdown {
+      spans = []
+    } else if source.isStreaming {
+      spans = stream.elements(for: source.text)
+    } else {
+      spans = SourceTintCache.shared.spans(for: source.text)
+    }
+    let raw = source.isStreaming ? source.text + CLICursor.glyph : source.text
+    show(
+      .source(
+        raw, spans + source.referenceSpans, context.cliPalette[keyPath: source.color],
+        source.command), in: context)
+  }
+
+  func show(_ spec: CLITextSpec, in context: NativeViewContext) {
+    self.spec = spec
+    self.context = context
+    #if os(macOS)
+      let scale: CGFloat = 1
+    #else
+      let scale = context.bodyScale
+    #endif
+    style = CLITextStyle(
+      points: CGFloat(context.transcriptAppearance.fontSize) * scale,
+      scale: max(1, context.displayScale), palette: context.cliPalette,
+      promptCommands: context.promptCommands, commandTint: SRGB(context.controlAccent))
+    palette = MessageTextPalette(MessageTextStyle(environment: context, code: MessageCodeFont()))
+    invalidateMeasurement()
+  }
+
+  private func document(width: CGFloat) -> CLITextDocument? {
+    guard let style, let palette, width > 0 else { return nil }
+    return CLITextDocuments.shared.document(
+      for: CLITextKey(spec: spec, style: style, width: width), palette: palette)
+  }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    let width = limit.width ?? Theme.transcriptWidth
+    return CGSize(width: width, height: document(width: width)?.height ?? 0)
+  }
+
+  private func addMore(_ identifier: String, frame: CGRect, document: CLITextDocument) {
+    guard identifier.hasPrefix(CLITextDecoration.morePrefix),
+      let title = document.regionLabels[identifier], onMore != nil
+    else { return }
+    let key = String(identifier.dropFirst(CLITextDecoration.morePrefix.count))
+    let hitArea = NativeView(frame: .zero)
+    let target = PressableContent(hitArea, label: title, in: context) { [weak self] in
+      self?.onMore?(key)
+    }
+    target.button.identify("cli-more-\(key)")
+    target.place(in: frame)
+    addSubview(target)
+    overlays.append(target)
+  }
+
+  override func arrange(in rect: CGRect) {
+    guard let document = document(width: rect.width), let style else { return }
+    run.place(in: rect)
+    run.show(
+      document.text, fillsWidth: true, copyFileCitation: context.copyFileCitation,
+      openURL: context.openURL)
+    guard visible !== document else { return }
+    visible = document
+    for view in overlays { view.removeFromSuperview() }
+    overlays.removeAll(keepingCapacity: true)
+    for decoration in document.decorations {
+      switch decoration {
+      case .fill(let frame, let color, let opacity):
+        let view = NativeView(frame: frame)
+        #if os(macOS)
+          view.wantsLayer = true
+          view.layer?.backgroundColor = color.platformColor.withAlphaComponent(opacity).cgColor
+          addSubview(view, positioned: .below, relativeTo: run)
+        #else
+          view.isUserInteractionEnabled = false
+          view.backgroundColor = color.platformColor.withAlphaComponent(opacity)
+          insertSubview(view, belowSubview: run)
+        #endif
+        overlays.append(view)
+      case .markers(let glyph, let frame, let color):
+        let metrics = style.metrics
+        let lines = max(1, Int(ceil(frame.height / metrics.pitch)))
+        let marker = contentLabel("", font: metrics.font())
+        let text = CLITextBuilder.glyphs(glyph, lines: lines, color: color, style: style)
+        #if os(macOS)
+          marker.attributedStringValue = text
+        #else
+          marker.attributedText = text
+          marker.isAccessibilityElement = false
+        #endif
+        marker.place(in: frame)
+        addSubview(marker)
+        overlays.append(marker)
+      case .region(let frame, let identifier):
+        addMore(identifier, frame: frame, document: document)
+      }
+    }
+    for overflow in document.overflows {
+      addOverflow(overflow, palette: document.text.palette)
+    }
+  }
+
+  private func addOverflow(_ overflow: CLITextOverflow, palette: MessageTextPalette) {
+    #if os(macOS)
+      let view = MessageTextOverflowView(
+        text: overflow.text, palette: palette, trailingPadding: 0,
+        minimumWidth: overflow.contentWidth)
+      view.copyFileCitation = context.copyFileCitation
+      view.textView.delegate = self
+      view.place(in: overflow.frame)
+      view.fit()
+      let surface = view.textView
+    #else
+      let view = UIScrollView(frame: overflow.frame)
+      let size = CGSize(width: overflow.contentWidth, height: overflow.frame.height)
+      let surface = MessageTextSelectionView(usingTextLayoutManager: true)
+      surface.frame = CGRect(origin: .zero, size: size)
+      surface.isEditable = false
+      surface.backgroundColor = .clear
+      surface.isScrollEnabled = false
+      surface.textContainer.lineFragmentPadding = 0
+      surface.textContainerInset = .zero
+      surface.attributedText = overflow.text
+      surface.delegate = run
+      view.contentSize = size
+      view.addSubview(surface)
+    #endif
+    for case .fill(let frame, let color, let opacity) in overflow.rules {
+      let rule = CALayer()
+      rule.frame = frame
+      rule.backgroundColor = color.platformColor.withAlphaComponent(opacity).cgColor
+      #if os(macOS)
+        surface.wantsLayer = true
+        surface.layer?.addSublayer(rule)
+      #else
+        surface.layer.addSublayer(rule)
+      #endif
+    }
+    addSubview(view)
+    overlays.append(view)
+  }
+}
+
+#if os(macOS)
+  extension NativeCLIText: NSTextViewDelegate {
+    func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+      guard let url = link as? URL ?? (link as? String).flatMap(URL.init(string:)) else {
+        return false
+      }
+      context.openURL(url)
+      return true
+    }
+  }
+#endif
+
+// MARK: - CLIWorkText
+
+/// A settled turn's tool work as CLI text, as ``CLIWorkGroup`` and ``CLIToolLines`` draw it:
+/// its cells a block gap apart, each a `•` line with what it left on the `└` branch.
+nonisolated struct CLIWorkSpec: Hashable, Sendable {
+  var cells: [CLIWorkCell]
+}
+
+/// One cell of tool work: a tool call's line, an "Explored" line, a reasoning line or a
+/// collapsed group's summary, and its details.
+nonisolated struct CLIWorkCell: Hashable, Sendable {
+  /// What the reader acts on in the cell: a tool call, an activity or the group, by id.
+  var id: String
+  var line: CLILineText
+  /// The marker's color; `nil` for the bullet's.
+  var marker: SRGB?
+  var glyph = CLIBullet.glyph
+  var details: [CLIWorkDetail] = []
+  /// The space between the line and each of its details.
+  var gap = Gap.lineSpacing
+
+  /// A tool call's details sit a line spacing apart; an activity's a small gap.
+  enum Gap: Hashable, Sendable {
+    case lineSpacing
+    case small
+  }
+}
+
+/// What a cell shows under its line.
+nonisolated enum CLIWorkDetail: Hashable, Sendable {
+  /// `└ ` then text, its first `limit` lines unless `showsAll`, then "… +N lines", which
+  /// `action` opens; `indent` characters in.
+  case tree(CLIWorkTree)
+  /// A command's lines after its first, each behind `│ `, past `limit` how many more.
+  case commandLines([String], limit: Int, showsAll: Bool, action: String)
+  /// An edit's files and their first `limit` changed lines, then how many more.
+  case diff([CLIDiffFile], limit: Int, action: String)
+  /// A plan update's note and steps.
+  case plan(note: String?, steps: [CLIPlanStep])
+  /// One line under "Explored", `id` its own, and its calls' output once opened.
+  case branch(CLILineText, isFirst: Bool, id: String, trees: [CLIWorkTree])
+}
+
+/// Text on the `└` branch (``CLIOutputTree``).
+nonisolated struct CLIWorkTree: Hashable, Sendable {
+  var text: String
+  var color: SRGB
+  var limit: Int
+  var showsAll: Bool
+  /// What "… +N lines" opens.
+  var action: String
+  /// Characters in from the cell's column.
+  var indent = 0
+}
+
+/// The work the reader opened or closed, by id: a tool call's output, an explored line's, an
+/// activity's details, a group collapsed. A cell showing other rows once it scrolls away, the
+/// choice lives with the table. ``serial`` rises with each change.
+@MainActor
+final class CLIWorkExpansions {
+  private(set) var opened: Set<String> = []
+  private(set) var collapsed: Set<String> = []
+  private(set) var serial = 0
+
+  func isOpen(_ id: String) -> Bool { opened.contains(id) }
+
+  func isCollapsed(_ id: String) -> Bool { collapsed.contains(id) }
+
+  func toggle(_ id: String) {
+    if opened.remove(id) == nil { opened.insert(id) }
+    serial += 1
+  }
+
+  func toggleCollapsed(_ id: String) {
+    if collapsed.remove(id) == nil { collapsed.insert(id) }
+    serial += 1
   }
 }

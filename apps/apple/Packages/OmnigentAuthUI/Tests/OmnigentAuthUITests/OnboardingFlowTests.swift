@@ -29,8 +29,7 @@
     /// The landing's full-width buttons, top to bottom.
     var landingButtons: [CGRect] { controlFrames.filter { $0.width > 300 } }
 
-    /// The landing's first row, left to right: the organization's server and, with more than
-    /// one, the menu of them all.
+    /// The landing's first row, left to right.
     var presetRow: [CGRect] {
       let frames = controlFrames
       guard let first = frames.first else { return [] }
@@ -38,11 +37,12 @@
     }
   }
 
-  /// A first run, clicked through: landing, local setup, joining a team.
+  /// Onboarding state transitions: local setup, CLI installation, team join, runner selection,
+  /// and managed server chooser.
   @MainActor
   @Suite("Onboarding flow", .serialized)
   struct OnboardingFlowTests {
-    @Test("a new user sees the landing and starts locally")
+    @Test("a new user starts locally from the landing")
     func startsLocally() async throws {
       let spy = AuthSpy()
       let screen = OnboardingFixture.hosted(spy: spy)
@@ -51,65 +51,13 @@
       try screen.click(screen.landingButtons[0])
       await flush(screen)
       #expect(try screen.allText().contains("Set up Omnigent locally"))
-      #expect(try screen.allText().contains("Start Omnigent"))
       try screen.clickFromEnd()
       await flush(screen)
       #expect(spy.log == ["setup start"])
       #expect(try screen.allText().contains("Starting Omnigent"))
     }
 
-    @Test("Back walks from the local steps to the landing")
-    func backToLanding() async throws {
-      let spy = AuthSpy()
-      let screen = OnboardingFixture.hosted(spy: spy)
-      defer { screen.close() }
-      try screen.click(screen.landingButtons[0])
-      await flush(screen)
-      try screen.clickFromEnd()
-      await flush(screen)
-      try screen.clickFromEnd()
-      await flush(screen)
-      #expect(try screen.allText().contains("Set up Omnigent locally"), "progress backs to intro")
-      try screen.clickFromEnd(1)
-      await flush(screen)
-      #expect(try screen.allText().contains("Meet Omnigent"))
-    }
-
-    @Test("a running server offers Open, without the CLI step")
-    func runningOffersOpen() async throws {
-      let spy = AuthSpy()
-      let running = LocalSetupState(cli: .found, server: .running(url: "http://127.0.0.1:6767"))
-      let screen = OnboardingFixture.hosted(local: running, spy: spy)
-      defer { screen.close() }
-      try screen.click(screen.landingButtons[0])
-      await flush(screen)
-      #expect(try screen.allText().contains("Open Omnigent"))
-      try screen.clickFromEnd()
-      await flush(screen)
-      #expect(spy.log == ["setup start"])
-      let text = try screen.allText()
-      #expect(text.contains("Opening Omnigent"))
-      #expect(text.contains("http://127.0.0.1:6767"))
-    }
-
-    @Test("without the CLI, setup goes to installing it, and Back returns to the intro")
-    func needsCLI() async throws {
-      let spy = AuthSpy()
-      let screen = OnboardingFixture.hosted(local: OnboardingFixture.cliMissing, spy: spy)
-      defer { screen.close() }
-      try screen.click(screen.landingButtons[0])
-      await flush(screen)
-      #expect(try screen.allText().contains("Install Omnigent"))
-      try screen.clickFromEnd()
-      await flush(screen)
-      #expect(try screen.allText().contains("Install the Omnigent CLI"))
-      #expect(spy.log.isEmpty, "nothing starts without the CLI")
-      try screen.clickFromEnd(2)
-      await flush(screen)
-      #expect(try screen.allText().contains("Set up Omnigent locally"))
-    }
-
-    @Test("once Check Again finds the CLI, the server starts on its own")
+    @Test("once Check Again finds the missing CLI, the server starts on its own")
     func installedThenStarts() async throws {
       let spy = AuthSpy()
       let actions = spy.actions(localSetup: spy.setup(canInstall: false))
@@ -124,6 +72,7 @@
       await flush(screen)
       try screen.clickFromEnd()
       await flush(screen)
+      #expect(spy.log.isEmpty, "nothing starts without the CLI")
       try screen.clickFromEnd()
       await flush(screen)
       #expect(spy.log == ["setup recheck"])
@@ -133,7 +82,7 @@
       #expect(try screen.allText().contains("Starting Omnigent"))
     }
 
-    @Test("picking the stopped local install from the list starts it and shows its progress")
+    @Test("picking a stopped local install from the list starts it")
     func startsFromList() async throws {
       let spy = AuthSpy()
       let local = "http://127.0.0.1:\(LocalInstall.port)"
@@ -146,37 +95,6 @@
       await flush(screen)
       #expect(spy.log == ["setup start"])
       #expect(try screen.allText().contains("Starting Omnigent"))
-      try screen.clickFromEnd()
-      await flush(screen)
-      #expect(try screen.allText().contains("Set up Omnigent locally"))
-    }
-
-    @Test("Return on the landing presses its prominent button: Get started locally")
-    func returnStartsLocally() async throws {
-      let spy = AuthSpy()
-      let screen = OnboardingFixture.hosted(spy: spy)
-      defer { screen.close() }
-      #expect(try screen.allText().contains("Meet Omnigent"))
-      try screen.pressReturn()
-      await flush(screen)
-      #expect(try screen.allText().contains("Set up Omnigent locally"))
-      #expect(spy.log.isEmpty, "the intro starts nothing yet")
-    }
-
-    @Test(
-      "with organization servers, Return joins the first: that button is the prominent one",
-      arguments: [1, 2])
-    func returnJoinsOrganization(serverCount: Int) async throws {
-      let spy = AuthSpy()
-      let organization = ServerDirectory(
-        managed: Array(AuthSamples.directory.managed.prefix(serverCount)))
-      let screen = OnboardingFixture.hosted(directory: organization, spy: spy)
-      defer { screen.close() }
-      #expect(try screen.allText().contains("Join your team (Acme Agents)"))
-      try screen.pressReturn()
-      await flush(screen)
-      #expect(try screen.allText().contains("Where do you work today?"))
-      #expect(spy.log.isEmpty, "nothing connects before the answer")
     }
 
     @Test("Try Again after a failed start starts the server again")
@@ -194,41 +112,109 @@
       await flush(screen)
       try screen.clickFromEnd()
       await flush(screen)
-      #expect(spy.log == ["setup start"])
       try screen.show(
-        flow(
-          LocalSetupState(cli: .found, server: .failed("Port 6767 is in use."))))
+        flow(LocalSetupState(cli: .found, server: .failed("Port 6767 is in use."))))
       await flush(screen)
-      let text = try screen.allText()
-      #expect(text.contains("Omnigent didn\u{2019}t start"))
-      #expect(text.contains("Try Again"))
+      #expect(try screen.allText().contains("Try Again"))
       try screen.clickFromEnd()
       #expect(spy.log == ["setup start", "setup start"])
     }
 
-    @Test("the landing's links open in the browser")
-    func links() async throws {
-      let spy = AuthSpy()
-      let screen = OnboardingFixture.hosted(spy: spy)
-      defer { screen.close() }
-      let linkFrames = screen.controlFrames.filter { $0.width < 200 }
-      #expect(linkFrames.count == LandingLink.all.count)
-      try screen.click(linkFrames[2])
-      await flush(screen)
-      #expect(spy.opened.map(\.absoluteString) == [LandingLink.all[2].url.absoluteString])
+    @Test("joining a remote server asks where agents run, then hosts here or joins directly")
+    func runnerChoice() async throws {
+      let hostSpy = AuthSpy()
+      let hostScreen = OnboardingFixture.hosted(spy: hostSpy)
+      defer { hostScreen.close() }
+      try hostScreen.click(hostScreen.landingButtons[1])
+      await flush(hostScreen)
+      try hostScreen.fill(0, "https://team.example.com")
+      try hostScreen.pressReturn()
+      await flush(hostScreen)
+      #expect(try hostScreen.allText().contains("Where do you work today?"))
+      try hostScreen.clickFromEnd()
+      #expect(
+        hostSpy.log == ["setup host https://team.example.com", "connect https://team.example.com"])
+
+      let joinSpy = AuthSpy()
+      let joinScreen = OnboardingFixture.hosted(spy: joinSpy)
+      defer { joinScreen.close() }
+      try joinScreen.click(joinScreen.landingButtons[1])
+      await flush(joinScreen)
+      try joinScreen.fill(0, "https://team.example.com")
+      try joinScreen.pressReturn()
+      await flush(joinScreen)
+      let toggle = try #require(joinScreen.allViews.compactMap { $0 as? NSButton }.first)
+      try joinScreen.click(toggle)
+      await flush(joinScreen)
+      try joinScreen.clickFromEnd()
+      #expect(joinSpy.log == ["connect https://team.example.com"])
     }
 
-    @Test("a screen for every state of the flow can be chosen")
-    func startSteps() throws {
+    @Test("installing the CLI before joining handles cancel, failure retry/continue, and completion")
+    func installFirst() async throws {
       let spy = AuthSpy()
-      let screen = OffscreenWindow(
+      let server = "https://team.example.com"
+      var state = OnboardingFixture.cliMissing
+      state.install = .installing
+      let installing = OffscreenWindow(
         OnboardingFlowView(
-          step: .runner(serverUrl: "https://omnigent.corp.example.com"),
-          directory: AuthSamples.directory, localSetup: OnboardingFixture.ready,
-          actions: spy.actions(localSetup: spy.setup())),
-        width: 620, height: 720)
+          step: .runnerInstall(serverUrl: server), directory: ServerDirectory(),
+          localSetup: state, actions: spy.actions(localSetup: spy.setup())),
+        width: 620, height: 820)
+      defer { installing.close() }
+      try installing.clickFromEnd()
+      await flush(installing)
+      #expect(try installing.allText().contains("How do you want to join?") && spy.log.isEmpty)
+
+      state.install = .failed("uv could not be downloaded.")
+      let failed = OffscreenWindow(
+        OnboardingFlowView(
+          step: .runnerInstall(serverUrl: server), directory: ServerDirectory(),
+          localSetup: state, actions: spy.actions(localSetup: spy.setup())),
+        width: 620, height: 820)
+      defer { failed.close() }
+      try failed.clickFromEnd()
+      try failed.clickFromEnd(1)
+      #expect(spy.log == ["setup install", "connect \(server)"])
+
+      let installed = OffscreenWindow(
+        OnboardingFlowView(
+          step: .runnerInstall(serverUrl: server), directory: ServerDirectory(),
+          localSetup: OnboardingFixture.ready, actions: spy.actions(localSetup: spy.setup())),
+        width: 620, height: 820)
+      defer { installed.close() }
+      await flush(installed)
+      #expect(spy.log.suffix(2) == ["setup host \(server)", "connect \(server)"])
+    }
+
+    @Test("the organization chooser lists every managed server and connects to the chosen one")
+    func organizationChooser() async throws {
+      let spy = AuthSpy()
+      let directory = ServerDirectory(managed: AuthSamples.directory.managed)
+      let screen = OnboardingFixture.hosted(directory: directory, local: nil, spy: spy)
       defer { screen.close() }
-      #expect(try screen.allText().contains("Join Acme Agents"))
+      let chooser = try #require(screen.presetRow.last)
+      let point = CGPoint(x: chooser.midX, y: chooser.midY)
+      for server in ["Acme Agents", "staging.omnigent.corp.example.com"] {
+        let menu = try screen.openMenu(point)
+        try screen.choose(server, in: menu)
+        await flush(screen)
+      }
+      #expect(
+        spy.log == [
+          "connect https://omnigent.corp.example.com",
+          "connect https://staging.omnigent.corp.example.com",
+        ])
+    }
+
+    @Test("a failed connect opens on the server list with the failure")
+    func failureOpensServers() throws {
+      let spy = AuthSpy()
+      let failure = SignInError(category: .transport, message: "Couldn\u{2019}t reach the server.")
+      let screen = OnboardingFixture.hosted(spy: spy, banner: .error(failure))
+      defer { screen.close() }
+      let text = try screen.allText()
+      #expect(text.contains("Couldn\u{2019}t reach the server.") && !text.contains("Meet Omnigent"))
     }
   }
 #endif

@@ -24,6 +24,8 @@ const REACTIONS: [&str; 8] = [
 
 /// A published comment's reaction counts and the viewer's own choice.
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Deserialize, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "PublishedReaction"))]
 pub struct Reaction {
     /// Provider reaction name.
     pub content: String,
@@ -34,7 +36,8 @@ pub struct Reaction {
 }
 
 /// The host's exact comment ID and explicit viewer rights. Missing rights never grant an edit.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CommentPublication {
     /// Numeric provider ID for edits, reactions and deletion.
     pub number: u64,

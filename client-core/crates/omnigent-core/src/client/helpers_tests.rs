@@ -1,4 +1,4 @@
-//! The small request helpers, with failures no server response can cause.
+//! Request, URL, credential-header and error-mapping helpers.
 
 use serde_json::Value;
 
@@ -11,24 +11,17 @@ use crate::auth::hosted::HostedConnection;
 use crate::decisions::ResolveError;
 use crate::http::HttpRequest;
 
-fn encoder_failure() -> serde_json::Error {
-    serde_json::from_str::<Value>("{").unwrap_err()
-}
-
 #[test]
-fn a_body_that_does_not_encode_is_a_malformed_request() {
-    let detail = encoder_failure().to_string();
+fn encoding_url_and_error_helpers_map_failures() {
+    let err = serde_json::from_str::<Value>("{").unwrap_err();
+    let detail = err.to_string();
     assert_eq!(
-        encoded_body(Err(encoder_failure())),
+        encoded_body(Err(err)),
         Err(SessionError::MalformedResponse {
-            detail: format!("could not encode the request body: {detail}"),
+            detail: format!("could not encode the request body: {detail}")
         })
     );
     assert_eq!(encoded_body(Ok(vec![1])), Ok(vec![1]));
-}
-
-#[test]
-fn a_base_url_that_does_not_parse_is_malformed() {
     assert!(matches!(
         connected_base_url("not a url"),
         Err(SessionError::MalformedResponse { detail }) if detail.starts_with("connected base URL")
@@ -37,82 +30,54 @@ fn a_base_url_that_does_not_parse_is_malformed() {
         connected_base_url("https://h/").unwrap().as_str(),
         "https://h/"
     );
-}
 
-#[test]
-fn an_answer_that_does_not_encode_is_malformed() {
-    let error = ResolveError::Encode {
-        message: "no".to_owned(),
+    let resolve_err = ResolveError::Encode {
+        message: "no".into(),
     };
     assert_eq!(
-        malformed_answer(&error),
+        malformed_answer(&resolve_err),
         SessionError::MalformedResponse {
-            detail: error.to_string()
+            detail: resolve_err.to_string()
+        }
+    );
+    assert_eq!(
+        super::terminals::invalid_request("no".into()),
+        crate::terminal::TerminalError::InvalidRequest {
+            detail: "no".into()
+        }
+    );
+    assert_eq!(
+        super::remote_browsers::invalid_request("no".into()),
+        crate::remote_browser::RemoteBrowserError::InvalidRequest {
+            detail: "no".into()
         }
     );
 }
 
-fn upload_request() -> HttpRequest {
-    HttpRequest {
+#[test]
+fn add_connection_headers_attaches_bearer_and_admin_view_cookie() {
+    let make = || HttpRequest {
         method: "POST".into(),
         url: "https://h/upload".into(),
         headers: Vec::new(),
         body: None,
-    }
-}
+    };
+    let mut bare = make();
+    add_connection_headers(None, &mut bare);
+    assert_eq!(bare.headers, []);
 
-#[test]
-fn an_upload_without_a_connection_gets_no_credentials() {
-    let mut request = upload_request();
-    add_connection_headers(None, &mut request);
-    assert_eq!(request.headers, []);
-}
-
-#[test]
-fn an_upload_on_a_connection_carries_its_bearer() {
-    let endpoint = ServerEndpoint::new("https://h/").unwrap();
-    let connection =
-        HostedConnection::new(endpoint, Some(SecretString::new("token")), None).unwrap();
-    let mut request = upload_request();
-    add_connection_headers(Some(&connection), &mut request);
-    assert!(
-        request
-            .headers
-            .iter()
-            .any(|header| header.name == "Authorization"),
-        "the bearer travels with the upload"
-    );
-}
-
-#[test]
-fn an_upload_carries_the_admin_view_cookie_when_it_is_off() {
     let endpoint = ServerEndpoint::new("https://h/")
         .unwrap()
         .with_admin_view(false);
     let connection =
         HostedConnection::new(endpoint, Some(SecretString::new("token")), None).unwrap();
-    let mut request = upload_request();
-    add_connection_headers(Some(&connection), &mut request);
+    let mut authed = make();
+    add_connection_headers(Some(&connection), &mut authed);
+    assert!(authed.headers.iter().any(|h| h.name == "Authorization"));
     assert!(
-        request
+        authed
             .headers
             .iter()
-            .any(|header| header.name == "Cookie" && header.value == "omnigent_admin_view=off")
-    );
-}
-
-#[test]
-fn a_request_that_cannot_be_credentialed_is_an_invalid_request() {
-    assert_eq!(
-        super::terminals::invalid_request("no".to_owned()),
-        crate::terminal::TerminalError::InvalidRequest {
-            detail: "no".to_owned()
-        }
-    );
-    assert_eq!(
-        super::remote_browsers::invalid_request("no".to_owned()),
-        crate::remote_browser::RemoteBrowserError::InvalidRequest {
-            detail: "no".to_owned()
-        }
+            .any(|h| h.name == "Cookie" && h.value == "omnigent_admin_view=off")
     );
 }

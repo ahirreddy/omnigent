@@ -11,6 +11,7 @@ use crate::client::json::{as_object, opt_array, opt_object, opt_str, req_str};
 
 /// One page an extension contributes, at `/extensions/<extension id>/<route>`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ExtensionPage {
     /// Id, unique within the extension.
     pub id: String,
@@ -24,6 +25,7 @@ pub struct ExtensionPage {
 
 /// A sidebar entry an extension contributes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ExtensionNavigation {
     /// Id.
     pub id: String,
@@ -39,6 +41,7 @@ pub struct ExtensionNavigation {
 
 /// An extension's browser bundle: content-addressed asset paths on the server.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ExtensionBundle {
     /// The bundle's content digest.
     pub digest: String,
@@ -50,6 +53,7 @@ pub struct ExtensionBundle {
 
 /// An installed, enabled extension.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Extension {
     /// Id, such as `example.hello-page`; it always contains a dot.
     pub id: String,
@@ -77,6 +81,7 @@ impl Extension {
 
 /// A sidebar entry with the page it opens.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ExtensionNavigationEntry {
     /// The extension.
     pub extension_id: String,

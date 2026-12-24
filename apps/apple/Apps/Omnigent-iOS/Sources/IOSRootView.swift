@@ -82,9 +82,6 @@ final class IOSRootView: OmnigentCommandController {
     super.viewIsAppearing(animated)
     isConnected = true
     refresh()
-    #if DEBUG
-      if Self.gallery != nil { return }
-    #endif
     guard start == nil else { return }
     #if DEBUG
       installPerformanceHooks()
@@ -104,17 +101,6 @@ final class IOSRootView: OmnigentCommandController {
     context.hingePosture = hinge
     context.sidebarToggle = toggle
     context.workspaceCommands = { [weak self] active in self?.commands = active }
-    #if DEBUG
-      if let options = Self.gallery {
-        let gallery = GalleryCatalogView(options: options)
-        if let content = host.content {
-          gallery.update(content, in: context)
-        } else {
-          host.content = gallery.makeView(in: context)
-        }
-        return
-      }
-    #endif
     changes.observe { [weak self] in self?.render(context) }
   }
 
@@ -201,18 +187,12 @@ final class IOSRootView: OmnigentCommandController {
   }
 
   func transition(to phase: SceneReturn.Phase) {
-    #if DEBUG
-      if Self.gallery != nil { return }
-    #endif
     workspace.transition(to: phase)
     if phase == .active { supervision.didBecomeActive() }
     if phase == .background { supervision.didEnterBackground() }
   }
 
   func receive(_ url: URL) {
-    #if DEBUG
-      if Self.gallery != nil { return }
-    #endif
     if !links.receive(url) { supervision.openPairingCode(url) }
   }
 
@@ -364,23 +344,6 @@ extension IOSRootView {
       }
       view.addSubview(hooks)
     }
-  #endif
-
-  #if DEBUG
-    /// The gallery's launch options when `-OmnigentGallery` asked for it; a bad option is logged
-    /// and the app starts normally.
-    private static let gallery: GalleryLaunchOptions? = {
-      do {
-        let options = try GalleryLaunchOptions(
-          arguments: ProcessInfo.processInfo.arguments,
-          environment: ProcessInfo.processInfo.environment)
-        return options.showsGallery ? options : nil
-      } catch {
-        Logger(subsystem: "ai.omnigent.ios", category: "gallery").error(
-          "Gallery launch options: \(String(describing: error), privacy: .public)")
-        return nil
-      }
-    }()
   #endif
 }
 

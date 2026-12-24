@@ -1,4 +1,5 @@
 import Foundation
+import OmnigentCoreFFI
 import OmnigentPlatform
 
 #if os(macOS)
@@ -117,17 +118,12 @@ struct ComposerIndicatorsView {
             self?.source?.actions.openSubagent?(id)
           }
         }
-        body.mount(AgentList(children: items.subagents, label: label, open: open), in: context)
+        body.mount(
+          ComposerSubagentList(children: items.subagents, label: label, open: open), in: context)
       }
     }
   }
 }
-
-#if os(macOS)
-  private typealias AgentList = MacComposerSubagentList
-#else
-  private typealias AgentList = MobileComposerSubagentList
-#endif
 
 /// The count can change while the menu is open. Retain both its anchor and the scrolled list.
 private final class Indicator: NativeSlot {
@@ -287,6 +283,115 @@ struct SubagentRows {
   let open: (@MainActor (String) -> Void)?
 
   func makeView(in context: NativeViewContext, label: String = "Subagents") -> NativeView {
-    AgentList(children: children, label: label, open: open).makeView(in: context)
+    ComposerSubagentList(children: children, label: label, open: open).makeView(in: context)
+  }
+}
+
+struct DesignRequestStrip {
+  let rows: [DesignRequestRow]
+  let actions: DesignRequestActions?
+  static let slowNote = "The server hasn\u{2019}t answered yet; it\u{2019}s still trying"
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let stack = NativeStack(spacing: Theme.Spacing.extraSmall)
+    for row in rows {
+      let label = contentLabel(row.label, font: context.font(.callout), lines: 2)
+        .named("design-request-label-\(row.id.uuidString)")
+      let summary = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .start)
+      summary.append(contentIcon(row.tool.systemImage, size: 14, color: .secondaryText))
+      summary.append(
+        NativeStack(spacing: Theme.Spacing.tiny, views: [label, status(row.state, in: context)]),
+        share: 1)
+      let controls = FlowLayout(spacing: Theme.Spacing.small, views: [])
+      if let actions, case .failed(_, true) = row.state {
+        let retry = ContentAction("Retry", symbol: "arrow.clockwise", in: context) {
+          actions.retry(row.id)
+        }
+        retry.explain("Send this request again")
+        controls.addSubview(retry.named("design-request-retry"))
+      }
+      if let actions, row.state != .sending, row.state != .slow {
+        let remove = ContentAction("Remove", symbol: "xmark", in: context) {
+          actions.remove(row.id)
+        }
+        remove.explain("Remove this request")
+        controls.addSubview(remove.named("design-request-remove"))
+      }
+      let card = NativeStack(
+        insets: .init(horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.small))
+      card.backdrop = ThemeBackdrop(.card(), in: context, radius: Theme.Radius.medium)
+      card.append(
+        controls.subviews.isEmpty ? summary : ContentPair(summary, controls, minimumLeading: 144))
+      stack.append(card.named("design-request-\(row.id.uuidString)"))
+    }
+    return stack
+  }
+
+  private func status(_ state: DesignRequestRow.State, in context: NativeViewContext) -> NativeView
+  {
+    switch state {
+    case .waiting: return context.formDetail("Waiting for the agent")
+    case .sending, .slow:
+      let line = NativeStack(.horizontal, spacing: Theme.Spacing.extraSmall)
+      line.append(inspectorSpinner(compact: true))
+      line.append(context.formDetail(state == .slow ? Self.slowNote : "Sending\u{2026}"), share: 1)
+      return line
+    case .failed(let message, _):
+      return contentCaption(
+        message, symbol: "exclamationmark.circle.fill", in: context, color: .systemRed)
+    }
+  }
+}
+
+/// A `/btw` side question and its answer (the web's "Claude Quick Answer" overlay).
+nonisolated public struct ComposerQuickAnswer: Hashable, Sendable {
+  /// The question.
+  public var question: String
+  /// The answer, as Markdown.
+  public var answer: String
+  /// The terminal cut the answer short.
+  public var isTruncated: Bool
+
+  /// Creates an answer.
+  /// - Parameters:
+  ///   - question: The question.
+  ///   - answer: The answer.
+  ///   - isTruncated: Cut short.
+  public init(question: String, answer: String, isTruncated: Bool = false) {
+    self.question = question
+    self.answer = answer
+    self.isTruncated = isTruncated
+  }
+}
+
+/// The `/btw` answer over the composer, never in the transcript: the question, the answer, and
+/// a close button (Esc on the Mac). Sending waits until it is closed, as on the web.
+struct QuickAnswerView {
+  let answer: ComposerQuickAnswer
+  let dismiss: (@MainActor () -> Void)?
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let card = NativeStack(spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium))
+    card.backdrop = ThemeBackdrop(.card(), in: context, radius: Theme.Radius.medium)
+    let header = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+    header.append(contentIcon("bubble.left.and.text.bubble.right", size: 14, color: .primaryText))
+    header.append(
+      contentLabel("Claude Quick Answer", font: context.font(.callout, weight: .semibold)), share: 1
+    )
+    if let dismiss {
+      header.append(
+        ContentAction("Close", symbol: "xmark", iconOnly: true, in: context, action: dismiss)
+          .named("quick-answer-close"))
+    }
+    card.append(header)
+    card.append(context.formDetail("Question"))
+    card.append(contentLabel(answer.question, font: context.font(.body), selectable: true))
+    card.append(context.formDetail("Answer"))
+    card.append(SideAnswerMarkdown(answer: answer.answer).makeView(in: context))
+    if answer.isTruncated { card.append(context.formDetail("Answer was truncated")) }
+    if context.composerLayoutStyle != .touch {
+      card.append(context.formDetail("Press Esc to close"))
+    }
+    return card.named("quick-answer")
   }
 }

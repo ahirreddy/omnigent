@@ -22,7 +22,8 @@ use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
 
 /// How a claim went.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum BrowserActionClaim {
     /// This client holds the lease: run the action, then post its result with the token.
     Claimed {
@@ -48,7 +49,8 @@ pub enum BrowserActionError {
 }
 
 /// What a result post achieved.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum BrowserActionDelivery {
     /// The server handed the result to the waiting tool call.
     Resolved,

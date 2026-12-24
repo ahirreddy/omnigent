@@ -1,3 +1,4 @@
+import OmnigentCoreFFI
 import OmnigentPlatform
 
 #if os(macOS)

@@ -28,7 +28,9 @@ impl ByteRange {
 }
 
 /// What a download returned.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "WorkspaceFileDownload"))]
 pub struct FileDownload {
     /// Environment-root-relative path.
     pub path: WorkspacePath,

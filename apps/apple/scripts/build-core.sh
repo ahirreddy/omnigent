@@ -90,23 +90,28 @@ done
 staging="$(mktemp -d "${TMPDIR:-/tmp}/omnigent-core.XXXXXX")"
 trap 'rm -rf "$staging"' EXIT
 
-echo "==> uniffi-bindgen generate (swift)"
-"$cargo" run --locked -q -p uniffi-bindgen -- generate \
-  --language swift \
+echo "==> uniffi-bindgen-swift"
+"$cargo" run --locked -q -p uniffi-bindgen --bin uniffi-bindgen-swift -- \
+  --swift-sources \
+  --headers \
+  --modulemap \
+  --module-name "$ffi_module" \
+  --modulemap-filename module.modulemap \
+  --config "$core_dir/uniffi.toml" \
   --metadata-no-deps \
-  --out-dir "$staging/bindings" \
-  "$target_dir/$host_mac/$profile_dir/$lib_name"
+  "$target_dir/$host_mac/$profile_dir/$lib_name" \
+  "$staging/bindings"
 
-for generated in "$ffi_module.h" "$ffi_module.modulemap" omnigent_ffi.swift; do
+for generated in "$ffi_module.h" module.modulemap omnigent_ffi.swift; do
   [[ -f "$staging/bindings/$generated" ]] || {
-    echo "error: uniffi-bindgen did not produce $generated" >&2
+    echo "error: uniffi-bindgen-swift did not produce $generated" >&2
     exit 1
   }
 done
 
 mkdir -p "$staging/headers"
-cp "$staging/bindings/$ffi_module.h" "$staging/headers/"
-cp "$staging/bindings/$ffi_module.modulemap" "$staging/headers/module.modulemap"
+cp "$staging/bindings/"*.h "$staging/headers/"
+cp "$staging/bindings/module.modulemap" "$staging/headers/module.modulemap"
 
 xcframework_args=()
 for target in "${ios_targets[@]}"; do
@@ -129,7 +134,8 @@ xcodebuild -create-xcframework "${xcframework_args[@]}" -output "$staging/$ffi_m
 rm -rf "$xcframework"
 mv "$staging/$ffi_module.xcframework" "$xcframework"
 mkdir -p "$sources_dir"
-cp "$staging/bindings/omnigent_ffi.swift" "$sources_dir/omnigent_ffi.swift"
+rm -f "$sources_dir/"*.swift
+cp "$staging/bindings/"*.swift "$sources_dir/"
 
 echo "==> wrote $xcframework ($profile, slices: ${ios_targets[*]} + macOS ${mac_targets[*]})"
-echo "==> wrote $sources_dir/omnigent_ffi.swift"
+echo "==> wrote $(ls "$sources_dir/"*.swift | tr '\n' ' ')"

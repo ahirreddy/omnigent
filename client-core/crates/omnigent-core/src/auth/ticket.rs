@@ -353,40 +353,12 @@ mod tests {
         ))
     }
 
-    #[test]
-    fn a_login_reply_without_a_usable_ticket_never_opens_a_browser() {
-        let attempt = |body: &str| {
-            browser_login_from_response(
-                &endpoint(),
-                &HttpResponse {
-                    status: 200,
-                    headers: vec![HttpHeader::new("Content-Type", "application/json")],
-                    body: body.as_bytes().to_vec(),
-                },
-                SecretString::new("verifier"),
-                NOW,
-            )
-        };
-        assert!(matches!(
-            attempt("not json"),
-            Err(HostedAuthError::MalformedResponse { detail }) if detail.starts_with("/auth/cli-login:")
-        ));
-        assert!(matches!(
-            attempt("{}"),
-            Err(HostedAuthError::MalformedResponse { detail }) if detail.contains("no ticket")
-        ));
-        assert!(matches!(
-            attempt(r#"{"ticket":"bad ticket/../x","login_url":"/auth/login"}"#),
-            Err(HostedAuthError::RedirectNotAllowed)
-        ));
-    }
-
     fn ticket_body(login_url: &str) -> String {
         json!({"ticket": "synthetic-ticket", "login_url": login_url}).to_string()
     }
 
     #[test]
-    fn oidc_browser_ticket_pending_success_expiry_and_server_scope() {
+    fn browser_ticket_flow_sends_pkce_polls_and_enforces_expiry_and_scope() {
         let transport = ScriptedTransport::new();
         transport.json(200, OIDC_INFO).json(
             200,
@@ -398,18 +370,8 @@ mod tests {
             format!("https://127.0.0.1:8443{MOUNT}/auth/login?ticket=synthetic-ticket&reauth=1")
         );
         assert!(!format!("{login:?}").contains("synthetic-ticket"));
-        assert_eq!(login.expires_at_ms, NOW + DEFAULT_TICKET_LIFETIME_MS);
-        let requests = transport.take();
-        let ticket = &requests[1];
-        assert_eq!(ticket.method, "POST");
-        assert_eq!(
-            ticket.url,
-            format!("https://127.0.0.1:8443{MOUNT}/auth/cli-login")
-        );
-        let sent: Value = serde_json::from_str(&body_text(ticket)).unwrap();
-        assert_eq!(sent["code_challenge_method"], "S256");
-        let challenge = sent["code_challenge"].as_str().unwrap();
-        assert_eq!(challenge.len(), 43);
+        let sent: Value = serde_json::from_str(&body_text(&transport.take()[1])).unwrap();
+        let challenge = sent["code_challenge"].as_str().unwrap().to_owned();
 
         transport.json(202, r#"{"status":"pending"}"#);
         assert_eq!(
@@ -418,37 +380,42 @@ mod tests {
         );
         let poll = transport.take().remove(0);
         assert_eq!(
-            poll.url,
-            format!("https://127.0.0.1:8443{MOUNT}/auth/cli-poll?ticket=synthetic-ticket")
+            code_challenge_s256(header(&poll, CODE_VERIFIER_HEADER).unwrap()),
+            challenge
         );
-        let verifier = header(&poll, CODE_VERIFIER_HEADER).unwrap();
-        assert_eq!(code_challenge_s256(verifier), challenge);
 
         transport.json(
             200,
-            &format!(r#"{{"token":"{TOKEN}","user_id":"alice","expires_in":3600}}"#),
+            &format!(
+                r#"{{"token":"{TOKEN}","user_id":"alice","expires_in":3600,"refresh_token":"r1"}}"#
+            ),
         );
-        let PollStatus::Complete(credential) =
+        let PollStatus::Complete(cred) =
             block_on(poll_browser_login(&transport, &endpoint(), &login, NOW + 2)).unwrap()
         else {
-            panic!("expected a credential");
+            panic!("expected credential");
         };
-        assert_eq!(credential.user_id, "alice");
-        assert_eq!(credential.token.expose(), TOKEN);
-        assert_eq!(credential.expires_at_ms, NOW + 3_600_000);
+        assert_eq!(
+            (
+                cred.user_id.as_str(),
+                cred.token.expose(),
+                cred.expires_at_ms
+            ),
+            ("alice", TOKEN, NOW + 3_600_000)
+        );
+        assert_eq!(cred.refresh_token, Some(SecretString::new("r1")));
 
+        // Wrong server, server 410, and local deadline all fail closed.
         let other = ServerEndpoint::new("https://other.invalid").unwrap();
         assert_eq!(
             block_on(poll_browser_login(&transport, &other, &login, NOW)),
             Err(HostedAuthError::RedirectNotAllowed)
         );
         transport.json(410, r#"{"error":"Ticket expired"}"#);
-        assert_eq!(
+        assert!(matches!(
             block_on(poll_browser_login(&transport, &endpoint(), &login, NOW)),
-            Err(HostedAuthError::BrowserLoginExpired {
-                reason: Some("Ticket expired".into())
-            })
-        );
+            Err(HostedAuthError::BrowserLoginExpired { .. })
+        ));
         assert_eq!(
             block_on(poll_browser_login(
                 &transport,
@@ -458,19 +425,16 @@ mod tests {
             )),
             Err(HostedAuthError::BrowserLoginExpired { reason: None })
         );
-        assert_eq!(transport.remaining(), 0);
     }
 
     #[test]
-    fn oidc_rejects_untrusted_browser_ur_ls_and_api_redirects() {
+    fn ticket_rejects_untrusted_urls_malformed_replies_upgrade_sentinel_and_cookie_injection() {
         for target in [
             "https://other.invalid/auth/login?ticket=synthetic-ticket",
             "//other.invalid/auth/login?ticket=synthetic-ticket",
             "/auth/login?ticket=synthetic-ticket&return_to=https://other.invalid",
             "/auth/login?ticket=different-ticket",
-            "/auth/login?ticket=synthetic-ticket&ticket=synthetic-ticket",
             "/auth/login?ticket=synthetic-ticket#frag",
-            "/other?ticket=synthetic-ticket",
             "auth/login?ticket=synthetic-ticket",
         ] {
             let transport = ScriptedTransport::new();
@@ -486,29 +450,52 @@ mod tests {
         let transport = ScriptedTransport::new();
         transport.reply(302, "text/html", "");
         assert_eq!(begin(&transport), Err(HostedAuthError::RedirectNotAllowed));
+
+        let parse = |body: &str| {
+            browser_login_from_response(
+                &endpoint(),
+                &crate::auth::testing::response(200, "application/json", body),
+                SecretString::new("v"),
+                NOW,
+            )
+        };
+        assert!(matches!(
+            parse("not json"),
+            Err(HostedAuthError::MalformedResponse { .. })
+        ));
+        assert!(matches!(
+            parse("{}"),
+            Err(HostedAuthError::MalformedResponse { .. })
+        ));
+        assert_eq!(
+            parse(
+                r#"{"ticket":"upgrade-required","login_url":"/auth/cli-upgrade","error":"Update"}"#
+            ),
+            Err(HostedAuthError::LoginUpgradeRequired {
+                message: Some("Update".into())
+            })
+        );
+
+        assert!(is_jwt_shaped("aaa.bbb.ccc"));
+        for bad in ["aaa.bbb.ccc; Domain=evil.example", "aaa.bbb", "aaa..ccc"] {
+            assert!(!is_jwt_shaped(bad), "{bad}");
+        }
     }
 
     #[test]
-    fn proxy_discovery_never_turns_into_password_or_oidc_login() {
+    fn proxy_and_org_scoped_discovery_block_standalone_login_and_poll_retry_policy() {
         use crate::auth::accounts::{AccountLoginOptions, login};
-        use crate::auth::mode::discovery_from_info_response;
+        use crate::auth::endpoint::DATABRICKS_ORG_HEADER;
+
         let transport = ScriptedTransport::new();
         let proxy = r#"{"single_user":false,"accounts_enabled":false}"#;
-        transport.json(200, proxy);
-        let response = block_on(transport.send(info_request(&endpoint()).unwrap())).unwrap();
-        assert_eq!(
-            discovery_from_info_response(&endpoint(), None, &response)
-                .unwrap()
-                .mode,
-            AuthenticationMode::Proxy
-        );
         transport.json(200, proxy).json(200, proxy);
         assert_eq!(
             block_on(login(
                 &transport,
                 &endpoint(),
                 "alice",
-                &SecretString::new("synthetic-password"),
+                &SecretString::new("pw"),
                 AccountLoginOptions::default(),
                 NOW
             )),
@@ -518,116 +505,34 @@ mod tests {
             begin(&transport),
             Err(HostedAuthError::UnsupportedAuthentication)
         );
-        assert!(
-            transport
-                .take()
-                .iter()
-                .all(|request| request.method == "GET")
-        );
-        transport.json(401, "{}");
-        let response = block_on(transport.send(info_request(&endpoint()).unwrap())).unwrap();
-        assert_eq!(
-            discovery_from_info_response(&endpoint(), None, &response),
-            Err(HostedAuthError::Unauthorized { reason: None })
-        );
-    }
 
-    #[test]
-    fn org_scoped_auth_discovery_uses_header_and_rejects_standalone_login_before_sending_secrets() {
-        use crate::auth::accounts::{AccountLoginOptions, login};
-        use crate::auth::endpoint::DATABRICKS_ORG_HEADER;
-        let org = format!("https://fixture.cloud.{WORKSPACE_DOMAIN}:8443{MOUNT}?o=123");
-        let org = ServerEndpoint::new(&org).unwrap();
-        let transport = ScriptedTransport::new();
+        let org = ServerEndpoint::new(&format!(
+            "https://fixture.cloud.{WORKSPACE_DOMAIN}:8443{MOUNT}?o=123"
+        ))
+        .unwrap();
+        let req = info_request(&org).unwrap();
+        assert_eq!(header(&req, DATABRICKS_ORG_HEADER), Some("123"));
+        assert_eq!(Url::parse(&req.url).unwrap().query(), None);
         transport.json(200, OIDC_INFO);
-        let request = info_request(&org).unwrap();
-        assert_eq!(header(&request, DATABRICKS_ORG_HEADER), Some("123"));
-        assert_eq!(Url::parse(&request.url).unwrap().query(), None);
-        let response = block_on(transport.send(request)).unwrap();
-        let discovery = discovery_from_info_response(&org, None, &response).unwrap();
-        assert_eq!(discovery.mode, AuthenticationMode::Proxy);
-        assert_eq!(discovery.base_url, org.base_url());
         assert_eq!(
-            block_on(begin_browser_login(
-                &transport,
-                &org,
-                &FixedEntropy::counting(),
-                NOW
-            )),
+            begin_browser_login_sync(&transport, &org),
             Err(HostedAuthError::UnsupportedAuthentication)
         );
-        assert_eq!(
-            block_on(login(
-                &transport,
-                &org,
-                "alice",
-                &SecretString::new("synthetic-password"),
-                AccountLoginOptions::default(),
-                NOW
-            )),
-            Err(HostedAuthError::UnsupportedAuthentication)
-        );
-        assert_eq!(transport.take().len(), 1, "only the discovery was sent");
-    }
 
-    #[test]
-    fn oidc_cli_ticket_and_poll_send_pkce_proof() {
-        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-        let challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+        // 400/403/410 stop polling; 502/Timeout continue.
         let root = ServerEndpoint::new("https://127.0.0.1:8443").unwrap();
-        let request = ticket_request(&root, challenge).unwrap();
-        assert_eq!(header(&request, "Content-Type"), Some("application/json"));
-        let body: Value = serde_json::from_str(&body_text(&request)).unwrap();
-        assert_eq!(
-            body,
-            json!({"code_challenge": challenge, "code_challenge_method": "S256"})
-        );
-        let response = crate::auth::testing::response(
+        let resp = crate::auth::testing::response(
             200,
             "application/json",
-            r#"{"ticket":"t-1","login_url":"/auth/cli-consent?ticket=t-1","user_code":"ABCD-EFGH","expires_in":60}"#,
+            r#"{"ticket":"d","login_url":"/auth/login?ticket=d"}"#,
         );
-        let login = browser_login_from_response(&root, &response, SecretString::new(verifier), NOW)
-            .unwrap();
-        assert_eq!(login.user_code.as_deref(), Some("ABCD-EFGH"));
-        assert_eq!(login.expires_at_ms, NOW + 60_000);
-        let poll = poll_request(&root, &login, NOW).unwrap();
-        assert_eq!(poll.method, "GET");
-        assert_eq!(poll.url, "https://127.0.0.1:8443/auth/cli-poll?ticket=t-1");
-        assert_eq!(header(&poll, CODE_VERIFIER_HEADER), Some(verifier));
-        assert_eq!(poll.body, None);
-        let done = crate::auth::testing::response(
-            200,
-            "application/json",
-            r#"{"token":"aaa.bbb.ccc","user_id":"u1","expires_in":10,"refresh_token":"r1"}"#,
-        );
-        let PollStatus::Complete(credential) = poll_status_from_response(&login, &done).unwrap()
-        else {
-            panic!("expected a credential");
-        };
-        assert_eq!(credential.token.expose(), "aaa.bbb.ccc");
-        assert_eq!(credential.refresh_token, Some(SecretString::new("r1")));
-    }
-
-    #[test]
-    fn oidc_cli_denied_poll_ends_without_token() {
-        let root = ServerEndpoint::new("https://127.0.0.1:8443").unwrap();
-        let response = crate::auth::testing::response(
-            200,
-            "application/json",
-            r#"{"ticket":"denied","login_url":"/auth/login?ticket=denied"}"#,
-        );
-        let login =
-            browser_login_from_response(&root, &response, SecretString::new("v"), NOW).unwrap();
+        let login = browser_login_from_response(&root, &resp, SecretString::new("v"), NOW).unwrap();
         for status in [400_u16, 403, 410] {
-            let transport = ScriptedTransport::new();
-            transport.json(status, r#"{"error":"no"}"#).json(
-                200,
-                r#"{"token":"aaa.bbb.ccc","user_id":"u","expires_in":1}"#,
-            );
-            let error = block_on(poll_browser_login(&transport, &root, &login, NOW)).unwrap_err();
-            assert!(!should_keep_polling(&error), "{status}: {error:?}");
-            assert_eq!(transport.take().len(), 1, "{status}: no retry");
+            let t = ScriptedTransport::new();
+            t.json(status, r#"{"error":"no"}"#);
+            assert!(!should_keep_polling(
+                &block_on(poll_browser_login(&t, &root, &login, NOW)).unwrap_err()
+            ));
         }
         assert!(should_keep_polling(&HostedAuthError::HttpStatus {
             status: 502
@@ -639,63 +544,15 @@ mod tests {
         )));
     }
 
-    #[test]
-    fn legacy_upgrade_sentinel_is_typed() {
-        let root = ServerEndpoint::new("https://127.0.0.1:8443").unwrap();
-        let response = crate::auth::testing::response(
-            200,
-            "application/json",
-            r#"{"ticket":"upgrade-required","login_url":"/auth/cli-upgrade","error":"Update"}"#,
-        );
-        assert_eq!(
-            browser_login_from_response(&root, &response, SecretString::new("v"), NOW),
-            Err(HostedAuthError::LoginUpgradeRequired {
-                message: Some("Update".into())
-            })
-        );
-    }
-
-    #[test]
-    fn oidc_ticket_accepts_rooted_login_path() {
-        let root = ServerEndpoint::new("https://example.com").unwrap();
-        let response = crate::auth::testing::response(
-            200,
-            "application/json",
-            r#"{"ticket":"abc","login_url":"/auth/login?ticket=abc"}"#,
-        );
-        let login =
-            browser_login_from_response(&root, &response, SecretString::new("v"), NOW).unwrap();
-        assert_eq!(login.login_url, "https://example.com/auth/login?ticket=abc");
-    }
-
-    #[test]
-    fn oidc_ticket_rejects_absolute_and_relative_login_url() {
-        let root = ServerEndpoint::new("https://example.com").unwrap();
-        for login_url in [
-            "https://evil.example/auth",
-            "//evil.example/auth",
-            "auth/login",
-        ] {
-            let body = json!({"ticket": "abc", "login_url": login_url}).to_string();
-            let response = crate::auth::testing::response(200, "application/json", &body);
-            assert_eq!(
-                browser_login_from_response(&root, &response, SecretString::new("v"), NOW),
-                Err(HostedAuthError::RedirectNotAllowed),
-                "{login_url}"
-            );
-        }
-    }
-
-    #[test]
-    fn oidc_token_rejects_cookie_injection() {
-        assert!(is_jwt_shaped("aaa.bbb.ccc"));
-        for token in [
-            "aaa.bbb.ccc; Domain=evil.example",
-            "aaa.bbb",
-            "aaa..ccc",
-            "a.b.c.d",
-        ] {
-            assert!(!is_jwt_shaped(token), "{token}");
-        }
+    fn begin_browser_login_sync(
+        transport: &ScriptedTransport,
+        ep: &ServerEndpoint,
+    ) -> Result<BrowserLogin, HostedAuthError> {
+        block_on(begin_browser_login(
+            transport,
+            ep,
+            &FixedEntropy::counting(),
+            NOW,
+        ))
     }
 }

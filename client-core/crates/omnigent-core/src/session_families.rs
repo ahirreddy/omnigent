@@ -18,6 +18,8 @@ pub const NESTED_MEMBER_EDIT_REFUSAL: &str =
 
 /// Where "Add nested agent" may start the new member (`sibling_session_destinations`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "SiblingSessionDestinations"))]
 pub enum SiblingDestinations {
     /// Only the source session's host.
     CurrentHost,

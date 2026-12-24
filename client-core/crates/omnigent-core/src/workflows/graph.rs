@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::session_journal::PlanStep;
 
 /// One step's box in the graph.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct StepNode {
     /// The step's id.
     pub id: String,
@@ -18,7 +19,8 @@ pub struct StepNode {
 }
 
 /// An arrow from a step to one that waits for it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct StepEdge {
     /// The step waited for.
     pub from: String,
@@ -27,7 +29,8 @@ pub struct StepEdge {
 }
 
 /// The steps laid out top to bottom by dependency (`layoutWorkflowSteps`).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct StepsLayout {
     /// One per step, in the workflow's order.
     pub nodes: Vec<StepNode>,

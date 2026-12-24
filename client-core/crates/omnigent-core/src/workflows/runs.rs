@@ -60,6 +60,7 @@ pub fn run_step_actions(
 
 /// How a run's row looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum RunStateKind {
     /// A step waits for the user.
     Waiting,
@@ -74,7 +75,8 @@ pub enum RunStateKind {
 }
 
 /// A run's state and its one line ("2 of 5 done").
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RunState {
     /// The kind, for its glyph.
     pub kind: RunStateKind,
@@ -131,6 +133,7 @@ pub fn describe_run(run: &WorkflowRun, session_working: bool) -> RunState {
 /// What a plan's run button shows: stop, continue, or "Stopping…" from Stop until the run
 /// stops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum PlanRunControl {
     /// Continue the plan: the agent stopped with tasks it could run and none waiting.
     Play,
@@ -228,6 +231,7 @@ pub fn descendants_active(run: &WorkflowRun, descendants: &[WorkflowRun]) -> boo
 
 /// "Ran 3 workflows".
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn ran_workflows_label(count: u32) -> String {
     format!(
         "Ran {count} {}",
@@ -237,6 +241,7 @@ pub fn ran_workflows_label(count: u32) -> String {
 
 /// The step state a run's glyph borrows from the Tasks tab.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export(name = "workflow_run_glyph_state"))]
 pub const fn run_glyph_state(kind: RunStateKind) -> StepState {
     match kind {
         RunStateKind::Running => StepState::Running,

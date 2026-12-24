@@ -1,4 +1,5 @@
 import Foundation
+public import OmnigentCoreFFI
 
 /// A token class the highlighter assigns.
 nonisolated public enum SyntaxToken: Hashable, Sendable {
@@ -238,7 +239,7 @@ nonisolated extension SyntaxHighlighter {
           "in", "is", "lambda", "None", "nonlocal", "not", "or", "pass", "raise", "return",
           "True", "try", "while", "with", "yield", "self",
         ], comments: hash, quotes: standard)
-    case .javascript, .typescript:
+    case .javaScript, .typeScript:
       return Rules(
         keywords: [
           "async", "await", "break", "case", "catch", "class", "const", "continue", "default",
@@ -284,7 +285,7 @@ nonisolated extension SyntaxHighlighter {
       return Rules(
         keywords: cFamily.union(["function", "echo", "use"]), comments: slash + hash,
         quotes: standard)
-    case .c, .cpp, .csharp, .java, .kotlin, .objectiveC, .scala:
+    case .c, .cpp, .cSharp, .java, .kotlin, .objectiveC, .scala:
       return Rules(
         keywords: cFamily.union(["fun", "val", "var", "object", "namespace", "using", "auto"]),
         comments: slash, quotes: standard)
@@ -302,7 +303,7 @@ nonisolated extension SyntaxHighlighter {
   /// Quotes whose strings may continue onto the next line.
   fileprivate static func multilineQuotes(for language: SyntaxLanguage) -> [String] {
     switch language {
-    case .javascript, .typescript, .go: ["`"]
+    case .javaScript, .typeScript, .go: ["`"]
     default: []
     }
   }
@@ -332,14 +333,14 @@ nonisolated extension SyntaxLanguage {
 
   private static let fenceAliases: [String: Self] = [
     "sh": .bash, "shell": .bash, "zsh": .bash, "console": .bash, "shellsession": .bash,
-    "h": .c, "c++": .cpp, "cc": .cpp, "hpp": .cpp, "cxx": .cpp, "cs": .csharp, "c#": .csharp,
+    "h": .c, "c++": .cpp, "cc": .cpp, "hpp": .cpp, "cxx": .cpp, "cs": .cSharp, "c#": .cSharp,
     "scss": .css, "less": .css, "docker": .dockerfile, "golang": .go, "htm": .html,
-    "vue": .html, "svelte": .html, "js": .javascript, "jsx": .javascript, "mjs": .javascript,
-    "cjs": .javascript, "jsonc": .json, "json5": .json, "jsonl": .json, "kt": .kotlin,
+    "vue": .html, "svelte": .html, "js": .javaScript, "jsx": .javaScript, "mjs": .javaScript,
+    "cjs": .javaScript, "jsonc": .json, "json5": .json, "jsonl": .json, "kt": .kotlin,
     "kts": .kotlin, "make": .makefile, "just": .makefile, "justfile": .makefile,
     "md": .markdown, "mdx": .markdown, "objc": .objectiveC, "objective-c": .objectiveC,
-    "py": .python, "python3": .python, "rb": .ruby, "rs": .rust, "ts": .typescript,
-    "tsx": .typescript, "mts": .typescript, "svg": .xml, "plist": .xml, "yml": .yaml,
+    "py": .python, "python3": .python, "rb": .ruby, "rs": .rust, "ts": .typeScript,
+    "tsx": .typeScript, "mts": .typeScript, "svg": .xml, "plist": .xml, "yml": .yaml,
     "psql": .sql, "postgresql": .sql, "mysql": .sql, "sqlite": .sql,
   ]
 }

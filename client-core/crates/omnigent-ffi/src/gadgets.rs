@@ -1,7 +1,10 @@
 //! Readable gadget directory rows for the native picker.
+
+use omnigent_core::gadgets as core;
+pub use omnigent_core::gadgets::{GadgetDirectoryPage, GadgetEntry};
+
 use crate::client::ClientCore;
 use crate::errors::CoreError;
-use omnigent_core::gadgets as core;
 
 /// A directory the signed-in viewer may browse.
 #[derive(Debug, uniffi::Enum)]
@@ -17,29 +20,6 @@ pub enum GadgetDirectory {
         /// Session whose linked gadgets are shown.
         id: String,
     },
-}
-
-/// One readable gadget.
-#[derive(Debug, uniffi::Record)]
-pub struct GadgetEntry {
-    /// Server ID.
-    pub id: String,
-    /// Display name.
-    pub name: String,
-    /// The server allows the viewer to update its data.
-    pub write_data: Option<bool>,
-    /// Describes who shared this gadget with the viewer.
-    #[uniffi(default = None)]
-    pub shared_subtitle: Option<String>,
-}
-
-/// One directory page.
-#[derive(Debug, uniffi::Record)]
-pub struct GadgetDirectoryPage {
-    /// Entries in server order.
-    pub entries: Vec<GadgetEntry>,
-    /// Cursor for the next page.
-    pub next_cursor: Option<String>,
 }
 
 #[uniffi::export]
@@ -59,22 +39,9 @@ impl ClientCore {
             GadgetDirectory::Shared => core::GadgetDirectory::Shared,
             GadgetDirectory::Session { id } => core::GadgetDirectory::Session(id),
         };
-        let page = self
-            .sessions()
+        self.sessions()
             .gadget_directory(scope, after.as_deref())
-            .await?;
-        Ok(GadgetDirectoryPage {
-            entries: page
-                .entries
-                .into_iter()
-                .map(|row| GadgetEntry {
-                    id: row.id,
-                    name: row.name,
-                    write_data: row.write_data,
-                    shared_subtitle: row.shared_subtitle,
-                })
-                .collect(),
-            next_cursor: page.next_cursor,
-        })
+            .await
+            .map_err(CoreError::from)
     }
 }

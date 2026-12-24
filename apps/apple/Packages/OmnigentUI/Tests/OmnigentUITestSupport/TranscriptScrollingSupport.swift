@@ -1,4 +1,15 @@
 #if os(macOS) || os(iOS)
+  import struct OmnigentCoreFFI.Attachment
+  import enum OmnigentCoreFFI.AttachmentKind
+  import struct OmnigentCoreFFI.DetailSection
+  import struct OmnigentCoreFFI.EventSection
+  import enum OmnigentCoreFFI.TurnStatus
+  import struct OmnigentCoreFFI.SessionHeader
+  import struct OmnigentCoreFFI.SessionSettings
+  import enum OmnigentCoreFFI.ReportedValue
+  import enum OmnigentCoreFFI.RowRole
+  import enum OmnigentCoreFFI.ActivityKind
+  import struct OmnigentCoreFFI.Activity
   import Observation
   import OmnigentPlatform
 
@@ -105,9 +116,8 @@
     }
   }
 
-  /// Compares the native list with a fixed reference stack in scrolling tests.
+  /// The transcript list kind used in scrolling tests.
   nonisolated enum TranscriptListKind: String, Sendable, CaseIterable {
-    case stack
     case table
   }
 
@@ -151,21 +161,15 @@
           } else {
             self.content = transcript.makeView(in: context)
           }
-        case .stack:
-          let stack = self.content as? ReferenceTranscript ?? ReferenceTranscript(frame: .zero)
-          self.content = stack
-          stack.show(
-            snapshot.state, rows: host.rows, actions: host.actions,
-            request: snapshot.request, in: context)
         }
       }
     }
   }
 
-  /// The list ``LiveTranscriptHost`` shows: the stack unless a test picks the table.
+  /// The list ``LiveTranscriptHost`` shows.
   @MainActor
   enum HostedTranscriptList {
-    static var list = TranscriptListKind.stack
+    static var list = TranscriptListKind.table
   }
 
   /// Runs `body` with ``LiveTranscriptHost`` showing the transcript in `list`, as a launch that

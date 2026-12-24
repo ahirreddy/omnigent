@@ -9,6 +9,7 @@ use std::fmt;
 
 /// A format a text answer must match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum TextFormat {
     /// `email`: an address such as `name@example.com`.
     Email,

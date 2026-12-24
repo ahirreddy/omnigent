@@ -62,6 +62,7 @@ impl JournalEntryKind {
 
 /// A step status the agent writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum StepStatus {
     /// The step started, or resumed.
     Started,
@@ -110,7 +111,8 @@ impl StepStatus {
 }
 
 /// One step of a plan.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PlanStep {
     /// Stable id, for example `build`.
     pub id: String,

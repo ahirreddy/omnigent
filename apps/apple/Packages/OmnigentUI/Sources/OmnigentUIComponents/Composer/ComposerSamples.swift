@@ -1,4 +1,5 @@
 import Foundation
+import OmnigentCoreFFI
 
 /// Sample composer state: the approval modes per harness (the core's vocabulary), the agent,
 /// model and effort picker, the execution context and a queue.

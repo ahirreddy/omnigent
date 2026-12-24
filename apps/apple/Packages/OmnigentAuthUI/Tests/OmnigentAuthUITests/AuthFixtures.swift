@@ -34,12 +34,12 @@
     }
 
     /// Local setup actions that report here, as `setup X` lines.
-    func setup(canShowLogs: Bool = true, canInstall: Bool = true) -> LocalSetupActions {
+    func setup(canInstall: Bool = true) -> LocalSetupActions {
       var actions = LocalSetupActions(
         start: { self.log.append("setup start") },
         recheckCLI: { self.log.append("setup recheck") },
         hostAfterSignIn: { self.log.append("setup host \($0)") })
-      if canShowLogs { actions.showLogs = { self.log.append("setup logs") } }
+      actions.showLogs = { self.log.append("setup logs") }
       if canInstall { actions.installCLI = { self.log.append("setup install") } }
       return actions
     }
@@ -48,15 +48,6 @@
     var options: AuthViewOptions {
       var options = AuthViewOptions()
       options.openURL = { self.opened.append($0) }
-      return options
-    }
-  }
-
-  extension AuthViewOptions {
-    static func rightToLeft(compact: Bool) -> Self {
-      var options = Self()
-      options.direction = .rightToLeft
-      options.width = compact ? .compact : .regular
       return options
     }
   }
@@ -143,6 +134,9 @@
 
     /// Presses Return.
     func pressReturn() throws { try press(keyCode: 36, characters: "\r") }
+
+    /// Presses Escape.
+    func pressEscape() throws { try press(keyCode: 53, characters: "\u{1B}") }
   }
 
   /// Waits for a condition while tasks and the run loop proceed.

@@ -3,6 +3,7 @@
 //! The rules are `omnigent_core::session_tools`'s.
 
 use omnigent_core::session_tools as core;
+pub use omnigent_core::session_tools::GoalControl;
 
 use crate::client::ClientCore;
 use crate::creation::FirstMessage;
@@ -112,27 +113,6 @@ pub fn offers_side_chat(
     core::offers_side_chat(harness.as_deref(), side_chat_allowed, permission_level)
 }
 
-/// How a session takes a goal.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum GoalControl {
-    /// Through the goal endpoints, with progress and pause.
-    Managed,
-    /// As a `/goal <condition>` message to `backend`.
-    Command {
-        /// The agent that runs the goal ("Claude", "Codex").
-        backend: String,
-    },
-}
-
-impl From<core::GoalControl> for GoalControl {
-    fn from(control: core::GoalControl) -> Self {
-        match control {
-            core::GoalControl::Managed => Self::Managed,
-            core::GoalControl::Command { backend } => Self::Command { backend },
-        }
-    }
-}
-
 /// A timestamped goal update from the session's own harness.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct SessionGoalObservation {
@@ -227,19 +207,6 @@ pub fn goal_control(
         agent_name.as_deref(),
         parent_id.as_deref(),
     )
-    .map(Into::into)
-}
-
-/// The message that starts a goal on a command-goal session; `None` when blank.
-#[uniffi::export]
-pub fn goal_command(condition: String) -> Option<String> {
-    core::goal_command(&condition)
-}
-
-/// `draft` with `selection` quoted after it, then an empty paragraph for the reply.
-#[uniffi::export]
-pub fn reply_quote(draft: String, selection: String) -> String {
-    core::reply_quote(&draft, &selection)
 }
 
 #[uniffi::export]

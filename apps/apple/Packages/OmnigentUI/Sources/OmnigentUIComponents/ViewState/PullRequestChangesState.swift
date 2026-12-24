@@ -1,4 +1,5 @@
 public import Foundation
+public import OmnigentCoreFFI
 public import OmnigentPlatform
 public import OmnigentWorkspaceUI
 
@@ -8,45 +9,33 @@ public import OmnigentWorkspaceUI
   public import UIKit
 #endif
 
-/// One commit as the Commits view and the "Changes since" picker list it.
-nonisolated public struct PullRequestCommitRow: Hashable, Sendable, Identifiable {
-  /// The full id.
-  public var sha: String
-  /// The first line of the message.
-  public var title: String
-  /// The git author.
-  public var author: String?
-  /// When it was authored.
-  public var date: Date?
-  /// "Head of #41" when it heads another pull request.
-  public var headOf: String?
+/// One commit as the Commits view and the "Changes since" picker list it (the core's `PullRequestCommit`).
+public typealias PullRequestCommitRow = OmnigentCoreFFI.PullRequestCommit
 
+nonisolated extension PullRequestCommit: @retroactive Identifiable {
   /// The id.
   public var id: String { sha }
   /// The first seven characters of the id.
   public var shortSha: String { String(sha.prefix(7)) }
+  /// Parsed authored date.
+  public var authoredDate: Date? { parseISO8601Date(date) }
 
-  /// Creates a row.
-  /// - Parameters:
-  ///   - sha: Id.
-  ///   - title: Title.
-  ///   - author: Author.
-  ///   - date: Authored.
-  ///   - headOf: Other PRs it heads.
-  public init(sha: String, title: String, author: String?, date: Date?, headOf: String?) {
-    self.sha = sha
-    self.title = title
-    self.author = author
-    self.date = date
-    self.headOf = headOf
+  /// "Head of #41" when it heads another pull request.
+  public func headOfLabel(numberPrefix: String = "#") -> String? {
+    let numbers = headOf.map { "\(numberPrefix)\($0.number)" }
+    return numbers.isEmpty ? nil : "Head of \(numbers.joined(separator: ", "))"
+  }
+
+  /// Creates a commit row from UI values.
+  public init(
+    sha: String, title: String, author: String?, date: Date?, headOf: [CommitHeadOf] = []
+  ) {
+    self.init(
+      sha: sha, title: title, author: author, date: date?.formatted(.iso8601), headOf: headOf)
   }
 
   /// Commits whose id, title or author contains `query`, ignoring case (the web's
   /// `filterCommits`).
-  /// - Parameters:
-  ///   - commits: The list.
-  ///   - query: The search.
-  /// - Returns: The matches, in order.
   public static func filter(_ commits: [Self], query: String) -> [Self] {
     let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     guard !needle.isEmpty else { return commits }
@@ -60,6 +49,8 @@ nonisolated public struct PullRequestCommitRow: Hashable, Sendable, Identifiable
 nonisolated public struct PullRequestCommitsState: Hashable, Sendable {
   /// Oldest first.
   public var commits: [PullRequestCommitRow] = []
+  /// Provider PR number prefix ("#", "!").
+  public var numberPrefix = "#"
   /// The provider has more than it listed.
   public var hasMore = false
   /// The most commits listed.
@@ -147,6 +138,8 @@ nonisolated public struct PullRequestViewedProgress: Hashable, Sendable {
 nonisolated public struct PullRequestChangesSinceState: Hashable, Sendable {
   /// Newest first, without the head.
   public var commits: [PullRequestCommitRow] = []
+  /// Provider PR number prefix ("#", "!").
+  public var numberPrefix = "#"
   /// The picked commit, or `nil` for the PR base.
   public var selected: String?
   /// "Since PR base", "Since abc1234".
@@ -322,4 +315,201 @@ public struct PullRequestChangesActions {
 
   /// No actions.
   public init() {}
+}
+
+// MARK: - PullRequestReviewState
+
+/// A comment in an inline review conversation (the core's `ReviewComment`).
+public typealias PullRequestReviewCommentRow = OmnigentCoreFFI.ReviewComment
+
+nonisolated extension ReviewComment: @retroactive Identifiable {
+  /// Display author, defaulting to `"unknown"`.
+  public var displayAuthor: String { author ?? "unknown" }
+
+  /// Parsed creation date.
+  public var date: Date? {
+    get { parseISO8601Date(createdAt) }
+    set { createdAt = newValue?.formatted(.iso8601) }
+  }
+
+  /// Parsed provider page URL.
+  public var pageURL: URL? {
+    get { url.flatMap(URL.init(string:)) }
+    set { url = newValue?.absoluteString }
+  }
+
+  /// The provider hides it.
+  public var hidden: Bool {
+    get { minimized }
+    set { minimized = newValue }
+  }
+
+  /// Creates a review comment from UI values.
+  public init(id: String, author: String, date: Date?, body: String, url: URL?, hidden: Bool) {
+    self.init(
+      publication: nil, id: id, author: author, body: body,
+      createdAt: date?.formatted(.iso8601), url: url?.absoluteString, minimized: hidden)
+  }
+}
+
+/// An inline review conversation, embedding the core's ``ReviewThread`` plus UI-only fields.
+nonisolated public struct PullRequestReviewThreadState: Hashable, Sendable, Identifiable {
+  /// Core review thread payload.
+  public var thread: ReviewThread
+  /// The viewer can reply.
+  public var canReply: Bool
+  /// The reply being written.
+  public var reply: String
+  /// Whether the thread displays its original diff hunk (unplaced threads).
+  public var showsOriginalContext = false
+  /// The lines a suggestion in the conversation replaces; `nil` when they can't be read.
+  public var suggestionSource: PullRequestSuggestionSource?
+  private var lineLabelOverride: String?
+
+  /// Stable id.
+  public var id: String { thread.id }
+
+  /// "New line 12", "Old lines 2–4" or "File conversation".
+  public var lineLabel: String {
+    if let lineLabelOverride { return lineLabelOverride }
+    let line = thread.outdated ? thread.originalLine : thread.line
+    let start = thread.outdated ? thread.originalStartLine : thread.startLine
+    return Self.lineLabel(old: thread.side == .left, start: start, end: thread.onFile ? nil : line)
+  }
+
+  /// Its lines changed since it was written.
+  public var outdated: Bool {
+    get { thread.outdated }
+    set { thread.outdated = newValue }
+  }
+
+  /// Resolved on the provider; it starts folded.
+  public var resolved: Bool {
+    get { thread.resolved }
+    set { thread.resolved = newValue }
+  }
+
+  /// The comments, oldest first.
+  public var comments: [ReviewComment] {
+    get { thread.comments.comments }
+    set { thread.comments.comments = newValue }
+  }
+
+  /// Older comments remain to be read.
+  public var hasOlderComments: Bool {
+    get { thread.comments.hasMore }
+    set { thread.comments.hasMore = newValue }
+  }
+
+  /// Why some comments could not be read.
+  public var warning: String? {
+    get { thread.comments.warning }
+    set { thread.comments.warning = newValue }
+  }
+
+  /// The patch lines it was written on, for a conversation no line holds.
+  public var originalContext: String? {
+    get { showsOriginalContext && !thread.diffHunk.isEmpty ? thread.diffHunk : nil }
+    set {
+      thread.diffHunk = newValue ?? ""
+      showsOriginalContext = !(newValue ?? "").isEmpty
+    }
+  }
+
+  /// Creates a conversation directly from the core's ``ReviewThread``.
+  public init(
+    thread: ReviewThread, canReply: Bool = false, reply: String = "",
+    showsOriginalContext: Bool = false, suggestionSource: PullRequestSuggestionSource? = nil
+  ) {
+    self.thread = thread
+    self.canReply = canReply
+    self.reply = reply
+    self.showsOriginalContext = showsOriginalContext
+    self.suggestionSource = suggestionSource
+  }
+
+  /// Creates a conversation from UI values.
+  public init(id: String, lineLabel: String, comments: [PullRequestReviewCommentRow]) {
+    let page = ReviewCommentPage(comments: comments, hasMore: false, nextCursor: nil, warning: nil)
+    self.thread = ReviewThread(
+      id: id, path: "", side: nil, line: nil, startLine: nil, startSide: nil, originalLine: nil,
+      originalStartLine: nil, onFile: true, resolved: false, outdated: false,
+      canChangeResolution: false, canReply: false, diffHunk: "", comments: page)
+    self.canReply = false
+    self.reply = ""
+    self.lineLabelOverride = lineLabel
+  }
+}
+
+/// A new conversation being written on lines of the diff.
+nonisolated public struct PullRequestNewThreadState: Hashable, Sendable {
+  /// "New line 12" or "Old lines 2–4".
+  public var lineLabel: String
+  /// The comment.
+  public var body: String
+  /// Why it can't be posted yet.
+  public var problem: String?
+  /// Whether it goes to the agent rather than the provider.
+  public var toAgent = false
+  /// The provider takes new threads.
+  public var offersProvider = true
+  /// The server keeps local comments for the agent.
+  public var offersAgent = false
+  /// The PR moved since the lines were chosen.
+  public var isStale = false
+
+  /// Creates the state.
+  public init(lineLabel: String, body: String, problem: String?) {
+    self.lineLabel = lineLabel
+    self.body = body
+    self.problem = problem
+  }
+}
+
+/// What review conversations can do. `nil` hides the control.
+public struct PullRequestReviewActions {
+  /// Host controls for changing one thread’s resolved state.
+  public var resolution: (@MainActor (String) -> NativeView?)?
+  /// Host controls for a published inline comment.
+  public var commentTools: (@MainActor (String, String) -> NativeView?)?
+  /// Keeps a reply's text, by thread.
+  public var setReply: (@MainActor (_ threadID: String, _ text: String) -> Void)?
+  /// Posts a thread's reply.
+  public var reply: (@MainActor (_ threadID: String) -> Void)?
+  /// Adds the entered reply or selected lines as a private draft.
+  public var stage: (@MainActor (_ thread: String?) -> Void)?
+  /// A host with pending-review support requires a confirmed empty review before posting publicly.
+  public var canPublishImmediately = true
+  /// What the private draft action will do.
+  public var stageTitle = "Add to review"
+  /// Reads a thread's older comments.
+  public var loadOlder: (@MainActor (_ threadID: String) -> Void)?
+  /// Keeps the new conversation's text.
+  public var setNewBody: (@MainActor (String) -> Void)?
+  /// Posts the new conversation.
+  public var postNew: (@MainActor () -> Void)?
+  /// Drops the new conversation.
+  public var cancelNew: (@MainActor () -> Void)?
+  /// Sends the new comment to the agent (`true`) or the provider.
+  public var setNewToAgent: (@MainActor (Bool) -> Void)?
+  /// A change is in flight.
+  public var isBusy = false
+  /// The provider account replies post as; `nil` when the host doesn't name it.
+  public var account: String?
+  /// The provider's name, for the unnamed account.
+  public var providerName = "GitHub"
+
+  /// No actions.
+  public init() {}
+}
+
+nonisolated extension PullRequestReviewThreadState {
+  /// Where a conversation sits: "New line 12", "Old lines 2–4", or "File conversation" without
+  /// a line (the web's label).
+  public static func lineLabel(old: Bool, start: UInt64?, end: UInt64?) -> String {
+    guard let end else { return "File conversation" }
+    let side = old ? "Old" : "New"
+    if let start, start < end { return "\(side) lines \(start)\u{2013}\(end)" }
+    return "\(side) line \(end)"
+  }
 }

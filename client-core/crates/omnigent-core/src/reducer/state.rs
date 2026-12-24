@@ -29,6 +29,7 @@ pub const EVENT_PREFIX: &str = "event:";
 
 /// Who a row belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum RowRole {
     /// The person using the app.
     User,
@@ -52,6 +53,7 @@ impl RowRole {
 
 /// What an activity row shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum ActivityKind {
     /// A function call.
     ToolCall,
@@ -140,6 +142,7 @@ impl ActivityKind {
 
 /// One titled block of detail text inside an activity or a session section.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct DetailSection {
     /// Stable id within its parent.
     pub id: String,
@@ -166,6 +169,7 @@ impl DetailSection {
 
 /// What an attachment holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum AttachmentKind {
     /// An image.
     Image,
@@ -192,6 +196,7 @@ impl AttachmentKind {
 
 /// A display-only attachment descriptor. Views must not fetch `reference` automatically.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Attachment {
     /// Stable id within the row.
     pub id: String,
@@ -354,6 +359,7 @@ impl Row {
 
 /// The session's turn status as the conversation view shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum TurnStatus {
     /// Nothing is running.
     #[default]
@@ -378,6 +384,7 @@ impl TurnStatus {
 
 /// A configuration value that distinguishes "not reported" from an explicit harness default.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum ReportedValue {
     /// The server has not said.
     #[default]

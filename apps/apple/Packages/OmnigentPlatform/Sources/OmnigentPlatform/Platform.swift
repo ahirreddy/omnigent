@@ -1,9 +1,9 @@
 public import Foundation
 
 #if os(iOS)
-  import UIKit
+  public import UIKit
 #elseif os(macOS)
-  import AppKit
+  public import AppKit
 #endif
 
 /// Failures of the platform shims.
@@ -61,5 +61,23 @@ public enum ExternalURLOpener {
       let opened = NSWorkspace.shared.open(url)
     #endif
     guard opened else { throw .cannotOpenURL(url) }
+  }
+}
+
+extension NativeImage {
+  /// Decodes raw image bytes and returns the image along with its pixel dimensions.
+  public static func decode(_ data: Data) -> (image: NativeImage, size: CGSize)? {
+    #if os(macOS)
+      guard let image = NSImage(data: data) else { return nil }
+      let pixels = image.representations.first.map {
+        CGSize(width: $0.pixelsWide, height: $0.pixelsHigh)
+      }
+      return (image, pixels ?? image.size)
+    #else
+      guard let image = UIImage(data: data) else { return nil }
+      let size = CGSize(
+        width: image.size.width * image.scale, height: image.size.height * image.scale)
+      return (image, size)
+    #endif
   }
 }

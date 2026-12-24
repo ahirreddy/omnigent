@@ -1,3 +1,5 @@
+import Foundation
+import OmnigentCoreFFI
 import OmnigentPlatform
 
 #if os(macOS)
@@ -113,6 +115,7 @@ private final class UsageTableSlot: NativeSlot {
 final class UsageSessionContent: NativeSlot {
   private let sort = NativeSlot()
   private let table = UsageTableSlot(frame: .zero)
+  private var listView: UsageNativeSessionList?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -125,24 +128,110 @@ final class UsageSessionContent: NativeSlot {
       sort.isHidden = !input.compact
       if input.compact {
         sort.content = input.picker(in: context)
-        let rows = NativeStack()
-        rows.backdrop = ThemeBackdrop(.card(), in: context, radius: Theme.Radius.medium)
-        for (index, session) in input.sessions.enumerated() {
-          if index > 0 { rows.append(contentDivider()) }
-          rows.append(input.row(session, in: context))
-        }
-        table.content = rows
+        let list = listView ?? UsageNativeSessionList(scrolls: false)
+        listView = list
+        list.show(input, in: context)
+        table.content = list
       } else {
         sort.content = nil
+        listView = nil
         let model = MacUsageSessionsTable(
           sessions: input.sessions, order: input.sortOrder, open: input.openSession)
         table.mount(model, in: context)
       }
     #else
       sort.content = input.compact ? input.picker(in: context) : input.columnHeadings(in: context)
-      table.mount(MobileUsageSessions(model: input), in: context)
+      let list = listView ?? UsageNativeSessionList(scrolls: true)
+      listView = list
+      list.show(input, in: context)
+      table.content = list
     #endif
     invalidateMeasurement()
+  }
+}
+
+private final class UsageNativeSessionList: NativeLayoutView {
+  private let list: NativeListView<Int, String>
+  private var input: UsageSessionList?
+  private var sessionsByID: [String: UsageSessionRow] = [:]
+  private var context = NativeViewContext()
+  private var backdrop: ThemeBackdrop?
+
+  init(scrolls: Bool) {
+    list = NativeListView(
+      style: .plain, scrolls: scrolls,
+      rowHeight: .measured(estimated: 68) { _, _ in 68 })
+    super.init(frame: .zero)
+    list.selectionMode = .none
+    list.highlightStyle = .none
+    list.showsSeparators = true
+    list.allowsInnerControlFocus = true
+    list.acceptsFirstResponder = false
+    if scrolls { list.maximumHeight = 650 }
+    list.rowHeight = .measured(estimated: 68) { [weak self] id, width in
+      guard let self, let input = self.input, let session = self.sessionsByID[id] else {
+        return 68
+      }
+      return max(44, ceil(self.rowView(for: session, input: input).contentSizeThatFits(width: width).height))
+    }
+    list.makeRow = { _ in NativeSlot(frame: .zero) }
+    list.configureRow = { [weak self] view, id, _ in
+      guard let self, let slot = view as? NativeSlot, let input = self.input,
+        let session = self.sessionsByID[id]
+      else { return }
+      slot.content = self.rowView(for: session, input: input)
+    }
+    #if os(iOS)
+      list.tableView.accessibilityLabel = "Sessions"
+    #else
+      list.tableView.setAccessibilityLabel("Sessions")
+    #endif
+    addSubview(list)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func show(_ next: UsageSessionList, in context: NativeViewContext) {
+    let layoutChanged = input?.compact != next.compact
+    input = next
+    self.context = context
+    sessionsByID = Dictionary(
+      next.sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    #if os(macOS)
+      if backdrop == nil {
+        let card = ThemeBackdrop(.card(), in: context, radius: Theme.Radius.medium)
+        addSubview(card, positioned: .below, relativeTo: list)
+        backdrop = card
+      } else {
+        backdrop?.configure(.card(), in: context)
+      }
+    #endif
+    list.apply(rows: next.sessions.map(\.id), forceReload: layoutChanged)
+    if layoutChanged { list.invalidateRowHeights() }
+    invalidateMeasurement()
+  }
+
+  private func rowView(for session: UsageSessionRow, input: UsageSessionList) -> NativeView {
+    #if os(iOS)
+      return input.tableRow(session, in: context)
+    #else
+      return input.row(session, in: context)
+    #endif
+  }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    let size = list.preferredSize(in: limit)
+    #if os(iOS)
+      return CGSize(width: size.width, height: max(140, min(650, size.height)))
+    #else
+      return size
+    #endif
+  }
+
+  override func arrange(in rect: CGRect) {
+    backdrop?.place(in: rect)
+    list.place(in: rect)
   }
 }
 
@@ -216,60 +305,320 @@ final class UsageSessionContent: NativeSlot {
       return row
     }
   }
+#endif
 
-  private struct MobileUsageSessions: NativeControlConfiguration {
-    let model: UsageSessionList
-    typealias Coordinator = Void
-    typealias Control = Controller
+// MARK: - MacUsageSessionsTable
 
-    func makeControl(context: Context) -> Controller { Controller(style: .plain) }
-    func refresh(_ control: Controller, context: Context) {
-      control.update(model, in: context.environment)
+#if os(macOS)
+
+  /// A non-editable table field centres its single line within the standard row.
+  private final class UsageValueFieldCell: NSTextFieldCell {
+    override func drawingRect(forBounds bounds: NSRect) -> NSRect {
+      var rect = super.drawingRect(forBounds: bounds)
+      let height = min(rect.height, cellSize.height)
+      rect.origin.y += floor((rect.height - height) / 2)
+      rect.size.height = height
+      return rect
+    }
+  }
+
+  struct MacUsageSessionsTable: NativeControlConfiguration {
+    let sessions: [UsageSessionRow]
+    @NativeValue var order: [KeyPathComparator<UsageSessionRow>]
+    let open: (@MainActor (String) -> Void)?
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    typealias Control = NSScrollView
+    func makeControl(context: Context) -> NSScrollView { context.coordinator.scroll }
+    func refresh(_ scroll: NSScrollView, context: Context) {
+      context.coordinator.apply(self, environment: context.environment)
+    }
+    static func releaseControl(_ scroll: NSScrollView, coordinator: Coordinator) {
+      coordinator.stopClock()
     }
 
-    func measure(_ limit: ControlSizeLimit, control: Controller, context: Context) -> CGSize? {
-      let height = CGFloat(model.sessions.count) * (model.compact ? 72 : 56)
-      return CGSize(width: limit.width ?? 640, height: max(140, min(650, height)))
-    }
+    enum Column: String, CaseIterable {
+      case title, model, harness, updatedAt, cost
 
-    final class Controller: UITableViewController {
-      private var input: UsageSessionList?
-      private var context = NativeViewContext()
-      override func viewDidLoad() {
-        super.viewDidLoad()
-        tableView.register(MobileInspectorContentCell.self, forCellReuseIdentifier: "session")
-        tableView.rowHeight = UITableView.automaticDimension
-        tableView.estimatedRowHeight = 68
-        tableView.backgroundColor = .clear
-        tableView.accessibilityLabel = "Sessions"
+      var heading: String.LocalizationValue {
+        switch self {
+        case .title: "Session"
+        case .model: "Model"
+        case .harness: "Harness"
+        case .updatedAt: "Last active"
+        case .cost: "Cost"
+        }
       }
 
-      func update(_ input: UsageSessionList, in context: NativeViewContext) {
-        let changed = self.input?.sessions != input.sessions || self.input?.compact != input.compact
-        self.input = input
-        self.context = context
-        if changed {
-          tableView.reloadData()
-        } else {
-          for case let cell as MobileInspectorContentCell in tableView.visibleCells {
-            guard let row = tableView.indexPath(for: cell)?.row else { continue }
-            cell.show(input.tableRow(input.sessions[row], in: context))
+      var comparator: KeyPathComparator<UsageSessionRow> {
+        switch self {
+        case .title: KeyPathComparator(\UsageSessionRow.title)
+        case .model: KeyPathComparator(\UsageSessionRow.model)
+        case .harness: KeyPathComparator(\UsageSessionRow.harness)
+        case .updatedAt: KeyPathComparator(\UsageSessionRow.updatedAt)
+        case .cost: KeyPathComparator(\UsageSessionRow.costUSD)
+        }
+      }
+    }
+
+  }
+
+  extension MacUsageSessionsTable {
+    @MainActor
+    final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+      let scroll = NSScrollView()
+      private let table = NSTableView()
+      private var model: MacUsageSessionsTable?
+      private var rows: [UsageSessionRow] = []
+      private var order: [KeyPathComparator<UsageSessionRow>] = []
+      private var locale: Locale?
+      private var enabled = false
+      private var font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+      private var costFont = NSFont.monospacedDigitSystemFont(
+        ofSize: NSFont.systemFontSize, weight: .regular)
+      private var direction: NSUserInterfaceLayoutDirection = .leftToRight
+      private var applyingOrder = false
+      private var clock: Timer?
+
+      override init() {
+        super.init()
+        table.style = .inset
+        table.rowSizeStyle = .custom
+        table.rowHeight = 24
+        table.intercellSpacing = NSSize(width: 17, height: 0)
+        table.usesAlternatingRowBackgroundColors = true
+        table.allowsColumnReordering = false
+        table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        table.setAccessibilityIdentifier("usage-sessions")
+        for field in Column.allCases {
+          let column = NSTableColumn(identifier: .init(field.rawValue))
+          column.minWidth = field == .cost ? 60 : 10
+          column.width = field == .cost ? 80 : 100
+          column.sortDescriptorPrototype = NSSortDescriptor(key: field.rawValue, ascending: true)
+          table.addTableColumn(column)
+        }
+        table.delegate = self
+        table.dataSource = self
+        scroll.autohidesScrollers = true
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = true
+        scroll.documentView = table
+      }
+
+      func apply(_ next: MacUsageSessionsTable, environment: NativeViewContext) {
+        let newOrder = next.order
+        let changed = model?.sessions != next.sessions || order != newOrder
+        let canOpen = next.open != nil && environment.isEnabled
+        let nextFont = environment.font(.body, weight: .regular)
+        let appearanceChanged =
+          locale != environment.locale || enabled != canOpen
+          || font != nextFont || direction != environment.layoutDirection
+        if appearanceChanged {
+          font = nextFont
+          costFont = .monospacedDigitSystemFont(
+            ofSize: font.pointSize,
+            weight: environment.legibilityWeight == .bold ? .semibold : .regular)
+          direction = environment.layoutDirection
+          table.userInterfaceLayoutDirection = direction
+          table.rowHeight = max(24, ceil(font.ascender - font.descender + font.leading) + 8)
+        }
+        model = next
+        enabled = canOpen
+        if table.isEnabled != environment.isEnabled { table.isEnabled = environment.isEnabled }
+        if locale != environment.locale {
+          locale = environment.locale
+          for (column, field) in zip(table.tableColumns, Column.allCases) {
+            column.title = String(localized: field.heading, locale: environment.locale)
+          }
+        }
+        if order != newOrder {
+          order = newOrder
+          applyingOrder = true
+          table.sortDescriptors = newOrder.compactMap { sort in
+            for field in Column.allCases {
+              var comparator = field.comparator
+              comparator.order = sort.order
+              if comparator == sort {
+                return NSSortDescriptor(key: field.rawValue, ascending: sort.order == .forward)
+              }
+            }
+            return nil
+          }
+          applyingOrder = false
+        }
+        if changed { show(next.sessions.sorted(using: newOrder)) }
+        if changed || appearanceChanged { refreshVisible() }
+      }
+
+      private func show(_ next: [UsageSessionRow]) {
+        let reordered = rows.count != next.count || !zip(rows, next).allSatisfy { $0.id == $1.id }
+        guard reordered else {
+          rows = next
+          return
+        }
+        let window = unsafe table.window
+        let responder = window?.firstResponder as? MacPressButton
+        let focused = responder.flatMap { button in
+          let index = table.row(for: button)
+          return rows.indices.contains(index) ? rows[index].id : nil
+        }
+        rows = next
+        table.reloadData()
+        guard let focused, let window else { return }
+        // Revealing the title can scroll the page. Wait until the rows have their new frames.
+        Task { @MainActor [weak self, weak window, weak responder] in
+          guard let self, let window, unsafe table.window === window,
+            window.firstResponder === responder || window.firstResponder === window
+              || window.firstResponder === table
+          else { return }
+          restoreFocus(focused, in: window)
+        }
+      }
+
+      private func restoreFocus(_ id: String, in window: NSWindow) {
+        guard let index = rows.firstIndex(where: { $0.id == id }) else {
+          window.makeFirstResponder(table)
+          return
+        }
+        table.scrollRowToVisible(index)
+        scroll.scrollToVisible(scroll.convert(table.rect(ofRow: index), from: table))
+        if let button = table.view(atColumn: 0, row: index, makeIfNecessary: true) {
+          window.makeFirstResponder(button)
+        }
+      }
+
+      func stopClock() {
+        clock?.invalidate()
+        clock = nil
+      }
+
+      func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+
+      func tableView(_ tableView: NSTableView, sortDescriptorsDidChange old: [NSSortDescriptor]) {
+        guard !applyingOrder, let model else { return }
+        let descriptors = tableView.sortDescriptors
+        let newOrder: [KeyPathComparator<UsageSessionRow>] = descriptors.compactMap { descriptor in
+          guard let key = descriptor.key, let field = Column(rawValue: key) else { return nil }
+          var comparator = field.comparator
+          comparator.order = descriptor.ascending ? .forward : .reverse
+          return comparator
+        }
+        if model.order != newOrder { model.order = newOrder }
+      }
+
+      func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
+
+      func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView?
+      {
+        guard let column, let field = Column(rawValue: column.identifier.rawValue),
+          rows.indices.contains(row)
+        else { return nil }
+        let view =
+          table.makeView(withIdentifier: column.identifier, owner: self)
+          ?? makeCell(field)
+        view.identifier = column.identifier
+        configure(view, field, row: row)
+        return view
+      }
+
+      private func makeCell(_ field: Column) -> NSView {
+        if field == .title {
+          let button = MacPressButton(frame: .zero)
+          button.alignment = .left
+          button.isBordered = false
+          button.font = .systemFont(ofSize: NSFont.systemFontSize)
+          button.lineBreakMode = .byTruncatingTail
+          button.contentTintColor = .controlAccentColor
+          button.target = self
+          button.action = #selector(openSession(_:))
+          return button
+        }
+        let label = NSTextField(labelWithString: "")
+        label.cell = UsageValueFieldCell(textCell: "")
+        label.isEditable = false
+        label.isSelectable = false
+        label.isBordered = false
+        label.drawsBackground = false
+        label.lineBreakMode = .byTruncatingTail
+        label.font =
+          field == .cost
+          ? .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+          : .systemFont(ofSize: NSFont.systemFontSize)
+        return label
+      }
+
+      @objc private func openSession(_ sender: NSButton) {
+        let row = table.row(for: sender)
+        if enabled, rows.indices.contains(row) { model?.open?(rows[row].id) }
+      }
+
+      private func configure(_ view: NSView, _ field: Column, row index: Int) {
+        let row = rows[index]
+        if let button = view as? NSButton {
+          button.font = font
+          button.alignment = direction == .rightToLeft ? .right : .left
+          show(row.title, on: button)
+          return
+        }
+        guard let label = view as? NSTextField else { return }
+        label.font = field == .cost ? costFont : font
+        label.alignment = direction == .rightToLeft ? .right : .left
+        let text: String
+        switch field {
+        case .title: return
+        case .model: text = row.model
+        case .harness: text = row.harness
+        case .cost: text = row.costText
+        case .updatedAt:
+          let now = Date.now
+          let style = Date.AnchoredRelativeFormatStyle(
+            anchor: row.updatedAt, presentation: .named, locale: locale ?? .current)
+          text = style.format(now)
+          if let next = style.discreteInput(after: now) { wake(at: next) }
+        }
+        if label.stringValue != text { label.stringValue = text }
+      }
+
+      private func show(_ title: String, on button: NSButton) {
+        if button.title != title { button.title = title }
+        if button.isEnabled != enabled {
+          // Disabling the responder advances the key loop; do that after the page has updated.
+          if !enabled, unsafe button.window?.firstResponder === button {
+            Task { @MainActor [weak self, weak button] in
+              if self?.enabled == false { button?.isEnabled = false }
+            }
+          } else {
+            button.isEnabled = enabled
           }
         }
       }
 
-      override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        input?.sessions.count ?? 0
+      private func wake(at date: Date) {
+        if let clock, clock.fireDate <= date { return }
+        stopClock()
+        let next = Timer(
+          fireAt: max(date, .now.addingTimeInterval(0.05)), interval: 0, target: self,
+          selector: #selector(tick), userInfo: nil, repeats: false)
+        clock = next
+        RunLoop.main.add(next, forMode: .common)
       }
 
-      override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath)
-        -> UITableViewCell
-      {
-        let cell = tableView.dequeueReusableCell(withIdentifier: "session", for: indexPath)
-        if let input, let holder = cell as? MobileInspectorContentCell {
-          holder.show(input.tableRow(input.sessions[indexPath.row], in: context))
+      @objc private func tick() {
+        clock = nil
+        refreshVisible(dateOnly: true)
+      }
+
+      private func refreshVisible(dateOnly: Bool = false) {
+        let range = table.rows(in: table.visibleRect)
+        guard range.length > 0, range.location < rows.count else { return }
+        for row in range.location..<min(NSMaxRange(range), rows.count) {
+          for (index, field) in Column.allCases.enumerated() where !dateOnly || field == .updatedAt
+          {
+            if let view = table.view(atColumn: index, row: row, makeIfNecessary: false) {
+              configure(view, field, row: row)
+            }
+          }
         }
-        return cell
       }
     }
   }

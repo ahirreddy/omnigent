@@ -715,6 +715,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror",
+ "uniffi",
  "url",
  "uuid",
 ]
@@ -744,6 +745,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "uniffi",
 ]
 
 [[package]]

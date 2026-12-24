@@ -20,6 +20,7 @@ const CELL_HEIGHT: i64 = GRID_STEP * 5;
 
 /// A card's top-left corner on its board.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CanvasPosition {
     /// Points from the board's origin.
     pub x: i64,
@@ -53,6 +54,7 @@ const fn div_round(value: i64, step: i64) -> i64 {
 
 /// The grid point nearest to `(x, y)`, where a dropped card lands.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export(name = "snap_canvas_position"))]
 pub fn snap(x: i64, y: i64) -> CanvasPosition {
     CanvasPosition {
         x: div_round(x, GRID_STEP).saturating_mul(GRID_STEP),

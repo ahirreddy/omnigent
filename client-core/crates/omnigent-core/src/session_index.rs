@@ -13,8 +13,19 @@ use crate::client::sessions::SessionSummary;
 use crate::session_attention::{AttentionTotals, SessionAttention};
 use crate::session_query::{self, SessionFilter};
 
+/// One session's attention after a change.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct SessionAttentionChange {
+    /// The session.
+    pub session_id: String,
+    /// Its attention now; `None` when the session left the list.
+    pub attention: Option<SessionAttention>,
+}
+
 /// What one change to a [`SessionIndex`] altered.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SessionIndexChange {
     /// The matching sessions' ids in display order, when the order or the membership changed.
     pub visible: Option<Vec<String>>,
@@ -22,7 +33,7 @@ pub struct SessionIndexChange {
     pub needs_response: Option<Vec<String>>,
     /// Each session whose attention changed, by id, with its attention now; `None` for a session
     /// that left.
-    pub attention: Vec<(String, Option<SessionAttention>)>,
+    pub attention: Vec<SessionAttentionChange>,
     /// The totals after the change.
     pub totals: AttentionTotals,
 }
@@ -197,15 +208,18 @@ impl SessionIndex {
     fn attention_changes(
         &self,
         before: HashMap<String, Option<SessionAttention>>,
-    ) -> Vec<(String, Option<SessionAttention>)> {
-        let mut changes: Vec<(String, Option<SessionAttention>)> = before
+    ) -> Vec<SessionAttentionChange> {
+        let mut changes: Vec<SessionAttentionChange> = before
             .into_iter()
-            .filter_map(|(id, previous)| {
-                let current = self.attention.get(&id).copied();
-                (current != previous).then_some((id, current))
+            .filter_map(|(session_id, previous)| {
+                let attention = self.attention.get(&session_id).copied();
+                (attention != previous).then_some(SessionAttentionChange {
+                    session_id,
+                    attention,
+                })
             })
             .collect();
-        changes.sort_by(|left, right| left.0.cmp(&right.0));
+        changes.sort_by(|left, right| left.session_id.cmp(&right.session_id));
         changes
     }
 
@@ -425,7 +439,13 @@ mod tests {
             state: AttentionState::Working,
             requests: 0,
         };
-        assert_eq!(change.attention, [("a".to_owned(), Some(working))]);
+        assert_eq!(
+            change.attention,
+            [SessionAttentionChange {
+                session_id: "a".to_owned(),
+                attention: Some(working),
+            }]
+        );
         assert_eq!(change.visible, None);
         assert_eq!(change.totals.working, 1);
 
@@ -436,7 +456,13 @@ mod tests {
             state: AttentionState::Unread,
             requests: 0,
         };
-        assert_eq!(change.attention, [("b".to_owned(), Some(unseen))]);
+        assert_eq!(
+            change.attention,
+            [SessionAttentionChange {
+                session_id: "b".to_owned(),
+                attention: Some(unseen),
+            }]
+        );
         assert_eq!(change.totals.unread, 1);
         let change = index.set_unread(HashSet::new());
         assert_eq!(change.attention.len(), 1);
@@ -452,7 +478,13 @@ mod tests {
         assert_eq!(change.totals.requests, 2);
 
         let change = index.update(Vec::new(), &["b".to_owned(), "unknown".to_owned()]);
-        assert_eq!(change.attention, [("b".to_owned(), None)]);
+        assert_eq!(
+            change.attention,
+            [SessionAttentionChange {
+                session_id: "b".to_owned(),
+                attention: None,
+            }]
+        );
         assert_eq!(change.visible, Some(vec!["a".to_owned()]));
         assert_eq!(change.needs_response, Some(Vec::new()));
         assert_eq!(change.totals.sessions_needing_you, 0);
@@ -478,6 +510,12 @@ mod tests {
         assert_eq!(change.visible, Some(vec!["b".to_owned()]));
         let change = index.reset(vec![titled("b", "Cafe")], HashSet::new());
         assert_eq!(change.visible, None);
-        assert_eq!(change.attention, [("a".to_owned(), None)]);
+        assert_eq!(
+            change.attention,
+            [SessionAttentionChange {
+                session_id: "a".to_owned(),
+                attention: None,
+            }]
+        );
     }
 }

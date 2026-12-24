@@ -86,11 +86,10 @@ impl EntropySource for FixedEntropy {
     }
 }
 
-/// An in-memory [`SecureStore`] that records operations and can be told to fail.
+/// An in-memory [`SecureStore`] that can be told to fail.
 #[derive(Debug, Default)]
 pub(crate) struct MemoryStore {
     pub(crate) items: RefCell<BTreeMap<(String, String), Vec<u8>>>,
-    pub(crate) log: RefCell<Vec<String>>,
     pub(crate) fail_get: Cell<bool>,
     pub(crate) fail_set: Cell<bool>,
     pub(crate) fail_delete: Cell<bool>,
@@ -122,9 +121,6 @@ impl SecureStore for MemoryStore {
         &self,
         key: SecureStoreKey,
     ) -> impl Future<Output = Result<Option<Vec<u8>>, SecureStoreError>> {
-        self.log
-            .borrow_mut()
-            .push(format!("get {}/{}", key.namespace, key.account));
         ready(if self.fail_get.get() {
             Err(Self::failure("get"))
         } else {
@@ -137,9 +133,6 @@ impl SecureStore for MemoryStore {
         key: SecureStoreKey,
         value: Vec<u8>,
     ) -> impl Future<Output = Result<(), SecureStoreError>> {
-        self.log
-            .borrow_mut()
-            .push(format!("set {}/{}", key.namespace, key.account));
         ready(if self.fail_set.get() {
             Err(Self::failure("set"))
         } else {
@@ -149,9 +142,6 @@ impl SecureStore for MemoryStore {
     }
 
     fn delete(&self, key: SecureStoreKey) -> impl Future<Output = Result<(), SecureStoreError>> {
-        self.log
-            .borrow_mut()
-            .push(format!("delete {}/{}", key.namespace, key.account));
         ready(if self.fail_delete.get() {
             Err(Self::failure("delete"))
         } else {
@@ -199,10 +189,6 @@ impl ScriptedTransport {
     /// Takes the recorded requests.
     pub(crate) fn take(&self) -> Vec<HttpRequest> {
         self.requests.take()
-    }
-
-    pub(crate) fn remaining(&self) -> usize {
-        self.replies.borrow().len()
     }
 }
 

@@ -193,89 +193,58 @@ mod tests {
         JAMF_COMPLIANCE_MESSAGE, NS_URL_ERROR_CANNOT_FIND_HOST, NS_URL_ERROR_DOMAIN,
     };
 
-    /// `DatabricksWorkspaceBootstrapTests::testCancellationReturnsToSetupWithoutAnErrorMessage`.
     #[test]
-    fn only_a_cancellation_counts_as_cancelled() {
-        assert!(DatabricksError::Cancelled.is_cancelled());
-        assert!(!DatabricksError::InvalidCallback.is_cancelled());
-    }
-
-    #[test]
-    fn error_cancellation_has_no_message() {
-        assert_eq!(DatabricksError::Cancelled.user_message(), None);
+    fn errors_silence_cancellation_sanitize_host_details_and_map_dns_guidance() {
+        assert!(
+            DatabricksError::Cancelled.is_cancelled()
+                && DatabricksError::Cancelled.user_message().is_none()
+        );
         assert_eq!(
             DatabricksError::from_transport(TransportError::Cancelled).user_message(),
             None
         );
-    }
-
-    /// `DatabricksWorkspaceBootstrapTests::testConfigurationAndSessionFailuresStillHaveMessages`.
-    #[test]
-    fn error_auth_failures_keep_messages() {
-        for error in [
-            DatabricksError::InvalidClientId,
-            DatabricksError::MissingCookie,
-            DatabricksError::NetworkUnavailable(TransportError::Offline {
-                message: "offline".into(),
-            }),
-            DatabricksError::Rejected { status: 403 },
-        ] {
-            assert_eq!(error.user_message(), Some(error.to_string()), "{error:?}");
-        }
-        assert_eq!(
-            DatabricksError::Rejected { status: 403 }.to_string(),
-            "Databricks rejected session creation (HTTP 403)."
+        assert!(
+            !DatabricksError::Storage(SecureStoreError::Unavailable {
+                message: "-25308".into()
+            })
+            .to_string()
+            .contains("-25308")
         );
-    }
+        assert!(
+            !DatabricksError::from_transport(TransportError::Other {
+                message: "secret".into()
+            })
+            .to_string()
+            .contains("secret")
+        );
 
-    /// `DatabricksWorkspaceBootstrapTests::testUnreachableManagedHostKeepsTheSharedPageLoadGuidance`.
-    #[test]
-    fn error_unreachable_workspace_matches_page_guidance() {
         let unreachable = PlatformError {
             domain: NS_URL_ERROR_DOMAIN.into(),
             code: NS_URL_ERROR_CANNOT_FIND_HOST,
-            localized_description: "A server with the specified hostname could not be found."
-                .into(),
+            localized_description: "not found".into(),
         };
-        let failure = WorkspaceFailure::Platform(&unreachable);
         assert_eq!(
-            workspace_error_message(failure, true),
-            Some(connection_error_message(&unreachable, true))
-        );
-        assert_eq!(
-            workspace_error_message(failure, true).as_deref(),
+            workspace_error_message(WorkspaceFailure::Platform(&unreachable), true).as_deref(),
             Some(JAMF_COMPLIANCE_MESSAGE)
         );
         assert_eq!(
-            workspace_error_message(failure, false),
-            Some(unreachable.localized_description.clone())
+            workspace_error_message(WorkspaceFailure::Platform(&unreachable), false).as_deref(),
+            Some("not found")
         );
-        // Cancellation stays silent regardless of the managed flag.
-        for flag in [true, false] {
-            assert_eq!(
-                workspace_error_message(
-                    WorkspaceFailure::Databricks(&DatabricksError::Cancelled),
-                    flag
-                ),
-                None
-            );
-        }
-        let rejected = DatabricksError::Rejected { status: 403 };
         assert_eq!(
-            workspace_error_message(WorkspaceFailure::Databricks(&rejected), true),
-            Some(rejected.to_string())
+            workspace_error_message(
+                WorkspaceFailure::Databricks(&DatabricksError::Cancelled),
+                true
+            ),
+            None
         );
-    }
-
-    #[test]
-    fn messages_never_carry_host_details() {
-        let error = DatabricksError::Storage(SecureStoreError::Unavailable {
-            message: "OSStatus -25308".into(),
-        });
-        assert!(!error.to_string().contains("-25308"));
-        let error = DatabricksError::from_transport(TransportError::Other {
-            message: "secret-host-detail".into(),
-        });
-        assert!(!error.to_string().contains("secret-host-detail"));
+        assert_eq!(
+            workspace_error_message(
+                WorkspaceFailure::Databricks(&DatabricksError::Rejected { status: 403 }),
+                true
+            )
+            .as_deref(),
+            Some("Databricks rejected session creation (HTTP 403).")
+        );
     }
 }

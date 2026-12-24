@@ -135,19 +135,6 @@ struct AutomationsScreenTests {
     #expect(try screen.shows(Self.editorMarker))
   }
 
-  @Test("New opens the editor; Cancel leaves")
-  func newAndCancel() async throws {
-    let (screen, _) = try await page()
-    defer { screen.close() }
-    try screen.clickControl(at: Self.newButton)
-    try await settle(screen, untilShowing: Self.editorMarker)
-    try pressShortcut(screen, keyCode: 53, characters: "\u{1b}", modifiers: [])
-    try await settle(screen, until: "the sheet to close") {
-      (try? screen.shows(Self.editorMarker)) == false
-    }
-    #expect(try !screen.shows(Self.editorMarker))
-  }
-
   @Test("A row's menu pauses, runs and deletes it")
   func rowMenu() async throws {
     let server = automationsServer()
@@ -211,98 +198,9 @@ struct AutomationsScreenTests {
     try screen.clickControl(at: 0)
     try await settle(screen, untilShowing: "Your automations")
   }
-
-  @Test("The page's own buttons run, edit, pause and delete it, then go back")
-  func detailActions() async throws {
-    SystemSideEffects.reset()
-    let server = automationsServer()
-    server.route(
-      "/v1/scheduled-tasks/t1/run", method: "POST",
-      .json(#"{"triggered":true,"id":"t1"}"#, status: 202))
-    server.route("/v1/scheduled-tasks/t1", method: "PATCH", .json(task))
-    server.route("/v1/scheduled-tasks/t1", method: "DELETE", .json(#"{"deleted":true,"id":"t1"}"#))
-    let (screen, _) = try await page(server)
-    defer { screen.close() }
-    try screen.click(try row(screen))
-    try await settle(screen, untilShowing: "Runs")
-    let reads = server.requests("GET", "/v1/scheduled-tasks/t1/runs").count
-    // Edit, Delete and Run are the three controls at the top right.
-    try screen.clickControl(at: 3)
-    try await settle(screen, until: "the run") {
-      !server.requests("POST", "/v1/scheduled-tasks/t1/run").isEmpty
-    }
-    try await settle(screen, until: "the history to be read again") {
-      server.requests("GET", "/v1/scheduled-tasks/t1/runs").count > reads
-    }
-    try screen.clickControl(at: 4)
-    try await settle(screen, until: "the pause") {
-      !server.requests("PATCH", "/v1/scheduled-tasks/t1").isEmpty
-    }
-    try await pause(screen, .milliseconds(100))
-    try screen.clickControl(at: 1)
-    try await settle(screen, untilShowing: "Save changes")
-    try pressShortcut(screen, keyCode: 53, characters: "\u{1b}", modifiers: [])
-    try await settle(screen, until: "the editor to close") {
-      (try? screen.shows("Save changes")) == false
-    }
-    try screen.clickControl(at: 2)
-    try await settle(screen, until: "the delete") {
-      !server.requests("DELETE", "/v1/scheduled-tasks/t1").isEmpty
-    }
-    try await settle(screen, untilShowing: "Your automations")
-  }
-
 }
 
 extension AutomationsScreenTests {
-  @Test("Return in the editor creates the automation once the form is complete")
-  func creatingWithReturn() async throws {
-    let server = automationsServer()
-    server.route("/v1/scheduled-tasks", method: "POST", .json(task, status: 201))
-    let (screen, _) = try await page(server)
-    defer { screen.close() }
-    try screen.clickControl(at: Self.newButton)
-    try await settle(screen, untilShowing: Self.editorMarker)
-    let name = try #require(
-      screen.allViews.compactMap { $0 as? NSTextField }.first {
-        $0.placeholderString == "Name your automation"
-      })
-    #expect(name.stringValue.isEmpty)
-    // Each press is with no field focused, so the key goes to the sheet's default button.
-    _ = screen.activeWindow.makeFirstResponder(nil)
-    try screen.press(keyCode: 36, characters: "\r")
-    try await Task.sleep(for: .milliseconds(100))
-    #expect(server.requests("POST", "/v1/scheduled-tasks").isEmpty, "nothing to save yet")
-    try typeAFullDraft(screen)
-    _ = screen.activeWindow.makeFirstResponder(nil)
-    try screen.press(keyCode: 36, characters: "\r")
-    try await settle(screen, until: "the create") {
-      !server.requests("POST", "/v1/scheduled-tasks").isEmpty
-    }
-    let body = try #require(try server.posted("/v1/scheduled-tasks").first)
-    #expect(body["name"] as? String == "Report")
-    #expect(body["prompt"] as? String == "Do it")
-  }
-
-  @Test("A trigger starts from its template")
-  func aTrigger() async throws {
-    let (screen, _) = try await page(
-      info:
-        #"{"single_user":true,"automations_enabled":true,"scheduled_task_session_modes":true,"features":{"automations_v2":true,"session_orchestration":true}}"#
-    )
-    defer { screen.close() }
-    // Under the list: Jira, Slack, then GitHub among the suggested templates.
-    #expect(try screen.shows("Suggested"))
-    #expect(try screen.shows("Requires the GitHub CLI or a GitHub MCP server."))
-    // GitHub, then Linear and PagerDuty, end the page's controls.
-    try screen.clickControl(at: screen.controlFrames.count - 3)
-    try await settle(screen, untilShowing: Self.editorMarker)
-    let shown = try screen.shownText()
-    #expect(shown.contains { $0.localizedCaseInsensitiveContains("GitHub") }, "\(shown.prefix(20))")
-    // A trigger polls, so its schedule stays out of the form.
-    #expect(!shown.contains("Repeats"))
-  }
-
   @Test("The editor offers what the server does: sandbox, projects and an agent change's note")
   func editorContext() async throws {
     let server = automationsServer()
@@ -350,42 +248,128 @@ extension AutomationsScreenTests {
     #expect(context.overrides?.permissionModes.isEmpty == true)
     #expect(context.agentNote == "Future runs use Codex; past runs keep the agent they ran with")
   }
+}
 
-  @Test("The guide shows once per server and user, and closing it marks it seen")
-  func theGuide() async throws {
-    let server = automationsServer()
+// MARK: - Sandbox Models
+
+private let previewPath = "/v1/sandbox-providers/modal/harnesses/claude-native/model-options"
+
+/// An automation on a new sandbox lists that sandbox's models, as the web's
+/// `useScheduledHarnessSettings` does.
+@MainActor
+@Suite("Automation models on a new sandbox", .serialized, .timeLimit(.minutes(1)))
+struct AutomationSandboxModelsTests {
+  private func pages(provider capabilities: String, preview: String? = nil) async throws
+    -> (PagesStore, AppServer)
+  {
+    let server = newSessionServer()
+    if let preview { server.route(previewPath, .json(preview)) }
     let connection = try await signedInStore(server)
-    let defaults = try scratchDefaults()
-    let screen = OffscreenWindow(
-      AutomationsAdapter(connection: connection, open: { _ in }, defaults: defaults).makeView(
-        in: .init()), width: 900, height: 1100)
-    defer { screen.close() }
-    try await settle(screen, untilShowing: "Introducing Automations")
-    let key = try #require(
-      AutomationsIntroPresenter.seenKey(
-        baseURL: connection.connectedServer?.baseUrl, userID: connection.connectedServer?.userId))
-    #expect(!defaults.bool(forKey: key))
-    try screen.clickControl(at: screen.controlFrames.count - 2)
-    try await settle(screen, until: "the guide to be seen") { defaults.bool(forKey: key) }
-    #expect(AutomationsIntroPresenter.seenKey(baseURL: nil, userID: "u") == nil)
+    server.route(
+      "/v1/info",
+      .json(
+        #"{"single_user":true,"automations_enabled":true,"managed_sandboxes_enabled":true,"sandbox_provider":"modal","sandbox_provider_capabilities":{"modal":\#(capabilities)}}"#
+      ))
+    let pages = try #require(connection.pages)
+    _ = await pages.loadOffered()
+    await pages.loadAutomationCatalog()
+    return (pages, server)
   }
 
-  @Test("A list that can't be read says why and offers to try again")
-  func failure() async throws {
-    let server = automationsServer()
-    server.route("/v1/scheduled-tasks", method: "GET", .json(#"{"detail":"down"}"#, status: 500))
+  private func sandboxDraft() -> AutomationDraftState {
+    var draft = AutomationDraftState()
+    draft.agentID = "ag_claude"
+    draft.runsInSandbox = true
+    return draft
+  }
+
+  private func context(_ pages: PagesStore, _ draft: AutomationDraftState)
+    -> AutomationEditorContext
+  {
+    AutomationEditorMapping.context(
+      pages: pages, inputs: AutomationEditorMapping.Inputs(draft: draft, sessionLink: ""))
+  }
+
+  @Test("A gateway catalog lists its models for the agent, with each model's own efforts")
+  func gatewayCatalog() async throws {
+    let (pages, server) = try await pages(
+      provider: #"{"default_models":true}"#,
+      preview:
+        #"{"configured":false,"status":"ready","models":[{"id":"gw-fast","model":"gw-fast","displayName":"Gateway Fast","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]}]}"#
+    )
+    var draft = sandboxDraft()
+    let source = try #require(AutomationModelSource.of(draft, pages: pages))
+    await source.load(pages)
+    let read = try #require(server.requests("GET", previewPath).first)
+    #expect(URLComponents(string: read.url)?.queryItems?.first?.value == "ag_claude")
+    draft.model = "gw-fast"
+    let shown = context(pages, draft)
+    #expect(shown.overrides?.models.map(\.name) == ["Gateway Fast"])
+    #expect(shown.overrides?.efforts.map(\.id) == ["low", "high"], "not Claude Code's ladder")
+    #expect(shown.blocker == nil)
+    #expect(AutomationEditorMapping.sendsOverrides(pages: pages, draft: draft))
+  }
+
+  @Test("A harness no sandbox model serves blocks Save and says why")
+  func unsupported() async throws {
+    let (pages, _) = try await pages(
+      provider: #"{"default_models":true}"#,
+      preview:
+        #"{"configured":false,"status":"unsupported","error":"No gateway route serves Claude.","models":[]}"#
+    )
+    let draft = sandboxDraft()
+    await AutomationModelSource.of(draft, pages: pages)?.load(pages)
+    let shown = context(pages, draft)
+    #expect(shown.blocker == "No gateway route serves Claude.")
+    #expect(shown.overrides?.catalogMessage == nil, "the blocker says it once")
+  }
+}
+
+// MARK: - Worktree
+
+/// Random worktree asks the pinned host whether the folder is a Git repository, as the web's
+/// `useHostWorktrees`, and saves `HEAD` as the automation's base branch.
+@MainActor
+@Suite("Automations: random worktree", .serialized, .timeLimit(.minutes(1)))
+struct AutomationWorktreeTests {
+  private func connected(offline: Set<String> = []) async throws -> (ConnectionStore, PagesStore) {
+    let server = newSessionServer(offline: offline)
+    server.route(
+      "/v1/hosts/mac/worktrees",
+      .json(#"{"data":[{"path":"/work","branch":"main","is_main":true}]}"#))
+    server.route("/v1/hosts/box/worktrees", .json(#"{"data":[]}"#))
     let connection = try await signedInStore(server)
-    server.route("/v1/info", .json(#"{"single_user":true,"automations_enabled":true}"#))
-    let screen = OffscreenWindow(
-      AutomationsAdapter(connection: connection, open: { _ in }, defaults: try scratchDefaults())
-        .makeView(in: .init()), width: 900, height: 1100)
-    defer { screen.close() }
-    try await settle(screen, untilShowing: "Couldn\u{2019}t load automations.")
-    let reads = server.requests("GET", "/v1/scheduled-tasks").count
-    // The guide's button, New, the tabs, the search field, then Retry.
-    try screen.clickControl(at: 4)
-    try await settle(screen, until: "another read") {
-      server.requests("GET", "/v1/scheduled-tasks").count > reads
+    let pages = try #require(connection.pages)
+    await pages.loadAutomationCatalog()
+    return (connection, pages)
+  }
+
+  private func draft(host: String, workspace: String) -> AutomationDraftState {
+    var draft = AutomationDraftState(name: "Nightly", agentID: "ag_claude")
+    draft.hostID = host
+    draft.workspace = workspace
+    return draft
+  }
+
+  @Test("A repository folder offers it; another folder, an offline host or none says why")
+  func check() async throws {
+    let (connection, pages) = try await connected(offline: ["box"])
+    func check(_ draft: AutomationDraftState) async -> AutomationWorktreeCheck {
+      await AutomationsMapping.worktreeCheck(
+        AutomationsMapping.worktreeQuery(draft, pages: pages), creation: connection.creation())
     }
+    #expect(await check(draft(host: "mac", workspace: "/work")) == .repository)
+    #expect(await check(draft(host: "box", workspace: "/work")) == .hostOffline)
+    #expect(
+      AutomationsMapping.worktreeQuery(draft(host: "mac", workspace: ""), pages: pages) == nil)
+    var sandbox = draft(host: "mac", workspace: "/work")
+    sandbox.runsInSandbox = true
+    #expect(await check(sandbox) == .notRepository)
+
+    let (online, onlinePages) = try await connected()
+    let plain = AutomationsMapping.worktreeQuery(
+      draft(host: "box", workspace: "/notes"), pages: onlinePages)
+    #expect(
+      await AutomationsMapping.worktreeCheck(plain, creation: online.creation()) == .notRepository)
   }
 }

@@ -12,6 +12,8 @@ use crate::http::HttpTransport;
 
 /// A viewer-owned draft, placed on a thread or shown separately if its anchor was lost.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "PendingReviewDraft"))]
 pub struct Draft {
     /// Provider's opaque comment ID.
     pub id: String,
@@ -31,6 +33,8 @@ pub struct Draft {
 
 /// The review the provider currently attributes to this account.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "PendingReviewSummary"))]
 pub struct Review {
     /// Provider review ID that every mutation is bound to.
     pub id: String,
@@ -67,6 +71,8 @@ struct Read {
 
 /// A scoped provider read, including incomplete draft listings.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "PendingReviewPage"))]
 pub struct Page {
     /// Head shown when the read was made.
     pub head_sha: String,
@@ -124,7 +130,9 @@ fn page(payload: Value) -> Result<Page, SessionError> {
 }
 
 /// A typed native pending-review operation. The caller supplies the PR separately.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "PendingReviewChange"))]
 pub enum Change {
     /// Start a review on the displayed head.
     Start {
@@ -190,7 +198,9 @@ pub enum Change {
 }
 
 /// The provider disposition chosen when submitting a review.
-#[derive(Debug, Copy, Clone)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "PendingReviewEvent"))]
 pub enum Event {
     /// Post a review with a comment.
     Comment,

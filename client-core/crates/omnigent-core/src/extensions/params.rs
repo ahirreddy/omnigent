@@ -160,6 +160,8 @@ pub fn storage_key_param(params: Option<&Value>) -> Result<String, ExtensionHost
 
 /// A value to store under a key.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "ExtensionStorageWrite"))]
 pub struct StorageWrite {
     /// The key.
     pub key: String,

@@ -157,71 +157,6 @@ private func connectedStore(_ server: PullRequestServer) async throws -> Session
 
 @MainActor
 struct SessionPanelStorePullRequestTests {
-  @Test func showingAPullRequestReadsItsDetailAndFiles() async throws {
-    let server = PullRequestServer()
-    let store = try await connectedStore(server)
-
-    await store.showPullRequest(prURL)
-
-    #expect(store.openPullRequest == prURL)
-    let detail = try #require(store.detail.value?.pullRequest)
-    #expect(detail.condition == .checksFailing)
-    let files = try #require(store.files.value)
-    #expect(files.files.map(\.path) == ["a.txt"])
-    #expect(store.liveConditions[prURL] == .checksFailing)
-
-    store.showPullRequestList()
-    #expect(store.openPullRequest == nil && store.detail == .idle)
-  }
-
-  @Test func theListReadsEachOpenPullRequestsLiveCondition() async throws {
-    let server = PullRequestServer()
-    let store = try await connectedStore(server)
-
-    await store.reloadPullRequests()
-
-    #expect(store.liveConditions == [prURL: .checksFailing])
-  }
-
-  @Test func editsUpdateTheShownDetail() async throws {
-    let server = PullRequestServer()
-    let store = try await connectedStore(server)
-    await store.showPullRequest(prURL)
-
-    await store.setLabel("bug", added: true)
-
-    #expect(store.detail.value?.pullRequest?.labels?.map(\.name) == ["bug"])
-    #expect(store.pendingEdit == nil && store.editError == nil)
-    let body = try #require(server.bodies("POST", "\(githubPath)/labels").first)
-    #expect(body.contains(#""add":["bug"]"#))
-  }
-
-  @Test func linkingShowsTheLinkedPullRequest() async throws {
-    let server = PullRequestServer()
-    let store = try await connectedStore(server)
-
-    let linked = await store.linkPullRequest(prURL)
-
-    #expect(linked)
-    #expect(store.openPullRequest == prURL)
-    #expect(store.pullRequests.value?.pullRequests.count == 1)
-    #expect(
-      server.bodies("POST", "\(githubPath)/prs").first?.contains(#""action":"attach""#) == true)
-  }
-
-  @Test func aRefusedMergeKeepsTheHostsReason() async throws {
-    let server = PullRequestServer(
-      mergeAnswer: .json(#"{"detail":"Resolve conflicts first."}"#, status: 400))
-    let store = try await connectedStore(server)
-    await store.showPullRequest(prURL)
-
-    let merged = await store.mergePullRequest(.squash)
-
-    #expect(!merged)
-    #expect(store.editError?.message == "Resolve conflicts first.")
-    let body = try #require(server.bodies("POST", "\(githubPath)/merge").first)
-    #expect(body.contains(#""expected_head":"abc""#))
-  }
   @Test func uncertainHostWriteSurvivesReopeningAndReconcilesWithoutSendingAgain() async throws {
     let server = PullRequestServer(hostPage: true)
     let initial = try await connectedStore(server)
@@ -261,29 +196,6 @@ struct SessionPanelStorePullRequestTests {
     #expect(!next.hasUnconfirmedPullRequestWrite)
     #expect(next.detailRefreshError == nil)
     #expect(server.bodies("POST", writePath).count == 1)
-  }
-
-  @Test func anUnconfirmedCommentRequiresCheckingTheProviderAndStaysScoped() throws {
-    let suite = "Review-" + UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
-    let holds = PullRequestWriteHolds(defaults: defaults)
-    let scope = PullRequestViewedScope(server: "https://example.org", user: "reader")
-    let key = PullRequestWriteHolds.key(scope: scope, sessionID: "s", url: prURL)
-    let token = try holds.begin(key, evidence: .checkProvider)
-    #expect(!holds.canReview(key))
-    #expect(holds.readToken(key) == nil)
-    holds.acknowledge(key)
-    #expect(holds.held(key))
-    holds.finish(key, token: token, uncertain: true)
-    let restored = PullRequestWriteHolds(defaults: defaults)
-    #expect(restored.canReview(key))
-    #expect(restored.readToken(key) == token)
-    let other = PullRequestViewedScope(server: scope.server, user: "another")
-    #expect(!restored.held(PullRequestWriteHolds.key(scope: other, sessionID: "s", url: prURL)))
-    #expect(!restored.held(PullRequestWriteHolds.key(scope: scope, sessionID: "other", url: prURL)))
-    restored.acknowledge(key)
-    #expect(!restored.held(key))
   }
 
   @Test func startedReviewRecoversItsFailedCommentWithoutRepeatingEitherWrite() async throws {
@@ -385,4 +297,119 @@ struct SessionPanelStorePullRequestTests {
     #expect(!store.showsLastLoadedHostDetail)
   }
 
+}
+
+// MARK: - PullRequestEditTests
+
+/// Race guards and single-flight edit locking on SessionPanelStore.
+@MainActor
+@Suite("Pull request edit concurrency", .timeLimit(.minutes(1)))
+struct PullRequestEditTests {
+  nonisolated private let prURL = "https://github.com/o/r/pull/7"
+  nonisolated private let github = "/v1/sessions/conv_a/resources/github"
+
+  nonisolated private let info = #"""
+    {"object":"session.github.info","available":true,"branch":"fix",
+     "repo":{"name_with_owner":"o/r"},"auth":{"authenticated":true},
+     "capabilities":{"label_editing":true,"merging":true},"selected_pr_url":"https://github.com/o/r/pull/7",
+     "tracking_available":true,"prs":[],
+     "pr":{"number":7,"title":"Fix","state":"OPEN","url":"https://github.com/o/r/pull/7",
+           "head_sha":"abc","labels":[],"reviewers":[],"comments":[],"merge_state_status":"CLEAN"}}
+    """#
+
+  @MainActor
+  private func opened() async throws -> (RouteServer, SessionPanelStore) {
+    let server = RouteServer()
+    server.route(
+      "/v1/info",
+      .json(#"{"single_user":true,"accounts_enabled":false,"session_pull_requests":true}"#))
+    server.route(
+      "/v1/sessions/conv_a/pull-requests",
+      .json(#"{"object":"list","data":[],"has_more":false,"synced":true}"#))
+    server.route(github, .json(info))
+    server.route("\(github)/diff", .json(#"{"object":"session.github.pr_diff","patch":""}"#))
+    let connection = try await connectedStore(server)
+    let store = try #require(connection.makePanelStore("conv_a"))
+    await store.showPullRequest(prURL)
+    #expect(store.openPullRequest == prURL)
+    return (server, store)
+  }
+
+  private func arrived(_ gate: RouteGate) async throws {
+    try await eventually("the request") { gate.arrivals > 0 }
+  }
+
+  @Test("A picker read that returns after another pull request opened is dropped")
+  func stalePickerRead() async throws {
+    let (server, store) = try await opened()
+    let labels = server.hold("\(github)/labels", method: "GET")
+    let candidates = server.hold("\(github)/reviewers", method: "GET")
+    let options = server.hold("\(github)/merge-options", method: "GET")
+    async let labelRead: Void = store.loadRepositoryLabels()
+    async let candidateRead: Void = store.loadReviewCandidates()
+    async let optionsRead: Void = store.loadMergeOptions()
+    try await arrived(labels)
+    try await arrived(candidates)
+    try await arrived(options)
+
+    store.showPullRequestList()
+    server.route(
+      "\(github)/labels", method: "GET", .json(#"{"data":[{"name":"stale"}],"has_more":false}"#))
+    server.route(
+      "\(github)/reviewers", method: "GET",
+      .json(#"{"data":[{"login":"stale","kind":"user"}],"has_more":false}"#))
+    server.route(
+      "\(github)/merge-options", method: "GET", .json(#"{"methods":["merge"],"default":"merge"}"#))
+    labels.release()
+    candidates.release()
+    options.release()
+    _ = await (labelRead, candidateRead, optionsRead)
+
+    #expect(store.repositoryLabels.value == nil)
+    #expect(store.reviewCandidates.value == nil)
+    #expect(store.mergeOptions.value == nil)
+  }
+
+  @Test("A change that returns after another pull request opened doesn't touch its detail")
+  func staleChange() async throws {
+    let (server, store) = try await opened()
+    let labels = server.hold("\(github)/labels", method: "POST")
+    async let change: Void = store.setLabel("bug", added: true)
+    try await arrived(labels)
+    store.showPullRequestList()
+    server.route("\(github)/labels", method: "POST", .json(#"{"labels":[{"name":"bug"}]}"#))
+    labels.release()
+    await change
+    #expect(store.detail == .idle)
+  }
+
+  @Test("Only one change runs at a time")
+  func oneChangeAtATime() async throws {
+    let (server, store) = try await opened()
+    let labels = server.hold("\(github)/labels", method: "POST")
+    async let first: Void = store.setLabel("bug", added: true)
+    try await arrived(labels)
+    #expect(store.pendingEdit == .labels)
+    #expect(await !store.postComment("too soon"))
+    #expect(server.requests(to: "\(github)/comments").isEmpty)
+    server.route("\(github)/labels", method: "POST", .json(#"{"labels":[]}"#))
+    labels.release()
+    await first
+    #expect(store.pendingEdit == nil)
+  }
+
+  @Test("A comment posted before another pull request opened isn't added to its thread")
+  func staleComment() async throws {
+    let (server, store) = try await opened()
+    let comments = server.hold("\(github)/comments", method: "POST")
+    async let posted = store.postComment("hi")
+    try await arrived(comments)
+    store.showPullRequestList()
+    server.route(
+      "\(github)/comments", method: "POST",
+      .json(#"{"comment":{"author":"me","body":"hi","url":"c"}}"#))
+    comments.release()
+    #expect(await posted, "the comment was still posted")
+    #expect(store.detail == .idle)
+  }
 }

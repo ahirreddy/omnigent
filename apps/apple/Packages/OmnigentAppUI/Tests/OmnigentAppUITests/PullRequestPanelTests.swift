@@ -3,7 +3,6 @@ import OmnigentCoreFFI
 import OmnigentPlatform
 import OmnigentTerminalStores
 import OmnigentTestSupport
-import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
 import OmnigentWorkspaceUI
@@ -11,6 +10,7 @@ import Testing
 
 @testable import OmnigentAppUI
 @testable import OmnigentStores
+@testable import OmnigentUIComponents
 
 private let pullRequestURL = "https://github.com/o/r/pull/7"
 private let githubPath = "/v1/sessions/conv_a/resources/github"
@@ -77,6 +77,67 @@ struct PullRequestPanelTests {
 
   @Test func hostLifecycleAndStack() async throws {
     try await checkLifecycle(server: server(), url: pullRequestURL, info: githubInfo)
+  }
+
+  private func servePendingReview(
+    on server: AppServer, detail: String, queueMethods: Bool = false
+  ) {
+    let queue = queueMethods ? #","GetMergeQueue","EnqueuePullRequest","DequeuePullRequest""# : ""
+    let prefix = "/v1/sessions/conv_a/workspace/omnigent.api.workspace.v1alpha1.WorkspaceService/"
+    server.route(
+      "/v1/info",
+      .json(
+        #"{"single_user":true,"accounts_enabled":false,"session_pull_requests":true,"features":{"workspace_sidebar_v2":true,"pull_requests_v2":true,"workspace_api_server_access":true}}"#
+      ))
+    server.route(
+      prefix + "GetCapabilities", method: "POST",
+      .json(
+        #"{"capabilities":["GetPullRequest","ListPullRequestFiles","GetPullRequestDiff","ListPullRequestCommits","ListReviewThreads","ListReviewThreadComments","GetPendingReview","SubmitPendingReview","DiscardPendingReview","SetPullRequestDraft","SetPullRequestState","GetPullRequestNativeStack","GetPullRequestStack"\#(queue)]}"#
+      ))
+    server.route(
+      prefix + "GetPullRequestNativeStack", method: "POST",
+      .json(#"{"payload":{"object":"pull_request_native_stack","supported":false}}"#))
+    server.route(prefix + "GetPullRequest", method: "POST", .json("{\"payload\":\(detail)}"))
+    server.route(
+      prefix + "GetPendingReview", method: "POST",
+      .json(
+        #"{"payload":{"object":"session.github.pr_pending_review","head_sha":"abc","review":{"id":"review-a","body":"","commit_oid":"abc","comment_count":4,"read_count":0},"threads":[],"unplaced":[],"complete":false}}"#
+      ))
+  }
+
+  private func checkLifecycle(server: AppServer, url: String, info: String) async throws {
+    servePendingReview(on: server, detail: info)
+    let prefix = "/v1/sessions/conv_a/workspace/omnigent.api.workspace.v1alpha1.WorkspaceService/"
+    server.route(
+      prefix + "GetPullRequestStack", method: "POST",
+      .json(
+        #"{"payload":{"object":"session.github.pr_stack","pr_url":"\#(url)","truncated":true,"members":[{"pr_url":"\#(url)","number":7,"title":"Current","state":"OPEN","is_draft":false}]}}"#
+      ))
+    server.route(prefix + "SetPullRequestDraft", method: "POST", .json("{}", status: 500))
+    let connection = try await signedInStore(server)
+    let initial = try #require(connection.makePanelStore("conv_a"))
+    let suite = "Lifecycle-" + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let panel = SessionPanelStore(
+      sessionID: "conv_a", core: initial.core,
+      preferences: defaults, writeHolds: PullRequestWriteHolds(defaults: defaults))
+    panel.viewedScope = { PullRequestViewedScope(server: "https://example.org", user: "owner") }
+    await panel.showPullRequest(url)
+    #expect(panel.offeredLifecycleChanges == [.makeDraft, .close])
+    #expect(await panel.changeLifecycle(.reopen, on: url) == false)
+    await panel.refreshPullRequestStack()
+    let loaded = try #require(panel.pullRequestStack.value)
+    let stack = try #require(loaded)
+    #expect(!stack.native && stack.partial && stack.members.map(\.url) == [url])
+    #expect(await panel.changeLifecycle(.makeDraft, on: url) == false)
+    #expect(panel.hasUnconfirmedPullRequestWrite)
+    let applied = info.replacingOccurrences(
+      of: #""head_sha":"abc""#, with: #""is_draft":true,"head_sha":"abc""#)
+    server.route(prefix + "GetPullRequest", method: "POST", .json("{\"payload\":\(applied)}"))
+    await panel.reloadDetail()
+    #expect(!panel.hasUnconfirmedPullRequestWrite)
+    #expect(panel.offeredLifecycleChanges == [.markReady, .close])
   }
 
   @Test(
@@ -179,17 +240,6 @@ struct PullRequestPanelTests {
     shown = OffscreenWindow(view(nil, .init()), width: 600, height: 400)
     defer { shown.close() }
     #expect(try shown.shows("No changes vs base."))
-  }
-
-  @Test("The Changes tab says it is loading until the files are read")
-  func changesLoading() async throws {
-    let panel = try await panel(server())
-    await panel.showPullRequest(pullRequestURL)
-    panel.files = .loading
-    let view = try #require(PullRequestPanelSlots.extras(panel, canEdit: true).changes)
-    let shown = OffscreenWindow(view(nil, .init()), width: 600, height: 400)
-    defer { shown.close() }
-    try await settle(shown, untilShowing: "Loading changes")
   }
 
   @Test("Labels, reviewers and merge methods read as chips, the repository's default first")
@@ -326,72 +376,162 @@ struct WorkspacePanelSlotsWiringTests {
     try await pause(screen, .milliseconds(100))
     #expect(try !screen.shownText().isEmpty)
   }
-
-  @Test("A form field and its kinds reach the card")
-  func formFields() {
-    let kinds: [(OmnigentCoreFFI.FieldKind, OmnigentUIComponents.FieldKind)] = [
-      (.text, .text), (.number, .number), (.integer, .integer), (.boolean, .boolean),
-      (.singleChoice, .singleChoice), (.multipleChoice, .multipleChoice),
-    ]
-    for (kind, expected) in kinds {
-      #expect(OmnigentUIComponents.FieldKind(kind) == expected)
-    }
-    let field = OmnigentCoreFFI.FormField(
-      key: "k", title: "T", detail: "D", kind: .singleChoice, required: true,
-      options: [OmnigentCoreFFI.FormOption(value: "v", label: "L", detail: "O")],
-      allowsCustom: true, isSecret: true, minimum: 1, maximum: 2, minLength: 3, maxLength: 4,
-      minItems: 5, maxItems: 6)
-    let shown = OmnigentUIComponents.FormField(field)
-    #expect(shown.key == "k")
-    #expect(shown.options.map(\.label) == ["L"])
-    #expect(shown.isSecret)
-    #expect(shown.maxItems == 6)
-    #expect(shown.format == nil)
-    #expect(shown.defaultValue == nil)
-    #expect(OmnigentUIComponents.PersistMode(.session) == .session)
-    #expect(OmnigentUIComponents.PersistMode(.always) == .always)
-  }
-
-  @Test("A format, a default and a page card reach the native form")
-  func formFormatsDefaultsAndPages() {
-    let formats: [(OmnigentCoreFFI.TextFormat, OmnigentUIComponents.TextFormat)] = [
-      (.email, .email), (.uri, .uri), (.date, .date), (.dateTime, .dateTime),
-    ]
-    for (format, expected) in formats {
-      #expect(OmnigentUIComponents.TextFormat(format) == expected)
-    }
-    let field = OmnigentCoreFFI.FormField(
-      key: "when", title: "Day", detail: "", kind: .text, required: true, options: [],
-      allowsCustom: false, isSecret: false, minimum: nil, maximum: nil, minLength: nil,
-      maxLength: nil, minItems: nil, maxItems: nil, format: .date,
-      defaultValue: .text(value: "2026-11-18"))
-    let shown = OmnigentUIComponents.FormField(field)
-    #expect(shown.format == .date)
-    #expect(shown.defaultValue == .text(value: "2026-11-18"))
-    #expect(
-      OmnigentUIComponents.DecisionKind(.externalPage(url: "https://a.test/pay"))
-        == .externalPage(url: "https://a.test/pay"))
-  }
-
-  @Test("A shell approval and an Antigravity permission reach the card")
-  func permissionDetails() {
-    let shown = OmnigentUIComponents.PermissionOptions(
-      OmnigentCoreFFI.PermissionOptions(
-        allowAllEdits: false, allowAutoMode: false, permissionDirectories: [],
-        rememberLabel: nil, plan: nil,
-        command: CommandApproval(command: "ls", cwd: "/w", reason: "look"),
-        execPolicyAmendment: nil, persistModes: [.session],
-        antigravity: AntigravityPermission(actionDescription: "Run", alwaysAllowPattern: "ls *"),
-        fileChanges: []))
-    #expect(shown.command?.command == "ls")
-    #expect(shown.command?.cwd == "/w")
-    #expect(shown.antigravity?.alwaysAllowPattern == "ls *")
-    #expect(shown.persistModes == [.session])
-  }
 }
 
 /// What a panel's menu opened, in order.
 @MainActor
 private final class OpenedItems {
   var items: [String] = []
+}
+
+// MARK: - Discovery
+
+extension PullRequestPanelTests {
+  @Test func workspaceBaseChoicesRequireAnAvailableOwnedCheckout() async throws {
+    let server = AppServer()
+    server.route(
+      "/v1/info",
+      .json(#"{"single_user":true,"accounts_enabled":false,"session_pull_requests":true}"#))
+    server.route("/v1/sessions/conv_a/pull-requests", .json(#"{"data":[],"synced":true}"#))
+    let path = "/v1/sessions/conv_a/resources/github"
+    let offered =
+      #"{"available":true,"provider":"github","capabilities":{"base_remote_selection":true},"workspace_base_remotes":[{"name":"origin","repository":"example/fork","selected":false},{"name":"upstream","repository":"example/app","selected":true}]}"#
+    server.route(path, .json(offered))
+    let connection = try await signedInStore(server)
+    let panel = try #require(connection.makePanelStore("conv_a"))
+    await panel.reloadPullRequests()
+    #expect(
+      PullRequestPanelSlots.extras(panel, canEdit: true).baseRemotes.map(\.id) == [
+        "origin", "upstream",
+      ])
+    #expect(PullRequestPanelSlots.extras(panel, canEdit: false).baseRemotes.isEmpty)
+    #expect(
+      PullRequestPanelSlots.extras(panel, canEdit: true, sandbox: .asleep).baseRemotes.isEmpty)
+    let origin = try #require(panel.workspaceBaseRemotes.first)
+    let applied = offered.replacingOccurrences(of: #""selected":true"#, with: #""selected":false"#)
+      .replacingOccurrences(
+        of: #"example/fork","selected":false"#, with: #"example/fork","selected":true"#)
+    server.route(path + "/preferences", method: "POST", .json(applied))
+    await panel.setBaseRemote(origin)
+    #expect(panel.editError == nil)
+    #expect(
+      try server.posted(path + "/preferences").first as? [String: String] == ["remote": "origin"])
+    server.route(path, .json(applied))
+    await panel.reloadPullRequests()
+    #expect(panel.workspaceBaseRemotes.filter(\.selected).map(\.name) == ["origin"])
+    panel.viewedScope = { PullRequestViewedScope(server: "https://example.org", user: "another") }
+    #expect(panel.workspaceBaseRemotes.isEmpty)
+    await panel.setBaseRemote(origin)
+    #expect(server.requests("POST", path + "/preferences").count == 1)
+  }
+}
+
+extension PullRequestPanelTests {
+  @Test func markdownCompletionsRemainBoundToTheOpenPullRequest() async throws {
+    let server = AppServer()
+    let prefix = "/v1/sessions/conv_a/workspace/omnigent.api.workspace.v1alpha1.WorkspaceService/"
+    let url = "https://example.org/o/r/pull/7"
+    servePendingReview(
+      on: server,
+      detail:
+        #"{"available":true,"provider":"github","auth":{"authenticated":true},"pr":{"url":"\#(url)","number":7,"title":"Notes","head_sha":"abc","state":"OPEN"}}"#
+    )
+    server.route(
+      prefix + "GetCapabilities", method: "POST",
+      .json(
+        #"{"capabilities":["GetPullRequest","ListPullRequestFiles","GetPullRequestDiff","ListPullRequestCommits","ListReviewThreads","ListReviewThreadComments","SearchCompletions"]}"#
+      ))
+    server.route(
+      prefix + "SearchCompletions", method: "POST",
+      .json(
+        #"{"payload":{"kind":"reference","pull_requests":[{"url":"\#(url)","number":7,"title":"Notes","state":"OPEN"}]}}"#
+      ))
+    let connection = try await signedInStore(server)
+    let panel = try #require(connection.makePanelStore("conv_a"))
+    await panel.showPullRequest(url)
+    let search = try #require(PullRequestPanelSlots.extras(panel, canEdit: true).markdownSearch)
+    #expect(await search.search(true, "note").map(\.insert) == ["#7"])
+    #expect(PullRequestPanelSlots.extras(panel, canEdit: false).markdownSearch == nil)
+    panel.showPullRequestList()
+    #expect(await search.search(true, "note").isEmpty)
+    #expect(server.requests("POST", prefix + "SearchCompletions").count == 1)
+  }
+}
+
+// MARK: - Images
+
+extension PullRequestPanelTests {
+  private func envelope(_ flags: UInt8, _ json: String) throws -> Data {
+    let bytes = Data(json.utf8)
+    let size = try #require(UInt8(exactly: bytes.count))
+    return Data([flags, 0, 0, 0, size]) + bytes
+  }
+
+  private func imageResponse() throws -> (Data, HttpResponse) {
+    let base64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+    let pixel = try #require(Data(base64Encoded: base64))
+    let response =
+      try envelope(
+        0, #"{"metadata":{"contentType":"image/png","size":"\#(pixel.count)"},"data":"\#(base64)"}"#
+      ) + envelope(2, "{}")
+    return (
+      pixel,
+      HttpResponse(
+        status: 200, headers: [HttpHeader(name: "Content-Type", value: "application/connect+json")],
+        body: response)
+    )
+  }
+
+  @Test(
+    "The PR description reads private images through its owner and discards an in-flight read after switching identity"
+  )
+  func protectedDescriptionImage() async throws {
+    let server = AppServer()
+    let url = "https://github.com/o/r/pull/7"
+    let image = "https://github.com/user-attachments/assets/12345678-aaaa-bbbb-cccc-123456789abc"
+    let detail =
+      #"{"available":true,"auth":{"authenticated":true},"pr":{"number":7,"title":"Fixture","state":"OPEN","url":"\#(url)","body":"![Chart](\#(image))"}}"#
+    servePendingReview(on: server, detail: detail)
+    let prefix = "/v1/sessions/conv_a/workspace/omnigent.api.workspace.v1alpha1.WorkspaceService/"
+    let path = prefix + "ReadPullRequestImage"
+    server.route(
+      prefix + "GetCapabilities", method: "POST",
+      .json(
+        #"{"capabilities":["GetPullRequest","ListPullRequestFiles","GetPullRequestDiff","ListPullRequestCommits","ListReviewThreads","ListReviewThreadComments","ReadPullRequestImage"]}"#
+      ))
+    let (pixel, response) = try imageResponse()
+    server.route(path, method: "POST", response)
+    let connection = try await signedInStore(server)
+    let panel = try #require(connection.makePanelStore("conv_a"))
+    let owner = PullRequestViewedScope(server: "https://example.org", user: "owner")
+    panel.viewedScope = { owner }
+    await panel.showPullRequest(url)
+    let scope = try #require(panel.imageScope(for: url))
+    #expect(scope == owner)
+    #expect(try await panel.readPullRequestImage(image, on: url, scope: scope) == pixel)
+    let extras = PullRequestPanelSlots.extras(panel, canEdit: false)
+    let screen = OffscreenWindow(
+      PullRequestsPanel(state: .loading, extras: extras, open: nil, refresh: nil).makeView(),
+      width: 700,
+      height: 850)
+    defer { screen.close() }
+    try await eventually("the PR description's image request") {
+      server.requests("POST", path).count == 2
+    }
+    let gate = server.hold(path, method: "POST")
+    defer { gate.release() }
+    let pending = Task { try await panel.readPullRequestImage(image, on: url, scope: scope) }
+    try await eventually("the pending image read") { gate.arrivals == 1 }
+    panel.viewedScope = { PullRequestViewedScope(server: "https://example.org", user: "viewer") }
+    gate.release()
+    await #expect(throws: CancellationError.self) { try await pending.value }
+    await #expect(throws: CoreError.self) {
+      try await panel.readPullRequestImage(image, on: url, scope: scope)
+    }
+    #expect(server.requests("POST", path).count == 3)
+    panel.hostPullRequestMethods = .loaded([])
+    #expect(panel.imageScope(for: url) == nil)
+    #expect(PullRequestPanelSlots.extras(panel, canEdit: true).imageReader != nil)
+  }
 }

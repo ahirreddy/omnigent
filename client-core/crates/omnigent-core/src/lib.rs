@@ -4,7 +4,14 @@
 //! side effect goes through a host trait (see [`http::HttpTransport`]), so the same code runs under
 //! Swift (`UniFFI`), the web (WASM), and plain `block_on` in tests.
 
-#![forbid(unsafe_code)]
+#![cfg_attr(not(feature = "uniffi"), forbid(unsafe_code))]
+#![cfg_attr(
+    feature = "uniffi",
+    allow(
+        clippy::multiple_crate_versions,
+        reason = "uniffi 0.32 depends on both syn 2 and syn 3; not fixable from this workspace"
+    )
+)]
 
 pub mod attachments;
 pub mod auth;
@@ -74,3 +81,6 @@ pub use client::{
 pub use discovery::{ServerDiscovery, discovery_from_response, manifest_request};
 pub use error::CoreError;
 pub use omnigent_protocol::AuthMode;
+
+#[cfg(feature = "uniffi")]
+uniffi::setup_scaffolding!();

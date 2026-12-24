@@ -1,10 +1,12 @@
 import XCTest
 
+/// Core iPhone and iPad E2E smoke flows against the offline demo server (no external server
+/// required): connect form launch, session list, composer lifecycle, project board navigation,
+/// per-session tabs, and the Safari-style tab overview.
 final class OmnigentUITests: XCTestCase {
   @MainActor
   func testLaunchShowsConnectForm() {
     let app = XCUIApplication()
-    // No server to reconnect to, whatever the simulator last used.
     app.launchArguments = ["-omnigent.lastServer", "", "-ApplePersistenceIgnoreState", "YES"]
     app.launch()
 
@@ -12,73 +14,149 @@ final class OmnigentUITests: XCTestCase {
     XCTAssertTrue(app.textFields["auth.server-url"].exists)
   }
 
-  /// The touch composer against the offline demo server: a new session, typing, running with
-  /// Stop in reach (with and without a draft), idle, and a pending request docked. Set
-  /// `TEST_RUNNER_COMPOSER_SHOTS_DIR` to also write each state as `<prefix>-<state>.png` there
-  /// (prefix from `TEST_RUNNER_COMPOSER_SHOTS_PREFIX`).
   @MainActor
-  func testComposerStatesOnTouch() throws {
-    let app = XCUIApplication()
-    app.launchArguments +=
-      ["-OmnigentDemo", "-omnigent.lastServer", "http://127.0.0.1:6767"]
-      + LiveServerUITestSupport.freshStateArguments
-    app.launch()
+  func testDemoOpensSessionsOnCleanLaunch() {
+    let support = LiveServerUITestSupport(self)
+    let app = support.launchDemo()
+    let newSession = support.element("sidebar-new-session", in: app)
+    support.showSidebar(app, until: newSession)
+    XCTAssertTrue(newSession.exists, "the demo did not open to sessions")
+    XCTAssertFalse(app.buttons["auth.connect"].exists, "the demo showed the Connect screen")
+  }
 
-    let any = app.descendants(matching: .any)
-    let newSession = any.matching(identifier: "sidebar-new-session").firstMatch
-    showSidebar(app, until: newSession)
-    XCTAssertTrue(newSession.waitForExistence(timeout: 15))
-    newSession.tap()
+  @MainActor
+  func testComposerStatesOnTouch() {
+    let support = LiveServerUITestSupport(self)
+    let app = support.launchDemo(extra: ["-omnigent.lastServer", "http://127.0.0.1:6767"])
+    let newSession = support.element("sidebar-new-session", in: app)
+    support.showSidebar(app, until: newSession)
+    support.tap(newSession, "New Session", timeout: 15)
+
     let input = app.textViews["composer-input"].firstMatch
     XCTAssertTrue(input.waitForExistence(timeout: 10))
-    try shot(app, "new")
-
-    LiveServerUITestSupport(self).type("Summarize the open questions", into: input)
-    try shot(app, "typing")
+    support.type("Summarize the open questions", into: input)
     app.buttons["composer-send"].tap()
 
-    // Running: Stop stays in reach (the placeholder's wording is covered by unit tests).
     let stop = app.buttons["composer-stop"]
     if stop.waitForExistence(timeout: 10) {
-      try shot(app, "running")
       let running = app.textViews["composer-input"].firstMatch
-      LiveServerUITestSupport(self).type("Also list the risks", into: running)
-      try shot(app, "running-draft")
-      // The demo reply may finish while typing; Send joins Stop only while it runs.
+      support.type("Also list the risks", into: running)
       if stop.exists { XCTAssertTrue(app.buttons["composer-send"].exists) }
       XCTAssertTrue(stop.waitForNonExistence(timeout: 60))
     }
-    try shot(app, "idle")
 
-    let design = any.matching(identifier: "session-row-demo-design").firstMatch
-    showSidebar(app, until: design)
-    XCTAssertTrue(design.waitForExistence(timeout: 10))
-    design.tap()
+    support.openDemo("demo-design", in: app)
     XCTAssertTrue(app.textViews["composer-input"].firstMatch.waitForExistence(timeout: 10))
-    try shot(app, "pending")
+    support.shot("composer-pending")
   }
 
-  /// Goes back until `element` shows (a restored window may open on a session).
   @MainActor
-  private func showSidebar(_ app: XCUIApplication, until element: XCUIElement) {
-    for _ in 0..<3 where !element.waitForExistence(timeout: 5) {
-      let back = app.navigationBars.buttons.firstMatch
-      guard back.exists else { return }
-      back.tap()
+  func testOfflineProjectBoardOpensItsConversation() {
+    let support = LiveServerUITestSupport(self)
+    let app = support.launchDemo()
+    let directory = support.element("phone-sidebar-projects", in: app)
+    let project = support.element("sidebar-project-demo-mobile", in: app)
+    if !directory.waitForExistence(timeout: 3), !project.exists {
+      support.showSidebar(app, until: project)
+    }
+    if directory.exists { directory.tap() }
+    XCTAssertTrue(project.waitForExistence(timeout: 10))
+    project.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.5)).tap()
+    let lane = support.element("project-board-lane-tab-needsAttention", in: app)
+    if lane.waitForExistence(timeout: 2) { lane.tap() }
+    let card = support.element("project-board-card-demo-design", in: app)
+    support.tap(card, "the project card")
+    XCTAssertTrue(app.textViews["composer-input"].waitForExistence(timeout: 8))
+  }
+
+  @MainActor
+  func testSwitchingSessionsSwapsTheirTabs() {
+    let support = LiveServerUITestSupport(self)
+    let app = support.launchDemo()
+    support.openDemo("demo-design", in: app)
+    openBrowserTab(support, in: app)
+    let browser = support.element("browser.tab", in: app)
+    XCTAssertTrue(browser.waitForExistence(timeout: 10), "the browser tab did not open")
+    XCTAssertEqual(otherTabs(support, in: app), 1, "the first session has no browser tab")
+
+    support.openDemo("demo-question", in: app)
+    XCTAssertFalse(browser.waitForExistence(timeout: 2), "the browser stayed on screen")
+    XCTAssertEqual(otherTabs(support, in: app), 0, "the other session shows the first one's tab")
+
+    support.openDemo("demo-design", in: app)
+    XCTAssertTrue(browser.waitForExistence(timeout: 10), "coming back lost the browser tab")
+    XCTAssertEqual(otherTabs(support, in: app), 1, "the first session's tabs did not come back")
+  }
+
+  @MainActor
+  func testOverviewShowsTheSessionsTabsAsCards() {
+    let support = LiveServerUITestSupport(self)
+    let app = support.launchDemo()
+    support.openDemo("demo-design", in: app)
+    openOverview(support, in: app)
+    support.tap(app.buttons["tab-overview-new"], "New Tab in the overview")
+    support.tap(support.element("newtab-browser", in: app), "Browser on the new-tab page")
+
+    openOverview(support, in: app)
+    let cards = app.buttons.matching(
+      NSPredicate(format: "identifier BEGINSWITH 'tab-overview-row-'"))
+    let closeButtons = app.buttons.matching(
+      NSPredicate(format: "identifier BEGINSWITH 'tab-overview-close-'"))
+    XCTAssertTrue(cards.firstMatch.waitForExistence(timeout: 5), "the overview shows no cards")
+    XCTAssertEqual(cards.count, 2, "one card each for the chat and the browser")
+    XCTAssertEqual(closeButtons.count, 1, "the primary chat's card offers a close button")
+
+    closeButtons.firstMatch.tap()
+    XCTAssertTrue(
+      support.waitUntil(timeout: 5) { cards.count == 1 },
+      "closing a card left \(cards.count) cards")
+    XCTAssertEqual(closeButtons.count, 0)
+
+    cards.firstMatch.tap()
+    XCTAssertTrue(
+      support.element("tab-overview-sheet", in: app).waitForNonExistence(timeout: 5),
+      "the overview stayed open")
+  }
+
+  @MainActor
+  private func openBrowserTab(_ support: LiveServerUITestSupport, in app: XCUIApplication) {
+    if support.isPhone {
+      support.tap(app.buttons["phone-new-tab"], "New Tab")
+      support.tap(support.element("newtab-browser", in: app), "Browser on the new-tab page")
+    } else {
+      support.tap(app.buttons["tab-new"], "New Tab in the strip")
+      let browser = app.buttons.matching(
+        NSPredicate(format: "identifier == 'tab-new-browser' OR label == 'Browser'")
+      ).firstMatch
+      support.tap(browser, "Browser in the + menu")
     }
   }
 
   @MainActor
-  private func shot(_ app: XCUIApplication, _ state: String) throws {
-    let screenshot = XCUIScreen.main.screenshot()
-    let attachment = XCTAttachment(screenshot: screenshot)
-    attachment.name = state
-    attachment.lifetime = .keepAlways
-    add(attachment)
-    let environment = ProcessInfo.processInfo.environment
-    guard let directory = environment["COMPOSER_SHOTS_DIR"] else { return }
-    let prefix = environment["COMPOSER_SHOTS_PREFIX"] ?? "composer"
-    try screenshot.pngRepresentation.write(
-      to: URL(fileURLWithPath: directory).appendingPathComponent("\(prefix)-\(state).png"))
+  private func otherTabs(_ support: LiveServerUITestSupport, in app: XCUIApplication) -> Int {
+    guard support.isPhone else {
+      return app.descendants(matching: .any)
+        .matching(NSPredicate(format: "identifier BEGINSWITH 'tab-browser-'")).count
+    }
+    app.openPhoneTabOverview()
+    let rows = app.descendants(matching: .any)
+      .matching(NSPredicate(format: "identifier BEGINSWITH 'tab-overview-row-'"))
+    XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 5), "the tab overview is empty")
+    let count = rows.count - 1
+    support.tap(app.buttons["tab-overview-done"], "Done in the tab overview")
+    return count
+  }
+
+  @MainActor
+  private func openOverview(_ support: LiveServerUITestSupport, in app: XCUIApplication) {
+    if support.isPhone {
+      app.openPhoneTabOverview()
+    } else {
+      support.tap(app.buttons["tab-overview"], "the strip's overview menu")
+      support.tap(app.buttons["Show All Tabs"], "Show All Tabs")
+    }
+    XCTAssertTrue(
+      support.element("tab-overview-sheet", in: app).waitForExistence(timeout: 5),
+      "the overview did not open")
   }
 }

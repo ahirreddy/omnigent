@@ -49,6 +49,7 @@ pub const MAX_ERROR_CHARS: usize = 512;
 
 /// Who a bridge message is for: one mount of one page. The nonce is new for every mount.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ExtensionIdentity {
     /// The extension.
     pub extension_id: String,

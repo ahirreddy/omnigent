@@ -1,5 +1,86 @@
 import Foundation
 public import Observation
+public import OmnigentCoreFFI
+
+/// How the Files tab orders entries, as the web's sort menu: folders first, then by the chosen
+/// key, with the path breaking ties.
+nonisolated public enum FileTreeSort: String, CaseIterable, Identifiable, Sendable {
+  /// By name.
+  case name
+  /// Most recently edited first; entries without a time last.
+  case lastEdited
+  /// Largest first; folders and entries without a size by name.
+  case size
+  /// By extension.
+  case type
+
+  /// The raw value.
+  public var id: String { rawValue }
+
+  /// The menu title.
+  public var title: String {
+    switch self {
+    case .name: "Filename"
+    case .lastEdited: "Last edited"
+    case .size: "Size"
+    case .type: "Type"
+    }
+  }
+
+  /// The menu symbol.
+  public var symbol: String {
+    switch self {
+    case .name: "textformat"
+    case .lastEdited: "clock"
+    case .size: "arrow.up.arrow.down"
+    case .type: "doc"
+    }
+  }
+
+  /// `entries` in this order.
+  /// - Parameter entries: Siblings, or search matches.
+  /// - Returns: The ordered entries.
+  public func sorted(_ entries: [WorkspaceEntry]) -> [WorkspaceEntry] {
+    entries.sorted { left, right in
+      let leftIsFolder = left.kind.isDirectory
+      if leftIsFolder != right.kind.isDirectory { return leftIsFolder }
+      return ascends(left, right)
+    }
+  }
+
+  private func ascends(_ left: WorkspaceEntry, _ right: WorkspaceEntry) -> Bool {
+    let byPath = left.path.localizedStandardCompare(right.path) == .orderedAscending
+    switch self {
+    case .name:
+      return byPath
+    case .lastEdited:
+      return Self.descending(left.modifiedAt, right.modifiedAt, otherwise: byPath)
+    case .size:
+      return Self.descending(left.size, right.size, otherwise: byPath)
+    case .type:
+      let leftType = Self.fileExtension(left.name)
+      let rightType = Self.fileExtension(right.name)
+      return leftType == rightType ? byPath : leftType < rightType
+    }
+  }
+
+  /// Larger first and missing values last; `tie` when the values do not decide.
+  private static func descending<Value: Comparable>(
+    _ left: Value?, _ right: Value?, otherwise tie: Bool
+  ) -> Bool {
+    switch (left, right) {
+    case (nil, nil): tie
+    case (nil, _): false
+    case (_, nil): true
+    case (let left?, let right?): left == right ? tie : left > right
+    }
+  }
+
+  private static func fileExtension(_ name: String) -> String {
+    guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return "" }
+    return name[name.index(after: dot)...].lowercased()
+  }
+}
 
 /// The file tree: directories load lazily, one page at a time, when first expanded. A name
 /// filter searches the whole workspace on the server (with optional include and exclude globs)
@@ -61,8 +142,8 @@ public final class FileTreeModel {
   private var listingRequests: [String: UUID] = [:]
   private var listings: [String: Listing] = [:]
   private var loadingMore: Set<String> = []
-  var searchGeneration = 0
-  var pendingSearch: Task<Void, Never>?
+  private var searchGeneration = 0
+  private var pendingSearch: Task<Void, Never>?
 
   /// The browsed folder, relative to the session workspace.
   public private(set) var root = ""
@@ -275,11 +356,11 @@ public final class FileTreeModel {
     rebuild()
   }
 
-  func isShown(_ entry: WorkspaceEntry) -> Bool {
+  private func isShown(_ entry: WorkspaceEntry) -> Bool {
     showsHidden || !entry.name.hasPrefix(".")
   }
 
-  func rebuild() {
+  private func rebuild() {
     var result: [Row] = []
     if isSearching {
       appendMatches(into: &result)
@@ -328,7 +409,19 @@ public final class FileTreeModel {
   }
 }
 
+// MARK: - Folder Navigation & Locations
+
 extension FileTreeModel {
+  /// The containing folder, including an owner's route above the working folder.
+  var parentFolder: String? {
+    if root == "/" { return nil }
+    if !root.isEmpty { return WorkspacePaths.directory(of: root) }
+    guard source.canBrowseHost, let folder = source.workingFolder, folder.hasPrefix("/"),
+      folder != "/"
+    else { return nil }
+    return WorkspacePaths.directory(of: folder)
+  }
+
   func dismissHostFolders() async {
     children = children.filter { !$0.key.hasPrefix("/") }
     cursors = cursors.filter { !$0.key.hasPrefix("/") }
@@ -383,5 +476,127 @@ extension FileTreeModel {
       folder = next
     }
     if root == start { selection = path }
+  }
+
+  func activate(_ entry: WorkspaceEntry, openFile: ((WorkspaceEntry) -> Void)?) async {
+    if entry.kind.isDirectory, isSearching {
+      filter = ""
+      await reveal(entry.path)
+      await expand(entry.path)
+    } else if entry.kind.isDirectory {
+      await toggle(entry.path)
+    } else {
+      var file = entry
+      file.path = location(for: entry.path)
+      (openFile ?? onOpen)?(file)
+    }
+  }
+
+  func location(for path: String) -> String {
+    // Drop redundant separators and "." while leaving traversal to the core's path validator.
+    let path =
+      (path.hasPrefix("/") ? "/" : "")
+      + path.split(separator: "/").filter { $0 != "." }.joined(separator: "/")
+    guard path.hasPrefix("/"), let workspace = source.workingFolder else { return path }
+    if path == workspace { return "" }
+    let prefix = workspace == "/" ? "/" : workspace + "/"
+    return path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : path
+  }
+
+  /// Translate the active file into the tree's base before expanding its ancestors.
+  private func revealLocation(for path: String) async -> String? {
+    var target = location(for: path)
+    if target.hasPrefix("/") && !source.canBrowseHost { return nil }
+    let prefix = root == "/" ? "/" : root + "/"
+    if root.hasPrefix("/"), !target.hasPrefix("/"),
+      let folder = source.workingFolder, folder.hasPrefix("/")
+    {
+      let absolute = (folder == "/" ? "" : folder) + "/" + target
+      if absolute.hasPrefix(prefix) { target = absolute }
+    }
+    let within = root.isEmpty ? !target.hasPrefix("/") : target.hasPrefix(prefix)
+    if !within {
+      await showFolder(target.hasPrefix("/") ? WorkspacePaths.directory(of: target) : "")
+    }
+    return target
+  }
+}
+
+// MARK: - Path Search
+
+extension FileTreeModel {
+  /// Whether the filter has text, so the rows are search matches.
+  public var isSearching: Bool { !query.isEmpty }
+
+  private var query: String { filter.trimmingCharacters(in: .whitespaces) }
+
+  /// Searches the current filter now, skipping the pause.
+  public func searchNow() async {
+    pendingSearch?.cancel()
+    pendingSearch = nil
+    searchGeneration += 1
+    let current = searchGeneration
+    let (query, include, exclude) = (query, include, exclude)
+    guard !query.isEmpty else {
+      search = .idle
+      rebuild()
+      return
+    }
+    if search.value == nil { search = .loading }
+    rebuild()
+    let result: LoadState<PathSearchResult>
+    do {
+      result = .loaded(
+        try await source.searchPaths(query, under: root, include: include, exclude: exclude))
+    } catch {
+      result = .failed(error)
+    }
+    guard current == searchGeneration else { return }
+    search = result
+    rebuild()
+  }
+
+  private func searchChanged() {
+    pendingSearch?.cancel()
+    searchGeneration += 1
+    let delay = searchDelay
+    pendingSearch = Task { [weak self] in
+      do {
+        try await Task.sleep(for: delay)
+      } catch {
+        return  // A newer keystroke replaced this search.
+      }
+      self?.pendingSearch = nil
+      await self?.searchNow()
+    }
+  }
+
+  private func appendMatches(into result: inout [Row]) {
+    switch search {
+    case .idle, .loading:
+      result.append(Row(id: "#search-loading", directory: "", depth: 0, content: .loading))
+      if search.value == nil { return }
+    case .failed(let failure):
+      result.append(Row(id: "#search-failure", directory: "", depth: 0, content: .failure(failure)))
+      return
+    case .loaded:
+      break
+    }
+    let matches = sort.sorted((search.value?.entries ?? []).filter(isShown))
+    for entry in matches {
+      result.append(
+        Row(
+          id: entry.path, directory: WorkspacePaths.directory(of: entry.path), depth: 0,
+          content: .match(entry)))
+    }
+    if matches.isEmpty {
+      result.append(
+        Row(id: "#search-none", directory: "", depth: 0, content: .note("No matching files")))
+    } else if search.value?.truncated == true {
+      result.append(
+        Row(
+          id: "#search-more", directory: "", depth: 0,
+          content: .note("More files match. Refine the search to see them.")))
+    }
   }
 }

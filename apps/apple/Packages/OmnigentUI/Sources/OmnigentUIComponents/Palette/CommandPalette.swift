@@ -1,3 +1,4 @@
+import Foundation
 public import OmnigentPlatform
 
 #if os(macOS)
@@ -391,5 +392,124 @@ extension CommandPalette {
     searchFocused = true
     searchRequest = nil
     reload()
+  }
+}
+
+// MARK: - PaletteSurface
+
+struct PaletteEmptyState: Equatable {
+  let title: String
+  let detail: String?
+  let symbol: String
+}
+
+/// Shared presentation and actions for the native command palette.
+struct PaletteSurface {
+  let searchField: SearchField
+  let list: PaletteResultList
+  let scope: PaletteScope?
+  let contextTitle: String
+  let unavailableAction: String?
+  let empty: PaletteEmptyState?
+  let back: (() -> Void)?
+  let dismiss: () -> Void
+  let changeScope: (PaletteScope) -> Void
+  let showActions: (() -> Void)?
+  let locale: Locale
+  let switchRecent: ((Int) -> Void)?
+
+  func handle(_ input: String, modifiers: ShortcutModifiers) -> Bool {
+    if modifiers.isEmpty {
+      if input == ShortcutKey.escape.input {
+        return searchField.escape?() ?? false
+      }
+      guard input == ShortcutKey.upArrow.input || input == ShortcutKey.downArrow.input else {
+        return false
+      }
+      searchField.moveSelection?(input == ShortcutKey.downArrow.input)
+      return true
+    }
+    if modifiers == .control, let switchRecent, input == "[" || input == "]" {
+      switchRecent(input == "]" ? 1 : -1)
+      return true
+    }
+    guard input == ShortcutKey.return.input, modifiers == .command || modifiers == .control,
+      let show = showActions
+    else { return false }
+    show()
+    return true
+  }
+
+  var keyHelp: String {
+    back == nil
+      ? String(localized: "↑ ↓  Navigate     Return  Open     Esc  Close", locale: locale)
+      : String(localized: "↑ ↓  Navigate     Return  Open     Esc  Back", locale: locale)
+  }
+
+  var actionsTitle: String { String(localized: "Show actions  ⌘↵", locale: locale) }
+  var shortcut: String { "⌘K" }
+}
+
+// MARK: - PaletteEntryText
+
+extension PaletteEntry {
+  var accessibilityLabel: String {
+    var label = [title]
+    if let breadcrumb {
+      if let project = breadcrumb.project { label.append(String(localized: "Project: \(project)")) }
+      label.append(String(localized: "Nested under: \(breadcrumb.parent)"))
+    }
+    label += [detail, shortcut].filter { !$0.isEmpty }
+    return label.joined(separator: ", ")
+  }
+
+  static func styled(_ text: AttributedString, size: CGFloat, weight: PlatformFont.Weight)
+    -> NSAttributedString
+  {
+    let result = NSMutableAttributedString()
+    for run in text.runs {
+      let bold = run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true
+      result.append(
+        NSAttributedString(
+          string: String(text[run.range].characters),
+          attributes: [.font: PlatformFont.systemFont(ofSize: size, weight: bold ? .bold : weight)])
+      )
+    }
+    return result
+  }
+}
+
+extension PaletteBreadcrumb {
+  func attributedCaption(font: PlatformFont) -> NSAttributedString {
+    let result = NSMutableAttributedString()
+    func symbol(_ name: String) {
+      let attachment = NSTextAttachment()
+      #if os(macOS)
+        guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil) else {
+          return
+        }
+        attachment.image = image.withSymbolConfiguration(
+          .init(pointSize: font.pointSize, weight: .regular))
+      #else
+        guard
+          let image = UIImage(
+            systemName: name, withConfiguration: UIImage.SymbolConfiguration(font: font))
+        else { return }
+        attachment.image = image.imageFlippedForRightToLeftLayoutDirection()
+      #endif
+      result.append(NSAttributedString(attachment: attachment))
+    }
+    func append(_ text: String) {
+      result.append(NSAttributedString(string: text, attributes: [.font: font]))
+    }
+    if let project {
+      symbol("folder")
+      append(" \(project) ")
+      symbol("chevron.forward")
+      append(" ")
+    }
+    symbol("arrow.turn.down.forward")
+    append(" \(parent)")
+    return result
   }
 }

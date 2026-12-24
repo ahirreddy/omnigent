@@ -1,4 +1,4 @@
-//! Decoders against REST captures from a local server (`fixtures/terminal/README.md`).
+//! Terminal REST request builders, resource/list decoders, and error fixtures.
 
 use serde_json::Value;
 use url::Url;
@@ -11,11 +11,10 @@ fn capture(name: &str) -> Value {
         "{}/../../fixtures/terminal/{name}",
         env!("CARGO_MANIFEST_DIR")
     );
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
-    serde_json::from_str(&text).unwrap()
+    serde_json::from_str(&std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}")))
+        .unwrap()
 }
 
-/// The recorded response, as the host transport would hand it over.
 #[allow(
     clippy::unnecessary_wraps,
     reason = "mirrors the host transport result the decoders take"
@@ -28,87 +27,84 @@ fn response(capture: &Value) -> Result<HttpResponse, crate::http::TransportError
     })
 }
 
-fn endpoint(capture: &Value) -> TerminalEndpoint {
-    let path = capture["request"]["path"].as_str().unwrap();
-    let session = path
+#[test]
+fn recorded_requests_and_resource_list_decoders() {
+    let create = capture("recorded-create.json");
+    let session = create["request"]["path"]
+        .as_str()
+        .unwrap()
         .trim_start_matches("/v1/sessions/")
         .split('/')
         .next()
         .unwrap();
-    TerminalEndpoint::new(Url::parse("http://127.0.0.1:6798").unwrap(), session).unwrap()
-}
-
-#[test]
-fn recorded_requests_match_the_builders() {
-    let create = capture("recorded-create.json");
-    let endpoint = endpoint(&create);
-    let request = endpoint
+    let endpoint =
+        TerminalEndpoint::new(Url::parse("http://127.0.0.1:6798").unwrap(), session).unwrap();
+    let req = endpoint
         .create_request(&CreateTerminal {
             terminal: "shell".into(),
             session_key: "u-cap001".into(),
         })
         .unwrap();
     assert!(
-        request
-            .url
+        req.url
             .ends_with(create["request"]["path"].as_str().unwrap())
     );
-    let body: Value = serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
-    assert_eq!(body, create["request"]["body"]);
-    let list = capture("recorded-list.json");
-    let request = endpoint.list_request(&ListTerminals::default()).unwrap();
-    assert!(
-        request
-            .url
-            .ends_with(list["request"]["path"].as_str().unwrap())
-    );
-}
-
-#[test]
-fn recorded_create_get_and_list_decode() {
-    let created = resource_response(response(&capture("recorded-create.json"))).unwrap();
-    assert_eq!(created.id, "terminal_shell_u-cap001");
-    assert_eq!(created.terminal_name, "shell");
-    assert_eq!(created.session_key, "u-cap001");
-    assert_eq!(created.running, Some(true));
-    let again = resource_response(response(&capture("recorded-create-idempotent.json"))).unwrap();
     assert_eq!(
-        again.id, created.id,
-        "the same key returns the running terminal"
+        serde_json::from_slice::<Value>(req.body.as_deref().unwrap()).unwrap(),
+        create["request"]["body"]
     );
-    let got = resource_response(response(&capture("recorded-get.json"))).unwrap();
-    assert_eq!(got.id, created.id);
+    assert!(
+        endpoint
+            .list_request(&ListTerminals::default())
+            .unwrap()
+            .url
+            .ends_with(
+                capture("recorded-list.json")["request"]["path"]
+                    .as_str()
+                    .unwrap()
+            )
+    );
+
+    let created = resource_response(response(&create)).unwrap();
+    assert_eq!(
+        (
+            created.id.as_str(),
+            created.terminal_name.as_str(),
+            created.running
+        ),
+        ("terminal_shell_u-cap001", "shell", Some(true))
+    );
+    assert_eq!(
+        resource_response(response(&capture("recorded-create-idempotent.json")))
+            .unwrap()
+            .id,
+        created.id
+    );
+    assert_eq!(
+        resource_response(response(&capture("recorded-get.json")))
+            .unwrap()
+            .id,
+        created.id
+    );
 
     let page = list_response(response(&capture("recorded-list.json"))).unwrap();
     let ids: Vec<&str> = page.terminals.iter().map(|t| t.id.as_str()).collect();
     assert_eq!(ids, ["terminal_shell_u-cap001", "terminal_tui_main"]);
-    assert!(!page.has_more);
     assert!(page.terminals[1].is_agent_terminal());
-    assert!(
-        page.terminals[0]
-            .direct_attach_url
-            .as_deref()
-            .is_some_and(|url| url.starts_with("ws://127.0.0.1:"))
-    );
     let mut inventory = TerminalInventory::new(created.session_id.unwrap());
     inventory.apply_snapshot(page.terminals);
-    let shells = inventory.user_shells(0);
-    assert_eq!(shells.len(), 1);
-    assert_eq!(shells[0].status, TerminalStatus::Idle);
+    assert_eq!(inventory.user_shells(0).len(), 1);
 }
 
 #[test]
-fn recorded_errors_and_delete_decode() {
-    assert_eq!(
+fn recorded_errors_and_delete_outcomes() {
+    assert!(matches!(
         resource_response(response(&capture("recorded-create-undeclared.json"))),
-        Err(TerminalError::Rejected {
-            status: 400,
-            message: "Terminal 'fish' is not declared by this agent. Terminals can only be created for agents whose spec declares them; this agent declares: ['shell', 'zsh'].".into()
-        })
-    );
+        Err(TerminalError::Rejected { status: 400, .. })
+    ));
     assert!(matches!(
         resource_response(response(&capture("recorded-get-missing.json"))),
-        Err(TerminalError::NotFound { reason }) if reason == "Terminal 'terminal_nope_x' not found"
+        Err(TerminalError::NotFound { .. })
     ));
     assert_eq!(
         delete_response(

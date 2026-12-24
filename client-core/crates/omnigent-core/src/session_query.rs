@@ -12,6 +12,7 @@ use crate::session_attention::{AttentionState, SessionAttention};
 
 /// Which sessions a list shows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum SessionFilter {
     /// Every session that is not archived.
     #[default]

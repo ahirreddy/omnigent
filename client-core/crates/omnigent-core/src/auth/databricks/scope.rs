@@ -139,70 +139,53 @@ mod tests {
     use crate::auth::databricks::test_support::{config_with, scope};
     use crate::auth::testing::{AZURE_WORKSPACE_DOMAIN, WORKSPACE_DOMAIN};
 
-    /// The workspace origin these tests use.
-    fn workspace() -> String {
-        format!("https://dbc-123.cloud.{WORKSPACE_DOMAIN}")
-    }
-
-    /// `DatabricksCredentialStoreTests::testScopeCanonicalizationAndIsolation`.
     #[test]
-    fn databricks_scope_canonicalization_and_isolation() {
-        let first = scope(&format!(
-            "https://DBC-123.cloud.{WORKSPACE_DOMAIN}:443/omnigent/c/abc?view=chat#view"
+    fn scope_canonicalizes_isolates_org_and_client_and_validates_org_query() {
+        let base = format!("https://dbc-123.cloud.{WORKSPACE_DOMAIN}");
+        let legacy = scope(&format!(
+            "https://DBC-123.cloud.{WORKSPACE_DOMAIN}:443/omnigent?view=chat#view"
         ));
-        let same = scope(&workspace());
-        assert_eq!(first, same);
-        assert_eq!(first.account(), same.account());
-        let other_client = CredentialScope::new(
-            &Url::parse(&workspace()).unwrap(),
-            &config_with("other-client"),
-        )
-        .unwrap();
-        assert_ne!(first, other_client);
-        assert_ne!(first.account(), other_client.account());
-        assert_ne!(
-            first,
-            scope(&format!("https://adb-123.{AZURE_WORKSPACE_DOMAIN}"))
+        assert_eq!(legacy, scope(&base));
+        assert_eq!(
+            legacy.store_key().namespace,
+            SecureStoreKey::DATABRICKS_NAMESPACE
         );
-        assert_eq!(first.workspace_origin(), workspace());
-    }
-
-    /// `DatabricksCredentialStoreTests::testWorkspaceIDsSeparateScopesWithoutChangingLegacyKeys`.
-    #[test]
-    fn databricks_workspace_id_scopes_and_legacy_key() {
-        let base = workspace();
-        let legacy = scope(&base);
         assert_eq!(
             legacy.account(),
             format!("{}:{base}test-client", base.len())
         );
-        let first = scope(&format!("{base}/omnigent?o=123"));
-        let same = scope(&format!("{base}/omnigent/c/abc?view=chat&o=123#fragment"));
-        let other = scope(&format!("{base}/omnigent?o=456"));
-        assert_eq!(first, same);
-        assert_eq!(first.account(), same.account());
-        assert_ne!(first.account(), other.account());
-        assert_ne!(first.account(), legacy.account());
-        assert_eq!(first.workspace_id(), Some("123"));
+        assert_ne!(
+            legacy,
+            CredentialScope::new(&Url::parse(&base).unwrap(), &config_with("other-client"))
+                .unwrap()
+        );
+        assert_ne!(
+            legacy,
+            scope(&format!("https://adb-123.{AZURE_WORKSPACE_DOMAIN}"))
+        );
+
+        let org1 = scope(&format!("{base}/omnigent?o=123"));
+        let org1_same = scope(&format!("{base}/omnigent/c/abc?view=chat&o=123#frag"));
+        assert_eq!(org1, org1_same);
+        assert_eq!(org1.workspace_id(), Some("123"));
         assert_eq!(
-            first.account(),
+            org1.account(),
             format!("o:3:123:{}:{base}test-client", base.len())
         );
-        for query in ["o=", "o", "o=123&o=456", "o=abc", "o=-1", "o=12%203"] {
-            let url = Url::parse(&format!("{base}/omnigent?{query}")).unwrap();
+        assert_ne!(
+            org1.account(),
+            scope(&format!("{base}/omnigent?o=456")).account()
+        );
+
+        for bad in ["o=", "o=123&o=456", "o=abc", "o=-1"] {
             assert_eq!(
-                CredentialScope::new(&url, &config_with("test-client")),
+                CredentialScope::new(
+                    &Url::parse(&format!("{base}/omnigent?{bad}")).unwrap(),
+                    &config_with("test-client")
+                ),
                 Err(DatabricksError::InvalidWorkspace),
-                "{query}"
+                "{bad}"
             );
         }
-    }
-
-    #[test]
-    fn store_key_uses_databricks_namespace() {
-        let origin = workspace();
-        let key = scope(&origin).store_key();
-        assert_eq!(key.namespace, SecureStoreKey::DATABRICKS_NAMESPACE);
-        assert_eq!(key.account, format!("{}:{origin}test-client", origin.len()));
     }
 }

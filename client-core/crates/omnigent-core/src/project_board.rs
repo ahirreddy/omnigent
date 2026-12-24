@@ -20,6 +20,7 @@ pub const REPLY_PREVIEW_SENTENCES: usize = 2;
 
 /// One of the board's lanes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum BoardLane {
     /// Idle with an unsent draft.
     Draft,
@@ -87,6 +88,7 @@ pub const fn lane_of(session: &SessionSummary, is_unread: bool, has_draft: bool)
 
 /// One card: a family, or a session on its own.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct BoardCard {
     /// The family's head, or the lone session: what the card shows and opens.
     pub session_id: String,
@@ -98,6 +100,7 @@ pub struct BoardCard {
 
 /// One lane and its cards, in the board's order.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct BoardColumn {
     /// The lane.
     pub lane: BoardLane,
@@ -251,6 +254,7 @@ pub fn opening_lane(columns: &[BoardColumn]) -> BoardLane {
 
 /// What dropping a card on a lane does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum BoardDropAction {
     /// Its unread sessions become read: Unread to Done.
     MarkRead,
@@ -261,6 +265,7 @@ pub enum BoardDropAction {
 /// What dropping a card from lane `from` on lane `to` does; `None` snaps it back. Lanes follow
 /// live status, so only the read state can move a card: Unread to Done and back.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export(name = "board_drop_action"))]
 pub const fn drop_action(from: BoardLane, to: BoardLane) -> Option<BoardDropAction> {
     match (from, to) {
         (BoardLane::Unread, BoardLane::Done) => Some(BoardDropAction::MarkRead),

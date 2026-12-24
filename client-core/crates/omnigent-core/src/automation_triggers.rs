@@ -12,6 +12,7 @@ use serde_json::{Map, Value};
 
 /// The service a trigger watches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum TriggerSource {
     /// Jira tickets.
     Jira,
@@ -68,6 +69,7 @@ impl TriggerSource {
 
 /// Where the manager starts each worker: next to itself, or in a new sandbox.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum WorkerPlacement {
     /// On the manager's host, sharing its workspace.
     SameHost,
@@ -86,6 +88,7 @@ impl WorkerPlacement {
 
 /// How a condition row compares its field with its value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum TriggerOperator {
     /// Equals.
     Is,
@@ -164,6 +167,7 @@ impl TriggerOperator {
 
 /// How the scope matches: one value, any listed value, or names containing some text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum TriggerScopeOperator {
     /// One value.
     Is,
@@ -203,6 +207,7 @@ impl TriggerScopeOperator {
 
 /// One "and <field> <operator> <value>" row.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct TriggerCondition {
     /// A field id of the source's template, e.g. `label`.
     pub field: String,
@@ -211,32 +216,38 @@ pub struct TriggerCondition {
     /// The value; unused for valueless operators.
     pub value: String,
     /// The field a custom-field row compares, e.g. Jira's `ES Component` or `cf[10010]`.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub name: Option<String>,
 }
 
 /// What the trigger editor holds.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct TriggerFields {
     /// One of the template's event ids, e.g. GitHub's `issue`.
     pub event: String,
     /// Projects, channels or people, repositories, teams or services, comma-separated.
     pub scope: String,
     /// How the scope matches; `None` (older forms) infers membership from the values.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub scope_operator: Option<TriggerScopeOperator>,
     /// The condition rows.
     pub conditions: Vec<TriggerCondition>,
     /// The event's "from"/"to" value, e.g. the reviewer for GitHub's review requests.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub target: Option<String>,
     /// What each started session does with its item.
     pub instructions: String,
     /// Post the session link on the ticket, thread or issue.
     pub link_back: bool,
     /// The owner set link-back, so switching events keeps it.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub link_back_touched: Option<bool>,
 }
 
 /// Who each worker session is and where it starts.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct TriggerWorker {
     /// Where workers run.
     pub placement: WorkerPlacement,
@@ -252,6 +263,7 @@ pub struct TriggerWorker {
 
 /// Everything the trigger form edits; saved as the prompt's first line.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct TriggerConfig {
     /// The service.
     pub source: TriggerSource,
@@ -683,6 +695,7 @@ pub const fn trigger_template(source: TriggerSource) -> &'static TriggerTemplate
 
 /// The fields a new trigger starts with: the default event, nothing else filled.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn empty_trigger_fields(source: TriggerSource) -> TriggerFields {
     TriggerFields {
         event: trigger_template(source)
@@ -775,6 +788,7 @@ pub fn strip_scope_prefix(scope: &str, prefix: &str) -> String {
 /// Switches events, clearing what the new event reads differently: the scope when it names
 /// channels instead of people, and conditions on fields the event hides.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export(name = "trigger_fields_for_event"))]
 pub fn with_trigger_event(
     source: TriggerSource,
     fields: &TriggerFields,
@@ -857,6 +871,7 @@ pub const LEGACY_MAX_INSTRUCTIONS_CHARS: u32 = 2_000;
 
 /// How long trigger messages and instructions may be.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct TriggerMessageBudget {
     /// The longest worker or task message the prompt asks for.
     pub message_max_chars: u32,
@@ -868,6 +883,7 @@ pub struct TriggerMessageBudget {
 
 /// Where the polling session runs.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum TriggerPollingTarget {
     /// No host picked yet.
     Unknown,
@@ -887,6 +903,7 @@ pub enum TriggerPollingTarget {
 /// A managed sandbox can't report support before it starts, so sandboxes keep the older budget.
 /// A trigger saved with the full budget keeps it. `server_max_chars` 0 is an older server.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn trigger_message_budget(
     server_max_chars: u32,
     target: &TriggerPollingTarget,
@@ -1031,6 +1048,7 @@ pub fn trigger_target_valid(source: TriggerSource, fields: &TriggerFields) -> bo
 /// Whether `fields` can render a prompt: a valid target, at least one scope entry (two
 /// people for a group), filled-in rows, and instructions within `instructions_max_chars`.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn trigger_fields_complete(
     source: TriggerSource,
     fields: &TriggerFields,
@@ -1585,6 +1603,7 @@ pub struct TriggerPromptContext {
 
 /// What a saved config doesn't hold.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct TriggerConfigContext {
     /// A session URL with [`SESSION_LINK_ID_PLACEHOLDER`] as its id.
     pub session_link: String,
@@ -1596,6 +1615,7 @@ pub struct TriggerConfigContext {
     pub message_max_chars: Option<u32>,
     /// A match's session can start as a run of the saved workflow its instructions run
     /// (`sys_session_create`'s `workflow_id`).
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub workflow_ids: bool,
 }
 
@@ -2356,6 +2376,7 @@ pub fn render_trigger_prompt(
 
 /// The prompt the model receives for `config`, without the header line.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn render_trigger_config_prompt(
     config: &TriggerConfig,
     context: &TriggerConfigContext,
@@ -2422,12 +2443,14 @@ pub fn trigger_prompt_source(prompt: &str) -> Option<TriggerSource> {
 
 /// Whether `prompt` was rendered from a trigger template: a header, or the rendered opening.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn is_trigger_prompt(prompt: &str) -> bool {
     trigger_prompt_source(prompt).is_some()
 }
 
 /// Whether a trigger prompt sends every match to one task session.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn is_task_session_trigger_prompt(prompt: &str) -> bool {
     let body = strip_trigger_header(prompt);
     TriggerSource::ALL
@@ -2445,6 +2468,7 @@ fn prompt_headings(prompt: &str) -> &'static Headings {
 
 /// A saved template prompt split into the owner's instructions and the generated text.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct TriggerPromptParts {
     /// The owner's instructions, or the whole prompt when it doesn't split.
     pub user_prompt: String,
@@ -2463,6 +2487,7 @@ fn starts_like_template(prompt: &str) -> bool {
 
 /// Separates saved template instructions without guessing at free-form prompts.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn split_trigger_prompt(prompt: &str) -> TriggerPromptParts {
     let unsplit = || TriggerPromptParts {
         user_prompt: prompt.to_owned(),
@@ -2529,6 +2554,7 @@ pub fn combine_trigger_prompt(user_prompt: &str, system_prompt: Option<&str>) ->
 /// What an automation's page shows of its prompt: the instructions alone where the generated
 /// text can be told apart from them, else the prompt the model runs.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct TriggerPromptDisplay {
     /// The text to show.
     pub text: String,
@@ -2538,6 +2564,7 @@ pub struct TriggerPromptDisplay {
 
 /// How the detail page shows `prompt` of an automation that is a trigger (`is_trigger`).
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn trigger_prompt_display(prompt: &str, is_trigger: bool) -> TriggerPromptDisplay {
     if is_trigger && let Some(config) = decode_trigger_prompt(prompt) {
         return TriggerPromptDisplay {
@@ -2564,6 +2591,7 @@ fn workflow_opening(text: &str) -> Option<crate::workflows::SavedWorkflowRun> {
 
 /// Whether a prompt could run a saved workflow, including raw templates whose headings repeat.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn prompt_may_run_saved_workflow(prompt: &str) -> bool {
     let body = strip_trigger_header(prompt);
     let parts = split_trigger_prompt(body);
@@ -2631,6 +2659,7 @@ fn workflow_argument(manager: &str) -> Option<std::ops::Range<usize>> {
 
 /// Updates only a recognized legacy poller's generated workflow argument when its instructions change.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn sync_trigger_workflow_id(prompt: &str, supported: bool) -> String {
     if !starts_like_template(prompt) {
         return prompt.to_owned();
@@ -2661,6 +2690,7 @@ pub fn sync_trigger_workflow_id(prompt: &str, supported: bool) -> String {
 
 /// The message limit a saved prompt's creation call asks for, e.g. 32000.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn read_trigger_message_max_chars(prompt: &str) -> Option<u32> {
     let parts = split_trigger_prompt(strip_trigger_header(prompt));
     let system = parts.system_prompt?;
@@ -2773,6 +2803,7 @@ fn cyrb53(text: &str) -> String {
 /// The saved prompt for a trigger: a one-line header holding `config`, which the edit form
 /// reads back, then the rendered prompt the model receives.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn encode_trigger_prompt(config: &TriggerConfig, context: &TriggerConfigContext) -> String {
     let body = render_trigger_config_prompt(config, context);
     let canonical = canonical_config(config);
@@ -2899,6 +2930,7 @@ fn decode_config(raw: &Map<String, Value>) -> Result<TriggerConfig, ()> {
 /// The trigger form state saved in `prompt`'s header, or `None` when it has no header, one
 /// this version can't read, or one whose fingerprint shows an edit outside the form.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn decode_trigger_prompt(prompt: &str) -> Option<TriggerConfig> {
     let (version, json, length) = trigger_header(prompt)?;
     if version.trim_start_matches('0') != "1" {

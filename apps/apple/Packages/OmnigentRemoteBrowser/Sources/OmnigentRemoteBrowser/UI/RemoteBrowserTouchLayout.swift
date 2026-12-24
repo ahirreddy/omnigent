@@ -1,8 +1,8 @@
 #if os(iOS)
   import OmnigentBrowser
   import OmnigentCoreFFI
-  import UIKit
   import OmnigentPlatform
+  import UIKit
 
   /// The phone splits its controls between a floating address pill and a bottom toolbar.
   /// Regular-width tabs put all the controls on one row above the page.
@@ -351,6 +351,550 @@
       icon.tintColor = .systemPink
       take.isHidden = !status.canTakeOver
       isHidden = false
+    }
+  }
+
+  /// The interactive glass is confined to controls instead of covering the page's gestures.
+  final class RemoteGlass: UIVisualEffectView {
+    init(interactive: Bool = true) {
+      let glass = UIGlassEffect(style: .regular)
+      glass.isInteractive = interactive
+      super.init(effect: glass)
+      cornerConfiguration = .capsule()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+  }
+
+  extension UIButton {
+    func remoteButton(_ title: String, icon: String, id: String, glass: Bool = false) {
+      var style = glass ? Configuration.glass() : .plain()
+      style.contentInsets = .zero
+      style.image = UIImage(systemName: icon)
+      style.preferredSymbolConfigurationForImage = .init(textStyle: .title3)
+      style.baseForegroundColor = .label
+      style.cornerStyle = .capsule
+      configuration = style
+      accessibilityLabel = title
+      accessibilityIdentifier = "remote-browser.\(id)"
+    }
+  }
+
+  /// Keeps the editing field mounted across page events so a redirect never disturbs the caret.
+  final class RemoteAddressPill: UIView, UITextFieldDelegate {
+    let menu = UIButton()
+    var editingChanged: (() -> Void)?
+    private(set) var editing = false
+    private let store: RemoteBrowserStore
+    private let glass = RemoteGlass()
+    private let domain = UIButton()
+    private let reload = UIButton()
+    private let field = UITextField()
+    private let clear = UIButton()
+    private let search = UIImageView(image: UIImage(systemName: "magnifyingglass"))
+    private let progress = BrowserLoadingProgress(identifier: "remote-browser.progress")
+    private let observation = NativeObservation()
+
+    private struct State: Equatable {
+      let url: String
+      let loading: Bool
+      let progress: Double
+      let ended: Bool
+    }
+
+    init(store: RemoteBrowserStore) {
+      self.store = store
+      super.init(frame: .zero)
+      addSubview(glass)
+      for view in [menu, domain, reload, field, clear, search] as [UIView] {
+        glass.contentView.addSubview(view)
+      }
+      addSubview(progress)
+      menu.remoteButton("Page Menu", icon: "list.bullet.below.rectangle", id: "menu")
+      menu.showsMenuAsPrimaryAction = true
+      domain.accessibilityHint = "Edits the address"
+      domain.accessibilityIdentifier = "remote-browser.address"
+      domain.addTarget(self, action: #selector(beginEditing), for: .primaryActionTriggered)
+      reload.addTarget(self, action: #selector(load), for: .primaryActionTriggered)
+      setUpField()
+      showControls()
+      observation.bind {
+        let navigation = store.navigation
+        return State(
+          url: navigation.url, loading: navigation.loading, progress: navigation.progress,
+          ended: store.navigationDisabled)
+      } update: { [weak self] in
+        self?.update($0)
+      }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    override func layoutSubviews() {
+      super.layoutSubviews()
+      glass.frame = bounds
+      let start = CGRect(x: 0, y: 2, width: 44, height: 44)
+      let end = CGRect(x: bounds.width - 44, y: 2, width: 44, height: 44)
+      let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
+      menu.frame = rtl ? end : start
+      search.frame = menu.frame
+      domain.frame = CGRect(x: 46, y: 2, width: max(0, bounds.width - 92), height: 44)
+      reload.frame = rtl ? start : end
+      clear.frame = reload.frame
+      let extra: CGFloat = clear.isHidden ? 36 : 0
+      field.frame = CGRect(
+        x: rtl ? 44 - extra : 44, y: 2, width: max(0, bounds.width - 88 + extra), height: 44)
+      progress.frame = CGRect(
+        x: 20, y: bounds.height - 2.5, width: max(0, bounds.width - 40), height: 2.5)
+    }
+
+    private func setUpField() {
+      search.contentMode = .center
+      search.tintColor = .secondaryLabel
+      search.isAccessibilityElement = false
+      field.accessibilityIdentifier = "remote-browser.address"
+      field.placeholder = "Search or enter website"
+      field.autocapitalizationType = .none
+      field.autocorrectionType = .no
+      field.keyboardType = .webSearch
+      field.returnKeyType = .go
+      field.font = .preferredFont(forTextStyle: .body)
+      field.adjustsFontForContentSizeCategory = true
+      field.delegate = self
+      field.addTarget(self, action: #selector(updateClear), for: .editingChanged)
+      clear.remoteButton("Clear", icon: "xmark.circle.fill", id: "address.clear")
+      clear.configuration?.baseForegroundColor = .secondaryLabel
+      clear.addTarget(self, action: #selector(clearText), for: .primaryActionTriggered)
+    }
+
+    private func update(_ state: State) {
+      let address = RemoteAddressDisplay(url: state.url)
+      domain.configuration = address.buttonConfiguration()
+      domain.accessibilityLabel =
+        address.isEmpty ? "Search or enter website" : "Address, \(address.domain)"
+      domain.accessibilityValue = address.isSecure ? "Secure" : nil
+      domain.isEnabled = !state.ended
+      if state.loading && !store.isChrome {
+        reload.remoteButton("Stop", icon: "xmark", id: "stop")
+      } else {
+        reload.remoteButton("Reload", icon: "arrow.clockwise", id: "reload")
+      }
+      reload.isEnabled = !state.ended
+      progress.update(loading: state.loading, progress: state.progress)
+    }
+
+    @objc private func load() { store.navigate(store.loadAction) }
+
+    @objc private func beginEditing() {
+      let url = store.navigation.url
+      field.text = url == "about:blank" ? "" : url
+      editing = true
+      showControls()
+      editingChanged?()
+      field.becomeFirstResponder()
+      field.selectAll(nil)
+    }
+
+    @objc private func clearText() {
+      field.text = ""
+      updateClear()
+    }
+
+    @objc private func updateClear() {
+      clear.isHidden = !editing || field.text?.isEmpty != false
+      setNeedsLayout()
+    }
+
+    private func showControls() {
+      for view in [menu, domain, reload] { view.isHidden = editing }
+      field.isHidden = !editing
+      search.isHidden = !editing
+      updateClear()
+    }
+
+    @objc func cancelEditing() {
+      guard editing else { return }
+      editing = false
+      field.resignFirstResponder()
+      showControls()
+      editingChanged?()
+    }
+
+    func textFieldDidEndEditing(_ textField: UITextField) { cancelEditing() }
+
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+      if store.submitAddress(textField.text ?? "") { cancelEditing() }
+      return false
+    }
+  }
+
+  /// The same buttons live in the phone toolbar or beside the address on iPad.
+  final class RemoteTouchButtons {
+    private let store: RemoteBrowserStore
+    private let back = UIButton()
+    private let forward = UIButton()
+    private let share = UIButton()
+    private let control = UIButton()
+    private let observation = NativeObservation()
+    private var glass = false
+    var toggleKeyboard: (() -> Void)?
+    var buttons: [UIButton] { [back, forward, share, control] }
+
+    private struct State: Equatable {
+      let back: Bool
+      let forward: Bool
+      let link: URL?
+      let status: RemoteControlStatus
+
+      init(store: RemoteBrowserStore) {
+        let navigation = store.navigation
+        back = navigation.canGoBack && !store.navigationDisabled
+        forward = navigation.canGoForward && !store.navigationDisabled
+        link = RemoteAddressDisplay(url: navigation.url).isEmpty ? nil : URL(string: navigation.url)
+        status = store.controlStatus
+      }
+    }
+
+    init(store: RemoteBrowserStore) {
+      self.store = store
+      back.addAction(UIAction { _ in store.navigate(.back) }, for: .primaryActionTriggered)
+      forward.addAction(UIAction { _ in store.navigate(.forward) }, for: .primaryActionTriggered)
+      control.addAction(
+        UIAction { [weak self] _ in
+          if store.isChrome {
+            self?.toggleKeyboard?()
+          } else if store.controlStatus.kind == .inControl {
+            store.releaseControl()
+          } else if store.controlStatus.canTakeOver {
+            store.takeControl()
+          }
+        }, for: .primaryActionTriggered)
+      share.addAction(UIAction { [weak self] _ in self?.shareLink() }, for: .primaryActionTriggered)
+      observation.bind {
+        State(store: store)
+      } update: { [weak self] state in
+        self?.update(state)
+      }
+    }
+
+    weak var presenter: UIViewController?
+
+    private func shareLink() {
+      guard let url = State(store: store).link else { return }
+      let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+      sheet.popoverPresentationController?.sourceView = share
+      sheet.popoverPresentationController?.sourceRect = share.bounds
+      presenter?.present(sheet, animated: true)
+    }
+
+    func install(in parent: UIView, glass: Bool) {
+      guard back.superview !== parent else { return }
+      self.glass = glass
+      for button in buttons { parent.addSubview(button) }
+      back.remoteButton("Back", icon: "chevron.backward", id: "back", glass: glass)
+      forward.remoteButton("Forward", icon: "chevron.forward", id: "forward", glass: glass)
+      share.remoteButton("Share", icon: "square.and.arrow.up", id: "share", glass: glass)
+      update(State(store: store))
+    }
+
+    private func update(_ state: State) {
+      back.isEnabled = state.back
+      forward.isEnabled = state.forward
+      share.isEnabled = state.link != nil
+      if store.isChrome {
+        control.remoteButton(
+          "Toggle Keyboard", icon: "keyboard", id: "keyboardToggle", glass: glass)
+        control.isEnabled = store.canSendInput
+        return
+      }
+      let status = state.status
+      if status.kind == .inControl {
+        control.remoteButton(
+          "Hand Back to Agent", icon: "hand.point.up.left.fill", id: "handBack", glass: glass)
+        control.configuration?.baseForegroundColor = .tintColor
+        control.configuration?.background.backgroundColor = .tintColor.withAlphaComponent(0.18)
+        control.configuration?.background.backgroundInsets = .init(
+          top: 5, leading: 0, bottom: 5, trailing: 0)
+      } else if status.canTakeOver {
+        let icon = status.needsYou ? "hand.raised.fill" : "hand.point.up.left"
+        control.remoteButton("Take Over", icon: icon, id: "takeOver", glass: glass)
+        if status.needsYou { control.configuration?.baseForegroundColor = .systemPink }
+      } else {
+        let icon = status.kind == .viewing ? "eye" : "hand.point.up.left"
+        control.remoteButton(status.message, icon: icon, id: "control", glass: glass)
+      }
+      control.accessibilityValue = status.message
+      control.isEnabled = status.canTakeOver || status.kind == .inControl
+    }
+  }
+
+  extension RemoteBrowserStore {
+    var controlStatus: RemoteControlStatus {
+      RemoteControlStatus(connection: snapshot.connection, control: snapshot.control)
+    }
+  }
+
+  /// Safari's page menu, including the remote driver's control and viewport actions.
+  struct RemotePageMenu {
+    let store: RemoteBrowserStore
+    let showSessions: (@MainActor () -> Void)?
+    let editCustomSize: @MainActor () -> Void
+    let showVideoSettings: @MainActor () -> Void
+
+    struct State: Equatable {
+      let status: RemoteControlStatus
+      let hasLink: Bool
+      let zoom: Int?
+      let mode: RemoteViewportMode
+      let canControl: Bool
+      let profile: String
+      let chrome: ChromeBrowserState?
+
+      init(store: RemoteBrowserStore) {
+        status = store.controlStatus
+        hasLink = !RemoteAddressDisplay(url: store.navigation.url).isEmpty
+        zoom = store.zoomPercent
+        mode = store.viewportMode
+        canControl = store.canSendInput
+        profile = store.profile
+        chrome = store.snapshot.chrome
+      }
+    }
+
+    func makeMenu() -> UIMenu {
+      let state = State(store: store)
+      var groups: [UIMenuElement] = []
+      if let showSessions {
+        groups.append(
+          action("Sessions", icon: "sidebar.leading", id: "menu.sessions", perform: showSessions))
+      }
+      if store.isChrome {
+        if let chrome = state.chrome {
+          groups.append(chromeMenu(chrome, canControl: state.canControl))
+        }
+      } else {
+        groups.append(control(state.status))
+      }
+      groups.append(linkMenu(state))
+      if store.isChrome {
+        if state.canControl {
+          groups.append(
+            action("Paste in Page", icon: "doc.on.clipboard", id: "chrome.paste") { [store] in
+              store.paste()
+            })
+        }
+        return UIMenu(children: groups)
+      }
+      groups.append(
+        UIMenu(
+          options: .displayInline,
+          children: [
+            viewport(state),
+            siteButton(state.mode),
+            action(
+              "Video Settings", icon: "slider.horizontal.3", id: "video", perform: showVideoSettings
+            ),
+          ]))
+      groups.append(
+        UIMenu(
+          options: .displayInline,
+          children: [
+            action("Profile: \(state.profile)", icon: "server.rack", id: "profile", enabled: false)
+            {}
+          ]))
+      return UIMenu(children: groups)
+    }
+
+    private func linkMenu(_ state: State) -> UIMenu {
+      var links = [
+        action("Copy Link", icon: "link", id: "copyLink", enabled: state.hasLink) { [store] in
+          store.pasteboard.write(store.navigation.url)
+        }
+      ]
+      if let percent = state.zoom {
+        links.append(
+          action(
+            "Reset Zoom (\(percent)%)", icon: "arrow.down.right.and.arrow.up.left", id: "resetZoom"
+          ) { [store] in
+            store.resetZoom()
+          })
+      }
+      return UIMenu(options: .displayInline, children: links)
+    }
+
+    private func chromeMenu(_ chrome: ChromeBrowserState, canControl: Bool) -> UIMenu {
+      let commands = ChromePageCommand.menu(chrome).enumerated().map { index, command in
+        let item = action(
+          command.title, icon: command.symbol, id: "chrome.\(index)", enabled: canControl
+        ) { [store] in store.chromeTab(command.action) }
+        if command.selected { item.state = .on }
+        if case .close = command.action { item.attributes.insert(.destructive) }
+        return item
+      }
+      return UIMenu(title: "Chrome Tabs", options: .displayInline, children: commands)
+    }
+
+    private func control(_ status: RemoteControlStatus) -> UIMenuElement {
+      let button: UIAction
+      if status.kind == .inControl {
+        button = action("Hand Back to Agent", icon: "hand.point.up.left.fill", id: "menu.handBack")
+        { [store] in
+          store.releaseControl()
+        }
+      } else if status.canTakeOver {
+        button = action("Take Over", icon: "hand.point.up.left", id: "menu.takeOver") { [store] in
+          store.takeControl()
+        }
+      } else {
+        return action(status.message, icon: "eye", id: "menu.control", enabled: false) {}
+      }
+      return UIMenu(title: status.message, options: .displayInline, children: [button])
+    }
+
+    private func siteButton(_ mode: RemoteViewportMode) -> UIAction {
+      let site = mode.requestsMobileSite
+      return action(
+        site ? "Request Desktop Website" : "Request Mobile Website",
+        icon: site ? "desktopcomputer" : "iphone",
+        id: "viewport.mobileSite", enabled: mode.isMobile
+      ) { [store] in store.requestMobileWebsite(!site) }
+    }
+
+    private func viewport(_ state: State) -> UIMenu {
+      let current = state.mode
+      func choice(_ mode: RemoteViewportMode, id: String, icon: String? = nil) -> UIAction {
+        let item = action(mode.title, icon: icon, id: "viewport.\(id)") { [store] in
+          store.viewportMode = mode
+        }
+        item.state = current == mode ? .on : .off
+        return item
+      }
+      var presets = RemoteViewportMode.presets.map {
+        choice(.fixed($0), id: "preset.\($0.width)x\($0.height)")
+      }
+      presets.append(
+        action("Custom Size…", icon: "pencil", id: "viewport.custom", perform: editCustomSize))
+      let fixed = UIMenu(
+        title: current.fixedTitle, image: UIImage(systemName: "ruler"),
+        identifier: .init("remote-browser.viewport.fixed"), children: presets)
+      let mobile = RemoteViewportMode.mobile(site: current.requestsMobileSite)
+      var items: [UIMenuElement] = [
+        choice(.keep, id: "keep", icon: RemoteViewportMode.keep.icon),
+        choice(.fitWindow, id: "fit", icon: RemoteViewportMode.fitWindow.icon),
+        fixed, choice(mobile, id: "mobile", icon: mobile.icon),
+      ]
+      if !state.canControl {
+        items.append(
+          action("Applies while you are in control", id: "viewport.note", enabled: false) {})
+      }
+      return UIMenu(
+        title: "Viewport: \(current.title)", image: UIImage(systemName: "aspectratio"),
+        identifier: .init("remote-browser.viewport"), children: items)
+    }
+
+    private func action(
+      _ title: String, icon: String? = nil, id: String, enabled: Bool = true,
+      perform: @escaping @MainActor () -> Void
+    ) -> UIAction {
+      let identifier = "remote-browser.\(id)"
+      let action = UIAction(
+        title: title, image: icon.flatMap { UIImage(systemName: $0) },
+        identifier: UIAction.Identifier(identifier), attributes: enabled ? [] : .disabled
+      ) { _ in perform() }
+      action.accessibilityIdentifier = identifier
+      return action
+    }
+  }
+
+  final class RemoteCustomSizeSheet: UITableViewController {
+    private let widthField = UITextField()
+    private let heightField = UITextField()
+    private let sharp = UISwitch()
+    private let apply: (RemoteViewportSize) -> Void
+
+    init(initial: RemoteViewportSize, apply: @escaping (RemoteViewportSize) -> Void) {
+      self.apply = apply
+      super.init(style: .insetGrouped)
+      title = "Custom Size"
+      navigationItem.leftBarButtonItem = UIBarButtonItem(
+        systemItem: .cancel,
+        primaryAction: UIAction { [weak self] _ in
+          self?.dismiss(animated: true)
+        })
+      let save = UIBarButtonItem(
+        title: "Apply", style: .prominent, target: self, action: #selector(save))
+      save.accessibilityIdentifier = "remote-browser.viewport.custom.apply"
+      navigationItem.rightBarButtonItem = save
+      configure(widthField, title: "Width", value: initial.width)
+      configure(heightField, title: "Height", value: initial.height)
+      sharp.accessibilityLabel = "Sharp Text (2× pixels)"
+      sharp.accessibilityIdentifier = "remote-browser.viewport.custom.sharp"
+      sharp.isOn = initial.dpr > 1
+      validateFields()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    private func configure(_ field: UITextField, title: String, value: Int) {
+      field.text = value.formatted()
+      field.textAlignment = .right
+      field.accessibilityLabel = title
+      field.accessibilityIdentifier = "remote-browser.viewport.custom.\(title.lowercased())"
+      field.keyboardType = .numberPad
+      field.clearsOnBeginEditing = false
+      field.placeholder = title
+      field.frame.size = CGSize(width: 125, height: 44)
+      field.addTarget(self, action: #selector(validateFields), for: .editingChanged)
+    }
+
+    private var size: RemoteViewportSize? {
+      RemoteSizeForm.parse(
+        width: widthField.text ?? "", height: heightField.text ?? "", sharp: sharp.isOn)
+    }
+
+    @objc private func validateFields() {
+      navigationItem.rightBarButtonItem?.isEnabled = size != nil
+    }
+
+    @objc private func save() {
+      guard let size else { return }
+      apply(size)
+      dismiss(animated: true)
+    }
+
+    override func numberOfSections(in tableView: UITableView) -> Int { 2 }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+      section == 0 ? 2 : 1
+    }
+
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int)
+      -> String?
+    {
+      section == 0 ? "Remote size in CSS pixels" : nil
+    }
+
+    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int)
+      -> String?
+    {
+      section == 0 ? "200 to 3840 pixels on each side." : nil
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath)
+      -> UITableViewCell
+    {
+      let cell = UITableViewCell()
+      cell.selectionStyle = .none
+      let control: UIControl =
+        indexPath.section == 1 ? sharp : (indexPath.row == 0 ? widthField : heightField)
+      var content = cell.defaultContentConfiguration()
+      content.text = control.accessibilityLabel
+      cell.contentConfiguration = content
+      cell.accessoryView = control
+      return cell
     }
   }
 #endif

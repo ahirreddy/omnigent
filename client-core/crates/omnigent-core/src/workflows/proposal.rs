@@ -6,13 +6,14 @@ use crate::session_journal::{JournalEntry, PlanStep, current_plan};
 
 /// Where the description's source proposal sits in the planning chat's journal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum SourcePosition {
     /// The server hasn't placed it yet; no description is offered meanwhile.
     Unknown,
     /// It came from another planning chat.
     Elsewhere,
     /// Its position.
-    At(i64),
+    At(#[cfg_attr(feature = "uniffi", uniffi(name = "position"))] i64),
 }
 
 /// The entry id to place with [`SourcePosition`], when the description has a source the read
@@ -100,7 +101,8 @@ pub fn plan_proposal(
 }
 
 /// A description written with a plan, applied only while the stored one is still `expected`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct DescriptionWrite {
     /// The description to store.
     pub description: String,
@@ -132,7 +134,8 @@ pub fn plan_save_description(
 }
 
 /// What Save does with an edited description.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum DescriptionEdit {
     /// It is blank; a workflow needs a description.
     Blank,
@@ -141,7 +144,7 @@ pub enum DescriptionEdit {
     /// It is the proposal's wording, unedited: Save plan applies it.
     UseProposed,
     /// Store this description.
-    Write(String),
+    Write(#[cfg_attr(feature = "uniffi", uniffi(name = "description"))] String),
 }
 
 /// What saving `draft` does while the workflow says `current` and a proposal offers `proposed`.

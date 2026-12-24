@@ -6,58 +6,13 @@
 
 use std::collections::BTreeSet;
 
-use omnigent_core::session_journal::{self as core, messages, tasks, view};
+pub use omnigent_core::session_journal::tasks::{NativeTask, NativeTaskStatus, StepState};
+pub use omnigent_core::session_journal::view::{TaskAction, TaskDetail, TasksContext};
+use omnigent_core::session_journal::{self as core, messages, view};
+pub use omnigent_core::session_journal::{PlanStep, StepStatus};
 
 use crate::client::ClientCore;
 use crate::errors::CoreError;
-
-/// A step status the agent writes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum StepStatus {
-    /// Started, or resumed.
-    Started,
-    /// Done.
-    Done,
-    /// Waits for the user.
-    NeedsInput,
-    /// Failed.
-    Failed,
-}
-
-impl From<core::StepStatus> for StepStatus {
-    fn from(status: core::StepStatus) -> Self {
-        match status {
-            core::StepStatus::Started => Self::Started,
-            core::StepStatus::Done => Self::Done,
-            core::StepStatus::NeedsInput => Self::NeedsInput,
-            core::StepStatus::Failed => Self::Failed,
-        }
-    }
-}
-
-impl From<StepStatus> for core::StepStatus {
-    fn from(status: StepStatus) -> Self {
-        match status {
-            StepStatus::Started => Self::Started,
-            StepStatus::Done => Self::Done,
-            StepStatus::NeedsInput => Self::NeedsInput,
-            StepStatus::Failed => Self::Failed,
-        }
-    }
-}
-
-/// One step of a plan.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct PlanStep {
-    /// Stable id.
-    pub id: String,
-    /// One line.
-    pub name: String,
-    /// What it achieves.
-    pub goal: Option<String>,
-    /// The steps that must be done first.
-    pub depends_on: Vec<String>,
-}
 
 /// The revision of a plan's graph.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
@@ -108,28 +63,6 @@ pub struct JournalEntry {
     pub description: Option<String>,
 }
 
-impl From<core::PlanStep> for PlanStep {
-    fn from(step: core::PlanStep) -> Self {
-        Self {
-            id: step.id,
-            name: step.name,
-            goal: step.goal,
-            depends_on: step.depends_on,
-        }
-    }
-}
-
-impl From<PlanStep> for core::PlanStep {
-    fn from(step: PlanStep) -> Self {
-        Self {
-            id: step.id,
-            name: step.name,
-            goal: step.goal,
-            depends_on: step.depends_on,
-        }
-    }
-}
-
 impl From<core::GraphRevision> for GraphRevision {
     fn from(revision: core::GraphRevision) -> Self {
         match revision {
@@ -170,10 +103,10 @@ impl From<core::JournalEntry> for JournalEntry {
             scheduled_task_run_id: entry.scheduled_task_run_id,
             step: entry.step,
             workflow_id: entry.workflow_id,
-            status: entry.status.map(Into::into),
+            status: entry.status,
             text: entry.text,
             name: entry.name,
-            steps: entry.steps.into_iter().map(Into::into).collect(),
+            steps: entry.steps,
             version: entry.version,
             graph_revision: entry.graph_revision.map(Into::into),
             description: entry.description,
@@ -191,153 +124,13 @@ impl From<JournalEntry> for core::JournalEntry {
             scheduled_task_run_id: entry.scheduled_task_run_id,
             step: entry.step,
             workflow_id: entry.workflow_id,
-            status: entry.status.map(Into::into),
+            status: entry.status,
             text: entry.text,
             name: entry.name,
-            steps: entry.steps.into_iter().map(Into::into).collect(),
+            steps: entry.steps,
             version: entry.version,
             graph_revision: entry.graph_revision.map(Into::into),
             description: entry.description,
-        }
-    }
-}
-
-/// Where an item of the agent's own list stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum NativeTaskStatus {
-    /// Not started.
-    Pending,
-    /// In progress.
-    InProgress,
-    /// Completed.
-    Completed,
-}
-
-/// An item of the agent's own task list.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct NativeTask {
-    /// Its key: the harness's id, else `task-<n>` (the `todos` section's detail id).
-    pub id: String,
-    /// What it is.
-    pub content: String,
-    /// Where it stands.
-    pub status: NativeTaskStatus,
-    /// What the agent says it is doing while in progress.
-    pub active_form: Option<String>,
-}
-
-/// Where a task stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum StepState {
-    /// Waits for the steps it depends on.
-    Waiting,
-    /// Can start.
-    Ready,
-    /// Started while the session works.
-    Running,
-    /// Started, but the session stopped.
-    Stopped,
-    /// Waits for the user.
-    NeedsInput,
-    /// Done.
-    Done,
-    /// Failed.
-    Failed,
-}
-
-impl From<tasks::StepState> for StepState {
-    fn from(state: tasks::StepState) -> Self {
-        match state {
-            tasks::StepState::Waiting => Self::Waiting,
-            tasks::StepState::Ready => Self::Ready,
-            tasks::StepState::Running => Self::Running,
-            tasks::StepState::Stopped => Self::Stopped,
-            tasks::StepState::NeedsInput => Self::NeedsInput,
-            tasks::StepState::Done => Self::Done,
-            tasks::StepState::Failed => Self::Failed,
-        }
-    }
-}
-
-/// What a task's menu asks for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum TaskAction {
-    /// Run a ready task.
-    Run,
-    /// Continue a stopped task.
-    Continue,
-    /// Go ahead with a task waiting for the user.
-    Proceed,
-    /// Retry a failed task.
-    Retry,
-    /// Stop the workflow while a task runs.
-    Stop,
-}
-
-impl From<view::TaskAction> for TaskAction {
-    fn from(action: view::TaskAction) -> Self {
-        match action {
-            view::TaskAction::Run => Self::Run,
-            view::TaskAction::Continue => Self::Continue,
-            view::TaskAction::Proceed => Self::Proceed,
-            view::TaskAction::Retry => Self::Retry,
-            view::TaskAction::Stop => Self::Stop,
-        }
-    }
-}
-
-impl From<TaskAction> for view::TaskAction {
-    fn from(action: TaskAction) -> Self {
-        match action {
-            TaskAction::Run => Self::Run,
-            TaskAction::Continue => Self::Continue,
-            TaskAction::Proceed => Self::Proceed,
-            TaskAction::Retry => Self::Retry,
-            TaskAction::Stop => Self::Stop,
-        }
-    }
-}
-
-/// The line under a task's name.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum TaskDetail {
-    /// Plain text.
-    Text {
-        /// The text.
-        text: String,
-    },
-    /// "Can't start · A failed".
-    CantStart {
-        /// The failed tasks, joined.
-        failed: String,
-    },
-    /// "Ready · goal".
-    Ready {
-        /// The goal.
-        goal: Option<String>,
-    },
-    /// "Waiting for you · text".
-    WaitingForYou {
-        /// The text.
-        text: String,
-    },
-    /// "Started 3m ago · text".
-    Started {
-        /// When, in epoch seconds.
-        at: i64,
-        /// The text.
-        text: Option<String>,
-    },
-}
-
-impl From<view::TaskDetail> for TaskDetail {
-    fn from(detail: view::TaskDetail) -> Self {
-        match detail {
-            view::TaskDetail::Text(text) => Self::Text { text },
-            view::TaskDetail::CantStart { failed } => Self::CantStart { failed },
-            view::TaskDetail::Ready { goal } => Self::Ready { goal },
-            view::TaskDetail::WaitingForYou { text } => Self::WaitingForYou { text },
-            view::TaskDetail::Started { at, text } => Self::Started { at, text },
         }
     }
 }
@@ -449,26 +242,6 @@ pub struct TasksView {
     pub rows: Vec<TaskRow>,
 }
 
-/// What the app knows about the session for the tab.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Record)]
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "independent facts the app knows about the session"
-)]
-pub struct TasksContext {
-    /// Its turn, a background task or a worker agent is running.
-    pub session_working: bool,
-    /// A question or permission prompt waits for the user.
-    pub awaiting_user: bool,
-    /// The viewer can send to the session.
-    pub can_send: bool,
-    /// The journal was read (or the server keeps none).
-    pub journal_read: bool,
-    /// The user's Stop was taken and the session hasn't stopped yet.
-    #[uniffi(default)]
-    pub stopping: bool,
-}
-
 fn row(row: view::TaskRow) -> TaskRow {
     TaskRow {
         state_label: row.state.label().to_owned(),
@@ -476,14 +249,14 @@ fn row(row: view::TaskRow) -> TaskRow {
         id: row.id,
         number: row.number,
         name: row.name,
-        state: row.state.into(),
+        state: row.state,
         native: row.native,
-        detail: row.detail.map(Into::into),
+        detail: row.detail,
         goal: row.goal,
         ended_at: row.ended_at,
         started_at: row.started_at,
         counts_up: row.counts_up,
-        action: row.action.map(Into::into),
+        action: row.action,
         marker_id: row.marker_id,
         failed_names: row.failed_names,
         depends_on_names: row.depends_on_names,
@@ -494,7 +267,7 @@ fn row(row: view::TaskRow) -> TaskRow {
             .map(|entry| TaskHistoryEntry {
                 label: entry.status.label().to_owned(),
                 id: entry.id,
-                status: entry.status.into(),
+                status: entry.status,
                 text: entry.text,
                 created_at: entry.created_at,
                 restarted: entry.restarted,
@@ -516,32 +289,8 @@ pub fn tasks_view(
     context: TasksContext,
 ) -> TasksView {
     let entries: Vec<core::JournalEntry> = entries.into_iter().map(Into::into).collect();
-    let native_tasks: Vec<tasks::NativeTask> = native_tasks
-        .into_iter()
-        .map(|task| tasks::NativeTask {
-            id: task.id,
-            content: task.content,
-            status: match task.status {
-                NativeTaskStatus::Pending => tasks::NativeTaskStatus::Pending,
-                NativeTaskStatus::InProgress => tasks::NativeTaskStatus::InProgress,
-                NativeTaskStatus::Completed => tasks::NativeTaskStatus::Completed,
-            },
-            active_form: task.active_form,
-        })
-        .collect();
     let markers: BTreeSet<String> = native_markers.into_iter().collect();
-    let shown = view::tasks_view(
-        &entries,
-        &native_tasks,
-        &markers,
-        view::TasksContext {
-            session_working: context.session_working,
-            awaiting_user: context.awaiting_user,
-            can_send: context.can_send,
-            journal_read: context.journal_read,
-            stopping: context.stopping,
-        },
-    );
+    let shown = view::tasks_view(&entries, &native_tasks, &markers, context);
     TasksView {
         plan_name: shown.plan_name,
         workflow_id: shown.workflow_id,
@@ -554,10 +303,7 @@ pub fn tasks_view(
         counts: shown
             .counts
             .into_iter()
-            .map(|(state, text)| TaskCount {
-                state: state.into(),
-                text,
-            })
+            .map(|(state, text)| TaskCount { state, text })
             .collect(),
         paused: shown.paused,
         can_stop: shown.can_stop,
@@ -582,14 +328,6 @@ pub fn merge_journal_entries(
         .collect()
 }
 
-/// The message a task's menu sends (web `taskActionMessage`); `None` for Stop, which sends
-/// [`stop_plan_message`].
-#[uniffi::export]
-#[must_use]
-pub fn task_action_message(action: TaskAction, task_name: String) -> Option<String> {
-    messages::task_action_message(action.into(), &task_name)
-}
-
 /// The message the plan's play control sends (web `continuePlanMessage`).
 #[uniffi::export]
 #[must_use]
@@ -602,13 +340,6 @@ pub fn continue_plan_message(plan_name: Option<String>) -> String {
 #[must_use]
 pub fn stop_plan_message(plan_name: Option<String>) -> String {
     messages::stop_plan_message(plan_name.as_deref())
-}
-
-/// Whether `text` is the plan's stop message, whatever plan it names (web `isStopPlanMessage`).
-#[uniffi::export]
-#[must_use]
-pub fn is_stop_plan_message(text: String) -> bool {
-    messages::is_stop_plan_message(&text)
 }
 
 #[uniffi::export]

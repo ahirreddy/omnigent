@@ -181,7 +181,8 @@ pub fn split_globs(raw: &str) -> Vec<String> {
 }
 
 /// A half-open range of offsets.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct TextRange {
     /// First offset.
     pub start: u64,
@@ -190,7 +191,8 @@ pub struct TextRange {
 }
 
 /// One matching line.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ContentMatch {
     /// Environment-root-relative path.
     pub path: WorkspacePath,
@@ -207,7 +209,8 @@ pub struct ContentMatch {
 }
 
 /// Matches in one file.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ContentSearchFile {
     /// The file.
     pub path: WorkspacePath,

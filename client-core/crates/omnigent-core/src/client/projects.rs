@@ -59,6 +59,7 @@ impl From<&SessionListItem> for ProjectMember {
 
 /// One of the caller's projects.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ProjectSummary {
     /// The first-class project id; `None` for a legacy label-only project.
     pub id: Option<String>,
@@ -67,6 +68,7 @@ pub struct ProjectSummary {
     /// An emoji icon (`config.icon`), when set.
     pub icon: Option<String>,
     /// This viewer muted the sessions filed in this project.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub muted: bool,
 }
 

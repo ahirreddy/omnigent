@@ -14,7 +14,8 @@ use crate::http::HttpTransport;
 pub const BROWSER_TARGET_LABEL: &str = "omnigent.browser_target";
 
 /// The browser a session's agent uses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum BrowserTarget {
     /// The runner decides at each connection (absent label).
     #[default]

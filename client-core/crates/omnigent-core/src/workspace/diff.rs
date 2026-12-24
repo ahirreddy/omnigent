@@ -39,6 +39,7 @@ impl Default for DiffOptions {
 
 /// What a diff line is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum DiffLineKind {
     /// Unchanged.
     Context,
@@ -49,7 +50,8 @@ pub enum DiffLineKind {
 }
 
 /// One line of a hunk.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct DiffLine {
     /// What it is.
     pub kind: DiffLineKind,
@@ -106,6 +108,7 @@ impl DiffHunk {
 
 /// How the file changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum FileChangeKind {
     /// A new file.
     Added,
@@ -148,12 +151,13 @@ pub struct DiffStats {
 }
 
 /// One row of a side-by-side view.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum SplitRow {
     /// The start of hunk `index`.
     Hunk {
         /// Index into [`FileDiff::hunks`].
-        index: usize,
+        index: u64,
         /// [`DiffHunk::header`].
         header: String,
     },
@@ -167,7 +171,8 @@ pub enum SplitRow {
 }
 
 /// One side of a [`SplitRow::Line`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SplitCell {
     /// What the line is.
     pub kind: DiffLineKind,
@@ -281,7 +286,7 @@ impl FileDiff {
         let mut rows = Vec::new();
         for (index, hunk) in self.hunks.iter().enumerate() {
             rows.push(SplitRow::Hunk {
-                index,
+                index: u64::try_from(index).unwrap_or(u64::MAX),
                 header: hunk.header(),
             });
             let mut removed: Vec<&DiffLine> = Vec::new();

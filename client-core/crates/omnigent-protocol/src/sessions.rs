@@ -280,6 +280,7 @@ pub struct PendingInput {
 
 /// How far a failed startup submission got before the server stopped waiting for it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(rename_all = "snake_case")]
 pub enum StartupDelivery {
     /// The server knows that the input did not reach the harness.
@@ -344,6 +345,7 @@ impl SessionPermissions {
 /// The session family a row belongs to (`SessionFamily`): independent root sessions grouped
 /// under one representative. Only rows the caller owns carry one.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SessionFamily {
     /// The family id: the original source session's id. It never changes.
     pub id: String,

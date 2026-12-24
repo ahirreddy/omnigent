@@ -13,6 +13,7 @@ use crate::config::session::{SessionConfiguration, canonical_harness};
 
 /// A skill discovered on the session's host (`GET /v1/skills`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Skill {
     /// The invocation name, for example `triage-issues`.
     pub name: String,
@@ -24,6 +25,7 @@ pub struct Skill {
 
 /// A session's skills, and the sources the host could not read.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SkillCatalog {
     /// User-invocable skills.
     pub skills: Vec<Skill>,
@@ -65,6 +67,7 @@ impl SkillCatalog {
 
 /// What the server offers beyond the session's configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "independent server capability flags, mirrored one to one from /v1/info"
@@ -73,18 +76,24 @@ pub struct SlashOptions {
     /// The server takes the `clear` control (`/v1/info.session_event_types` lists `clear`).
     pub server_clears: bool,
     /// `smart_routing_enabled`: sessions may turn Smart Routing (cost routing) on.
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
     pub smart_routing: bool,
     /// A router can answer for a native Claude Code or Codex pane (`smart_routing_sources`
     /// reports the external or the built-in router; older servers imply both).
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
     pub routes_native_panes: bool,
     /// `session_claude_sdk_clear`: a claude-sdk `/clear` continues in a new, empty session.
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
     pub claude_sdk_clears: bool,
     /// `session_rewind`: Claude sessions rewind to an earlier prompt (`POST .../rewind`).
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
     pub rewinds: bool,
     /// The session has a Goal control (`goal_control`). The composer sets it for its own
     /// session; `/v1/info` never does.
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
     pub goal: bool,
     /// The `workflows` feature: the workflow skills have their tools and routes.
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
     pub workflows: bool,
 }
 
@@ -127,6 +136,7 @@ const WORKFLOW_SKILLS: [&str; 2] = ["workflow", "save-workflow"];
 /// Whether `name` is a workflow skill, which the menus leave out while workflows are off (the
 /// web's `filterWorkflowSkills`).
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn is_workflow_skill(name: &str) -> bool {
     WORKFLOW_SKILLS.contains(&name)
 }
@@ -156,6 +166,7 @@ pub fn offers_smart_routing(configuration: &SessionConfiguration, options: &Slas
 
 /// One entry of the `/` menu.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SlashCommand {
     /// The name without its prefix.
     pub name: String,
@@ -169,6 +180,7 @@ pub struct SlashCommand {
 
 /// What sending a command does.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum SlashAction {
     /// Send the text as an ordinary message: the native harness runs it.
     SendText,

@@ -1,4 +1,6 @@
+public import CoreGraphics
 public import Foundation
+import OmnigentCoreFFI
 public import OmnigentPlatform
 
 #if os(macOS)
@@ -379,4 +381,369 @@ public struct TabActions {
     self.reopenClosed = reopenClosed
     self.moveToNewWindow = moveToNewWindow
   }
+}
+
+// MARK: - TabKind
+
+/// What a tab shows. Picks its icon and its accessibility label.
+nonisolated public enum TabKind: String, Hashable, Sendable, CaseIterable {
+  /// The new-tab page (New session, Terminal, Browser).
+  case newTab
+  /// A session's conversation.
+  case chat
+  /// A user shell of a session.
+  case terminal
+  /// The session harness's own TUI (Claude Code, Codex and other native harnesses).
+  case agentTerminal
+  /// A side question and its answer, from the transcript.
+  case sideChat
+  /// A web page.
+  case browser
+  /// The page an agent is driving, read-only.
+  case agentBrowser
+  /// A browser running on the agent's machine, streamed as video.
+  case remoteBrowser
+  /// A session’s linked pull requests or one pull request.
+  case pullRequest
+  /// The new-session form.
+  case newSession
+  /// The Inbox.
+  case inbox
+  /// The Canvas.
+  case canvas
+  /// Automations.
+  case automations
+  /// Workflows.
+  case workflows
+  /// Usage.
+  case usage
+  /// An extension's page.
+  case extensionPage
+  /// A saved grid of sessions.
+  case grid
+  /// A project's board.
+  case project
+
+  /// The SF Symbol.
+  public var systemImage: String {
+    switch self {
+    case .newTab: "plus.square.on.square"
+    case .chat: "bubble.left.and.text.bubble.right"
+    case .terminal: "terminal"
+    case .agentTerminal: "sparkles.rectangle.stack"
+    case .sideChat: "bubble.left.and.bubble.right"
+    case .browser: "globe"
+    case .agentBrowser: "globe.badge.chevron.backward"
+    case .remoteBrowser: "network"
+    case .pullRequest: "arrow.triangle.pull"
+    case .newSession: "square.and.pencil"
+    case .inbox: "tray"
+    case .canvas: "square.grid.2x2"
+    case .automations: "clock"
+    case .workflows: "flowchart"
+    case .usage: "creditcard"
+    case .extensionPage: "puzzlepiece.extension"
+    case .grid: "square.grid.2x2"
+    case .project: "rectangle.split.3x1"
+    }
+  }
+
+  /// A short noun for accessibility and the tab overview.
+  public var label: String {
+    switch self {
+    case .newTab: "New tab"
+    case .chat: "Chat"
+    case .terminal: "Terminal"
+    case .agentTerminal: "Agent terminal"
+    case .sideChat: "Side chat"
+    case .browser: "Browser"
+    case .agentBrowser: "Agent browser"
+    case .remoteBrowser: "Remote browser"
+    case .pullRequest: "Pull Requests"
+    case .newSession: "New session"
+    case .inbox: "Inbox"
+    case .canvas: "Canvas"
+    case .automations: "Automations"
+    case .workflows: "Workflows"
+    case .usage: "Usage"
+    case .extensionPage: "Extension"
+    case .grid: "Grid"
+    case .project: "Project"
+    }
+  }
+}
+
+// MARK: - TabStatusDetails
+
+/// The one status a tab shows next to its title, most urgent first.
+nonisolated public enum TabStatus: Hashable, Sendable {
+  /// Nothing to show.
+  case none
+  /// Pending decisions the user can answer.
+  case needsYou
+  /// The last turn failed, or the page could not load.
+  case failed
+  /// A turn is running.
+  case running
+  /// A page is loading.
+  case loading
+  /// A terminal is producing output.
+  case terminalActivity
+  /// Activity the user has not seen.
+  case unread
+  /// The terminal's program exited.
+  case exited
+
+  /// A short label for tooltips and accessibility; `nil` for ``none``.
+  public var label: String? {
+    switch self {
+    case .none: nil
+    case .needsYou: "Needs you"
+    case .failed: "Failed"
+    case .running: "Running"
+    case .loading: "Loading"
+    case .terminalActivity: "Active"
+    case .unread: "Unread"
+    case .exited: "Exited"
+    }
+  }
+
+  /// Work is in progress: a turn runs, a page loads or a terminal prints. A tab whose work
+  /// settles while it is out of view becomes unread.
+  public var isBusy: Bool {
+    switch self {
+    case .running, .loading, .terminalActivity: true
+    case .none, .needsYou, .failed, .unread, .exited: false
+    }
+  }
+}
+
+/// Reads a tab's live status line for its tooltip (for example `Waiting for you · 2 requests`).
+/// The tab reads it in its own body, so only the tab redraws when the line changes, not the
+/// window that builds the strip's state.
+public struct TabStatusDetails: Equatable {
+  private let owner: ObjectIdentifier
+  private let read: @MainActor (String) -> String?
+
+  /// Creates the reader.
+  /// - Parameters:
+  ///   - owner: The object the reader reads from; readers with the same owner are equal.
+  ///   - read: The status line of the tab with this id, or `nil` for the status's own label.
+  public init(owner: AnyObject, read: @escaping @MainActor (String) -> String?) {
+    self.owner = ObjectIdentifier(owner)
+    self.read = read
+  }
+
+  /// The status line of a tab.
+  /// - Parameter tabID: The tab.
+  /// - Returns: The line, or `nil` when the tab has none.
+  @MainActor public func detail(of tabID: String) -> String? { read(tabID) }
+
+  /// Equal when they read from the same owner.
+  public static func == (lhs: Self, rhs: Self) -> Bool { lhs.owner == rhs.owner }
+}
+
+extension NativeViewContext {
+  /// Reads the selected tab's status line for the strip's tooltip; `nil` uses
+  /// ``TabItemState/statusDetail``.
+  public var tabStatusDetails: TabStatusDetails? {
+    get { self[TabStatusDetailsOption.self] }
+    set { self[TabStatusDetailsOption.self] = newValue }
+  }
+
+  private enum TabStatusDetailsOption: NativeContextKey {
+    static let defaultValue: TabStatusDetails? = nil
+  }
+}
+
+// MARK: - TabThumbnails
+
+/// A bounded, memory-only cache for pictures of visible tabs in the iOS overview.
+@MainActor
+public final class TabThumbnails {
+  /// The shared capacity limit across windows. Each capture scope namespaces its own keys.
+  public static let shared = TabThumbnails()
+
+  /// The most pictures kept; the least recently captured go first.
+  let capacity: Int
+  /// The longest side a picture keeps, in pixels: enough for the zoom's first frame.
+  let longestSide: CGFloat
+  private var images: [String: CGImage] = [:]
+  /// Tab ids, least recently captured first.
+  private var order: [String] = []
+
+  /// Creates an empty store.
+  /// - Parameters:
+  ///   - capacity: The most pictures kept.
+  ///   - longestSide: The longest side a picture keeps, in pixels.
+  public init(capacity: Int = 10, longestSide: CGFloat = 1_000) {
+    self.capacity = max(1, capacity)
+    self.longestSide = longestSide
+  }
+
+  /// A tab's picture, if it has one.
+  /// - Parameter tabID: The tab.
+  /// - Returns: Its last picture.
+  public func image(for tabID: String) -> CGImage? { images[tabID] }
+
+  /// Keeps a tab's new picture, dropping the oldest past ``capacity``.
+  /// - Parameters:
+  ///   - image: The picture.
+  ///   - tabID: The tab.
+  public func store(_ image: CGImage, for tabID: String) {
+    images[tabID] = image
+    order.removeAll { $0 == tabID }
+    order.append(tabID)
+    while order.count > capacity {
+      images[order.removeFirst()] = nil
+    }
+  }
+
+  /// Forgets a closed tab's picture.
+  /// - Parameter tabID: The tab.
+  public func remove(_ tabID: String) {
+    images[tabID] = nil
+    order.removeAll { $0 == tabID }
+  }
+
+  /// Removes the pictures belonging to one window and viewer.
+  func remove(namespace: String) {
+    for id in order where id.hasPrefix(namespace) { remove(id) }
+  }
+
+  /// The drawing scale for a view of `size` points, so its longest side stays within
+  /// ``longestSide`` pixels and never above `screenScale`.
+  /// - Parameters:
+  ///   - size: The view's size in points.
+  ///   - screenScale: The screen's scale.
+  /// - Returns: The scale to draw at.
+  public func scale(for size: CGSize, screenScale: CGFloat) -> CGFloat {
+    let side = max(size.width, size.height)
+    guard side > 0 else { return 1 }
+    return min(screenScale, longestSide / side)
+  }
+}
+
+// MARK: - PreferredTerminal
+
+/// The terminal a new terminal starts as when none is named: the last one chosen while the
+/// session declares it, else the session's first declared terminal (a native harness lists its
+/// host's `$SHELL` first). One choice for every session, since the names are shells such as zsh,
+/// bash and fish, under the web's key.
+nonisolated public enum PreferredTerminal {
+  /// The `UserDefaults` key, the web's `omnigent:preferred-shell`.
+  public static let key = "omnigent:preferred-shell"
+
+  /// The terminal to start among a session's declared ones.
+  /// - Parameters:
+  ///   - declared: The declared names, in declaration order.
+  ///   - preferred: The remembered choice.
+  /// - Returns: `preferred` when the session declares it, else the first name; `nil` for none.
+  public static func resolve(_ declared: [String], preferred: String?) -> String? {
+    if let preferred, declared.contains(preferred) { return preferred }
+    return declared.first
+  }
+
+  /// The remembered choice.
+  /// - Parameter defaults: The store.
+  /// - Returns: The name, or `nil` when none was chosen.
+  public static func stored(in defaults: UserDefaults = .standard) -> String? {
+    defaults.string(forKey: key)
+  }
+}
+
+// MARK: - TabPaneMenu
+
+extension TabsState {
+  /// Visible tabs in numbered pane order in a tiled workspace.
+  var numberedPanes: [TabItemState] {
+    guard split == nil, case .split = paneLayout else { return [] }
+    return tabs.filter { $0.paneNumber != nil }
+      .sorted { ($0.paneNumber ?? 0) < ($1.paneNumber ?? 0) }
+  }
+}
+
+// MARK: - NewTabMenu
+
+extension TabActions {
+  func newTabEntries(store: UserDefaults, locale: Locale) -> (() -> [TabMenuEntry])? {
+    guard let options = newTabMenu?(), options.actions.offersLaunchers(in: options.state) else {
+      return nil
+    }
+    return {
+      options.menuEntries(preferred: PreferredTerminal.stored(in: store), locale: locale) {
+        store.set($0, forKey: PreferredTerminal.key)
+      }
+    }
+  }
+}
+
+// MARK: - TabAgentBadge
+
+extension TabAgentControl {
+  var badgeSymbol: String {
+    switch self {
+    case .needsYou: "hand.raised.fill"
+    case .user: "person.fill"
+    case .active, .idle: "cursorarrow.rays"
+    }
+  }
+}
+
+// MARK: - TabCloseButton
+
+enum TabCloseButton {
+  static let help = "Close tab (Command-W)"
+  static func label(_ title: String) -> String { "Close \(title)" }
+  static func identifier(_ id: String) -> String { "tab-close-\(id)" }
+
+}
+
+// MARK: - TabFaceMarks
+
+extension TabStatus {
+  var pinnedDotColor: ThemeColor? {
+    switch self {
+    case .needsYou: Theme.attention
+    case .unread: Theme.unread
+    case .failed: Theme.failure
+    case .running, .loading, .terminalActivity: Theme.running
+    case .none, .exited: nil
+    }
+  }
+}
+
+struct TabFaceMarks: Equatable {
+  let audio: Bool
+  let status: TabStatus
+  let close: Bool
+
+  init(tab: TabItemState, selected: Bool, hovered: Bool) {
+    close = !tab.isPinned && tab.isClosable && (selected || hovered)
+    status = !tab.isPinned && (selected || !close) ? tab.status : .none
+    audio = !tab.isPinned && tab.isPlayingAudio && (selected || (!close && status == .none))
+  }
+}
+
+// MARK: - TabViewModeSwitch
+
+/// Metrics and accessible names shared by the native mode switches.
+enum TabViewModeSwitch {
+  /// One side's size: the tab's icon, with room to hit it.
+  #if os(macOS)
+    static let side = CGSize(width: 25, height: 22)
+  #else
+    static let side = CGSize(width: 22, height: 20)
+  #endif
+
+  static let label = "Chat or Terminal"
+  static let groupIdentifier = "session-view-mode"
+  static let shown = "Shown"
+  static func identifier(_ side: SessionViewMode) -> String { "tab-view-mode-\(side.rawValue)" }
+  static func help(_ side: SessionViewMode) -> String {
+    "Show the session's \(side.title.lowercased()) (Option-Command-\\)"
+  }
+
+  static let radius = Theme.Radius.small - 2
+
 }

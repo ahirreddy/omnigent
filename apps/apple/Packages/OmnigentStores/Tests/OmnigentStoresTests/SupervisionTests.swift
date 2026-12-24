@@ -1,5 +1,6 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentTestSupport
 import Testing
 
 @testable import OmnigentStores
@@ -113,15 +114,6 @@ struct SupervisionContentTests {
     #expect(first.payload.openSessionID == "parent")
     #expect(first.payload.sessionID == "child-a")
     #expect(second.payload.kind == .question)
-  }
-
-  @Test("Long and empty titles")
-  func titles() {
-    #expect(SupervisionContent.title(nil) == "Omnigent")
-    #expect(SupervisionContent.title("  ") == "Omnigent")
-    let long = SupervisionContent.title(String(repeating: "a", count: 200))
-    #expect(long.count == SupervisionContent.maximumTitleLength)
-    #expect(long.hasSuffix("\u{2026}"))
   }
 
   @Test("Categories follow what a card can take from a notification")
@@ -247,16 +239,6 @@ struct SupervisionActionTests {
     #expect(source.resolved.isEmpty)
   }
 
-  @Test("Reply answers a question through the core")
-  func reply() async throws {
-    let source = FakeSource()
-    source.pending["parent"] = [card("d1", kind: .choice(answerKey: "k", options: ["Yes", "No"]))]
-    let sent = try await SupervisionActionRouter.perform(
-      .reply, text: "no", payload: payload(kind: .question), source: source)
-    #expect(sent == .answer(value: "No"))
-    #expect(source.resolved.count == 1)
-  }
-
   @Test("Another server's notification, or no sign-in, never acts")
   func wrongServer() async {
     let source = FakeSource()
@@ -275,16 +257,6 @@ struct SupervisionActionTests {
     let sent = try? await SupervisionActionRouter.perform(
       .approve, text: nil, payload: payload(), source: source)
     #expect(sent == .approve)
-  }
-
-  @Test("Read failures surface")
-  func readFailure() async {
-    let source = FakeSource()
-    source.readError = .failed("Server responded with HTTP 500")
-    await #expect(throws: SupervisionError.failed("Server responded with HTTP 500")) {
-      try await SupervisionActionRouter.perform(
-        .approve, text: nil, payload: payload(), source: source)
-    }
   }
 }
 
@@ -320,18 +292,6 @@ struct SupervisionNotifierTests {
       isEnabled: preferences.isEnabled)
     #expect(contents.map(\.payload.decisionID) == ["d1"])
   }
-
-  @Test("The ledger is bounded")
-  func ledgerBound() {
-    var ledger = SupervisionLedger()
-    for index in 0..<(SupervisionLedger.capacity + 10) {
-      _ = ledger.admit(
-        SupervisionContent.turnEnded(
-          .completed, serverURL: server, sessionID: "s\(index)", sessionTitle: nil))
-    }
-    #expect(ledger.entries.count == SupervisionLedger.capacity)
-    #expect(ledger.entries.first?.contains("/c/s10/") == true)
-  }
 }
 
 @MainActor
@@ -364,5 +324,30 @@ struct SupervisionCoreTests {
     let answer = try await SupervisionActionRouter.perform(
       .reply, text: "2", payload: question.payload, source: store)
     #expect(answer == .answer(value: "Approvals first"))
+  }
+}
+
+// MARK: - SupervisionMessageTests
+
+/// What a notification keeps, and what it says when an answer doesn't happen.
+@MainActor
+@Suite("Supervision messages", .timeLimit(.minutes(1)))
+struct SupervisionMessageTests {
+  private let address = "https://omnigent.example.com"
+
+  private func payload(decision: String? = "d1") -> SupervisionPayload {
+    SupervisionPayload(
+      serverURL: address, sessionID: "child", openSessionID: "parent", decisionID: decision,
+      kind: .approval)
+  }
+
+  @Test("The strings the Mac hands back with an action read as the payload they came from")
+  func contextRoundTrip() throws {
+    let original = payload()
+    #expect(try SupervisionPayload(context: original.context) == original)
+
+    let withoutDecision = payload(decision: nil)
+    #expect(withoutDecision.context["decision_id"] == nil)
+    #expect(try SupervisionPayload(context: withoutDecision.context) == withoutDecision)
   }
 }

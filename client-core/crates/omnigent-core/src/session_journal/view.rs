@@ -15,6 +15,7 @@ use crate::markdown_preview::markdown_preview_text;
 
 /// What a task's menu asks for (`taskMenuAction`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum TaskAction {
     /// Run a ready task.
     Run,
@@ -42,11 +43,15 @@ impl TaskAction {
 }
 
 /// The line under a task's name (`stepDetail`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum TaskDetail {
     /// Plain text: the start of the goal, the newest status text, or what the agent says it is
     /// doing.
-    Text(String),
+    Text {
+        /// The text.
+        text: String,
+    },
     /// "Can't start · A and B failed".
     CantStart {
         /// The failed tasks it waits on, joined ("A and B").
@@ -124,7 +129,8 @@ pub struct TaskRow {
 }
 
 /// What the viewer can do from the tab.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "independent facts the app knows about the session"
@@ -139,6 +145,7 @@ pub struct TasksContext {
     /// The journal could be read; without it only the agent's own list shows.
     pub journal_read: bool,
     /// The user's Stop was taken and the session hasn't stopped yet.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub stopping: bool,
 }
 
@@ -202,7 +209,9 @@ fn goal_preview(item: &StepProgress) -> Option<String> {
 fn detail(item: &StepProgress, failed: &[String]) -> Option<TaskDetail> {
     let text = item.status.as_ref().and_then(|status| status.text.clone());
     Some(match item.state {
-        StepState::Waiting if failed.is_empty() => TaskDetail::Text(goal_preview(item)?),
+        StepState::Waiting if failed.is_empty() => TaskDetail::Text {
+            text: goal_preview(item)?,
+        },
         StepState::Waiting => TaskDetail::CantStart {
             failed: list_names(failed),
         },
@@ -213,13 +222,17 @@ fn detail(item: &StepProgress, failed: &[String]) -> Option<TaskDetail> {
             text: text.unwrap_or_else(|| "Respond in the chat".to_owned()),
         },
         StepState::Stopped => match &item.status {
-            None => TaskDetail::Text(item.active_form.clone()?),
+            None => TaskDetail::Text {
+                text: item.active_form.clone()?,
+            },
             Some(status) => TaskDetail::Started {
                 at: status.created_at,
                 text: text.filter(|text| !text.is_empty()),
             },
         },
-        _ => TaskDetail::Text(text.or_else(|| item.active_form.clone())?),
+        _ => TaskDetail::Text {
+            text: text.or_else(|| item.active_form.clone())?,
+        },
     })
 }
 

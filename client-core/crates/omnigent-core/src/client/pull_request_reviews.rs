@@ -19,6 +19,7 @@ pub const MAX_REVIEW_COMMENT_CHARACTERS: usize = 65_536;
 
 /// Which side of the diff a thread anchors to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum ReviewSide {
     /// The base: removed lines and the old numbers of unchanged ones.
     Left,
@@ -44,9 +45,11 @@ impl ReviewSide {
 }
 
 /// One comment of a review thread.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ReviewComment {
     /// Provider actions and reactions for this exact comment.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub publication: Option<crate::pull_request_publication::CommentPublication>,
     /// Stable id.
     pub id: String,
@@ -63,7 +66,8 @@ pub struct ReviewComment {
 }
 
 /// A page of a thread's comments.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ReviewCommentPage {
     /// The comments, oldest first.
     pub comments: Vec<ReviewComment>,
@@ -80,7 +84,8 @@ pub struct ReviewCommentPage {
     clippy::struct_excessive_bools,
     reason = "independent facts the host reports about one thread"
 )]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ReviewThread {
     /// Stable id.
     pub id: String,
@@ -105,6 +110,7 @@ pub struct ReviewThread {
     /// The lines changed since it was written.
     pub outdated: bool,
     /// The viewer may change this thread’s current resolved state.
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
     pub can_change_resolution: bool,
     /// The account can reply.
     pub can_reply: bool,
@@ -115,7 +121,8 @@ pub struct ReviewThread {
 }
 
 /// A page of the PR's threads at one revision.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ReviewThreadsPage {
     /// The threads.
     pub threads: Vec<ReviewThread>,
@@ -132,7 +139,8 @@ pub struct ReviewThreadsPage {
 }
 
 /// Where a new thread goes: a line, or a range of one side, at the revision on screen.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ReviewAnchor {
     /// The file.
     pub path: String,

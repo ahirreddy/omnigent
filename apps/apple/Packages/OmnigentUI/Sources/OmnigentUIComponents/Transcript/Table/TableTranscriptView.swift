@@ -1,14 +1,19 @@
-import OmnigentPlatform
+import CoreGraphics
+import Foundation
+import Observation
+public import OmnigentPlatform
 
 #if os(macOS) || os(iOS)
-  import Observation
+  import OmnigentCoreFFI
+#endif
 
-  #if os(macOS)
-    import AppKit
-  #else
-    import UIKit
-  #endif
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 
+#if os(macOS) || os(iOS)
   #if os(macOS)
     /// The list's AppKit side.
     typealias TranscriptListController = TranscriptTableController
@@ -391,5 +396,420 @@ import OmnigentPlatform
       let revision: UInt64
     }
     var focusedRevision: Displayed?
+  }
+#endif
+
+// MARK: - TranscriptTableViewport
+
+/// Tracks the visible part of the final row so ``InlineDecisionVisibility`` can tell which
+/// inline request cards are on screen.
+@MainActor
+@Observable
+final class TranscriptTableViewport {
+  /// The coordinate space of a table cell, whose origin is its row's top.
+  nonisolated static let cellSpace = "transcript-table-cell"
+
+  /// The part of the viewport the bars leave the rows, in the last row's coordinates; `nil`
+  /// before the table has laid it out.
+  private(set) var footer: CGRect?
+
+  /// Records the viewport over the last row; a move of under half a point changes nothing.
+  func setFooter(_ rect: CGRect?) {
+    guard let rect else {
+      if footer != nil { footer = nil }
+      return
+    }
+    if let footer, abs(footer.minY - rect.minY) < 0.5, abs(footer.height - rect.height) < 0.5,
+      abs(footer.width - rect.width) < 0.5
+    {
+      return
+    }
+    footer = rect
+  }
+}
+
+extension NativeViewContext {
+  /// The table transcript's viewport over its rows; `nil` in the stack, whose cards read their
+  /// scroll view's bounds.
+  var transcriptTableViewport: TranscriptTableViewport? {
+    get { self[TranscriptTableViewportOption.self] }
+    set { self[TranscriptTableViewportOption.self] = newValue }
+  }
+
+  private enum TranscriptTableViewportOption: NativeContextKey {
+    static let defaultValue: TranscriptTableViewport? = nil
+  }
+}
+
+// MARK: - TranscriptReadingPlace
+
+/// The last viewport of one conversation tab in this window.
+@MainActor
+public final class TranscriptReadingPlace {
+  /// Creates a tab with no saved position.
+  public init() {}
+
+  fileprivate enum Position {
+    case end
+    case earlier(row: String, into: CGFloat, scrollOffset: CGFloat)
+  }
+
+  fileprivate var saved: (session: String, position: Position)?
+}
+
+extension NativeViewContext {
+  /// The tab owns its reading position while its transcript is unmounted.
+  public var transcriptReadingPlace: TranscriptReadingPlace? {
+    get { self[TranscriptReadingPlaceOption.self] }
+    set { self[TranscriptReadingPlaceOption.self] = newValue }
+  }
+
+  private enum TranscriptReadingPlaceOption: NativeContextKey {
+    static let defaultValue: TranscriptReadingPlace? = nil
+  }
+}
+
+#if os(macOS) || os(iOS)
+  extension TranscriptListController {
+    func saveReadingPlace() {
+      guard let readingPlace, let sessionID, isShown, hasRows, !needsFraming,
+        state?.isHydrating == false, visibleHeight > 0
+      else { return }
+      if follow.follows && isNearBottom {
+        readingPlace.saved = (sessionID, .end)
+      } else if let anchor = readingAnchor() {
+        #if os(macOS)
+          let offset = clipView.bounds.minY
+        #else
+          let offset = collectionView.contentOffset.y
+        #endif
+        readingPlace.saved = (
+          sessionID, .earlier(row: anchor.id, into: anchor.offset, scrollOffset: offset)
+        )
+      }
+    }
+
+    /// Picks the initial viewport after hydration, before layout presents the incoming rows.
+    func frameOpening() {
+      if frameLinkedMessage() { return }
+      guard let saved = readingPlace?.saved, saved.session == sessionID else {
+        frameLatestTurn()
+        return
+      }
+      switch saved.position {
+      case .end:
+        follow.jumpToLatest()
+        pinBottom()
+      case .earlier(let id, let into, let offset):
+        if let index = model.index(of: id) {
+          placeOpeningRow(index, id: id, offset: into)
+        } else {
+          follow.readEarlier()
+          move(to: offset)
+        }
+      }
+    }
+
+    /// A link into a hidden or rebuilt tab lands before its delayed highlight.
+    @discardableResult
+    func frameLinkedMessage() -> Bool {
+      guard let message = linkedMessageID(), state?.isHydrating == false, visibleHeight > 0,
+        let id = locateMessage(message), let index = model.index(of: id)
+      else { return false }
+      #if os(iOS)
+        guard offsets.count == model.rows.count else { return false }
+      #endif
+      placeOpeningRow(index, id: id, offset: nil)
+      return true
+    }
+
+    /// Opens at an offset into the row, or centers it for a message link.
+    private func placeOpeningRow(_ index: Int, id: String, offset: CGFloat?) {
+      follow.readEarlier()
+      #if os(macOS)
+        measureAround(id)
+        // Realizing the incoming cells can move AppKit's clip during the first scroll.
+        for _ in 0..<2 {
+          let rect = tableView.rect(ofRow: index)
+          let top = offset.map { rect.minY + $0 } ?? (rect.midY - visibleHeight / 2)
+          let target = min(max(top - insets.top, minimumOffset), maximumOffset)
+          guard abs(clipView.bounds.minY - target) >= 0.5 else { break }
+          move(to: target)
+        }
+      #else
+        if let offset {
+          restore(ReadingAnchor(id: id, offset: offset, fraction: 0))
+        } else {
+          show(id, at: .center)
+        }
+      #endif
+    }
+  }
+#endif
+
+// MARK: - Top
+
+#if os(macOS) || os(iOS)
+  extension TranscriptListController {
+    /// The first row of the history read so far, from the source: the list shows its rows a
+    /// tick later.
+    var sourceTopRowID: String? { sourceTopRow() }
+
+    /// Jump to top pages in the rest of the history first, as the web does, and shows it once
+    /// it is all read, not page by page above the reader.
+    func jumpToTop() {
+      guard !position.seeksTop else { return }
+      #if os(macOS)
+        cancelJump()
+      #else
+        collectionView.setContentOffset(collectionView.contentOffset, animated: false)
+        isJumpingToEnd = false
+      #endif
+      follow.readEarlier()
+      needsFraming = false
+      pendingShow = nil
+      if let state, state.hasMoreHistory, actions.loadOlder != nil {
+        position.seeksTop = true
+        holdRows()
+        loadOlderPage()
+      } else {
+        #if os(macOS)
+          jump(
+            to: { [weak self] in self?.minimumOffset ?? 0 },
+            arrived: { [weak self] in self?.moveToTop() })
+        #else
+          moveToTop()
+        #endif
+      }
+    }
+
+    /// Asks for the page above the loaded rows, remembering where the history started.
+    func loadOlderPage() {
+      guard let state, state.hasMoreHistory, let loadOlder = actions.loadOlder else { return }
+      position.awaitsPage = true
+      position.topBeforePage = sourceTopRowID
+      historyPrefetch.requestedTop = sourceTopRowID ?? state.rows.first?.id
+      if !state.isLoadingHistory { loadOlder() }
+    }
+
+    /// A read of older history ended. Jump to top keeps paging while pages add rows; a failed
+    /// or empty page stops it where it is. The page's rows may reach the list before or after.
+    func olderHistoryEnded() {
+      guard let state else { return }
+      let hasMore = state.hasMoreHistory && actions.loadOlder != nil
+      switch position.pageEnded(sourceTop: sourceTopRowID, hasMore: hasMore) {
+      case .settled: break
+      case .readNext: loadOlderPage()
+      case .arrive:
+        releaseRows()
+        arriveAtTop()
+      }
+    }
+
+    /// The list's first row changed: Jump to top arrives once the rows read are shown.
+    func firstRowChanged() {
+      if position.seeksTop { arriveAtTop() }
+    }
+
+    /// Ends Jump to top at the first row, once the list shows the rows that were read.
+    func arriveAtTop() {
+      guard position.arrivesAtTop, state?.rows.first?.id == sourceTopRowID else { return }
+      position.endSeekingTop()
+      #if os(macOS)
+        probe("transcript jump", "top from \(Int(clipView.bounds.minY))")
+      #endif
+      moveToTop()
+      reportVisibleRows()
+    }
+  }
+#endif
+
+// MARK: - TranscriptRowOffsets
+
+/// Row heights and their prefix sums for a single transcript column.
+nonisolated struct TranscriptRowOffsets: Equatable, Sendable {
+  private var heights: [CGFloat] = []
+  /// A Fenwick tree. Each one-based slot sums the rows in its lowest set bit's span.
+  private var sums: [CGFloat] = [0]
+  private(set) var contentHeight: CGFloat = 0
+
+  var count: Int { heights.count }
+  var isEmpty: Bool { heights.isEmpty }
+
+  mutating func rebuild(count: Int, height: (Int) -> CGFloat) {
+    heights = (0..<count).map(height)
+    sums = [0] + heights
+    contentHeight = 0
+    for index in heights.indices {
+      contentHeight += heights[index]
+      let slot = index + 1
+      let parent = slot + (slot & -slot)
+      if parent <= count { sums[parent] += sums[slot] }
+    }
+  }
+
+  /// A structural edit keeps the heights already given to the viewport for surviving rows.
+  mutating func replace(_ removed: Range<Int>, with inserted: Range<Int>, height: (Int) -> CGFloat)
+  {
+    if removed.count == count {
+      rebuild(count: inserted.count, height: height)
+      return
+    }
+    if removed.count == inserted.count {
+      update(IndexSet(integersIn: inserted), height: height)
+      return
+    }
+
+    let prefix = removed.lowerBound
+    heights.replaceSubrange(removed, with: inserted.map(height))
+    sums.removeLast(sums.count - prefix - 1)
+    contentHeight = top(of: prefix)
+    for index in prefix..<count {
+      // Sums before the edit still address the same rows. Join their spans up to this row.
+      let slot = index + 1
+      let start = slot - (slot & -slot)
+      var cursor = index
+      var sum = heights[index]
+      while cursor > start {
+        sum += sums[cursor]
+        cursor -= cursor & -cursor
+      }
+      sums.append(sum)
+      contentHeight += heights[index]
+    }
+  }
+
+  /// Only rows with new measurements need another height from the layout model.
+  mutating func update(_ indexes: IndexSet, height: (Int) -> CGFloat) {
+    for index in indexes where heights.indices.contains(index) {
+      let next = height(index)
+      let delta = next - heights[index]
+      guard delta != 0 else { continue }
+      heights[index] = next
+      contentHeight += delta
+      var slot = index + 1
+      while slot <= count {
+        sums[slot] += delta
+        slot += slot & -slot
+      }
+    }
+  }
+
+  func top(of index: Int) -> CGFloat {
+    var slot = index
+    var total: CGFloat = 0
+    while slot > 0 {
+      total += sums[slot]
+      slot -= slot & -slot
+    }
+    return total
+  }
+
+  func height(of index: Int) -> CGFloat { heights[index] }
+
+  /// The row under the point, clamped to the nearest row outside the content.
+  func row(at point: CGFloat) -> Int? {
+    guard !isEmpty else { return nil }
+    var slot = 0
+    var top: CGFloat = 0
+    // Descend through successively smaller spans to find the last top at or before the point.
+    var span = 1 << (Int.bitWidth - count.leadingZeroBitCount - 1)
+    while span > 0 {
+      let next = slot + span
+      if next <= count, top + sums[next] <= point {
+        top += sums[next]
+        slot = next
+      }
+      span >>= 1
+    }
+    return min(slot, count - 1)
+  }
+
+  /// The rows that reach into `minY..<maxY`, top to bottom.
+  func rows(from minY: CGFloat, to maxY: CGFloat) -> Range<Int> {
+    guard !isEmpty, maxY > minY, maxY > 0, minY < contentHeight,
+      let first = row(at: minY), let last = row(at: maxY)
+    else { return 0..<0 }
+    // A row starting exactly at `maxY` does not reach into the range.
+    let end = top(of: last) < maxY ? last + 1 : last
+    return first..<max(first, end)
+  }
+}
+
+/// What a row's height depends on besides its content and width: the text's size and weight, and
+/// the transcript's appearance (style, text sizes, column). A change measures every row again.
+struct TranscriptTableMetrics: Equatable {
+  var layoutWidth: LayoutWidth
+  var hasHinge: Bool
+  var dynamicTypeSize: InterfaceTextSize
+  var legibilityWeight: InterfaceTextWeight?
+  var appearance: TranscriptAppearance
+
+  init(_ environment: NativeViewContext) {
+    layoutWidth = environment.layoutWidth
+    hasHinge = environment.hasDeviceHinge
+    dynamicTypeSize = environment.dynamicTypeSize
+    legibilityWeight = environment.legibilityWeight
+    appearance = environment.transcriptAppearance
+  }
+}
+
+// MARK: - TranscriptFoldItems
+
+#if os(macOS) || os(iOS)
+  /// An open fold’s steps, shared by the native transcript cells.
+  struct TranscriptTableFoldItemsRoot: TranscriptTablePieceContent {
+    var id: String?
+    var items: [TranscriptItem]
+    var decorations: [String: MessageDecoration]
+    var width: CGFloat
+    let environment: TranscriptTableEnvironment
+
+    func makeView(reusing previous: NativeView?) -> NativeView {
+      let context = environment.values ?? NativeViewContext()
+      return WorkedFoldItems(items: items, decorations: decorations).makeView(in: context)
+    }
+  }
+#endif
+
+// MARK: - TranscriptReasoningState
+
+#if os(macOS) || os(iOS)
+  /// A native thought disclosure follows its current stream until the reader chooses.
+  struct TranscriptReasoningState {
+    let disclosures: TranscriptDisclosures
+    private(set) var row: Row?
+    private(set) var duration: TimeInterval?
+
+    init(disclosures: TranscriptDisclosures) { self.disclosures = disclosures }
+
+    mutating func show(_ next: Row) {
+      duration = disclosures.reasoningDuration(next)
+      row = next
+    }
+
+    var isExpanded: Bool {
+      guard let row else { return false }
+      return disclosures.madeChoice("reasoning-\(row.id)") ?? row.isStreaming
+    }
+
+    func toggle() {
+      guard let row else { return }
+      disclosures.choice("reasoning-\(row.id)").isExpanded = !isExpanded
+    }
+  }
+
+  struct TranscriptReasoningDetail: TranscriptTablePieceContent {
+    let source: String
+    let streaming: Bool
+    let environment: TranscriptTableEnvironment
+    let width: CGFloat
+
+    func makeView(reusing previous: NativeView?) -> NativeView {
+      let context = environment.values ?? NativeViewContext()
+      var markdown = MarkdownView(source, isStreaming: streaming)
+      markdown.sharesCodeWrapPreference = true
+      return markdown.reusing(previous, in: context)
+    }
   }
 #endif

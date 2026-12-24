@@ -517,6 +517,7 @@ pub fn resource_response(
 
 /// What the runner could establish about the shell when asked.
 #[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum ShellActivity {
     /// No jobs remain.
     Idle,

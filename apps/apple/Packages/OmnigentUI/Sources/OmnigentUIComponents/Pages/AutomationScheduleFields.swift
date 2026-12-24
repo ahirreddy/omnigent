@@ -1,3 +1,5 @@
+import Foundation
+import OmnigentCoreFFI
 import OmnigentPlatform
 
 #if os(macOS)
@@ -21,6 +23,33 @@ struct ScheduleFields {
   var showsEnding = true
   /// Offers the RRULE editor; `nil` shows only the visual controls.
   var rules: ScheduleRuleConversion?
+  /// Keeps Custom selected when the user explicitly chooses Custom → Minutes.
+  private let customMinutes = NativeValue.local(false)
+
+  private enum PickerPreset: Hashable, CaseIterable {
+    case interval, hourly, daily, weekdays, weekly, custom
+
+    var title: String {
+      switch self {
+      case .interval: "Interval"
+      case .hourly: "Every hour"
+      case .daily: "Every day"
+      case .weekdays: "Every weekday"
+      case .weekly: "Every week"
+      case .custom: "Custom schedule"
+      }
+    }
+  }
+
+  private var currentPickerPreset: PickerPreset {
+    switch choice.preset {
+    case .hourly: .hourly
+    case .daily: .daily
+    case .weekdays: .weekdays
+    case .weekly: .weekly
+    case .custom: choice.frequency == .minutely && !customMinutes.value ? .interval : .custom
+    }
+  }
 
   func makeView(in context: NativeViewContext) -> NativeView {
     let controls = NativeStack(spacing: Theme.Spacing.small)
@@ -31,7 +60,7 @@ struct ScheduleFields {
     }
     controls.append(
       ObservedContent(
-        reading: { Selection(preset: choice.preset, frequency: choice.frequency) },
+        reading: { Selection(preset: currentPickerPreset, frequency: choice.frequency) },
         render: { _ in
           if choice.isRule {
             return ScheduleRuleFields(
@@ -50,33 +79,34 @@ struct ScheduleFields {
   }
 
   private struct Selection: Equatable {
-    let preset: ScheduleChoice.Preset
-    let frequency: ScheduleChoice.Frequency
+    let preset: PickerPreset
+    let frequency: ScheduleFrequency
   }
 
   private func visualFields(in context: NativeViewContext) -> NativeView {
     let controls = NativeStack(spacing: Theme.Spacing.small)
+    let activePreset = currentPickerPreset
     let preset = context.formChoice(
       "Frequency", selection: presetSelection, options: presets.map { ($0, $0.title) },
       identifier: "automation-schedule-preset"
     ) { value in
-      anchoredScheduling || ![.custom, .interval].contains(value) || choice.preset == value
+      anchoredScheduling || ![.custom, .interval].contains(value) || activePreset == value
     }
     controls.append(preset)
-    if choice.preset == .interval {
+    if activePreset == .interval {
       controls.append(
         ScheduleStepper(
-          $choice.interval, range: minuteRange,
+          intervalBinding, range: minuteRange,
           identifier: "automation-schedule-interval", in: context
         ) { "Every \($0) minutes" })
     }
-    if choice.preset == .custom { appendCustom(to: controls, in: context) }
+    if activePreset == .custom { appendCustom(to: controls, in: context) }
     if showsWeekdays { controls.append(weekdays(in: context)) }
     if !isMinutely {
       if isHourly {
         controls.append(
           context.formChoice(
-            "At minute", selection: $choice.minute,
+            "At minute", selection: minuteBinding,
             options: (0..<60).map { ($0, $0 < 10 ? ":0\($0)" : ":\($0)") }))
       } else {
         controls.append(
@@ -97,13 +127,13 @@ struct ScheduleFields {
         identifier: "automation-schedule-custom-frequency"))
     controls.append(
       ScheduleStepper(
-        $choice.interval, range: intervalRange,
+        intervalBinding, range: intervalRange,
         identifier: "automation-schedule-custom-interval", in: editing
       ) { _ in "Every \(everyText)" })
     if choice.frequency == .yearly {
       controls.append(
         context.formChoice(
-          "Month", selection: $choice.month,
+          "Month", selection: monthBinding,
           options: (1...12).map { ($0, Calendar.current.monthSymbols[$0 - 1]) }))
     }
     if [.monthly, .yearly].contains(choice.frequency) {
@@ -132,14 +162,15 @@ struct ScheduleFields {
   }
 
   /// Interval and Custom show only on servers that run them, or while chosen.
-  private var presets: [ScheduleChoice.Preset] {
-    ScheduleChoice.Preset.allCases.filter {
-      anchoredScheduling || ![.interval, .custom].contains($0) || $0 == choice.preset
+  private var presets: [PickerPreset] {
+    let active = currentPickerPreset
+    return PickerPreset.allCases.filter {
+      anchoredScheduling || ![.interval, .custom].contains($0) || $0 == active
     }
   }
 
-  private var frequencies: [ScheduleChoice.Frequency] {
-    ScheduleChoice.Frequency.allCases.filter {
+  private var frequencies: [ScheduleFrequency] {
+    ScheduleFrequency.allCases.filter {
       $0 != .rule && ($0 != .minutely || offersMinutes || choice.frequency == .minutely)
     }
   }
@@ -148,42 +179,77 @@ struct ScheduleFields {
     choice.frequency == .minutely ? minuteRange : 1...366
   }
 
+  private var intervalBinding: NativeValue<Int> {
+    NativeValue(
+      get: { Int(choice.interval) },
+      set: { choice.interval = UInt16(clamping: $0) })
+  }
+
+  private var minuteBinding: NativeValue<Int> {
+    NativeValue(
+      get: { Int(choice.minute) },
+      set: { choice.minute = UInt8(clamping: $0) })
+  }
+
+  private var monthBinding: NativeValue<Int> {
+    NativeValue(
+      get: { Int(choice.month) },
+      set: { choice.month = UInt8(clamping: $0) })
+  }
+
   /// As the web's `changePreset`: Interval starts at the shortest allowed interval, and Custom
   /// carries over the preset's unit and days.
-  private var presetSelection: NativeValue<ScheduleChoice.Preset> {
+  private var presetSelection: NativeValue<PickerPreset> {
     NativeValue(
-      get: { choice.preset },
+      get: { currentPickerPreset },
       set: { preset in
         let previous = choice
-        choice.preset = preset
+        let previousPicker = currentPickerPreset
         switch preset {
         case .interval:
-          if previous.frequency != .minutely { choice.interval = minuteRange.lowerBound }
+          customMinutes.value = false
+          if previous.frequency != .minutely {
+            choice.interval = UInt16(clamping: minuteRange.lowerBound)
+          }
+          choice.preset = .custom
           choice.frequency = .minutely
         case .custom:
-          switch previous.preset {
+          customMinutes.value = true
+          choice.preset = .custom
+          switch previousPicker {
           case .weekdays:
             choice.frequency = .weekly
-            choice.weekdays = [0, 1, 2, 3, 4]
+            choice.weekdays = [.monday, .tuesday, .wednesday, .thursday, .friday]
           case .hourly: choice.frequency = .hourly
           case .daily: choice.frequency = .daily
           case .weekly: choice.frequency = .weekly
           case .interval, .custom: break
           }
-          if previous.preset != .custom, previous.preset != .interval { choice.interval = 1 }
-        case .hourly, .daily, .weekdays, .weekly:
-          break
+          if previousPicker != .custom, previousPicker != .interval { choice.interval = 1 }
+        case .hourly:
+          customMinutes.value = false
+          choice.preset = .hourly
+        case .daily:
+          customMinutes.value = false
+          choice.preset = .daily
+        case .weekdays:
+          customMinutes.value = false
+          choice.preset = .weekdays
+        case .weekly:
+          customMinutes.value = false
+          choice.preset = .weekly
         }
       })
   }
 
   /// Minutes start at the shortest allowed interval; leaving them starts over at 1.
-  private var frequencySelection: NativeValue<ScheduleChoice.Frequency> {
+  private var frequencySelection: NativeValue<ScheduleFrequency> {
     NativeValue(
       get: { choice.frequency },
       set: { frequency in
         if frequency == .minutely {
-          choice.interval = max(minuteRange.lowerBound, choice.interval)
+          customMinutes.value = true
+          choice.interval = UInt16(clamping: max(minuteRange.lowerBound, Int(choice.interval)))
         } else if choice.frequency == .minutely {
           choice.interval = 1
         }
@@ -191,9 +257,7 @@ struct ScheduleFields {
       })
   }
 
-  private var isMinutely: Bool {
-    choice.preset == .interval || (choice.preset == .custom && choice.frequency == .minutely)
-  }
+  private var isMinutely: Bool { choice.isInterval }
 
   private var isHourly: Bool {
     choice.preset == .hourly || (choice.preset == .custom && choice.frequency == .hourly)
@@ -206,16 +270,18 @@ struct ScheduleFields {
   /// Monday first, matching rule indices. Calendar symbols start on Sunday.
   private func weekdays(in context: NativeViewContext) -> NativeView {
     let days = NativeStack(.horizontal, spacing: Theme.Spacing.extraSmall)
-    for day in 0..<7 {
+    for (day, weekday) in Weekday.ordered.enumerated() {
       let name = Calendar.current.weekdaySymbols[(day + 1) % 7]
       let selected = ObservedContent(
-        reading: { choice.weekdays.contains(day) },
+        reading: { choice.weekdays.contains(weekday) },
         render: { chosen in
           let button = ContentAction(String(name.prefix(1)), in: context) {
-            if choice.weekdays.contains(day), choice.weekdays.count > 1 {
-              choice.weekdays.remove(day)
-            } else {
-              choice.weekdays.insert(day)
+            if choice.weekdays.contains(weekday), choice.weekdays.count > 1 {
+              choice.weekdays.removeAll { $0 == weekday }
+            } else if !choice.weekdays.contains(weekday) {
+              choice.weekdays = Weekday.ordered.filter {
+                $0 == weekday || choice.weekdays.contains($0)
+              }
             }
           }
           button.explain(name)
@@ -244,14 +310,14 @@ struct ScheduleFields {
     NativeValue(
       get: {
         Calendar.current.date(
-          bySettingHour: choice.hour, minute: choice.minute, second: 0,
+          bySettingHour: Int(choice.hour), minute: Int(choice.minute), second: 0,
           of: Date(timeIntervalSince1970: 0)
         ) ?? Date(timeIntervalSince1970: 0)
       },
       set: { date in
         let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
-        choice.hour = parts.hour ?? choice.hour
-        choice.minute = parts.minute ?? choice.minute
+        if let hour = parts.hour { choice.hour = UInt8(clamping: hour) }
+        if let minute = parts.minute { choice.minute = UInt8(clamping: minute) }
       })
   }
 
@@ -263,6 +329,7 @@ struct ScheduleFields {
           Int($0.trimmingCharacters(in: .whitespaces))
         }
         .filter { (1...31).contains($0) }
+        .map { UInt16(clamping: $0) }
         if !days.isEmpty { choice.monthDays = days }
       })
   }
@@ -299,5 +366,227 @@ struct AutomationScheduleRows {
         fields.makeView(in: environment),
         AutomationTimeZonePicker(timezone: $draft.timezone).makeView(in: environment),
       ])
+  }
+}
+
+// MARK: - AutomationScheduleEnding
+
+/// A schedule can end on a date or after a set number of runs.
+struct ScheduleEndFields {
+  @NativeValue var choice: ScheduleChoice
+  var anchoredScheduling = true
+  var inline = false
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    ObservedContent(
+      reading: { endKind.value },
+      render: { kind in
+        var options: [(EndKind, String)] = [(.never, "Never"), (.until, "On date")]
+        if anchoredScheduling || kind == .count { options.append((.count, "After")) }
+        let picker = context.formChoice(
+          "Ends", selection: endKind, options: options,
+          identifier: "automation-schedule-end"
+        ) { selected in selected != .count || anchoredScheduling }
+        guard let details = details(kind, in: context) else { return picker }
+        if inline { return ContentPair(picker, details) }
+        return NativeStack(spacing: Theme.Spacing.small, views: [picker, details])
+      })
+  }
+
+  static func summary(_ end: ScheduleChoice.End) -> String {
+    switch end {
+    case .never: "Never"
+    case .until: "On date"
+    case .count(let count): "After \(count) occurrences"
+    }
+  }
+
+  private func details(_ kind: EndKind, in context: NativeViewContext) -> NativeView? {
+    switch kind {
+    case .never: return nil
+    case .until:
+      let date = NativeValue<Date>(
+        get: { choice.end.untilDate ?? Date() },
+        set: { choice.end = .until(endOfDay($0)) })
+      return PageDatePicker(
+        "End date", selection: date, identifier: "automation-schedule-until",
+        showsTitle: !inline, in: context)
+    case .count:
+      let count = NativeValue<Int>(
+        get: {
+          if case .count(let count) = choice.end { return Int(count) }
+          return 2
+        }, set: { choice.end = .count($0) })
+      return ScheduleStepper(
+        count, range: 2...9999, identifier: "automation-schedule-count",
+        in: context.setting(\.isEnabled, context.isEnabled && anchoredScheduling)
+      ) { "\($0) occurrences" }
+    }
+  }
+
+  private enum EndKind: Hashable { case never, until, count }
+
+  private var endKind: NativeValue<EndKind> {
+    NativeValue(
+      get: {
+        switch choice.end {
+        case .never: .never
+        case .until: .until
+        case .count: .count
+        }
+      },
+      set: { kind in
+        switch kind {
+        case .never: choice.end = .never
+        case .until: choice.end = .until(endOfDay(Date().addingTimeInterval(7 * 86_400)))
+        case .count: choice.end = .count(2)
+        }
+      })
+  }
+
+  private func endOfDay(_ date: Date) -> Date {
+    let start = Calendar.current.startOfDay(for: date)
+    return Calendar.current.date(byAdding: DateComponents(day: 1, second: -1), to: start) ?? date
+  }
+}
+
+// MARK: - AutomationScheduleRuleFields
+
+/// Switching editors keeps the ending and the previous visual choice for unrepresentable rules.
+struct ScheduleEditorPicker {
+  @NativeValue var choice: ScheduleChoice
+  let rules: ScheduleRuleConversion
+  var anchoredScheduling = true
+  private let before = NativeValue<ScheduleChoice?>.local(nil)
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    ObservedContent(
+      reading: { choice.isRule },
+      render: { isRule in
+        let mode = NativeValue<Int>(get: { choice.isRule ? 1 : 0 }, set: { selectRule($0 == 1) })
+        let picker = ContentSegments(
+          "Schedule editor", labels: ["Visual", "RRULE"], selection: mode, in: context)
+        picker.content?.identify("automation-schedule-editor")
+        #if os(macOS)
+          (picker.content as? NSSegmentedControl)?.setEnabled(
+            anchoredScheduling || isRule, forSegment: 1)
+        #else
+          (picker.content as? UISegmentedControl)?.setEnabled(
+            anchoredScheduling || isRule, forSegmentAt: 1)
+        #endif
+        return picker
+      })
+  }
+
+  func selectRule(_ toRule: Bool) {
+    guard toRule != choice.isRule else { return }
+    if toRule {
+      guard anchoredScheduling else { return }
+      before.value = choice
+      var next = choice
+      next.rule = rules.text(choice)
+      next.preset = .custom
+      next.frequency = .rule
+      choice = next
+    } else {
+      var next = rules.visual(choice.rule) ?? before.value ?? ScheduleChoice()
+      next.end = choice.end
+      choice = next
+    }
+  }
+}
+
+struct ScheduleRuleFields {
+  @NativeValue var choice: ScheduleChoice
+  let rules: ScheduleRuleConversion?
+  var anchoredScheduling = true
+
+  static let example =
+    "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9,10,11,12,13,14,15,16,17;BYMINUTE=0"
+
+  static let hint = "RFC 5545 RRULE, run in the timezone below. Set the end under Ends."
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let field = ContentField(Self.example, text: text, lines: 1...4, in: context)
+    field.setFont(.monospacedSystemFont(ofSize: context.font(.body).pointSize, weight: .regular))
+    field.setEditable(context.isEnabled && anchoredScheduling)
+    field.describeContent("RRULE string")
+    field.identifyEditor("automation-schedule-rule")
+    field.setVerbatim(uppercase: true)
+    let summary = ObservedContent(
+      reading: { choice.rule },
+      render: { value in
+        context.formDetail(rules?.summary(value) ?? Self.hint).named(
+          "automation-schedule-rule-summary")
+      })
+    return NativeStack(spacing: Theme.Spacing.extraSmall, views: [field, summary])
+  }
+
+  /// Return adds no second line. Pasted lines stay visible so the check can explain them.
+  private var text: NativeValue<String> {
+    NativeValue(
+      get: { choice.rule },
+      set: { text in
+        guard text.replacingOccurrences(of: "\n", with: "") != choice.rule else { return }
+        choice.rule = text
+      })
+  }
+}
+
+// MARK: - AutomationTimeZonePicker
+
+/// The schedule's Timezone row (the web's timezone combobox): UTC and this device's zone first,
+/// then every zone by region, as submenus.
+struct AutomationTimeZonePicker {
+  @NativeValue var timezone: String
+
+  func makeView(in context: NativeViewContext) -> NativeView {
+    ObservedContent(
+      reading: { timezone },
+      render: { value in
+        let button = contentMenu(
+          Self.label(value), symbol: "chevron.up.chevron.down", iconOnly: false, in: context
+        ) {
+          entries()
+        }
+        return ContentPair(
+          contentLabel("Timezone", font: context.font(.body)), button.named("automation-timezone"))
+      })
+  }
+
+  private func entries() -> [TabMenuEntry] {
+    let top = Self.leading(current: TimeZone.current.identifier)
+    var items = top.map { choice($0, title: Self.label($0)) }
+    items.append(.divider)
+    for region in Self.regions(TimeZone.knownTimeZoneIdentifiers) {
+      let options = region.zones.map { zone in
+        choice(zone, title: Self.label(String(zone.dropFirst(region.name.count + 1))))
+      }
+      items.append(.submenu(region.name, options))
+    }
+    return items
+  }
+
+  private func choice(_ zone: String, title: String) -> TabMenuEntry {
+    .action(.init(title: title, symbol: zone == timezone ? "checkmark" : nil) { timezone = zone })
+  }
+
+  /// A zone as the web shows it: "America/New York".
+  static func label(_ zone: String) -> String {
+    zone.replacingOccurrences(of: "_", with: " ")
+  }
+
+  /// UTC, then this device's zone when it is another.
+  static func leading(current: String) -> [String] {
+    current == "UTC" || current.isEmpty ? ["UTC"] : ["UTC", current]
+  }
+
+  /// The zones grouped by their region ("Africa", "America"), each sorted; zones without a
+  /// region ("UTC") are left to the top of the menu.
+  static func regions(_ zones: [String]) -> [(name: String, zones: [String])] {
+    let grouped = Dictionary(grouping: zones.filter { $0.contains("/") }) {
+      String($0.prefix { $0 != "/" })
+    }
+    return grouped.keys.sorted().map { (name: $0, zones: (grouped[$0] ?? []).sorted()) }
   }
 }

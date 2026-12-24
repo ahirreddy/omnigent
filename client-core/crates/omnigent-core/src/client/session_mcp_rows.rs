@@ -43,7 +43,8 @@ pub struct McpPanelSources {
 }
 
 /// A row's account state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum McpAccount {
     /// Connected.
     Connected,
@@ -54,10 +55,14 @@ pub enum McpAccount {
 }
 
 /// How a `SignInRequired` row signs in.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum McpSignIn {
     /// On a page the host named.
-    Url(String),
+    Url {
+        /// The page.
+        url: String,
+    },
     /// The registry service's own sign-in; `typed` when a token or workspace URL is typed.
     Registry {
         /// The service.
@@ -68,7 +73,9 @@ pub enum McpSignIn {
 }
 
 /// A row's connection in the running session.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "McpLiveState"))]
 pub struct McpLive {
     /// As [`LiveMcpServer::status`], or `not-loaded` when the CLI's answer omits it.
     pub status: String,
@@ -77,7 +84,8 @@ pub struct McpLive {
 }
 
 /// One row of the panel.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct McpPanelRow {
     /// Unique among the rows.
     pub key: String,
@@ -96,7 +104,8 @@ pub struct McpPanelRow {
 }
 
 /// The `/mcp` panel.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct McpPanel {
     /// Its rows.
     pub rows: Vec<McpPanelRow>,
@@ -106,8 +115,10 @@ pub struct McpPanel {
     /// or a live connection is still connecting.
     pub poll_after_ms: Option<u32>,
     /// The harness whose settings "Go to Settings" opens; `None` opens the harness list.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub settings_harness: Option<String>,
     /// The host those settings show; `None` shows the first online one.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub settings_host_id: Option<String>,
 }
 
@@ -198,7 +209,7 @@ fn host_row(server: &HostMcpServer) -> McpPanelRow {
             Some("sign_in_required") => Some(McpAccount::SignInRequired),
             _ => None,
         },
-        sign_in: sign_in_url.map(|url| McpSignIn::Url(url.clone())),
+        sign_in: sign_in_url.map(|url| McpSignIn::Url { url: url.clone() }),
         live: None,
         live_name: None,
     }

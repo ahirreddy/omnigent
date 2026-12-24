@@ -13,6 +13,7 @@ import OmnigentGhosttyKit
 
 #if os(macOS)
   import AppKit
+  import OSLog
   import Synchronization
 #else
   import UIKit
@@ -397,3 +398,395 @@ public final class TerminalSurfaceController {
     }
   #endif
 }
+
+// MARK: - Callbacks from GhosttyRuntime and diagnostics
+
+extension TerminalSurfaceController {
+  func handle(action: ghostty_action_s) -> Bool {
+    switch unsafe action.tag {
+    case GHOSTTY_ACTION_SET_TITLE:
+      unsafe updateTitle(action.action.set_title.title)
+      return true
+    #if os(macOS)
+      case GHOSTTY_ACTION_SHOW_CHILD_EXITED:
+        localEvent?(.exited(nil))
+        return localEvent != nil
+    #endif
+    case GHOSTTY_ACTION_START_SEARCH, GHOSTTY_ACTION_END_SEARCH, GHOSTTY_ACTION_SEARCH_TOTAL,
+      GHOSTTY_ACTION_SEARCH_SELECTED:
+      unsafe handleSearch(action)
+      return true
+    case GHOSTTY_ACTION_OPEN_URL:
+      return unsafe openURL(action.action.open_url)
+    case GHOSTTY_ACTION_MOUSE_SHAPE:
+      view.setPointerShape(unsafe action.action.mouse_shape)
+      return true
+    case GHOSTTY_ACTION_RENDER:
+      // iOS drives frames from the view's display link (the fork's external render mode);
+      // macOS renders on Ghostty's own renderer thread and never asks.
+      return view.requestRender()
+    case GHOSTTY_ACTION_RING_BELL:
+      view.ringBell()
+      return true
+    case GHOSTTY_ACTION_CELL_SIZE:
+      // A new text size gives the same view a new grid. Before the view's first size there is
+      // no grid yet to correct.
+      if gridSize != nil { reportGrid() }
+      return true
+    default:
+      return false
+    }
+  }
+
+  private func updateTitle(_ pointer: UnsafePointer<CChar>?) {
+    guard let pointer = unsafe pointer else { return }
+    let value = unsafe lossyUTF8(UnsafeRawBufferPointer(start: pointer, count: strlen(pointer)))
+    title = value
+    #if os(macOS)
+      localEvent?(.title(value))
+    #endif
+  }
+
+  private func handleSearch(_ action: ghostty_action_s) {
+    switch unsafe action.tag {
+    case GHOSTTY_ACTION_START_SEARCH:
+      let needle = unsafe action.action.start_search.needle.map { unsafe String(cString: $0) }
+      search = TerminalSearch(needle: needle ?? search?.needle ?? "")
+    case GHOSTTY_ACTION_SEARCH_TOTAL:
+      let total = unsafe action.action.search_total.total
+      search?.total = total >= 0 ? total : nil
+    case GHOSTTY_ACTION_SEARCH_SELECTED:
+      let selected = unsafe action.action.search_selected.selected
+      search?.selected = selected >= 0 ? selected : nil
+    default:
+      search = nil
+    }
+  }
+
+  private func openURL(_ open: ghostty_action_open_url_s) -> Bool {
+    guard let pointer = unsafe open.url else { return false }
+    let bytes = unsafe UnsafeRawBufferPointer(start: pointer, count: Int(open.len))
+    guard let text = unsafe String(bytes: bytes, encoding: .utf8) else {
+      report("The terminal reported a link that is not valid UTF-8; it was not opened.")
+      return false
+    }
+    guard let open = linkHandler?.open else { return TerminalLinks.open(text) }
+    return TerminalLinks.open(text) { url in
+      Task {
+        if !(await open(url)) { report("The terminal link could not be opened.") }
+      }
+      return true
+    }
+  }
+
+  /// Ghostty asks for the clipboard to paste. `state` identifies the request.
+  func completePaste(state: UnsafeMutableRawPointer?) {
+    guard let surface = unsafe surface else { return }
+    let text = TerminalPasteboard.read() ?? ""
+    text.withCString { pointer in
+      unsafe ghostty_surface_complete_clipboard_request(surface, pointer, state, false)
+    }
+  }
+
+  /// Ghostty asks to confirm a clipboard access. A paste that Ghostty flags as unsafe (for
+  /// example multi-line text into a program without bracketed paste) is confirmed by the user's
+  /// own paste action; remote OSC 52 reads are refused.
+  func confirmClipboard(
+    content: String, state: UnsafeMutableRawPointer?, request: ghostty_clipboard_request_e
+  ) {
+    guard let surface = unsafe surface else { return }
+    switch request {
+    case GHOSTTY_CLIPBOARD_REQUEST_PASTE:
+      content.withCString { pointer in
+        unsafe ghostty_surface_complete_clipboard_request(surface, pointer, state, true)
+      }
+    default:
+      lastError = "The terminal program asked to read the clipboard; the request was refused."
+      // libghostty needs a string, and asks again until confirmed: refuse with an empty answer.
+      "".withCString { pointer in
+        unsafe ghostty_surface_complete_clipboard_request(surface, pointer, state, true)
+      }
+    }
+  }
+
+  /// Ghostty copied text (a user copy, or an OSC 52 write when `requiresConfirmation`).
+  func copied(text: String, requiresConfirmation: Bool) {
+    if requiresConfirmation {
+      remoteCopied(text)
+    } else {
+      TerminalPasteboard.write(text)
+    }
+  }
+
+  /// A terminal program copied `text`: copy, ask or refuse, as Settings > Terminal says.
+  func remoteCopied(_ text: String, policy: TerminalClipboardPolicy = .current()) {
+    switch policy {
+    case .ask: pendingClipboard = PendingClipboardWrite(id: UUID(), text: text)
+    case .allow: TerminalPasteboard.write(text)
+    case .block:
+      lastError =
+        "A terminal program tried to copy text. Copying is blocked in Settings > Terminal."
+    }
+  }
+
+  /// Reads the live screen for the queue even when Chat opens before Terminal.
+  /// - Returns: The styled screen tail of an attached terminal, or `nil` if unavailable.
+  public func styledScreenTailForQueue() -> String? {
+    guard case .attached = connection?.state else { return nil }
+    if gridSize == nil && queueGrid == nil {
+      // The attach seed carries no dimensions. Mirror the runner's initial pane locally
+      // and leave the first remote resize to the view's layout.
+      var size = ghostty_surface_size_s()
+      guard let surface = unsafe surface,
+        unsafe ghostty_surface_set_grid_size(surface, 80, 24, &size)
+      else { return nil }
+      queueGrid = TerminalGridSize(columns: Int(size.columns), rows: Int(size.rows))
+      showHeldOutput()
+    }
+    return styledScreenTail()
+  }
+
+  // MARK: Testing and diagnostics
+
+  /// Rendered text and cell styles from the live screen, even when the viewport is in history.
+  public func styledScreenTail() -> String? {
+    guard let surface = unsafe surface, let gridSize = gridSize ?? queueGrid else { return nil }
+    var text = unsafe ghostty_text_s()
+    guard unsafe ghostty_surface_read_screen_tail_vt(surface, UInt(gridSize.rows), 65_536, &text)
+    else { return nil }
+    defer { unsafe ghostty_surface_free_text(surface, &text) }
+    guard let pointer = unsafe text.text else { return nil }
+    return unsafe lossyUTF8(UnsafeRawBufferPointer(start: pointer, count: Int(text.text_len)))
+  }
+
+  /// The visible screen as plain text, one line per row with trailing spaces trimmed.
+  public func visibleText() -> String {
+    guard let surface = unsafe surface else { return "" }
+    var selection = ghostty_selection_s()
+    selection.top_left = ghostty_point_s(
+      tag: GHOSTTY_POINT_VIEWPORT, coord: GHOSTTY_POINT_COORD_TOP_LEFT, x: 0, y: 0)
+    selection.bottom_right = ghostty_point_s(
+      tag: GHOSTTY_POINT_VIEWPORT, coord: GHOSTTY_POINT_COORD_BOTTOM_RIGHT, x: 0, y: 0)
+    selection.rectangle = false
+    var text = unsafe ghostty_text_s()
+    guard unsafe ghostty_surface_read_text(surface, selection, &text) else { return "" }
+    defer { unsafe ghostty_surface_free_text(surface, &text) }
+    guard let pointer = unsafe text.text else { return "" }
+    let bytes = unsafe UnsafeRawBufferPointer(start: pointer, count: Int(text.text_len))
+    return unsafe lossyUTF8(bytes)
+  }
+
+  /// Records a renderer error for the view.
+  func report(_ message: String) {
+    lastError = message
+    GhosttyRuntime.log(message)
+  }
+
+  // MARK: User commands
+
+  /// Runs a Ghostty binding action such as `copy_to_clipboard`. Returns whether it ran.
+  @discardableResult
+  public func perform(_ action: String) -> Bool {
+    guard let surface = unsafe surface else { return false }
+    return action.withCString { pointer in
+      unsafe ghostty_surface_binding_action(surface, pointer, UInt(action.utf8.count))
+    }
+  }
+
+  /// Copies the selection to the system clipboard.
+  public func copy() { perform("copy_to_clipboard") }
+  /// Pastes the system clipboard into the program (bracketed when it asked for it).
+  public func paste() { perform("paste_from_clipboard") }
+  /// Pastes `text` as the program expects a paste: bracketed when it enabled bracketed paste,
+  /// with Ghostty's unsafe-paste checks.
+  public func paste(_ text: String) {
+    guard let surface = unsafe surface, !text.isEmpty else { return }
+    text.withCString { pointer in
+      unsafe ghostty_surface_text(surface, pointer, UInt(text.utf8.count))
+    }
+  }
+
+  /// Selects the whole screen and scrollback.
+  public func selectAll() { perform("select_all") }
+  /// Whether text is selected.
+  public var hasSelection: Bool {
+    guard let surface = unsafe surface else { return false }
+    return unsafe ghostty_surface_has_selection(surface)
+  }
+
+  /// Opens the find bar, searching for the selected text when there is some, as Find takes the
+  /// selection elsewhere in the app.
+  public func startSearch() {
+    if search == nil { search = TerminalSearch(needle: "") }
+    perform(hasSelection ? "search_selection" : "start_search")
+  }
+
+  /// Searches for `needle` (empty cancels the search but keeps the bar).
+  public func updateSearch(_ needle: String) {
+    // A find bar that reappears sets its field to the current needle; Ghostty wouldn't recount.
+    guard search?.needle != needle else { return }
+    search = TerminalSearch(needle: needle)
+    perform("search:\(needle)")
+  }
+
+  /// Moves to the next (or previous) match.
+  public func searchNext(backwards: Bool = false) {
+    perform(backwards ? "navigate_search:previous" : "navigate_search:next")
+  }
+
+  /// Closes the find bar.
+  public func endSearch() {
+    perform("end_search")
+    search = nil
+  }
+
+  /// Sends committed text as if typed (accessory keys, dictation).
+  public func type(_ text: String) {
+    guard let surface = unsafe surface, !text.isEmpty else { return }
+    text.withCString { pointer in
+      unsafe ghostty_surface_text_input(surface, pointer, UInt(text.utf8.count))
+    }
+  }
+
+  /// Sends one key through Ghostty's encoder, so the program's keyboard modes (application
+  /// cursor keys, kitty keyboard flags, modifyOtherKeys) apply.
+  @discardableResult
+  public func press(_ key: TerminalKey, modifiers: TerminalModifiers = []) -> Bool {
+    guard let surface = unsafe surface else { return false }
+    var event = unsafe ghostty_input_key_s()
+    unsafe event.keycode = key.macKeyCode
+    unsafe event.mods = modifiers.ghostty
+    unsafe event.consumed_mods = GHOSTTY_MODS_NONE
+    unsafe event.unshifted_codepoint = key.unshiftedCodepoint
+    unsafe event.composing = false
+    unsafe event.text = nil
+    unsafe event.action = GHOSTTY_ACTION_PRESS
+    let handled = unsafe ghostty_surface_key(surface, event)
+    unsafe event.action = GHOSTTY_ACTION_RELEASE
+    unsafe ghostty_surface_key(surface, event)
+    return handled
+  }
+
+  /// The view took or gave up the keyboard.
+  func setFocused(_ focused: Bool) {
+    if hasKeyboardFocus != focused { hasKeyboardFocus = focused }
+    guard let surface = unsafe surface else { return }
+    unsafe ghostty_surface_set_focus(surface, focused)
+    if focused { connection?.foreground() }
+  }
+
+  /// Gives the terminal keyboard focus (on iOS this shows the keyboard and accessory row).
+  public func focus() {
+    #if os(macOS)
+      unsafe view.window?.makeFirstResponder(view)
+    #else
+      _ = view.becomeFirstResponder()
+    #endif
+  }
+
+  /// Accepts the pending remote clipboard write.
+  public func acceptPendingClipboard() {
+    guard let pending = pendingClipboard else { return }
+    TerminalPasteboard.write(pending.text)
+    pendingClipboard = nil
+  }
+
+  /// Declines the pending remote clipboard write.
+  public func declinePendingClipboard() {
+    pendingClipboard = nil
+  }
+
+  /// Clears ``lastError`` after the user saw it.
+  public func clearError() { lastError = nil }
+
+  /// Refresh existing cells even when the terminal is idle and no new output is due.
+  func apply(config: ghostty_config_t, colorScheme: TerminalColorScheme) {
+    guard let surface = unsafe surface else { return }
+    unsafe ghostty_surface_update_config(surface, config)
+    if connection != nil {
+      unsafe ghostty_surface_update_theme_config(surface, config)
+    }
+    unsafe ghostty_surface_set_color_scheme(surface, colorScheme.ghostty)
+    unsafe ghostty_surface_refresh(surface)
+    view.requestRender()
+  }
+}
+
+// MARK: - Local commands (macOS)
+
+#if os(macOS)
+  /// Events from a command running on a local terminal surface.
+  public enum LocalTerminalEvent {
+    /// The command changed the terminal title.
+    case title(String)
+    /// The shell exited. A missing status means it ended before reporting a result.
+    case exited(UInt32?)
+  }
+
+  extension TerminalSurfaceController {
+    /// Runs a shell script on an interactive PTY owned by this surface.
+    public convenience init(
+      localScript: String, onEvent: @escaping @MainActor (LocalTerminalEvent) -> Void
+    ) throws {
+      let result = try LocalCommandResult()
+      let script = """
+        (
+        \(localScript)
+        )
+        result=$?
+        printf '%s\\n' "$result" > \(Self.quote(result.file.path))
+        exit "$result"
+        """
+      let command = "/bin/sh -lc " + Self.quote(script)
+      try unsafe self.init(connection: nil, runtime: nil) { app, config in
+        guard var local = unsafe config?.pointee else { return nil }
+        return command.withCString { pointer in
+          unsafe local.command = pointer
+          return unsafe ghostty_surface_new(app, &local)
+        }
+      }
+      localEvent = { event in
+        switch event {
+        case .title: onEvent(event)
+        case .exited: onEvent(.exited(result.exitCode()))
+        }
+      }
+    }
+
+    private static func quote(_ text: String) -> String {
+      "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+  }
+
+  // macOS login can report zero to Ghostty even when its child fails. Read the status written
+  // by the shell itself once Ghostty observes process exit.
+  private final class LocalCommandResult {
+    let file: URL
+    private let directory: URL
+    private let logger = Logger(subsystem: "ai.omnigent.terminal", category: "LocalCommand")
+
+    init() throws {
+      directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+      file = directory.appending(path: "status")
+      try FileManager.default.createDirectory(
+        at: directory, withIntermediateDirectories: false,
+        attributes: [.posixPermissions: 0o700])
+    }
+
+    func exitCode() -> UInt32? {
+      do {
+        let text = try String(contentsOf: file, encoding: .utf8)
+        return UInt32(text.trimmingCharacters(in: .whitespacesAndNewlines))
+      } catch {
+        logger.notice("The terminal ended without a shell status: \(error.localizedDescription)")
+        return nil
+      }
+    }
+
+    isolated deinit {
+      do { try FileManager.default.removeItem(at: directory) } catch {
+        logger.error("Could not remove the local command result: \(error.localizedDescription)")
+      }
+    }
+  }
+#endif

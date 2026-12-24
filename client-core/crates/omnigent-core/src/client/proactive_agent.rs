@@ -21,6 +21,11 @@ pub const ADVISOR_NAME: &str = "Omni Advisor";
 
 /// Whose switch a change flips.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(uniffi::Enum),
+    uniffi(name = "AdvisorScopeRecord")
+)]
 pub enum AdvisorScope {
     /// The caller's own (`…/settings/me`); any user may change it.
     Me,
@@ -91,6 +96,11 @@ impl AdvisorSettings {
 
 /// The advisor's instructions for every user (admins).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(uniffi::Record),
+    uniffi(name = "AdvisorPromptRecord")
+)]
 pub struct AdvisorPrompt {
     /// The prompt in use: the override, else the built-in one.
     pub prompt: String,
@@ -218,6 +228,7 @@ pub fn skip_reason(reason: &str) -> &str {
 /// The Run now field's users: split on commas and white space, each once, in order. A lone `*`
 /// means everyone with the advisor on.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export(name = "advisor_run_users"))]
 pub fn parse_run_users(text: &str) -> Vec<String> {
     let mut seen = BTreeSet::new();
     text.split(|character: char| character == ',' || character.is_whitespace())

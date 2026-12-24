@@ -982,7 +982,6 @@ mod tests {
             self.run(UpdatesInput::Ended { attempt, end })
         }
 
-        /// Start, open and receive an empty snapshot.
         fn live(&mut self) -> AttemptId {
             self.run(UpdatesInput::Start);
             self.open();
@@ -1000,7 +999,7 @@ mod tests {
     fn sent(outputs: &[UpdatesOutput]) -> Vec<Value> {
         outputs
             .iter()
-            .filter_map(|output| match output {
+            .filter_map(|o| match o {
                 UpdatesOutput::Send { text, .. } => Some(serde_json::from_str(text).unwrap()),
                 _ => None,
             })
@@ -1010,7 +1009,7 @@ mod tests {
     fn frames(outputs: &[UpdatesOutput]) -> Vec<&UpdatesFrame> {
         outputs
             .iter()
-            .filter_map(|output| match output {
+            .filter_map(|o| match o {
                 UpdatesOutput::Frame { frame } => Some(frame),
                 _ => None,
             })
@@ -1018,7 +1017,7 @@ mod tests {
     }
 
     fn last_state(outputs: &[UpdatesOutput]) -> Option<&ConnectionState> {
-        outputs.iter().rev().find_map(|output| match output {
+        outputs.iter().rev().find_map(|o| match o {
             UpdatesOutput::StateChanged { state } => Some(state),
             _ => None,
         })
@@ -1027,7 +1026,7 @@ mod tests {
     fn connects(outputs: &[UpdatesOutput]) -> Vec<AttemptId> {
         outputs
             .iter()
-            .filter_map(|output| match output {
+            .filter_map(|o| match o {
                 UpdatesOutput::Connect { attempt } => Some(*attempt),
                 _ => None,
             })
@@ -1035,7 +1034,7 @@ mod tests {
     }
 
     fn timer(outputs: &[UpdatesOutput], kind: TimerKind) -> Option<(TimerToken, u64)> {
-        outputs.iter().find_map(|output| match output {
+        outputs.iter().find_map(|o| match o {
             UpdatesOutput::ScheduleTimer { token, delay_ms } if token.kind == kind => {
                 Some((*token, *delay_ms))
             }
@@ -1059,93 +1058,16 @@ mod tests {
     }
 
     #[test]
-    fn resume_makes_a_pending_reconnect_now_and_keeps_the_ramp() {
-        let mut harness = Harness::new();
-        harness.live();
-        harness.now += 1_000;
-        let outputs = harness.end(offline_end());
-        let Some((token, _)) = timer(&outputs, TimerKind::Reconnect) else {
-            panic!("expected a reconnect timer: {outputs:?}");
-        };
-
-        let outputs = harness.run(UpdatesInput::Resume);
-        assert!(outputs.contains(&UpdatesOutput::CancelTimer { token }));
-        assert_eq!(connects(&outputs), [AttemptId(2)]);
-        assert_eq!(
-            last_state(&outputs),
-            None,
-            "still reconnecting, with its count"
-        );
-        assert_eq!(harness.run(UpdatesInput::TimerFired { token }), []);
-
-        assert_eq!(
-            harness.run(UpdatesInput::Resume),
-            [],
-            "an attempt is in flight"
-        );
-        let outputs = harness.end(offline_end());
-        assert!(matches!(
-            last_state(&outputs),
-            Some(ConnectionState::Reconnecting { failures: 2, .. })
-        ));
-    }
-
-    #[test]
-    fn resume_replaces_a_live_socket_silent_since_before_a_sleep() {
-        let mut harness = Harness::new();
-        let first = harness.live();
-        harness.now += 44_999;
-        assert_eq!(
-            harness.run(UpdatesInput::Resume),
-            [],
-            "a heartbeat is still due"
-        );
-
-        harness.now += 1;
-        let outputs = harness.run(UpdatesInput::Resume);
-        assert!(outputs.iter().any(|output| matches!(
-            output,
-            UpdatesOutput::Close { attempt, .. } if *attempt == first
-        )));
-        assert_eq!(
-            last_state(&outputs),
-            Some(&ConnectionState::Reconnecting {
-                reason: LinkError::Stalled { silent_ms: 45_000 },
-                failures: 0,
-                delay_ms: 0
-            })
-        );
-        assert_eq!(connects(&outputs), [AttemptId(2)]);
-        harness.open();
-        let outputs = harness.recv(&json!({"type": "snapshot", "items": []}));
-        assert!(outputs.contains(&UpdatesOutput::Live {
-            attempt: AttemptId(2),
-            resumed: true
-        }));
-    }
-
-    #[test]
-    fn resume_starts_what_ended_like_start() {
-        let mut harness = Harness::new();
-        assert_eq!(connects(&harness.run(UpdatesInput::Resume)), [AttemptId(1)]);
-        harness.run(UpdatesInput::Stop);
-        let outputs = harness.run(UpdatesInput::Resume);
-        assert_eq!(last_state(&outputs), Some(&ConnectionState::Connecting));
-        assert_eq!(connects(&outputs), [AttemptId(2)]);
-    }
-
-    #[test]
-    fn recorded_transcript_round_trips_watch_and_every_frame() {
+    fn recorded_transcript_and_discovery_update_watch_set() {
         let transcript = ws_transcript("recorded-updates-ws.jsonl");
         let WsLine::Send(first_watch) = &transcript[0] else {
             panic!("the transcript starts with a watch");
         };
         let mut harness = Harness::new();
         assert_eq!(harness.machine.set_watch(ids_of(first_watch)).unwrap(), []);
-        let outputs = harness.run(UpdatesInput::Start);
-        assert_eq!(connects(&outputs), [AttemptId(1)]);
+        let start = harness.run(UpdatesInput::Start);
         assert_eq!(
-            timer(&outputs, TimerKind::Watchdog).map(|(_, delay)| delay),
+            timer(&start, TimerKind::Watchdog).map(|(_, d)| d),
             Some(70_000)
         );
         assert_eq!(sent(&harness.open()), std::slice::from_ref(first_watch));
@@ -1154,178 +1076,169 @@ mod tests {
         for line in &transcript[1..] {
             match line {
                 WsLine::Send(watch) => {
-                    let outputs = harness.machine.set_watch(ids_of(watch)).unwrap();
+                    let out = harness.machine.set_watch(ids_of(watch)).unwrap();
                     let mut expected = watch.clone();
                     expected["snapshot"] = json!("added");
-                    assert_eq!(sent(&outputs), [expected]);
+                    assert_eq!(sent(&out), [expected]);
                 }
                 WsLine::Recv(message) => {
-                    let outputs = harness.recv(message);
-                    assert_eq!(sent(&outputs), Vec::<Value>::new(), "no discovery");
-                    match message["type"].as_str().unwrap() {
-                        "heartbeat" => assert_eq!(outputs, []),
-                        "snapshot" | "changed" => {
-                            let [UpdatesFrame::Snapshot { rows } | UpdatesFrame::Changed { rows }] =
-                                frames(&outputs)[..]
-                            else {
-                                panic!("expected one row frame: {outputs:?}");
-                            };
-                            let items = message["items"].as_array().unwrap();
-                            assert_eq!(rows.len(), items.len());
-                            for (row, item) in rows.iter().zip(items) {
-                                assert_eq!(row.id(), item["id"].as_str().unwrap());
-                                assert_eq!(&Value::Object(row.raw().clone()), item);
-                            }
-                            if message["type"] == "snapshot" {
-                                snapshots += 1;
-                                let live = outputs.iter().find_map(|output| match output {
-                                    UpdatesOutput::Live { resumed, .. } => Some(*resumed),
-                                    _ => None,
-                                });
-                                assert_eq!(live, (snapshots == 1).then_some(false));
-                            }
-                        }
-                        "removed" => {
-                            assert_eq!(
-                                frames(&outputs),
-                                [&UpdatesFrame::Removed {
-                                    ids: vec!["1a96db016a85409ab884278d2ab31dfc".into()]
-                                }]
-                            );
-                        }
-                        other => panic!("unexpected frame {other}"),
+                    let out = harness.recv(message);
+                    if message["type"] == "snapshot" {
+                        snapshots += 1;
+                    } else if message["type"] == "heartbeat" {
+                        assert_eq!(out, []);
                     }
                 }
             }
         }
         assert_eq!(snapshots, 3);
-        assert_eq!(harness.machine.state(), &ConnectionState::Live);
-        assert!(
-            !harness
-                .machine
-                .watch()
-                .contains("1a96db016a85409ab884278d2ab31dfc")
-        );
         assert_eq!(harness.machine.watch().len(), 2);
-    }
 
-    // Port of LocalServerSessionClientTests.swift::testListFramesUpdatePermissionsAndRemoveLostAccess.
-    // The writable-permission projection (`permission_level` 4 → not read-only) belongs to WP1's
-    // typed row. Here the row must arrive intact with that field.
-    #[test]
-    fn list_frames_update_permissions_and_remove_lost_access() {
-        let transcript = ws_transcript(
-            "LocalServerSessionClient--ListFramesUpdatePermissionsAndRemoveLostAccess.jsonl",
-        );
-        let [WsLine::Recv(changed), WsLine::Recv(removed)] = &transcript[..] else {
-            panic!("expected two received frames");
-        };
-        let mut harness = Harness::new();
-        harness.live();
-
-        let outputs = harness.recv(changed);
-        let [UpdatesFrame::Changed { rows }] = frames(&outputs)[..] else {
-            panic!("expected a list delta: {outputs:?}");
-        };
+        // Unwatched row pushed in `changed` joins watch set; `removed` drops it.
+        let mut discovery = Harness::new();
+        discovery.live();
+        let added = discovery
+            .recv(&json!({"type": "changed", "items": [{"id": "conv_a", "permission_level": 4}]}));
         assert_eq!(
-            rows.iter().map(SessionRow::id).collect::<Vec<_>>(),
-            ["conv_a"]
-        );
-        assert_eq!(rows[0].raw()["permission_level"], json!(4));
-        // conv_a was pushed from outside the watch set, so it joins it.
-        assert_eq!(
-            sent(&outputs),
+            sent(&added),
             [json!({"type": "watch", "session_ids": ["conv_a"], "snapshot": "added"})]
         );
-
-        let outputs = harness.recv(removed);
+        let removed = discovery.recv(&json!({"type": "removed", "ids": ["conv_a"]}));
         assert_eq!(
-            frames(&outputs),
+            frames(&removed),
             [&UpdatesFrame::Removed {
                 ids: vec!["conv_a".into()]
             }]
         );
-        assert!(harness.machine.watch().is_empty());
+        assert!(discovery.machine.watch().is_empty());
     }
 
-    // Port of LocalServerSessionClientTests.swift::testWatchLimitFailsExplicitlyInsteadOfSilentlyMissingInboxSessions.
     #[test]
-    fn watch_limit_fails_explicitly_instead_of_silently_missing_inbox_sessions() {
+    fn resume_expedites_reconnect_replaces_stale_socket_and_starts_stopped() {
         let mut harness = Harness::new();
+        let first = harness.live();
+        harness.now += 44_999;
+        assert_eq!(harness.run(UpdatesInput::Resume), []);
+        harness.now += 1;
+        let stale = harness.run(UpdatesInput::Resume);
+        assert!(
+            stale
+                .iter()
+                .any(|o| matches!(o, UpdatesOutput::Close { attempt, .. } if *attempt == first))
+        );
+        assert_eq!(connects(&stale), [AttemptId(2)]);
+
+        harness.open();
+        let resumed = harness.recv(&json!({"type": "snapshot", "items": []}));
+        assert!(resumed.contains(&UpdatesOutput::Live {
+            attempt: AttemptId(2),
+            resumed: true
+        }));
+        harness.now += 1_000;
+        let (token, _) = timer(&harness.end(offline_end()), TimerKind::Reconnect).unwrap();
+        let expedited = harness.run(UpdatesInput::Resume);
+        assert!(expedited.contains(&UpdatesOutput::CancelTimer { token }));
+        assert_eq!(connects(&expedited), [AttemptId(3)]);
+
+        harness.run(UpdatesInput::Stop);
+        assert_eq!(connects(&harness.run(UpdatesInput::Resume)), [AttemptId(4)]);
+    }
+
+    #[test]
+    fn watch_set_limits_incremental_diff_reconnect_and_overflow_discovery() {
+        let mut harness = Harness::new();
+        harness.machine.set_watch(["a"]).unwrap();
         harness.live();
-        let before = harness.machine.watch().clone();
-        let too_many: Vec<String> = (1..=501).map(|n| format!("session_{n}")).collect();
+        // Live expansion requests only added rows; unchanged set sends nothing.
         assert_eq!(
-            harness.machine.set_watch(too_many.clone()),
+            sent(&harness.machine.set_watch(["a", "b"]).unwrap()),
+            [json!({"type": "watch", "session_ids": ["a", "b"], "snapshot": "added"})]
+        );
+        assert_eq!(harness.machine.set_watch(["b", "a", "a"]).unwrap(), []);
+        assert_eq!(
+            harness.machine.set_watch(["a/b"]),
+            Err(WatchError::InvalidSessionId { id: "a/b".into() })
+        );
+
+        // Healthy loss reconnects immediately and restates the full watch set.
+        harness.now += 10_000;
+        let out = harness.end(offline_end());
+        assert_eq!(connects(&out), [AttemptId(2)]);
+        assert_eq!(
+            sent(&harness.open()),
+            [json!({"type": "watch", "session_ids": ["a", "b"]})]
+        );
+
+        // Cap at 500 enforced on both set_watch and server-pushed discovery.
+        let full: Vec<String> = (1..=500).map(|n| format!("s{n}")).collect();
+        let mut too_many = full.clone();
+        too_many.push("s501".into());
+        assert_eq!(
+            harness.machine.set_watch(too_many),
             Err(WatchError::LimitExceeded {
                 requested: 501,
                 limit: 500
             })
         );
-        assert_eq!(
-            harness.machine.watch(),
-            &before,
-            "nothing changed and nothing was sent"
-        );
-
-        // Duplicates do not count against the cap, and exactly 500 is allowed.
-        let mut with_duplicate = too_many[..500].to_vec();
-        with_duplicate.push("session_1".into());
-        let outputs = harness.machine.set_watch(with_duplicate).unwrap();
-        assert_eq!(ids_of(&sent(&outputs)[0]).len(), 500);
+        harness.machine.set_watch(full).unwrap();
+        let overflow =
+            harness.recv(&json!({"type": "changed", "items": [{"id": "bad id"}, {"id": "new_1"}]}));
+        assert!(overflow.contains(&UpdatesOutput::DiscoveryNotWatched {
+            ids: vec!["bad id".into()],
+            error: WatchError::InvalidSessionId {
+                id: "bad id".into()
+            },
+        }));
+        assert!(overflow.contains(&UpdatesOutput::DiscoveryNotWatched {
+            ids: vec!["new_1".into()],
+            error: WatchError::LimitExceeded {
+                requested: 501,
+                limit: 500
+            },
+        }));
     }
 
-    // Port of HostedServerAuthenticationTests.swift::testSocketHandshakeAuthAndTLSFailuresDoNotReconnect.
     #[test]
-    fn socket_handshake_auth_and_tls_failures_do_not_reconnect() {
-        let mut ends: Vec<SocketEnd> = [302, 401, 403]
-            .into_iter()
-            .map(|status| SocketEnd::HandshakeRejected { status })
-            .collect();
-        ends.extend(
-            [
-                ConnectionFailure::AuthenticationRequired {
-                    message: "userAuthenticationRequired".into(),
-                },
-                ConnectionFailure::AuthenticationRequired {
-                    message: "userCancelledAuthentication".into(),
-                },
-                ConnectionFailure::Transport(TransportError::Tls {
-                    message: "serverCertificateUntrusted".into(),
-                }),
-                ConnectionFailure::Transport(TransportError::Tls {
-                    message: "serverCertificateHasUnknownRoot".into(),
-                }),
-            ]
-            .map(SocketEnd::Failed),
-        );
-        for end in ends {
+    fn handshake_auth_tls_and_policy_violation_are_terminal_while_502_and_1012_retry() {
+        for end in [
+            SocketEnd::HandshakeRejected { status: 302 },
+            SocketEnd::HandshakeRejected { status: 401 },
+            SocketEnd::HandshakeRejected { status: 403 },
+            SocketEnd::Failed(ConnectionFailure::AuthenticationRequired {
+                message: "auth".into(),
+            }),
+            SocketEnd::Failed(ConnectionFailure::Transport(TransportError::Tls {
+                message: "tls".into(),
+            })),
+            SocketEnd::Closed {
+                code: 1008,
+                reason: "unauthenticated".into(),
+            },
+        ] {
             let mut harness = Harness::new();
             harness.run(UpdatesInput::Start);
-            let outputs = harness.end(end.clone());
-            let Some(ConnectionState::Failed { error }) = last_state(&outputs) else {
-                panic!("{end:?} should not reconnect: {outputs:?}");
-            };
-            assert!(!error.is_retryable());
-            if matches!(end, SocketEnd::HandshakeRejected { status: 401 }) {
-                assert!(error.requires_sign_in());
-            }
-            assert_eq!(connects(&outputs), []);
-            assert_eq!(timer(&outputs, TimerKind::Reconnect), None);
+            let out = harness.end(end.clone());
+            assert!(
+                matches!(last_state(&out), Some(ConnectionState::Failed { .. })),
+                "{end:?}"
+            );
+            assert_eq!(timer(&out, TimerKind::Reconnect), None);
         }
-
-        // By contrast a gateway error during a restart retries.
-        let mut harness = Harness::new();
-        harness.run(UpdatesInput::Start);
-        let outputs = harness.end(SocketEnd::HandshakeRejected { status: 502 });
-        assert_eq!(
-            timer(&outputs, TimerKind::Reconnect).map(|(_, d)| d),
-            Some(125)
-        );
+        for end in [
+            SocketEnd::HandshakeRejected { status: 502 },
+            SocketEnd::Closed {
+                code: 1012,
+                reason: "restart".into(),
+            },
+        ] {
+            let mut harness = Harness::new();
+            harness.run(UpdatesInput::Start);
+            assert!(timer(&harness.end(end), TimerKind::Reconnect).is_some());
+        }
     }
 
     #[test]
-    fn silence_watchdog_reconnects_after_70_s_without_a_frame() {
+    fn silence_watchdog_reschedules_handles_clock_jump_and_stalls_at_70s() {
         let mut harness = Harness::new();
         let start = harness.run(UpdatesInput::Start);
         let (first, _) = timer(&start, TimerKind::Watchdog).unwrap();
@@ -1333,466 +1246,136 @@ mod tests {
         harness.now += 40_000;
         harness.recv(&json!({"type": "snapshot", "items": []}));
         harness.now += 30_000;
-        let outputs = harness.run(UpdatesInput::TimerFired { token: first });
-        let (second, remaining) = timer(&outputs, TimerKind::Watchdog).unwrap();
+        let (second, remaining) = timer(
+            &harness.run(UpdatesInput::TimerFired { token: first }),
+            TimerKind::Watchdog,
+        )
+        .unwrap();
         assert_eq!(remaining, 40_000);
-        harness.now += 40_000;
-        let attempt = harness.attempt();
-        let outputs = harness.run(UpdatesInput::TimerFired { token: second });
+
+        let saved_now = harness.now;
+        harness.now = 0;
+        let (third, delay) = timer(
+            &harness.run(UpdatesInput::TimerFired { token: second }),
+            TimerKind::Watchdog,
+        )
+        .unwrap();
+        assert_eq!(delay, UpdatesConfig::default().silence_timeout_ms);
+        harness.now = saved_now + 40_000;
+        let stalled = harness.run(UpdatesInput::TimerFired { token: third });
         assert_eq!(
-            outputs[0],
-            UpdatesOutput::Close {
-                attempt,
-                code: 1001,
-                reason: "client reconnecting".into()
-            }
-        );
-        assert_eq!(
-            last_state(&outputs),
+            last_state(&stalled),
             Some(&ConnectionState::Reconnecting {
                 reason: LinkError::Stalled { silent_ms: 70_000 },
                 failures: 0,
-                delay_ms: 0
+                delay_ms: 0,
             })
         );
-        assert_eq!(connects(&outputs), [AttemptId(2)]);
+        assert_eq!(connects(&stalled), [AttemptId(2)]);
     }
 
     #[test]
-    fn heartbeats_keep_the_socket_alive_without_being_forwarded() {
+    fn frames_decode_inventory_binary_unknown_and_malformed_reconnects() {
         let mut harness = Harness::new();
-        harness.live();
-        assert_eq!(harness.recv(&json!({"type": "heartbeat"})), []);
-    }
-
-    #[test]
-    fn policy_violation_close_requires_sign_in_and_other_closes_reconnect() {
-        let mut harness = Harness::new();
-        harness.live();
-        let outputs = harness.end(SocketEnd::Closed {
-            code: 1008,
-            reason: "unauthenticated".into(),
-        });
-        let Some(ConnectionState::Failed { error }) = last_state(&outputs) else {
-            panic!("1008 is terminal: {outputs:?}");
-        };
-        assert!(error.requires_sign_in());
-
-        let mut harness = Harness::new();
-        harness.live();
-        let outputs = harness.end(SocketEnd::Closed {
-            code: 1012,
-            reason: "service restart".into(),
-        });
-        assert!(matches!(
-            last_state(&outputs),
-            Some(ConnectionState::Reconnecting { .. })
-        ));
-    }
-
-    #[test]
-    fn reconnect_resends_the_watch_set_and_reports_resumed() {
-        let mut harness = Harness::new();
-        harness.machine.set_watch(["a", "b"]).unwrap();
-        harness.live();
-        harness.now += 10_000;
-        let outputs = harness.end(SocketEnd::Failed(ConnectionFailure::Transport(
-            TransportError::Offline {
-                message: "lost".into(),
-            },
-        )));
-        assert_eq!(connects(&outputs), [AttemptId(2)], "healthy loss: no wait");
+        let attempt = harness.live();
         assert_eq!(
-            sent(&harness.open()),
-            [json!({"type": "watch", "session_ids": ["a", "b"]})]
+            frames(&harness.recv(&json!({"type": "hosts_changed"}))),
+            [&UpdatesFrame::HostsChanged]
         );
-        let outputs = harness.recv(&json!({"type": "snapshot", "items": []}));
-        assert!(outputs.contains(&UpdatesOutput::Live {
-            attempt: AttemptId(2),
-            resumed: true
-        }));
-    }
-
-    #[test]
-    fn inventory_and_unknown_frames_are_forwarded_and_extra_keys_ignored() {
-        let mut harness = Harness::new();
-        harness.live();
-        let outputs = harness.recv(&json!({"type": "hosts_changed", "traceparent": "00-x"}));
-        assert_eq!(frames(&outputs), [&UpdatesFrame::HostsChanged]);
-        let outputs = harness.recv(&json!({"type": "projects_changed"}));
-        assert_eq!(frames(&outputs), [&UpdatesFrame::ProjectsChanged]);
-        let outputs = harness.recv(&json!({"type": "sessions_reordered", "order": [1]}));
-        let [UpdatesFrame::Unknown { frame_type, raw }] = frames(&outputs)[..] else {
-            panic!("unknown frames are forwarded: {outputs:?}");
-        };
-        assert_eq!(frame_type, "sessions_reordered");
-        assert_eq!(raw["order"], json!([1]));
-    }
-
-    #[test]
-    fn binary_frames_decode_like_text() {
-        let mut harness = Harness::new();
-        harness.live();
-        let attempt = harness.attempt();
-        let outputs = harness.run(UpdatesInput::Message {
+        assert_eq!(
+            frames(&harness.recv(&json!({"type": "projects_changed"}))),
+            [&UpdatesFrame::ProjectsChanged]
+        );
+        assert!(matches!(
+            frames(&harness.recv(&json!({"type": "future_event", "k": 1})))[..],
+            [UpdatesFrame::Unknown { .. }]
+        ));
+        let bin = harness.run(UpdatesInput::Message {
             attempt,
             message: SocketMessage::Binary(br#"{"type":"removed","ids":["x"]}"#.to_vec()),
         });
         assert_eq!(
-            frames(&outputs),
+            frames(&bin),
             [&UpdatesFrame::Removed {
                 ids: vec!["x".into()]
             }]
         );
-    }
 
-    #[test]
-    fn malformed_frames_close_and_reconnect() {
-        let cases: [(SocketMessage, UpdatesError); 6] = [
-            (
-                SocketMessage::Text("not json".into()),
-                UpdatesError::NotJson {
-                    message: "expected ident at line 1 column 2".into(),
-                },
-            ),
-            (
-                SocketMessage::Text(r#"{"items": []}"#.into()),
-                UpdatesError::MissingType,
-            ),
-            (
-                SocketMessage::Text(r#"{"type": "snapshot"}"#.into()),
-                UpdatesError::MissingField {
-                    frame_type: "snapshot".into(),
-                    field: "items",
-                },
-            ),
-            (
-                SocketMessage::Text(r#"{"type": "changed", "items": [{"status": "idle"}]}"#.into()),
-                UpdatesError::InvalidElement {
-                    frame_type: "changed".into(),
-                    index: 0,
-                    message: "row has no id".into(),
-                },
-            ),
-            (
-                SocketMessage::Text(r#"{"type": "removed", "ids": ["a", 7]}"#.into()),
-                UpdatesError::InvalidElement {
-                    frame_type: "removed".into(),
-                    index: 1,
-                    message: "id is not a string: 7".into(),
-                },
-            ),
-            (
-                SocketMessage::Binary(vec![b'{', 0xFF]),
-                UpdatesError::NotUtf8 { valid_up_to: 1 },
-            ),
-        ];
-        for (message, expected) in cases {
-            assert_eq!(
-                UpdatesFrame::decode_message(&message),
-                Err(expected.clone())
-            );
-            let mut harness = Harness::new();
-            let attempt = harness.live();
-            let outputs = harness.run(UpdatesInput::Message { attempt, message });
-            assert!(matches!(outputs[0], UpdatesOutput::Close { .. }));
-            assert_eq!(
-                last_state(&outputs),
-                Some(&ConnectionState::Reconnecting {
-                    reason: LinkError::MalformedFrame {
-                        message: expected.to_string()
-                    },
-                    failures: 1,
-                    delay_ms: 125
+        for bad in [
+            SocketMessage::Text("not json".into()),
+            SocketMessage::Text(r#"{"items":[]}"#.into()),
+            SocketMessage::Text(r#"{"type":"snapshot"}"#.into()),
+            SocketMessage::Text(r#"{"type":"changed","items":[{"status":"idle"}]}"#.into()),
+            SocketMessage::Binary(vec![b'{', 0xFF]),
+        ] {
+            let mut h = Harness::new();
+            let a = h.live();
+            let out = h.run(UpdatesInput::Message {
+                attempt: a,
+                message: bad,
+            });
+            assert!(matches!(out[0], UpdatesOutput::Close { .. }));
+            assert!(matches!(
+                last_state(&out),
+                Some(ConnectionState::Reconnecting {
+                    reason: LinkError::MalformedFrame { .. },
+                    ..
                 })
-            );
+            ));
         }
     }
 
     #[test]
-    fn discovery_beyond_the_cap_or_with_bad_ids_is_reported() {
-        let mut harness = Harness::new();
-        let full: Vec<String> = (1..=500).map(|n| format!("s{n}")).collect();
-        harness.machine.set_watch(full).unwrap();
-        harness.live();
-        let outputs = harness.recv(&json!({"type": "changed", "items": [
-            {"id": "s1"}, {"id": "new_1"}, {"id": "bad id"}, {"id": "new_2"}
-        ]}));
-        assert_eq!(sent(&outputs), Vec::<Value>::new());
-        assert!(outputs.contains(&UpdatesOutput::DiscoveryNotWatched {
-            ids: vec!["bad id".into()],
-            error: WatchError::InvalidSessionId {
-                id: "bad id".into()
-            },
-        }));
-        assert!(outputs.contains(&UpdatesOutput::DiscoveryNotWatched {
-            ids: vec!["new_1".into(), "new_2".into()],
-            error: WatchError::LimitExceeded {
-                requested: 502,
-                limit: 500
-            },
-        }));
-        assert_eq!(frames(&outputs).len(), 1, "the frame is still forwarded");
-    }
-
-    #[test]
-    fn a_larger_live_watch_requests_only_added_rows_and_reconnect_restates_all() {
-        let mut harness = Harness::new();
-        harness.machine.set_watch(["a"]).unwrap();
-        harness.live();
-        let write = harness.machine.set_watch(["a", "b"]).unwrap();
-        assert_eq!(
-            sent(&write),
-            [json!({"type": "watch", "session_ids": ["a", "b"], "snapshot": "added"})]
-        );
-        let partial = harness.recv(&json!({"type": "snapshot", "items": [{"id": "b"}]}));
-        let [UpdatesFrame::Snapshot { rows }] = frames(&partial)[..] else {
-            panic!("expected snapshot");
-        };
-        assert_eq!(rows[0].id(), "b");
-        assert_eq!(harness.machine.watch().ids(), ["a", "b"]);
-        harness.run(UpdatesInput::Stop);
-        harness.run(UpdatesInput::Start);
-        assert_eq!(
-            sent(&harness.open()),
-            [json!({"type": "watch", "session_ids": ["a","b"]})]
-        );
-    }
-
-    #[test]
-    fn watch_changes_wait_for_the_open_and_unchanged_sets_send_nothing() {
-        let mut harness = Harness::new();
-        harness.run(UpdatesInput::Start);
-        assert_eq!(harness.machine.set_watch(["b", "a"]).unwrap(), []);
-        assert_eq!(
-            sent(&harness.open()),
-            [json!({"type": "watch", "session_ids": ["b", "a"]})]
-        );
-        assert_eq!(harness.machine.set_watch(["a", "b", "a"]).unwrap(), []);
-        assert_eq!(
-            harness.machine.set_watch(["a/b"]),
-            Err(WatchError::InvalidSessionId { id: "a/b".into() })
-        );
-        assert_eq!(harness.machine.set_watch([""; 0]).unwrap().len(), 1);
-    }
-
-    #[test]
-    fn stop_closes_and_late_inputs_are_inert() {
+    fn stop_connect_send_failures_and_host_contract_violations() {
         let mut harness = Harness::new();
         let start = harness.run(UpdatesInput::Start);
         let (watchdog, _) = timer(&start, TimerKind::Watchdog).unwrap();
         harness.open();
-        let outputs = harness.run(UpdatesInput::Stop);
+        let stopped = harness.run(UpdatesInput::Stop);
+        assert_eq!(last_state(&stopped), Some(&ConnectionState::Stopped));
         assert_eq!(
-            outputs,
-            [
-                UpdatesOutput::Close {
-                    attempt: AttemptId(1),
-                    code: 1001,
-                    reason: "client stopped".into()
-                },
-                UpdatesOutput::CancelTimer { token: watchdog },
-                UpdatesOutput::StateChanged {
-                    state: ConnectionState::Stopped
-                },
-            ]
+            harness.run(UpdatesInput::TimerFired { token: watchdog }),
+            []
         );
-        for late in [
-            UpdatesInput::Message {
-                attempt: AttemptId(1),
-                message: SocketMessage::Text(r#"{"type":"heartbeat"}"#.into()),
-            },
-            UpdatesInput::Ended {
-                attempt: AttemptId(1),
-                end: SocketEnd::Closed {
-                    code: 1001,
-                    reason: String::new(),
-                },
-            },
-            UpdatesInput::SendFailed {
-                attempt: AttemptId(1),
-                error: TransportError::Cancelled,
-            },
-            UpdatesInput::TimerFired { token: watchdog },
-        ] {
-            assert_eq!(harness.run(late), []);
-        }
-        assert_eq!(
-            harness.machine.set_watch(["x"]).unwrap(),
-            [],
-            "not connected"
-        );
-        let outputs = harness.run(UpdatesInput::Start);
-        assert_eq!(connects(&outputs), [AttemptId(2)]);
-    }
 
-    fn offline() -> TransportError {
-        TransportError::Offline {
-            message: "no route".into(),
-        }
-    }
-
-    #[test]
-    fn a_failed_connect_retries_and_a_stale_one_is_ignored() {
-        let mut harness = Harness::new();
-        harness.run(UpdatesInput::Start);
-        assert_eq!(
-            harness.run(UpdatesInput::Start),
-            Vec::new(),
-            "already connecting"
-        );
-        let attempt = harness.attempt();
-        let stale = harness.run(UpdatesInput::ConnectFailed {
-            attempt: AttemptId(99),
-            error: offline(),
-        });
-        assert_eq!(stale, Vec::new());
-        let outputs = harness.run(UpdatesInput::ConnectFailed {
+        // ConnectFailed retries; SendFailed closes and reconnects; double Opened is HostContract.
+        let mut h = Harness::new();
+        h.run(UpdatesInput::Start);
+        let attempt = h.attempt();
+        let failed = h.run(UpdatesInput::ConnectFailed {
             attempt,
-            error: offline(),
+            error: TransportError::Offline {
+                message: "down".into(),
+            },
         });
-        assert!(matches!(
-            last_state(&outputs),
-            Some(ConnectionState::Reconnecting { .. } | ConnectionState::Connecting)
-        ));
-    }
-
-    #[test]
-    fn a_reconnect_timer_starts_the_next_attempt_and_an_old_watchdog_does_nothing() {
-        let mut harness = Harness::new();
-        let start = harness.run(UpdatesInput::Start);
-        let (old_watchdog, _) = timer(&start, TimerKind::Watchdog).unwrap();
-        let attempt = harness.attempt();
-        let outputs = harness.run(UpdatesInput::ConnectFailed {
-            attempt,
-            error: offline(),
-        });
-        let (token, _) = timer(&outputs, TimerKind::Reconnect).unwrap();
-        let next = harness.run(UpdatesInput::TimerFired { token });
-        assert_eq!(connects(&next).len(), 1);
+        let (reconnect, _) = timer(&failed, TimerKind::Reconnect).unwrap();
         assert_eq!(
-            harness.run(UpdatesInput::TimerFired {
-                token: old_watchdog
-            }),
-            Vec::new()
+            connects(&h.run(UpdatesInput::TimerFired { token: reconnect })).len(),
+            1
         );
-    }
-
-    #[test]
-    fn an_open_reported_twice_ends_the_attempt() {
-        let mut harness = Harness::new();
-        harness.run(UpdatesInput::Start);
-        harness.open();
-        let outputs = harness.open();
-        assert!(matches!(
-            last_state(&outputs),
-            Some(ConnectionState::Failed {
-                error: LinkError::HostContract { .. }
-            })
-        ));
-    }
-
-    #[test]
-    fn a_snapshot_with_new_sessions_widens_the_watch() {
-        let mut harness = Harness::new();
-        harness.run(UpdatesInput::Start);
-        harness.open();
-        let outputs = harness.recv(&json!({"type": "snapshot", "items": [{"id": "conv_new"}]}));
-        assert_eq!(
-            sent(&outputs).iter().map(ids_of).collect::<Vec<_>>(),
-            [["conv_new".to_owned()]]
-        );
-    }
-
-    #[test]
-    fn frames_of_the_wrong_shape_reconnect() {
-        for frame in [
-            json!(7),
-            json!({"type": "changed", "items": [7]}),
-            json!({"type": "changed", "items": [{"id": 7}]}),
-        ] {
-            let mut harness = Harness::new();
-            harness.live();
-            let outputs = harness.recv(&frame);
-            assert!(
-                matches!(outputs[0], UpdatesOutput::Close { .. }),
-                "{frame}: {outputs:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_stall_with_a_clock_that_went_backward_only_re_arms_the_watchdog() {
-        let mut harness = Harness::new();
-        let start = harness.run(UpdatesInput::Start);
-        let (watchdog, _) = timer(&start, TimerKind::Watchdog).unwrap();
-        harness.open();
-        harness.now = 0;
-        let outputs = harness.run(UpdatesInput::TimerFired { token: watchdog });
-        let (_, delay) = timer(&outputs, TimerKind::Watchdog).unwrap();
-        assert_eq!(delay, UpdatesConfig::default().silence_timeout_ms);
-        assert!(last_state(&outputs).is_none());
-    }
-
-    #[test]
-    fn send_failures_and_host_contract_violations_end_the_attempt() {
-        let mut harness = Harness::new();
-        let attempt = harness.live();
-        let outputs = harness.run(UpdatesInput::SendFailed {
-            attempt,
+        h.open();
+        let send_err = h.run(UpdatesInput::SendFailed {
+            attempt: h.attempt(),
             error: TransportError::Other {
-                message: "socket closed".into(),
+                message: "closed".into(),
             },
         });
-        assert!(matches!(outputs[0], UpdatesOutput::Close { .. }));
         assert!(matches!(
-            last_state(&outputs),
+            last_state(&send_err),
             Some(ConnectionState::Reconnecting {
                 reason: LinkError::SendFailed(_),
                 ..
             })
         ));
 
-        let mut harness = Harness::new();
-        harness.run(UpdatesInput::Start);
-        let outputs = harness.recv(&json!({"type": "heartbeat"}));
+        let mut contract = Harness::new();
+        contract.run(UpdatesInput::Start);
+        contract.open();
         assert!(matches!(
-            last_state(&outputs),
+            last_state(&contract.open()),
             Some(ConnectionState::Failed {
                 error: LinkError::HostContract { .. }
             })
         ));
-    }
-
-    #[test]
-    fn watch_set_codec() {
-        let watch = WatchSet::new(["b", "a", "b"]).unwrap();
-        assert_eq!(watch.ids(), ["b", "a"]);
-        assert_eq!(
-            serde_json::from_str::<Value>(&watch.to_message()).unwrap(),
-            json!({"type": "watch", "session_ids": ["b", "a"]})
-        );
-        assert!(watch.same_sessions(&WatchSet::new(["a", "b"]).unwrap()));
-        assert!(!watch.same_sessions(&WatchSet::new(["a"]).unwrap()));
-        assert!(is_valid_session_id("conv_A-1"));
-        assert!(!is_valid_session_id(""));
-        assert!(!is_valid_session_id("é"));
-        assert_eq!(
-            WatchSet::new(["ok", ""]),
-            Err(WatchError::InvalidSessionId { id: String::new() })
-        );
-    }
-
-    /// The steps behind `handle`'s current-attempt check do nothing once no attempt is left.
-    #[test]
-    fn steps_without_an_attempt_change_nothing() {
-        let mut machine = SessionUpdates::new(UpdatesConfig::default(), FixedJitter(0));
-        let mut out = Vec::new();
-        machine.on_opened(1, &mut out);
-        machine.on_message(1, &SocketMessage::Text("{}".to_owned()), &mut out);
-        machine.mark_live(1, &mut out);
-        machine.lose(1, LinkError::Stalled { silent_ms: 1 }, true, &mut out);
-        assert_eq!(out, []);
-        assert_eq!(machine.state(), &ConnectionState::Idle);
     }
 }

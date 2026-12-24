@@ -279,3 +279,134 @@ extension PageContent {
     }
   }
 }
+
+// MARK: - States
+
+/// Where threads and local comments sit on a file's diff, and their cards' states.
+extension ReviewThreadsAdapter {
+  /// Where a thread sits, when the diff shows its line on its side.
+  static func anchor(
+    _ thread: ReviewThread, in file: OmnigentWorkspaceUI.FileDiff, path: String? = nil
+  ) -> DiffLineAnchor? {
+    guard !thread.outdated, !thread.onFile, let line = thread.line, let side = thread.side else {
+      return nil
+    }
+    return shown(line, old: side == .left, in: file, path: path ?? file.path)
+  }
+
+  /// Where a local comment sits, when the diff shows its whole range on its side.
+  static func anchor(
+    _ comment: LocalReviewComment, in file: OmnigentWorkspaceUI.FileDiff, path: String
+  ) -> DiffLineAnchor? {
+    let old = comment.anchor.side == .left
+    let start = comment.anchor.startLine ?? comment.anchor.line
+    guard
+      let hunk = file.hunks.first(where: { hunk in shows(hunk, comment.anchor.line, old: old) }),
+      shows(hunk, start, old: old)
+    else { return nil }
+    return DiffLineAnchor(path: path, side: old ? .old : .new, line: comment.anchor.line)
+  }
+
+  private static func shown(
+    _ line: UInt64, old: Bool, in file: OmnigentWorkspaceUI.FileDiff, path: String
+  ) -> DiffLineAnchor? {
+    let isShown = file.hunks.contains { shows($0, line, old: old) }
+    return isShown ? DiffLineAnchor(path: path, side: old ? .old : .new, line: line) : nil
+  }
+
+  private static func shows(_ hunk: OmnigentWorkspaceUI.DiffHunk, _ line: UInt64, old: Bool)
+    -> Bool
+  {
+    hunk.lines.contains { row in
+      old
+        ? row.kind != .added && row.oldNumber == line
+        : row.kind != .removed && row.newNumber == line
+    }
+  }
+
+  static func threadState(
+    _ thread: ReviewThread, reply: String?, canEdit: Bool, caps: PullRequestCapabilities
+  ) -> PullRequestReviewThreadState {
+    PullRequestReviewThreadState(
+      thread: thread, canReply: canEdit && caps.reviewThreadReplies && thread.canReply,
+      reply: reply ?? "")
+  }
+
+  static func localState(
+    _ comment: LocalReviewComment, earlier: Bool, context: Placement
+  ) -> PullRequestLocalCommentState {
+    // Anyone who may edit the session edits a comment without an author (single-user mode).
+    let own =
+      context.permissions.canEdit && (comment.author == nil || comment.author == context.viewer)
+    return PullRequestLocalCommentState(
+      id: comment.id,
+      lineLabel: PullRequestLocalCommentState.lineLabel(
+        old: comment.anchor.side == .left, start: comment.anchor.startLine,
+        end: comment.anchor.line),
+      earlier: earlier, addressed: comment.status == "addressed", body: comment.body,
+      canEdit: own)
+  }
+
+  static func withContext(
+    _ state: PullRequestReviewThreadState, _ thread: ReviewThread
+  ) -> PullRequestReviewThreadState {
+    var state = state
+    state.showsOriginalContext = !thread.diffHunk.isEmpty
+    return state
+  }
+}
+
+// MARK: - Suggestions
+
+/// The lines a review suggestion replaces, as the web's `reviewSuggestionSource`: the range in
+/// the diff on screen, or the comment's own snippet once the code moved on.
+extension ReviewThreadsAdapter {
+  /// The source for `thread`'s suggestions; `nil` when no comment suggests anything or the
+  /// lines can't be read whole.
+  /// - Parameters:
+  ///   - thread: The conversation.
+  ///   - file: Its file's diff at the revision shown; `nil` when read at another one.
+  /// - Returns: The lines and where they start.
+  static func suggestionSource(_ thread: ReviewThread, file: OmnigentWorkspaceUI.FileDiff?)
+    -> PullRequestSuggestionSource?
+  {
+    guard thread.comments.comments.contains(where: { $0.body.contains("suggestion") }),
+      !thread.onFile, let side = thread.side, thread.startSide == nil || thread.startSide == side
+    else { return nil }
+    let old = side == .left
+    if let file, !thread.outdated, let end = thread.line,
+      file.path == thread.path || file.oldPath == thread.path
+    {
+      let start = thread.startLine ?? end
+      let lines = lines(in: file, old: old, from: start, to: end)
+      if !lines.isEmpty {
+        return PullRequestSuggestionSource(line: start, lines: lines, original: false)
+      }
+    }
+    guard let end = thread.originalLine, !thread.diffHunk.isEmpty else { return nil }
+    let start = thread.originalStartLine ?? end
+    let hunk = thread.diffHunk.hasSuffix("\n") ? thread.diffHunk : thread.diffHunk + "\n"
+    let patch = "diff --git a/review b/review\n--- a/review\n+++ b/review\n\(hunk)"
+    guard let parsed = try? parseUnifiedDiff(patch: patch).first else { return nil }
+    let lines = lines(in: WorkspaceMapping.fileDiff(parsed), old: old, from: start, to: end)
+    guard !lines.isEmpty else { return nil }
+    return PullRequestSuggestionSource(line: start, lines: lines, original: true)
+  }
+
+  /// Lines `start` through `end` of one side of `file`; none unless the diff holds them all.
+  static func lines(
+    in file: OmnigentWorkspaceUI.FileDiff, old: Bool, from start: UInt64, to end: UInt64
+  ) -> [String] {
+    guard start >= 1, end >= start else { return [] }
+    var byNumber: [UInt64: String] = [:]
+    for line in file.hunks.flatMap(\.lines) {
+      let number = old ? line.oldNumber : line.newNumber
+      guard let number, (start...end).contains(number),
+        old ? line.kind != .added : line.kind != .removed
+      else { continue }
+      byNumber[number] = line.text
+    }
+    let lines = (start...end).compactMap { byNumber[$0] }
+    return lines.count == Int(end - start + 1) ? lines : []
+  }
+}

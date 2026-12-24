@@ -5,39 +5,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use omnigent_core::canvas as core;
-use omnigent_core::projects::ProjectSummary as CoreProject;
+pub use omnigent_core::canvas::{CanvasPosition, snap as snap_canvas_position};
 use omnigent_core::sessions::SessionSummary as CoreSummary;
 
 use crate::client::ClientCore;
 use crate::errors::CoreError;
 use crate::sessions::{ProjectSummary, SessionSummary};
-
-/// A card's top-left corner on its board, in points.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct CanvasPosition {
-    /// Points from the board's origin.
-    pub x: i64,
-    /// Points from the board's origin.
-    pub y: i64,
-}
-
-impl From<core::CanvasPosition> for CanvasPosition {
-    fn from(position: core::CanvasPosition) -> Self {
-        Self {
-            x: position.x,
-            y: position.y,
-        }
-    }
-}
-
-impl From<CanvasPosition> for core::CanvasPosition {
-    fn from(position: CanvasPosition) -> Self {
-        Self {
-            x: position.x,
-            y: position.y,
-        }
-    }
-}
 
 fn core_inputs(
     sessions: &[SessionSummary],
@@ -45,23 +18,18 @@ fn core_inputs(
     saved: HashMap<String, CanvasPosition>,
 ) -> (
     Vec<CoreSummary>,
-    Vec<CoreProject>,
-    BTreeMap<String, core::CanvasPosition>,
+    Vec<ProjectSummary>,
+    BTreeMap<String, CanvasPosition>,
 ) {
     (
         sessions.iter().map(Into::into).collect(),
-        projects.into_iter().map(Into::into).collect(),
-        saved
-            .into_iter()
-            .map(|(id, position)| (id, position.into()))
-            .collect(),
+        projects,
+        saved.into_iter().collect(),
     )
 }
 
-fn positions(map: BTreeMap<String, core::CanvasPosition>) -> HashMap<String, CanvasPosition> {
-    map.into_iter()
-        .map(|(id, position)| (id, position.into()))
-        .collect()
+fn positions(map: BTreeMap<String, CanvasPosition>) -> HashMap<String, CanvasPosition> {
+    map.into_iter().collect()
 }
 
 /// The board of sessions outside any project.
@@ -75,7 +43,7 @@ pub fn main_canvas_id() -> String {
 #[must_use]
 #[uniffi::export]
 pub fn project_canvas_id(project: ProjectSummary) -> String {
-    core::project_canvas_id(&project.into())
+    core::project_canvas_id(&project)
 }
 
 /// The board `session` is on: its project's, else Main.
@@ -86,7 +54,6 @@ pub fn canvas_id_for(
     projects: Vec<ProjectSummary>,
     viewer_id: Option<String>,
 ) -> String {
-    let projects: Vec<CoreProject> = projects.into_iter().map(Into::into).collect();
     core::canvas_id_for(&(&session).into(), &projects, viewer_id.as_deref())
 }
 
@@ -141,13 +108,6 @@ pub fn reset_canvas_positions(
         viewer_id.as_deref(),
         &canvas_id,
     ))
-}
-
-/// Where a card dropped at `(x, y)` lands: the nearest grid point, bounded.
-#[must_use]
-#[uniffi::export]
-pub fn snap_canvas_position(x: i64, y: i64) -> CanvasPosition {
-    core::snap(x, y).into()
 }
 
 /// Preview rows available before the next Canvas page arrives.

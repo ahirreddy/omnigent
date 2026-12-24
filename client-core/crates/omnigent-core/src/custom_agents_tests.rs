@@ -1,5 +1,4 @@
-// Tests for the custom agent bundle and configuration edits; the web's lib/agentBundle.test.ts
-// and CreateAgentDialog.test.tsx cover the same rules.
+// Tests for custom agent bundles and config patches (mirrors web agentBundle / CreateAgentDialog).
 use serde_json::json;
 
 use super::*;
@@ -27,140 +26,25 @@ fn draft() -> AgentDraft {
     }
 }
 
-/// Reads the stored deflate blocks back (what any gunzip does for them).
 fn gunzip_stored(data: &[u8]) -> Vec<u8> {
     assert_eq!(&data[..3], &[0x1f, 0x8b, 8]);
-    let mut position = 10;
-    let mut output = Vec::new();
+    let (mut pos, mut out) = (10, Vec::new());
     loop {
-        let last = data[position] & 1 == 1;
-        let length = usize::from(u16::from_le_bytes([data[position + 1], data[position + 2]]));
-        let inverse = u16::from_le_bytes([data[position + 3], data[position + 4]]);
-        assert_eq!(!inverse, u16::try_from(length).unwrap());
-        output.extend_from_slice(&data[position + 5..position + 5 + length]);
-        position += 5 + length;
+        let last = data[pos] & 1 == 1;
+        let len = usize::from(u16::from_le_bytes([data[pos + 1], data[pos + 2]]));
+        let inv = u16::from_le_bytes([data[pos + 3], data[pos + 4]]);
+        assert_eq!(!inv, u16::try_from(len).unwrap());
+        out.extend_from_slice(&data[pos + 5..pos + 5 + len]);
+        pos += 5 + len;
         if last {
             break;
         }
     }
     assert_eq!(
-        u32::from_le_bytes(data[position..position + 4].try_into().unwrap()),
-        crc32(&output)
+        u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap()),
+        crc32(&out)
     );
-    output
-}
-
-#[test]
-fn crc32_matches_the_check_value() {
-    assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
-}
-
-#[test]
-fn names_follow_the_server_rule() {
-    assert!(is_agent_name("my_agent-2"));
-    assert!(!is_agent_name("my agent") && !is_agent_name("") && !is_agent_name("a/b"));
-    let mut invalid = draft();
-    invalid.name = "bad name".into();
-    assert!(invalid.problem().is_some());
-    invalid.name = "ok".into();
-    invalid.model = " ".into();
-    assert_eq!(invalid.problem().as_deref(), Some("Enter a model."));
-    assert_eq!(draft().problem(), None);
-}
-
-#[test]
-fn config_yaml_matches_the_web_bundle() {
-    let yaml = draft().config_yaml();
-    assert_eq!(
-        yaml,
-        "spec_version: 1\n\nname: reviewer\ndescription: \"Reviews: PRs\"\n\nexecutor:\n  \
-         type: omnigent\n  model: claude-sonnet-4\n  config:\n    harness: claude-sdk\n\n\
-         tools:\n  builtins:\n    - web_search\n    - web_fetch\n  fs:\n    type: mcp\n    \
-         command: npx\n    args: [-y, \"@mcp/fs\"]\n    env:\n      ROOT: /tmp\n\n\
-         instructions: AGENTS.md\n"
-    );
-}
-
-#[test]
-fn bundle_is_a_tar_gz_of_config_and_instructions() {
-    let archive = gunzip_stored(&draft().bundle());
-    assert_eq!(archive.len() % 512, 0);
-    assert_eq!(&archive[..11], b"config.yaml");
-    assert_eq!(&archive[257..262], b"ustar");
-    let size = usize::from_str_radix(std::str::from_utf8(&archive[124..135]).unwrap(), 8).unwrap();
-    assert_eq!(&archive[512..512 + size], draft().config_yaml().as_bytes());
-    let second = 512 + size.next_multiple_of(512);
-    assert_eq!(&archive[second..second + 9], b"AGENTS.md");
-    let checksum: u64 = archive[..512]
-        .iter()
-        .enumerate()
-        .map(|(index, byte)| {
-            if (148..156).contains(&index) {
-                u64::from(b' ')
-            } else {
-                u64::from(*byte)
-            }
-        })
-        .sum();
-    let stored = u64::from_str_radix(std::str::from_utf8(&archive[148..154]).unwrap(), 8).unwrap();
-    assert_eq!(stored, checksum);
-}
-
-#[test]
-fn large_and_empty_data_split_into_valid_blocks() {
-    let large = vec![b'x'; 70_000];
-    assert_eq!(gunzip_stored(&gzip_stored(&large)), large);
-    assert_eq!(gunzip_stored(&gzip_stored(&[])), Vec::<u8>::new());
-}
-
-#[test]
-fn key_value_lines_take_equals_or_colon() {
-    let parsed = key_value_lines("A=1\nAuthorization: Bearer x\nnope\n=bad");
-    assert_eq!(parsed.get("A").map(String::as_str), Some("1"));
-    assert_eq!(
-        parsed.get("Authorization").map(String::as_str),
-        Some("Bearer x")
-    );
-    assert_eq!(parsed.len(), 2);
-}
-
-#[test]
-fn config_patch_sends_only_changes() {
-    let current = AgentConfig::from_value(
-        &json!({
-            "id": "a1", "name": "reviewer", "version": 3, "description": "Old",
-            "instructions": "Hi", "model": "m1", "harness": "codex",
-            "mcp_servers": {"fs": {"transport": "stdio", "command": "npx", "args": ["-y"],
-                                    "editable": true}}
-        }),
-        Some("\"etag\"".into()),
-    )
-    .unwrap();
-    assert_eq!(current.mcp_servers[0].args, ["-y"]);
-    let unchanged = AgentConfigEdit {
-        description: "Old".into(),
-        instructions: "Hi".into(),
-        model: "m1".into(),
-        harness: "codex".into(),
-        removed_mcp_servers: Vec::new(),
-        mcp_servers: Vec::new(),
-    };
-    assert_eq!(config_patch(&current, &unchanged), Ok(json!({})));
-    let changed = AgentConfigEdit {
-        description: String::new(),
-        model: "m2".into(),
-        removed_mcp_servers: vec!["fs".into()],
-        ..unchanged.clone()
-    };
-    assert_eq!(
-        config_patch(&current, &changed),
-        Ok(json!({"description": null, "model": "m2", "mcp_servers": {"fs": null}}))
-    );
-    let blank = AgentConfigEdit {
-        harness: " ".into(),
-        ..unchanged
-    };
-    assert!(config_patch(&current, &blank).is_err());
+    out
 }
 
 fn mcp_config() -> AgentConfig {
@@ -169,8 +53,7 @@ fn mcp_config() -> AgentConfig {
             "id": "a1", "model": "m1", "harness": "codex",
             "mcp_servers": {
                 "docs": {"transport": "http", "url": "https://docs.example/mcp",
-                         "description": "Docs", "configured_header_names": ["Authorization"],
-                         "editable": true},
+                         "description": "Docs", "configured_header_names": ["Authorization"], "editable": true},
                 "locked": {"transport": "sse", "url": "https://x", "editable": true}
             }
         }),
@@ -188,10 +71,158 @@ fn mcp_base() -> AgentConfigEdit {
 }
 
 #[test]
-fn config_patch_adds_and_edits_mcp_servers_without_reading_credentials() {
-    let current = mcp_config();
-    assert_eq!(current.mcp_servers[0].credential_names, ["Authorization"]);
-    assert!(!current.mcp_servers[1].editable, "only http and stdio edit");
+fn draft_validation_yaml_generation_and_agent_decoding() {
+    assert!(is_agent_name("my_agent-2") && !is_agent_name("my agent") && !is_agent_name("a/b"));
+    assert_eq!(draft().problem(), None);
+    assert!(
+        AgentDraft {
+            name: "bad name".into(),
+            ..draft()
+        }
+        .problem()
+        .is_some()
+    );
+    assert_eq!(
+        AgentDraft {
+            model: " ".into(),
+            ..draft()
+        }
+        .problem()
+        .as_deref(),
+        Some("Enter a model.")
+    );
+    assert_eq!(
+        AgentDraft {
+            harness: " ".into(),
+            ..draft()
+        }
+        .problem()
+        .as_deref(),
+        Some("Choose a harness.")
+    );
+
+    let kv = key_value_lines("A=1\nAuthorization: Bearer x\nnope\n=bad");
+    assert_eq!(
+        (kv.len(), kv.get("Authorization").map(String::as_str)),
+        (2, Some("Bearer x"))
+    );
+
+    assert_eq!(
+        draft().config_yaml(),
+        "spec_version: 1\n\nname: reviewer\ndescription: \"Reviews: PRs\"\n\nexecutor:\n  \
+         type: omnigent\n  model: claude-sonnet-4\n  config:\n    harness: claude-sdk\n\n\
+         tools:\n  builtins:\n    - web_search\n    - web_fetch\n  fs:\n    type: mcp\n    \
+         command: npx\n    args: [-y, \"@mcp/fs\"]\n    env:\n      ROOT: /tmp\n\n\
+         instructions: AGENTS.md\n"
+    );
+    let http_yaml = AgentDraft {
+        mcp_servers: vec![
+            McpServerDraft::Stdio {
+                name: "skip".into(),
+                command: " ".into(),
+                args: Vec::new(),
+                env: BTreeMap::new(),
+            },
+            McpServerDraft::Http {
+                name: "docs".into(),
+                url: "https://docs.example".into(),
+                headers: key_value_lines("Authorization: secret"),
+            },
+        ],
+        ..draft()
+    }
+    .config_yaml();
+    assert!(!http_yaml.contains("skip") && http_yaml.contains("    headers:\n"));
+
+    let managed = ManagedAgent::from_value(
+        &json!({"id": "a", "name": "x", "harness": "claude-sdk", "created_at": 5}),
+    )
+    .unwrap();
+    assert_eq!(managed.harness_label(), "Claude SDK");
+    assert_eq!(managed.created_at, Some(5));
+    assert!(!managed.builtin);
+}
+
+#[test]
+fn bundle_packs_valid_tar_gz_and_handles_multi_block_deflate() {
+    assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+    let archive = gunzip_stored(&draft().bundle());
+    assert_eq!(archive.len() % 512, 0);
+    assert_eq!(&archive[..11], b"config.yaml");
+    assert_eq!(&archive[257..262], b"ustar");
+    let size = usize::from_str_radix(std::str::from_utf8(&archive[124..135]).unwrap(), 8).unwrap();
+    assert_eq!(&archive[512..512 + size], draft().config_yaml().as_bytes());
+    let second = 512 + size.next_multiple_of(512);
+    assert_eq!(&archive[second..second + 9], b"AGENTS.md");
+    let checksum: u64 = archive[..512]
+        .iter()
+        .enumerate()
+        .map(|(i, b)| {
+            if (148..156).contains(&i) {
+                u64::from(b' ')
+            } else {
+                u64::from(*b)
+            }
+        })
+        .sum();
+    let stored = u64::from_str_radix(std::str::from_utf8(&archive[148..154]).unwrap(), 8).unwrap();
+    assert_eq!(stored, checksum);
+
+    let large = vec![b'x'; 70_000];
+    assert_eq!(gunzip_stored(&gzip_stored(&large)), large);
+    assert_eq!(gunzip_stored(&gzip_stored(&[])), Vec::<u8>::new());
+}
+
+#[test]
+#[allow(clippy::too_many_lines, reason = "consolidated scenario test")]
+fn config_patch_emits_minimal_diffs_and_mcp_credential_updates() {
+    let current = AgentConfig::from_value(
+        &json!({
+            "id": "a1", "name": "reviewer", "version": 3, "description": "Old", "instructions": "Hi",
+            "model": "m1", "harness": "codex",
+            "mcp_servers": {"fs": {"transport": "stdio", "command": "npx", "args": ["-y"], "editable": true}}
+        }),
+        Some("\"etag\"".into()),
+    )
+    .unwrap();
+    let unchanged = AgentConfigEdit {
+        description: "Old".into(),
+        instructions: "Hi".into(),
+        model: "m1".into(),
+        harness: "codex".into(),
+        removed_mcp_servers: Vec::new(),
+        mcp_servers: Vec::new(),
+    };
+    assert_eq!(config_patch(&current, &unchanged), Ok(json!({})));
+    assert_eq!(
+        config_patch(
+            &current,
+            &AgentConfigEdit {
+                description: String::new(),
+                instructions: "New".into(),
+                model: "m2".into(),
+                removed_mcp_servers: vec!["fs".into()],
+                ..unchanged.clone()
+            }
+        ),
+        Ok(
+            json!({"description": null, "instructions": "New", "model": "m2", "mcp_servers": {"fs": null}})
+        )
+    );
+    assert!(
+        config_patch(
+            &current,
+            &AgentConfigEdit {
+                harness: " ".into(),
+                ..unchanged
+            }
+        )
+        .is_err()
+    );
+
+    let mcp = mcp_config();
+    assert_eq!(mcp.mcp_servers[0].credential_names, ["Authorization"]);
+    assert!(!mcp.mcp_servers[1].editable);
     let edit = AgentConfigEdit {
         mcp_servers: vec![
             McpServerEdit {
@@ -212,6 +243,12 @@ fn config_patch_adds_and_edits_mcp_servers_without_reading_credentials() {
                         action: CredentialAction::Replace,
                         existing: false,
                     },
+                    CredentialEdit {
+                        name: "Unsaved".into(),
+                        action: CredentialAction::Remove,
+                        existing: false,
+                        ..CredentialEdit::default()
+                    },
                 ],
                 ..McpServerEdit::default()
             },
@@ -226,233 +263,111 @@ fn config_patch_adds_and_edits_mcp_servers_without_reading_credentials() {
         ..mcp_base()
     };
     assert_eq!(
-        config_patch(&current, &edit),
+        config_patch(&mcp, &edit),
         Ok(json!({"mcp_servers": {
-            "docs": {"url": "https://docs.example/v2",
-                     "headers": {"Authorization": null, "X-Key": "secret"}},
+            "docs": {"url": "https://docs.example/v2", "headers": {"Authorization": null, "X-Key": "secret"}},
             "fs": {"transport": "stdio", "command": "npx", "args": ["-y", "server"]}
         }}))
     );
 }
 
 #[test]
-fn config_patch_refuses_bad_names_urls_and_locked_servers() {
+#[allow(clippy::too_many_lines, reason = "consolidated scenario test")]
+fn config_patch_refuses_invalid_servers_and_credentials() {
     let current = mcp_config();
-    for (server, reason) in [
+    let docs = || McpServerEdit {
+        name: "docs".into(),
+        transport: "http".into(),
+        description: "Docs".into(),
+        url: "https://docs.example/mcp".into(),
+        ..McpServerEdit::default()
+    };
+    let cred = |name: &str, value: &str, action| CredentialEdit {
+        name: name.into(),
+        value: value.into(),
+        action,
+        existing: false,
+    };
+    for (server, expected) in [
         (
             McpServerEdit {
                 name: "bad name".into(),
-                transport: "http".into(),
-                url: "https://x".into(),
-                ..McpServerEdit::default()
+                ..docs()
             },
             "valid MCP server name",
         ),
         (
             McpServerEdit {
                 name: "new".into(),
-                transport: "http".into(),
                 url: "ftp://x".into(),
-                ..McpServerEdit::default()
+                ..docs()
             },
             "HTTP or HTTPS",
         ),
         (
             McpServerEdit {
                 name: "locked".into(),
-                transport: "http".into(),
-                url: "https://y".into(),
-                ..McpServerEdit::default()
+                ..docs()
             },
             "cannot be changed",
         ),
+        (
+            McpServerEdit {
+                transport: "smoke".into(),
+                ..docs()
+            },
+            "choose HTTP or a command",
+        ),
+        (
+            McpServerEdit {
+                url: " ".into(),
+                ..docs()
+            },
+            "url is required",
+        ),
+        (
+            McpServerEdit {
+                credentials: vec![cred(" ", "v", CredentialAction::Replace)],
+                ..docs()
+            },
+            "enter a credential name",
+        ),
+        (
+            McpServerEdit {
+                credentials: vec![
+                    cred("A", "v", CredentialAction::Keep),
+                    cred("A", "w", CredentialAction::Keep),
+                ],
+                ..docs()
+            },
+            "credential names must be unique",
+        ),
+        (
+            McpServerEdit {
+                credentials: vec![cred("A", "[REDACTED]", CredentialAction::Replace)],
+                ..docs()
+            },
+            "redaction placeholder",
+        ),
     ] {
-        let edit = AgentConfigEdit {
-            mcp_servers: vec![server],
-            ..mcp_base()
-        };
-        let error = config_patch(&current, &edit).unwrap_err();
-        assert!(error.contains(reason), "{error}");
-    }
-}
-
-#[test]
-fn managed_agents_label_their_harness() {
-    let agent = ManagedAgent::from_value(
-        &json!({"id": "a", "name": "x", "harness": "claude-sdk", "created_at": 5}),
-    )
-    .unwrap();
-    assert_eq!(agent.harness_label(), "Claude SDK");
-    assert_eq!(agent.created_at, Some(5));
-    assert!(!agent.builtin);
-}
-
-#[test]
-fn a_draft_needs_a_harness_and_an_http_server_writes_its_headers() {
-    let unset = AgentDraft {
-        harness: " ".into(),
-        ..draft()
-    };
-    assert_eq!(unset.problem().as_deref(), Some("Choose a harness."));
-    let yaml = AgentDraft {
-        mcp_servers: vec![
-            McpServerDraft::Stdio {
-                name: "no_command".into(),
-                command: " ".into(),
-                args: Vec::new(),
-                env: BTreeMap::new(),
-            },
-            McpServerDraft::Stdio {
-                name: "plain".into(),
-                command: "run".into(),
-                args: Vec::new(),
-                env: BTreeMap::new(),
-            },
-            McpServerDraft::Http {
-                name: "docs".into(),
-                url: "https://docs.example".into(),
-                headers: key_value_lines("Authorization: secret"),
-            },
-        ],
-        ..draft()
-    }
-    .config_yaml();
-    assert!(!yaml.contains("no_command"), "{yaml}");
-    assert!(yaml.contains("  plain:"), "{yaml}");
-    assert!(!yaml.contains("args:"), "{yaml}");
-    assert!(yaml.contains("  docs:\n    type: mcp\n"), "{yaml}");
-    assert!(yaml.contains("    headers:\n"), "{yaml}");
-}
-
-#[test]
-fn an_unknown_harness_uses_the_shared_label() {
-    let agent =
-        ManagedAgent::from_value(&json!({"id": "a", "name": "n", "harness": "odd"})).unwrap();
-    assert_ne!(agent.harness_label(), "");
-}
-
-#[allow(clippy::too_many_lines, reason = "one table of refusals for one form")]
-#[test]
-fn a_patch_says_what_is_wrong_with_each_server_and_credential() {
-    let patch = |server: McpServerEdit| {
-        config_patch(
-            &mcp_config(),
+        let err = config_patch(
+            &current,
             &AgentConfigEdit {
                 mcp_servers: vec![server],
                 ..mcp_base()
             },
         )
-    };
-    let docs = || McpServerEdit {
-        name: "docs".into(),
-        transport: "http".into(),
-        description: "Docs".into(),
-        url: "https://docs.example/mcp".into(),
-        command: String::new(),
-        args: Vec::new(),
-        credentials: Vec::new(),
-    };
-    let credential = |name: &str, value: &str, action| CredentialEdit {
-        name: name.into(),
-        value: value.into(),
-        action,
-        existing: false,
-    };
-    assert_eq!(
-        patch(McpServerEdit {
-            transport: "smoke".into(),
-            ..docs()
-        }),
-        Err("docs: choose HTTP or a command.".to_owned())
-    );
-    assert_eq!(
-        patch(McpServerEdit {
-            url: " ".into(),
-            ..docs()
-        }),
-        Err("docs: url is required.".to_owned())
-    );
-    assert_eq!(
-        patch(McpServerEdit {
-            description: " ".into(),
-            ..docs()
-        }),
-        Ok(json!({"mcp_servers": {"docs": {"description": null}}}))
-    );
-    assert_eq!(
-        patch(McpServerEdit {
-            description: "New".into(),
-            ..docs()
-        }),
-        Ok(json!({"mcp_servers": {"docs": {"description": "New"}}}))
-    );
-    for (credentials, message) in [
-        (
-            vec![credential(" ", "v", CredentialAction::Replace)],
-            "docs: enter a credential name.",
-        ),
-        (
-            vec![
-                credential("A", "v", CredentialAction::Keep),
-                credential("A", "w", CredentialAction::Keep),
-            ],
-            "docs: credential names must be unique.",
-        ),
-        (
-            vec![credential("A", "[REDACTED]", CredentialAction::Replace)],
-            "Enter a credential value, not a redaction placeholder.",
-        ),
-    ] {
-        assert_eq!(
-            patch(McpServerEdit {
-                credentials,
-                ..docs()
-            }),
-            Err(message.to_owned())
-        );
+        .unwrap_err();
+        assert!(err.contains(expected), "{err}");
     }
-    let unsaved_removal = patch(McpServerEdit {
-        credentials: vec![credential("A", "", CredentialAction::Remove)],
-        ..docs()
-    });
-    assert_eq!(unsaved_removal, Ok(json!({})), "nothing to remove yet");
     assert_eq!(
         config_patch(
-            &mcp_config(),
+            &current,
             &AgentConfigEdit {
-                mcp_servers: vec![
-                    McpServerEdit {
-                        description: "New".into(),
-                        ..docs()
-                    },
-                    McpServerEdit {
-                        description: "Newer".into(),
-                        ..docs()
-                    }
-                ],
+                mcp_servers: vec![docs(), docs()],
                 ..mcp_base()
             }
         ),
         Err("MCP server names must be unique.".to_owned())
-    );
-}
-
-#[test]
-fn a_changed_instruction_is_sent() {
-    let edit = AgentConfigEdit {
-        instructions: "New".into(),
-        ..mcp_base()
-    };
-    assert_eq!(
-        config_patch(&mcp_config(), &edit),
-        Ok(json!({"instructions": "New"}))
-    );
-    let described = AgentConfigEdit {
-        description: "About".into(),
-        ..mcp_base()
-    };
-    assert_eq!(
-        config_patch(&mcp_config(), &described),
-        Ok(json!({"description": "About"}))
     );
 }

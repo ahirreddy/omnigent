@@ -134,9 +134,9 @@ public final class SessionListStore {
   /// Where each session of ``visible`` is in it.
   @ObservationIgnored private var visiblePositions: [String: Int] = [:]
   /// Who is told after each change (``follow(_:)``).
-  @ObservationIgnored var followers: [WeakSessionListFollower] = []
+  @ObservationIgnored private var followers: [WeakSessionListFollower] = []
 
-  @ObservationIgnored var openGoals: [String: OpenGoal] = [:]
+  @ObservationIgnored private var openGoals: [String: OpenGoal] = [:]
 
   /// Creates an empty list.
   public init() {
@@ -223,6 +223,8 @@ public final class SessionListStore {
   subscript(unreadOf sessionID: String) -> Bool { _unreadIDs.contains(sessionID) }
   subscript(draftOf sessionID: String) -> Bool { _draftSessionIDs.contains(sessionID) }
 }
+
+// MARK: - Updates, Loading & Hosts
 
 extension SessionListStore {
   func apply(_ change: SessionListChange) {
@@ -367,7 +369,7 @@ extension SessionListStore {
     tellFollowers { $0.sessionDraftsChanged(self, ids: ids) }
   }
 
-  func queryChanged() {
+  private func queryChanged() {
     settle(index.setQuery(text: searchText, filter: filter))
   }
 
@@ -396,5 +398,474 @@ extension SessionListStore {
     hostsError = nil
     hostReads = SessionListHostReads(reload: hostReads.reload)
     refresh(Set(sessionsByID.keys), resetting: true)
+  }
+
+  /// The list's last read failed.
+  func failed(_ error: CoreError) {
+    lastError = error
+  }
+
+  /// The projects and their sort mode, as the core read them.
+  func projectsLoaded(_ projects: [ProjectSummary], sortMode: ProjectSortMode) {
+    if projects != self.projects { self.projects = projects }
+    if sortMode != projectSortMode { projectSortMode = sortMode }
+    if projectsError != nil { projectsError = nil }
+  }
+
+  /// Re-reads the project list (empty on a server without projects) and its sort mode, at once:
+  /// the folders show as soon as their list lands.
+  public func loadProjects() async {
+    guard let core else { return }
+    async let mode = core.projectSortMode()
+    do {
+      let projects = try await core.projects()
+      if projects != self.projects { self.projects = projects }
+    } catch {
+      // The sort mode is not wanted without the projects: leaving it cancels its read.
+      projectsError = coreError(error)
+      return
+    }
+    do {
+      let mode = try await mode
+      if mode != projectSortMode { projectSortMode = mode }
+      if projectsError != nil { projectsError = nil }
+    } catch {
+      projectsError = coreError(error)
+    }
+  }
+
+  /// The connection is back: read failures that only said the server could not be reached go;
+  /// the core reads the list, projects and hosts again.
+  func connectionRecovered() {
+    if lastError?.isConnectivityProblem == true { lastError = nil }
+    if projectsError?.isConnectivityProblem == true { projectsError = nil }
+    if hostsError?.isConnectivityProblem == true { hostsError = nil }
+  }
+
+  /// The filter changed. To or from Archived, the core also reads the pages with or without
+  /// archived sessions.
+  private func filterChanged(from previous: SessionFilter) {
+    if (filter == .archived) != (previous == .archived) {
+      core?.setSidebarShowsArchived(shown: filter == .archived)
+    }
+    queryChanged()
+  }
+
+  /// Re-reads the hosts and where a session on each runs.
+  /// - Parameter serverURL: The connected server, which decides whether a host is this Mac.
+  /// - Returns: The hosts; none when the read failed (``hostsError``).
+  @discardableResult
+  public func loadHosts(serverURL: String) async -> [CreationHost] {
+    guard let core else { return [] }
+    do {
+      let hosts = try await core.hosts()
+      let environments = OmnigentCoreFFI.hostEnvironments(
+        hosts: hosts, serverUrl: serverURL, thisMachineHostId: thisMachineHostID())
+      let byID = Dictionary(
+        environments.map { ($0.hostId, $0.environment) }, uniquingKeysWith: { first, _ in first })
+      if byID != hostEnvironments { hostEnvironments = byID }
+      hostReads.hasRead = true
+      hostsError = nil
+      return hosts
+    } catch {
+      hostsError = coreError(error)
+      return []
+    }
+  }
+
+  /// Re-reads the hosts when an owned session names one the last read did not list. A server
+  /// tells only clients on its own replica of a new host, such as a new session's sandbox.
+  private func askForUnlistedHosts(_ sessions: [SessionSummary]) {
+    guard hostReads.hasRead else { return }
+    let unlisted = Set(
+      sessions.compactMap { session -> String? in
+        guard isOwned(session), let host = session.configuration?.hostId, !host.isEmpty,
+          hostEnvironments[host] == nil
+        else { return nil }
+        return host
+      }
+    ).subtracting(hostReads.askedFor)
+    guard !unlisted.isEmpty else { return }
+    hostReads.askedFor.formUnion(unlisted)
+    hostReads.reload()
+  }
+}
+
+// MARK: - Readers & Observation Following
+
+extension SessionListStore {
+  struct OpenGoal: Equatable {
+    let goal: SessionGoal?
+    let reportedAt: Int64
+    let source: String?
+  }
+
+  /// The sidebar's goal, including reads and writes confirmed by the open session.
+  public func sidebarGoal(for session: SessionSummary) -> SessionGoal? {
+    access(keyPath: \.[openGoalOf: session.id])
+    return Self.sidebarGoal(openGoals[session.id], in: session)
+  }
+
+  private static func sidebarGoal(_ open: OpenGoal?, in session: SessionSummary?)
+    -> SessionGoal?
+  {
+    let listed = session?.currentGoalObservation
+    guard let open, open.reportedAt >= (listed?.reportedAt ?? .min),
+      open.source.flatMap({ session?.goalScope.accepts($0) }) != false
+    else { return listed?.goal }
+    return open.goal
+  }
+
+  private subscript(openGoalOf id: String) -> OpenGoal? { openGoals[id] }
+
+  func setOpenGoal(_ goal: OpenGoal?, for id: String) {
+    let previous = openGoals[id]
+    guard previous != goal else { return }
+    let session = self[summaryOf: id]
+    if Self.sidebarGoal(previous, in: session) == Self.sidebarGoal(goal, in: session) {
+      openGoals[id] = goal
+    } else {
+      withMutation(keyPath: \.[openGoalOf: id]) { openGoals[id] = goal }
+    }
+  }
+
+  /// The newest sessions on the server, archived included, without changing the sidebar’s page.
+  /// - Parameter limit: Maximum number of sessions.
+  /// - Returns: Recent sessions in updated order.
+  /// - Throws: The core’s connection or read error.
+  public func paletteRecents(limit: UInt32) async throws(CoreError) -> [SessionSummary] {
+    guard let core else {
+      throw .InvalidState(message: "Connect to a server before reading sessions.")
+    }
+    do {
+      return try await core.recentPaletteSessions(limit: limit)
+    } catch {
+      throw coreError(error)
+    }
+  }
+
+  /// How many of `project`'s sessions, archived included, have an agent still working, which
+  /// deleting the project stops.
+  /// - Parameter project: The project.
+  /// - Returns: The count, or `nil` when it could not be read (see ``editError``).
+  public func workingSessions(in project: ProjectSummary) async -> Int? {
+    var count: UInt32?
+    let read = await perform { core in
+      count = try await core.projectWorkingSessions(project: project)
+    }
+    return read ? count.map(Int.init) : nil
+  }
+
+  /// The summary of `sessionID`, if known.
+  /// - Parameter sessionID: The session.
+  /// - Returns: Its summary.
+  public func session(_ sessionID: String) -> SessionSummary? {
+    access(keyPath: \.[summaryOf: sessionID])
+    return self[summaryOf: sessionID]
+  }
+
+  /// The attention of `sessionID`; Idle for a session the list does not know.
+  /// - Parameter sessionID: The session.
+  /// - Returns: Its state and the pending decisions the caller can answer.
+  public func attention(of sessionID: String) -> SessionAttention {
+    access(keyPath: \.[attentionOf: sessionID])
+    return self[attentionOf: sessionID] ?? SessionAttention(state: .idle, requests: 0)
+  }
+
+  /// Whether `sessionID` has activity the user has not seen; a view that reads it is not redrawn
+  /// for another session's mark.
+  /// - Parameter sessionID: The session.
+  /// - Returns: Whether it is unread.
+  public func isUnread(_ sessionID: String) -> Bool {
+    access(keyPath: \.[unreadOf: sessionID])
+    return self[unreadOf: sessionID]
+  }
+
+  /// Whether the composer of `sessionID` holds an unsent draft, for that session's reader alone.
+  /// - Parameter sessionID: The session.
+  /// - Returns: Whether it has a draft.
+  public func hasDraft(_ sessionID: String) -> Bool {
+    access(keyPath: \.[draftOf: sessionID])
+    return self[draftOf: sessionID]
+  }
+
+  /// The summary of `sessionID` without its preview and last-active time, which come back blank:
+  /// a view that reads it is not redrawn for each message the session receives.
+  /// - Parameter sessionID: The session.
+  /// - Returns: Its summary, with `preview` empty and `updatedAt` zero.
+  public func sessionWithoutActivity(_ sessionID: String) -> SessionSummary? {
+    access(keyPath: \.[withoutActivityOf: sessionID])
+    return self[withoutActivityOf: sessionID]
+  }
+
+  /// The parent of a sub-agent session, when the server reported one.
+  /// - Parameter sessionID: The session.
+  /// - Returns: The parent's id, or `nil` for a top-level (or unknown) session.
+  public func parent(of sessionID: String) -> String? {
+    sessionWithoutActivity(sessionID)?.configuration?.parentId.flatMap { $0.isEmpty ? nil : $0 }
+  }
+
+  /// The sessions whose summary, attention or marks a change altered.
+  struct ChangedSessions {
+    var summaries: [String] = []
+    var withoutActivity: [String] = []
+    var membership: [String] = []
+    var attention: [String] = []
+    var marks: [KeyPath<SessionListStore, Bool>] = []
+
+    mutating func record(_ id: String, from previous: SessionSummary?, to row: SessionSummary?) {
+      summaries.append(id)
+      if row?.withoutActivity != previous?.withoutActivity { withoutActivity.append(id) }
+      if row?.isArchived != previous?.isArchived { membership.append(id) }
+    }
+
+    func updateMembership(_ archivedByID: inout [String: Bool], from rows: [String: SessionSummary])
+    {
+      for id in membership { archivedByID[id] = rows[id]?.isArchived }
+    }
+
+    func notifying(_ list: SessionListStore, registrar: ObservationRegistrar, _ change: () -> Void)
+    {
+      let summaryKeys: [KeyPath<SessionListStore, SessionSummary?>] =
+        summaries.map { \.[summaryOf: $0] }
+        + withoutActivity.map { \.[withoutActivityOf: $0] }
+      let attentionKeys: [KeyPath<SessionListStore, SessionAttention?>] =
+        attention.map { \.[attentionOf: $0] }
+      for keyPath in summaryKeys { registrar.willSet(list, keyPath: keyPath) }
+      for keyPath in attentionKeys { registrar.willSet(list, keyPath: keyPath) }
+      for keyPath in marks { registrar.willSet(list, keyPath: keyPath) }
+      change()
+      for keyPath in summaryKeys { registrar.didSet(list, keyPath: keyPath) }
+      for keyPath in attentionKeys { registrar.didSet(list, keyPath: keyPath) }
+      for keyPath in marks { registrar.didSet(list, keyPath: keyPath) }
+    }
+  }
+
+  /// Tells `follower` after each change, for a reader that decides for itself what a change
+  /// means to it. The list holds it weakly.
+  /// - Parameter follower: Who to tell.
+  public func follow(_ follower: any SessionListFollower) {
+    followers.removeAll { $0.follower == nil || $0.follower === follower }
+    followers.append(WeakSessionListFollower(follower: follower))
+  }
+
+  private func tellFollowers(_ notify: (any SessionListFollower) -> Void) {
+    for entry in followers {
+      if let follower = entry.follower { notify(follower) }
+    }
+  }
+}
+
+// MARK: - Supporting Types
+
+/// The host reads a session list asks for.
+struct SessionListHostReads {
+  /// Re-reads the hosts; set by the owning ``ConnectionStore``.
+  var reload: () -> Void = {}
+  /// The hosts were read since connecting.
+  var hasRead = false
+  /// Unlisted hosts of owned sessions a re-read was asked for, so each asks once.
+  var askedFor: Set<String> = []
+}
+
+/// Told after each change to a ``SessionListStore``'s rows, attention, read marks or drafts.
+public protocol SessionListFollower: AnyObject {
+  /// The list changed; its values are already the new ones.
+  /// - Parameter list: The list.
+  func sessionListChanged(_ list: SessionListStore)
+  /// Only the draft marks for these sessions changed.
+  /// - Parameters:
+  ///   - list: The updated list.
+  ///   - ids: Sessions that gained or lost a draft.
+  func sessionDraftsChanged(_ list: SessionListStore, ids: Set<String>)
+}
+
+extension SessionListFollower {
+  /// Forwards draft changes to followers that refresh the whole list.
+  public func sessionDraftsChanged(_ list: SessionListStore, ids: Set<String>) {
+    sessionListChanged(list)
+  }
+}
+
+/// A follower the list does not keep alive.
+private struct WeakSessionListFollower {
+  weak var follower: (any SessionListFollower)?
+}
+
+/// A ``SessionListStore``'s rows and marks at one moment.
+public struct SessionListContents: Equatable, Sendable {
+  /// The sessions matching the search and filter, in display order.
+  public var visible: [SessionSummary]
+  /// Each known session's attention, by id.
+  public var attention: [String: SessionAttention]
+  /// Totals across every known session.
+  public var totals: AttentionTotals
+  /// Sessions with activity the user has not seen.
+  public var unreadIDs: Set<String>
+  /// Sessions whose composer holds an unsent draft.
+  public var draftSessionIDs: Set<String>
+}
+
+extension SessionSummary {
+  /// This summary with its preview and last-active time blank: what stays the same when the
+  /// session only says something new.
+  var withoutActivity: SessionSummary {
+    var summary = self
+    summary.preview = ""
+    summary.updatedAt = 0
+    return summary
+  }
+
+  /// This summary without what its own row says (title, preview, time, status, requests,
+  /// background work, terminal prompt, failure, whether its host and runner are up): what is
+  /// left decides where the row is and what is around it. A watch's first snapshot tells each
+  /// row's liveness, which the list reads leave out, and moves nothing.
+  var placement: SessionSummary {
+    var summary = withoutActivity
+    summary.title = ""
+    summary.status = .idle
+    summary.pendingRequests = 0
+    summary.pendingMirrors = []
+    summary.backgroundWorkRunning = false
+    summary.blockedOn = nil
+    summary.failureMessage = nil
+    summary.canStop = false
+    summary.goalObservation = nil
+    summary.configuration?.hostOnline = nil
+    summary.configuration?.runnerOnline = nil
+    summary.configuration?.runnerBound = nil
+    summary.configuration?.hostResumable = nil
+    return summary
+  }
+}
+
+// MARK: - SessionListPaging
+
+/// Which pages of sessions are loaded beyond the list's first: the sidebar's and the Inbox's
+/// "Load more" (the core's list window, reported by `SessionListPagingChanged`), and each
+/// project folder's own pages (`?project=`, as the web's folders read them), which the core
+/// reads for the open folders and reports by `ProjectFoldersChanged`. Loaded sessions reach
+/// ``SessionListStore`` as list upserts.
+@Observable
+public final class SessionListPaging {
+  /// One project folder's pages.
+  public struct ProjectPages: Equatable, Sendable {
+    /// The folder's first page was read.
+    public var isLoaded = false
+    /// Members exist after the loaded pages.
+    public var hasMoreAfter = false
+    /// A page is loading.
+    public var isLoading = false
+
+    /// More members exist on the server.
+    public var hasMore: Bool { !isLoaded || hasMoreAfter }
+  }
+
+  /// More sessions exist after the loaded ones.
+  public private(set) var hasMore = false
+  /// A page of them is loading.
+  public private(set) var isLoading = false
+  /// Project folders' pages, by folder id (the core's `projectFolderId`).
+  public private(set) var projects: [String: ProjectPages] = [:]
+  /// Why a folder's last read failed, by folder id, until it reads again.
+  public private(set) var folderFailures: [String: CoreError] = [:]
+  /// Supplies a workspace's saved open folders when its live or cached account becomes known.
+  @ObservationIgnored public var savedOpenFolders: ((String) -> Set<String>)?
+  @ObservationIgnored private var restoredAccount: String?
+
+  /// Restores the folder subscription before the workspace's projects finish loading.
+  /// - Parameter account: The server and viewer, or `nil` when neither list has an owner.
+  public func restoreOpenFolders(for account: String?) {
+    guard let savedOpenFolders, account != restoredAccount else { return }
+    restoredAccount = account
+    setOpenFolders(account.map(savedOpenFolders) ?? [])
+  }
+
+  /// The folders the sidebar shows open.
+  @ObservationIgnored private var sidebarFolders: Set<String> = []
+  /// The folders whose board is shown; they stay loaded as an open folder does.
+  @ObservationIgnored private var boardFolders: [String: Int] = [:]
+
+  /// The core pages load through; set by the owning ``ConnectionStore``.
+  @ObservationIgnored var core: ClientCore?
+  /// Reports a failed folder read where list edit failures show.
+  @ObservationIgnored var reportFailure: (CoreError) -> Void = { _ in }
+
+  /// Creates paging with nothing loaded beyond the first page.
+  public init() {}
+
+  /// Loads the page of sessions after the loaded ones, unless none remain or one is loading.
+  /// ``isLoading`` follows the core's report, which a second request before it arrives cannot
+  /// double (the core reads one page at a time).
+  public func loadMore() {
+    guard hasMore, !isLoading, let core else { return }
+    core.loadMoreSessions()
+  }
+
+  /// Loads a folder's first page, or its next one once that was read. The core reads nothing
+  /// while a page is loading, for a first page it read already, or once every member is loaded.
+  /// - Parameter project: The folder's project.
+  public func loadProject(_ project: ProjectSummary) {
+    let folderID = projectFolderId(project: project)
+    let isLoaded = projects[folderID]?.isLoaded == true
+    if folderFailures[folderID] != nil { folderFailures[folderID] = nil }
+    core?.loadProjectFolder(project: project, next: isLoaded)
+  }
+
+  /// Tells the core which folders the sidebar shows open, so it reads their first pages as soon
+  /// as the projects are known and keeps them through list reloads.
+  /// - Parameter folderIDs: The open folders.
+  public func setOpenFolders(_ folderIDs: Set<String>) {
+    sidebarFolders = folderIDs
+    reportOpenFolders()
+  }
+
+  /// A project's board shows (`true`) or leaves: while any board of it shows, the core keeps its
+  /// folder's pages through list reloads, as it does an open folder's.
+  /// - Parameters:
+  ///   - folderID: The board's folder.
+  ///   - isShown: Whether the board shows.
+  public func setBoardShown(_ folderID: String, _ isShown: Bool) {
+    let count = (boardFolders[folderID] ?? 0) + (isShown ? 1 : -1)
+    boardFolders[folderID] = count > 0 ? count : nil
+    reportOpenFolders()
+  }
+
+  /// The folders the core keeps read: open in the sidebar, or with a board shown.
+  var openFolderIDs: Set<String> { sidebarFolders.union(boardFolders.keys) }
+
+  private func reportOpenFolders() {
+    core?.setOpenProjectFolders(folderIds: openFolderIDs.sorted())
+  }
+
+  func folderFailed(_ folderID: String, _ error: CoreError) {
+    folderFailures[folderID] = error
+    reportFailure(error)
+  }
+
+  func pagingChanged(hasMore: Bool, isLoading: Bool) {
+    if hasMore != self.hasMore { self.hasMore = hasMore }
+    if isLoading != self.isLoading { self.isLoading = isLoading }
+  }
+
+  func foldersChanged(_ folders: [ProjectFolderPaging]) {
+    let pages = Dictionary(
+      folders.map { folder in
+        (
+          folder.folderId,
+          ProjectPages(
+            isLoaded: folder.isLoaded, hasMoreAfter: folder.hasMoreAfter,
+            isLoading: folder.isLoading)
+        )
+      }, uniquingKeysWith: { _, last in last })
+    if pages != projects { projects = pages }
+    let read = folders.filter { $0.isLoaded || $0.isLoading }.map(\.folderId)
+    for folderID in read where folderFailures[folderID] != nil { folderFailures[folderID] = nil }
+  }
+
+  func clear() {
+    pagingChanged(hasMore: false, isLoading: false)
+    if !projects.isEmpty { projects = [:] }
+    if !folderFailures.isEmpty { folderFailures = [:] }
   }
 }

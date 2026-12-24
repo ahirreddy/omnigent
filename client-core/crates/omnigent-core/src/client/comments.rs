@@ -437,6 +437,7 @@ impl<T: HttpTransport> ClientCore<T> {
 /// The immutable diff coordinates of a session-only review comment on a pull request
 /// (`anchor_metadata`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ReviewCommentAnchor {
     /// The pull request.
     pub pr_url: String,
@@ -470,6 +471,7 @@ impl ReviewCommentAnchor {
 /// It keeps every field the server sends, so the composer attaches the snapshot the web's
 /// `LocalReviewComment` sends.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct LocalReviewComment {
     /// Id.
     pub id: String,

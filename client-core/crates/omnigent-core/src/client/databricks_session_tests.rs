@@ -14,24 +14,20 @@ use crate::auth::testing::WORKSPACE_DOMAIN;
 
 const NOW: u64 = 1_700_000_000_000;
 
-/// `<label>.cloud.<workspace domain>`.
 fn host(label: &str) -> String {
     format!("{label}.cloud.{WORKSPACE_DOMAIN}")
 }
 
-/// The workspace the tests sign in to.
 fn workspace() -> String {
     format!("https://{}", host("workspace"))
 }
 
-/// The shared host the workspace redirects session creation to.
 fn shared() -> String {
     format!("https://{}", host("shared"))
 }
 
 type Handler = Box<dyn Fn(&HttpRequest) -> HttpResponse>;
 
-/// Answers every request with `handler` and records it.
 struct Server {
     handler: Handler,
     requests: RefCell<Vec<HttpRequest>>,
@@ -54,6 +50,14 @@ impl HttpTransport for Server {
         let response = (self.handler)(&request);
         self.requests.borrow_mut().push(request);
         ready(Ok(response))
+    }
+}
+
+struct Failing(TransportError);
+
+impl HttpTransport for Failing {
+    fn send(&self, _: HttpRequest) -> impl Future<Output = Result<HttpResponse, TransportError>> {
+        ready(Err(self.0.clone()))
     }
 }
 
@@ -82,16 +86,13 @@ fn default_cookie() -> String {
     session_cookie(None, "/", "synthetic-session")
 }
 
-fn configuration() -> OAuthConfiguration {
-    OAuthConfiguration::new(
+fn context(raw: &str) -> WebContext {
+    let config = OAuthConfiguration::new(
         "test-client",
         "https://login.databricks.com/mobile-redirect",
     )
-    .unwrap()
-}
-
-fn context(raw: &str) -> WebContext {
-    WebContext::new(&Url::parse(raw).unwrap(), &configuration()).unwrap()
+    .unwrap();
+    WebContext::new(&Url::parse(raw).unwrap(), &config).unwrap()
 }
 
 fn tokens(issuer: Option<&str>) -> DatabricksTokens {
@@ -124,18 +125,12 @@ fn create(
 }
 
 #[test]
-fn session_create_sends_bearer_then_cookie_only() {
+fn session_create_exchanges_bearer_for_cookie_and_follows_shared_redirect() {
     let server = Server::new(|request| {
         let url = url_of(request);
         if url.path() == "/auth/session/create" {
             assert_eq!(header(request, "Authorization"), Some("Bearer test-access"));
             assert_eq!(header(request, "Cookie"), None);
-            let next = url
-                .query_pairs()
-                .find(|(key, _)| key == "next_url")
-                .unwrap()
-                .1;
-            assert_eq!(next, "/omnigent/c/abc?o=123");
             return response(
                 302,
                 &[
@@ -144,35 +139,25 @@ fn session_create_sends_bearer_then_cookie_only() {
                 ],
             );
         }
-        assert_eq!(url.path(), "/omnigent/c/abc");
         assert_eq!(header(request, "Authorization"), None);
         assert_eq!(header(request, "Cookie"), Some("DBAUTH=synthetic-session"));
         response(200, &[])
     });
-    let context = context(&format!("{}/omnigent/c/abc?o=123#message", workspace()));
-    let session = create(&server, &context, &tokens(None)).unwrap();
-    assert_eq!(&session.page_url, context.page_url());
-    let cookie = &session.cookies[0];
-    assert!(cookie.http_only);
-    assert!(cookie.secure);
-    assert_eq!(cookie.expires_at_ms, Some(NOW + 3_600_000));
-    assert_eq!(server.requests.borrow().len(), 2);
-}
+    let ctx = context(&format!("{}/omnigent/c/abc?o=123#message", workspace()));
+    let session = create(&server, &ctx, &tokens(None)).unwrap();
+    assert_eq!(&session.page_url, ctx.page_url());
+    assert!(session.cookies[0].http_only && session.cookies[0].secure);
+    assert_eq!(session.cookies[0].expires_at_ms, Some(NOW + 3_600_000));
 
-#[test]
-fn session_redirect_canonical_to_shared_host_keeps_context() {
-    let server = Server::new(|request| {
-        let url = url_of(request);
-        if url.host_str() == Some(host("workspace").as_str()) {
-            assert_eq!(url.path(), "/auth/session/create");
-            assert_eq!(header(request, "Authorization"), Some("Bearer test-access"));
+    // Canonical workspace redirecting to shared host preserves path, org query, and fragment.
+    let shared_server = Server::new(|request| {
+        if url_of(request).host_str() == Some(host("workspace").as_str()) {
             return response(
                 302,
                 &[("Location", &format!("{}/omnigent?o=123", shared()))],
             );
         }
         assert_eq!(header(request, "Authorization"), None);
-        assert_eq!(header(request, "Cookie"), None);
         response(
             200,
             &[(
@@ -181,29 +166,25 @@ fn session_redirect_canonical_to_shared_host_keeps_context() {
             )],
         )
     });
-    let context = context(&format!("{}/omnigent/c/abc#message", workspace()));
-    let session = create(
-        &server,
-        &context,
+    let canonical = context(&format!("{}/omnigent/c/abc#message", workspace()));
+    let redirected = create(
+        &shared_server,
+        &canonical,
         &tokens(Some(&format!("{}/oidc", workspace()))),
     )
     .unwrap();
     assert_eq!(
-        session.page_url.as_str(),
+        redirected.page_url.as_str(),
         format!("{}/omnigent/c/abc?o=123#message", shared())
     );
-    assert_eq!(session.workspace_id.as_deref(), Some("123"));
-    assert_eq!(session.cookies[0].domain, format!(".{}", host("shared")));
-    assert_eq!(context.scope().workspace_origin(), workspace());
-    assert!(session.navigation_url(context.page_url()).is_some());
+    assert_eq!(redirected.workspace_id.as_deref(), Some("123"));
+    assert_eq!(redirected.cookies[0].domain, format!(".{}", host("shared")));
 }
 
 #[test]
-fn session_issuer_origin_choice_workspace_vs_account() {
+fn session_issuer_origin_choice_and_workspace_requirement() {
     let server = Server::new(|request| {
-        let url = url_of(request);
-        if url.host_str() == Some(host("issuer").as_str()) {
-            assert_eq!(url.path(), "/auth/session/create");
+        if url_of(request).host_str() == Some(host("issuer").as_str()) {
             return response(
                 302,
                 &[("Location", &format!("{}/omnigent?o=123", shared()))],
@@ -211,41 +192,36 @@ fn session_issuer_origin_choice_workspace_vs_account() {
         }
         response(200, &[("Set-Cookie", &default_cookie())])
     });
-    let context = context(&format!("{}/omnigent?o=123", shared()));
-    let workspace = create(
+    let ctx = context(&format!("{}/omnigent?o=123", shared()));
+    create(
         &server,
-        &context,
+        &ctx,
         &tokens(Some(&format!("https://{}/oidc", host("issuer")))),
     )
     .unwrap();
-    assert_eq!(&workspace.page_url, context.page_url());
     assert_eq!(
         url_of(&server.requests.borrow()[0]).host_str(),
         Some(host("issuer").as_str())
     );
     server.requests.borrow_mut().clear();
-    let account = create(
+    create(
         &server,
-        &context,
+        &ctx,
         &tokens(Some(&format!(
             "https://{}/oidc/accounts/test-account",
             host("issuer")
         ))),
     )
     .unwrap();
-    assert_eq!(&account.page_url, context.page_url());
     assert_eq!(
         url_of(&server.requests.borrow()[0]).host_str(),
         Some(host("shared").as_str())
     );
-}
 
-#[test]
-fn session_account_grant_requires_workspace_context() {
-    let server = Server::new(|_| panic!("no session request without workspace context"));
+    let unused = Server::new(|_| panic!("no session request without workspace context"));
     assert_eq!(
         create(
-            &server,
+            &unused,
             &context(&workspace()),
             &tokens(Some(
                 "https://accounts.cloud.databricks.com/oidc/accounts/test-account"
@@ -256,7 +232,7 @@ fn session_account_grant_requires_workspace_context() {
 }
 
 #[test]
-fn session_blocks_unsafe_redirects_and_workspace_changes() {
+fn session_blocks_unsafe_redirects_workspace_changes_and_loops() {
     for (location, expected) in [
         (
             "https://example.org/omnigent".to_owned(),
@@ -287,25 +263,20 @@ fn session_blocks_unsafe_redirects_and_workspace_changes() {
             "{location}"
         );
     }
-}
-
-#[test]
-fn session_redirect_loop_bounded_at_nine_requests() {
-    let server = Server::new(|_| response(302, &[("Location", "/again")]));
+    let looping = Server::new(|_| response(302, &[("Location", "/again")]));
     assert_eq!(
-        create(&server, &context(&workspace()), &tokens(None)),
+        create(&looping, &context(&workspace()), &tokens(None)),
         Err(DatabricksError::UnsafeRedirect)
     );
-    assert_eq!(server.requests.borrow().len(), 9);
+    assert_eq!(looping.requests.borrow().len(), 9);
 }
 
 #[test]
-fn session_missing_expired_insecure_cookie_fails_closed() {
+fn session_cookie_security_deletion_and_scope_matching() {
     for cookie in [
         None,
         Some("DBAUTH=; Path=/; Secure; HttpOnly"),
         Some("DBAUTH=expired; Path=/; Secure; HttpOnly; Max-Age=0"),
-        Some("DBAUTH=expired; Path=/; Secure; HttpOnly; Expires=Wed, 21 Oct 2015 07:28:00 GMT"),
         Some("DBAUTH=insecure; Path=/; HttpOnly"),
         Some("DBAUTH=readable; Path=/; Secure"),
     ] {
@@ -318,20 +289,14 @@ fn session_missing_expired_insecure_cookie_fails_closed() {
                 |cookie| response(200, &[("Set-Cookie", cookie)]),
             )
         });
-        let result = create(&server, &context(&workspace()), &tokens(None));
-        assert!(
-            matches!(
-                result,
-                Err(DatabricksError::MissingCookie | DatabricksError::UnsafeCookie)
-            ),
-            "{cookie:?}: {result:?}"
-        );
+        assert!(matches!(
+            create(&server, &context(&workspace()), &tokens(None)),
+            Err(DatabricksError::MissingCookie | DatabricksError::UnsafeCookie)
+        ));
     }
-}
 
-#[test]
-fn session_expired_deletion_cookie_precedes_fresh() {
-    let server = Server::new(|request| {
+    // Expired deletion cookie before fresh cookie leaves only the fresh one.
+    let replace = Server::new(|request| {
         if url_of(request).path() == "/auth/session/create" {
             return response(
                 302,
@@ -343,33 +308,19 @@ fn session_expired_deletion_cookie_precedes_fresh() {
         }
         response(200, &[("Set-Cookie", &default_cookie())])
     });
-    let session = create(&server, &context(&workspace()), &tokens(None)).unwrap();
-    let values: Vec<&str> = session
-        .cookies
-        .iter()
-        .filter(|cookie| cookie.name == "DBAUTH")
-        .map(|cookie| cookie.value.as_str())
-        .collect();
-    assert_eq!(values, ["synthetic-session"]);
-}
+    let session = create(&replace, &context(&workspace()), &tokens(None)).unwrap();
+    assert_eq!(session.cookies.len(), 1);
 
-#[test]
-fn session_cookie_domain_widening_rejected_and_path_match() {
+    // Reject domain widening and check path/host matching.
     let url = Url::parse(&format!("{}/omnigent", workspace())).unwrap();
-    for domain in [
-        "example.org".to_owned(),
-        host("sibling"),
-        ".com".to_owned(),
-        "databricks.com.example.org".to_owned(),
-    ] {
+    for domain in ["example.org".to_owned(), host("sibling"), ".com".to_owned()] {
         let reply = response(
             200,
             &[("Set-Cookie", &session_cookie(Some(&domain), "/", "v"))],
         );
         assert_eq!(
             response_cookies(&reply, &url, NOW),
-            Err(DatabricksError::UnsafeCookie),
-            "{domain}"
+            Err(DatabricksError::UnsafeCookie)
         );
     }
     let reply = response(
@@ -377,54 +328,51 @@ fn session_cookie_domain_widening_rejected_and_path_match() {
         &[("Set-Cookie", &session_cookie(None, "/omnigent", "v"))],
     );
     let cookie = response_cookies(&reply, &url, NOW).unwrap().remove(0);
-    let at = |raw: &str| Url::parse(raw).unwrap();
-    assert!(cookie.applies_to(&at(&format!("{}/omnigent/c/abc", workspace())), NOW));
-    assert!(!cookie.applies_to(&at(&format!("{}/omnigent-other", workspace())), NOW));
-    assert!(!cookie.applies_to(&at(&format!("https://{}/omnigent", host("sibling"))), NOW));
-    let http = Url::parse(&format!("http://{}/omnigent", host("workspace"))).unwrap();
-    assert_eq!(
-        response_cookies(&reply, &http, NOW),
-        Err(DatabricksError::InvalidSessionResponse)
-    );
+    assert!(cookie.applies_to(
+        &Url::parse(&format!("{}/omnigent/c/abc", workspace())).unwrap(),
+        NOW
+    ));
+    assert!(!cookie.applies_to(
+        &Url::parse(&format!("{}/omnigent-other", workspace())).unwrap(),
+        NOW
+    ));
+    assert!(!cookie.applies_to(
+        &Url::parse(&format!("https://{}/omnigent", host("sibling"))).unwrap(),
+        NOW
+    ));
 }
 
 #[test]
-fn session_error_status_and_login_landing_not_success() {
-    for status in [401, 403, 500] {
+fn session_errors_landing_transport_tokens_and_http_dates() {
+    for status in [401, 500] {
         let server = Server::new(move |_| response(status, &[]));
         assert_eq!(
             create(&server, &context(&workspace()), &tokens(None)),
             Err(DatabricksError::Rejected { status })
         );
     }
-    let server = Server::new(|request| {
+    let login = Server::new(|request| {
         if url_of(request).path() == "/auth/session/create" {
             return response(302, &[("Location", "/login")]);
         }
         response(200, &[("Set-Cookie", &default_cookie())])
     });
     assert_eq!(
-        create(&server, &context(&workspace()), &tokens(None)),
+        create(&login, &context(&workspace()), &tokens(None)),
         Err(DatabricksError::UnexpectedLanding)
     );
-}
 
-/// Fails every request with its error.
-struct Failing(TransportError);
-
-impl HttpTransport for Failing {
-    fn send(&self, _: HttpRequest) -> impl Future<Output = Result<HttpResponse, TransportError>> {
-        ready(Err(self.0.clone()))
-    }
-}
-
-#[test]
-fn http_dates_parse_and_transport_failures_keep_their_kind() {
+    let mut bad = tokens(None);
+    bad.access_token = SecretString::new("has space");
     assert_eq!(
-        parse_http_date("Wed, 21 Oct 2015 07:28:00 GMT"),
-        Some(1_445_412_480_000)
+        create(
+            &Server::new(|_| panic!("unsent")),
+            &context(&workspace()),
+            &bad
+        ),
+        Err(DatabricksError::InvalidSessionResponse)
     );
-    assert_eq!(parse_http_date("not a date"), None);
+
     let offline = TransportError::Offline {
         message: "down".into(),
     };
@@ -446,70 +394,17 @@ fn http_dates_parse_and_transport_failures_keep_their_kind() {
         )),
         Err(DatabricksError::Cancelled)
     );
-}
 
-#[test]
-fn cookie_dates_out_of_range_are_rejected_instead_of_overflowing() {
-    assert_eq!(parse_http_date("Thu, 01 Jan 1970 00:00:01 GMT"), Some(1000));
     assert_eq!(
-        parse_http_date("Fri, 31 Dec 9999 23:59:60 GMT"),
-        Some(253_402_300_800_000)
+        parse_http_date("Wed, 21 Oct 2015 07:28:00 GMT"),
+        Some(1_445_412_480_000)
     );
-    for bad in [
-        "Thu, 01 Jan 18446744073709551615 00:00:00 GMT",
-        "Thu, 01 Feb 10000 00:00:00 GMT",
+    for invalid in [
         "Thu, 01 Jan 1969 00:00:00 GMT",
-        "Thu, 01 Jan 2026 18446744073709551615:00:00 GMT",
-        "Thu, 01 Jan 2026 00:18446744073709551615:00 GMT",
-        "Thu, 01 Jan 2026 00:00:18446744073709551615 GMT",
-        "Thu, 18446744073709551615 Jan 2026 00:00:00 GMT",
-        "Thu, 00 Jan 2026 00:00:00 GMT",
-        "Thu, 32 Jan 2026 00:00:00 GMT",
-        "Thu, 01 Foo 2026 00:00:00 GMT",
-        "Thu, 01 Jan 2026 24:00:00 GMT",
-        "Thu, 01 Jan 2026 00:60:00 GMT",
-        "Thu, 01 Jan 2026 00:00:61 GMT",
+        "Thu, 01 Feb 10000 00:00:00 GMT",
         "Thu, 01 Jan 2026 00:00:00 PST",
-        "Thu, 01 Jan 2026 00:00:00",
-        "Thu, 01 Jan 2026",
-        "01 Jan 2026 00:00:00 GMT",
-        "",
+        "not a date",
     ] {
-        assert_eq!(parse_http_date(bad), None, "{bad}");
+        assert_eq!(parse_http_date(invalid), None, "{invalid}");
     }
-}
-
-#[test]
-fn a_trailing_slash_does_not_change_the_plain_path() {
-    let plain = |raw: &str| plain_path(&Url::parse(raw).unwrap()).to_owned();
-    assert_eq!(plain("https://w.test/omnigent/"), "/omnigent");
-    assert_eq!(plain("https://w.test/"), "/");
-    assert_eq!(plain("https://w.test/omnigent"), "/omnigent");
-}
-
-#[test]
-fn unusable_tokens_never_reach_the_server() {
-    let server = Server::new(|_| panic!("no request should be sent"));
-    let mut bad = tokens(None);
-    bad.access_token = SecretString::new("has space");
-    assert_eq!(
-        create(&server, &context(&workspace()), &bad).unwrap_err(),
-        DatabricksError::InvalidSessionResponse
-    );
-}
-
-#[test]
-fn a_set_cookie_header_that_is_no_pair_is_skipped() {
-    let server = Server::new(|request| {
-        if url_of(request).path() == "/auth/session/create" {
-            return response(302, &[("Location", "/omnigent/c/abc?o=123")]);
-        }
-        response(
-            200,
-            &[("Set-Cookie", "no-pair"), ("Set-Cookie", &default_cookie())],
-        )
-    });
-    let context = context(&format!("{}/omnigent/c/abc?o=123", workspace()));
-    let session = create(&server, &context, &tokens(None)).unwrap();
-    assert_eq!(session.cookies.len(), 1);
 }

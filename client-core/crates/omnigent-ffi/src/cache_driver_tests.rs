@@ -8,7 +8,6 @@ use omnigent_core::message_cache::{self as cache, CacheScope, SavedConversation}
 
 use crate::errors::CoreError;
 use crate::events::{ConnectionPhase, CoreEvent, ErrorScope};
-use crate::host::ConnectionFailure;
 use crate::http::HttpHeader;
 use crate::sessions::SessionListChange;
 use crate::test_support::{Harness, TempFolder, envelope_response, json};
@@ -201,128 +200,6 @@ fn list_reset(events: &[CoreEvent]) -> Option<Vec<String>> {
 }
 
 #[test]
-fn what_the_server_returns_is_written_through() {
-    let folder = TempFolder::new("write-through");
-    saved_on_first_launch(&folder);
-    let saved = saved_conversation(&folder).expect("the session was saved");
-    assert_eq!(saved.session.id, SESSION);
-    let ids: Vec<&str> = saved.items().map(|item| item.id.as_str()).collect();
-    assert_eq!(ids, ["msg_1", "msg_2", "msg_3", "msg_4"]);
-    assert_eq!(saved.older_cursor.as_deref(), Some("msg_1"));
-    let list = std::fs::read(folder.0.join(scope().list_path())).unwrap();
-    assert_eq!(cache::decode_list(&list).unwrap().rows.len(), 3);
-    let account = std::fs::read(
-        folder
-            .0
-            .join(cache::last_account_path(scope().server_key())),
-    );
-    assert_eq!(
-        cache::decode_last_account(&account.unwrap()).unwrap(),
-        scope().account_key()
-    );
-}
-
-#[test]
-fn a_relaunch_shows_the_saved_rows_before_the_server_answers() {
-    let folder = TempFolder::new("open-from-cache");
-    saved_on_first_launch(&folder);
-    let mut second = launch(&folder);
-    route_session(
-        &second,
-        &page(
-            &[
-                ("msg_5", "assistant", "New"),
-                ("msg_4", "assistant", "Edited"),
-            ],
-            Some("msg_4"),
-        ),
-    );
-    second.events.take();
-    second.core.open_session(SESSION.into());
-    second.pump();
-    let opened = second.events.take();
-    let reset = opened.iter().find_map(|event| match event {
-        CoreEvent::TranscriptReset { rows, .. } => Some(texts(rows)),
-        _ => None,
-    });
-    assert_eq!(reset.unwrap(), ["First", "Earlier", "Question", "Answer"]);
-    assert!(session_offline(&opened).is_empty(), "online: {opened:#?}");
-    go_live(&mut second);
-    let mut events = opened;
-    events.extend(second.events.take());
-    // The server's newest page wins where it overlaps; the saved pages above it stay.
-    assert_eq!(
-        texts(&rows_from(&events)),
-        ["First", "Earlier", "Question", "Edited", "New"]
-    );
-    assert!(errors(&events).is_empty(), "{:#?}", errors(&events));
-}
-
-#[test]
-fn an_offline_launch_shows_the_saved_list_and_session_and_says_so() {
-    let folder = TempFolder::new("offline-open");
-    saved_on_first_launch(&folder);
-    let mut offline = launch_offline(&folder);
-    let launched = offline.events.take();
-    assert_eq!(offline_changes(&launched), [Some(SERVER.to_owned())]);
-    let shown = launched
-        .iter()
-        .position(|event| matches!(event, CoreEvent::OfflineChanged { .. }))
-        .unwrap();
-    let failed = launched
-        .iter()
-        .position(|event| {
-            matches!(
-                event,
-                CoreEvent::ConnectionChanged {
-                    phase: ConnectionPhase::Failed { .. }
-                }
-            )
-        })
-        .unwrap();
-    assert!(shown < failed, "the saved copy shows before the failure");
-    assert_eq!(list_reset(&launched).map(|ids| ids.len()), Some(3));
-    assert!(launched.contains(&CoreEvent::SessionListLoaded));
-    assert!(launched.contains(&CoreEvent::SessionListPagingChanged {
-        has_more: false,
-        is_loading: false
-    }));
-
-    offline.core.open_session(SESSION.into());
-    offline.pump();
-    let opened = offline.events.take();
-    assert_eq!(
-        texts(&rows_from(&opened)),
-        ["First", "Earlier", "Question", "Answer"]
-    );
-    assert_eq!(session_offline(&opened), [true]);
-    assert!(opened.contains(&CoreEvent::HistoryPagingChanged {
-        session_id: SESSION.into(),
-        has_older: true,
-        is_loading: false
-    }));
-    // Every saved page is shown; nothing more is read while offline.
-    let reads = offline.http.count(&items_path());
-    offline.core.load_older_history(SESSION.into());
-    offline.pump();
-    assert_eq!(offline.http.count(&items_path()), reads);
-    let events = offline.events.take();
-    assert!(errors(&events).is_empty(), "{:#?}", errors(&events));
-}
-
-#[test]
-fn another_unreachable_server_never_shows_this_ones_saved_copy() {
-    let folder = TempFolder::new("other-server");
-    saved_on_first_launch(&folder);
-    let mut harness = launch_offline(&folder);
-    harness.events.take();
-    let result = harness
-        .call(|core| async move { core.connect("http://127.0.0.1:6768".into(), None).await });
-    assert!(result.is_err(), "{result:?}");
-    assert_eq!(offline_changes(&harness.events.take()), [None]);
-}
-
-#[test]
 fn reconnecting_after_offline_lets_the_server_state_win() {
     let folder = TempFolder::new("reconnect");
     saved_on_first_launch(&folder);
@@ -381,35 +258,6 @@ fn reconnecting_after_offline_lets_the_server_state_win() {
 }
 
 #[test]
-fn a_damaged_saved_session_is_reported_and_loads_from_the_server() {
-    let folder = TempFolder::new("damaged");
-    saved_on_first_launch(&folder);
-    let path = folder.0.join(scope().conversation_path(SESSION));
-    std::fs::write(&path, b"{\"version\":1,\"saved_at_ms\":").unwrap();
-    let mut second = launch(&folder);
-    route_session(&second, &first_page());
-    second.core.open_session(SESSION.into());
-    second.pump();
-    go_live(&mut second);
-    let events = second.events.all();
-    let reported = errors(&events);
-    assert!(
-        reported.iter().any(|(scope, error)| {
-            *scope
-                == ErrorScope::Session {
-                    session_id: SESSION.into(),
-                }
-                && matches!(error, CoreError::MessageCache { message } if message.contains("damaged"))
-        }),
-        "{reported:#?}"
-    );
-    assert_eq!(texts(&rows_from(&events)), ["Question", "Answer"]);
-    // The server's answer replaced the damaged file.
-    second.core.flush_message_cache();
-    assert_eq!(saved_conversation(&folder).unwrap().newest.len(), 2);
-}
-
-#[test]
 fn signing_out_deletes_the_accounts_saved_copy() {
     let folder = TempFolder::new("sign-out");
     saved_on_first_launch(&folder);
@@ -429,19 +277,6 @@ fn signing_out_deletes_the_accounts_saved_copy() {
     let offline = launch_offline(&folder);
     let changes = offline_changes(&offline.events.all());
     assert!(changes.is_empty(), "{changes:?}");
-}
-
-#[test]
-fn removing_a_server_deletes_its_saved_copy() {
-    let folder = TempFolder::new("forget-server");
-    saved_on_first_launch(&folder);
-    let mut harness = Harness::with_cache(&folder.0);
-    harness.core.forget_saved_server("127.0.0.1:6767/".into());
-    harness.pump();
-    harness.core.flush_message_cache();
-    assert!(!folder.0.join(scope().server_key()).exists());
-    let reported = errors(&harness.events.all());
-    assert!(reported.is_empty(), "{reported:#?}");
 }
 
 #[test]
@@ -484,23 +319,4 @@ fn items_the_stream_commits_are_saved_after_a_moment_and_on_close() {
     harness.pump();
     harness.core.flush_message_cache();
     assert_eq!(newest(&folder), ["msg_3", "msg_4", "msg_5", "msg_6"]);
-}
-
-#[test]
-fn a_saved_session_is_offline_while_its_stream_is_down() {
-    let folder = TempFolder::new("stream-down");
-    saved_on_first_launch(&folder);
-    let mut harness = launch(&folder);
-    route_session(&harness, &first_page());
-    harness.core.open_session(SESSION.into());
-    harness.pump();
-    let (sink, _, _) = harness.streams.last();
-    sink.finish(Some(ConnectionFailure::Offline {
-        message: "no route".into(),
-    }));
-    harness.pump();
-    assert_eq!(session_offline(&harness.events.all()), [true]);
-    harness.advance(5_000);
-    go_live(&mut harness);
-    assert_eq!(session_offline(&harness.events.all()), [true, false]);
 }

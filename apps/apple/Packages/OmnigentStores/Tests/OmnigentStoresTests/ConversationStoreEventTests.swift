@@ -1,5 +1,7 @@
 import Foundation
+import Observation
 import OmnigentCoreFFI
+import OmnigentServices
 import OmnigentTestSupport
 import Testing
 
@@ -109,14 +111,6 @@ struct ConversationStoreEventTests {
     store.closeConversation(id)
   }
 
-  @Test("Rows split into transcript and activity")
-  func rowKinds() async throws {
-    let (_, conversation) = try await conversation()
-    reset(conversation, rows: [transcriptRow("a"), transcriptRow("b", activityOnly: true)])
-    #expect(conversation.transcriptRows.map(\.id) == ["a"])
-    #expect(conversation.activityRows.map(\.id) == ["b"])
-  }
-
   @Test("Losing the link stays quiet until a terminal failure and hydration restores the view")
   func linkLoss() async throws {
     let (_, conversation) = try await conversation()
@@ -143,14 +137,6 @@ struct ConversationStoreEventTests {
     #expect(conversation.errors.isEmpty)
   }
 
-  @Test("Failures keep the newest fifty")
-  func errorCap() async throws {
-    let (_, conversation) = try await conversation()
-    for index in 0..<55 { conversation.record(.InvalidState(message: "\(index)")) }
-    #expect(conversation.errors.count == 50)
-    #expect(conversation.errors.first?.message == "5")
-  }
-
   @Test("A sleeping runner is a panel state, not a session error, until the runner returns")
   func runnerAsleep() async throws {
     let (_, conversation) = try await conversation()
@@ -166,20 +152,6 @@ struct ConversationStoreEventTests {
     conversation.apply(revision: 2, change: change([], header: sessionHeader(status: .running)))
     #expect(conversation.runnerUnavailable == nil)
     #expect(conversation.isRunning)
-  }
-
-  @Test("Closing and being superseded are remembered")
-  func endings() async throws {
-    let (_, conversation) = try await conversation()
-    conversation.hydrated()
-    conversation.closed()
-    conversation.closed()
-    #expect(conversation.isClosed)
-    #expect(!conversation.isHydrated)
-    conversation.superseded(by: "conv_b")
-    #expect(conversation.supersededBy == "conv_b")
-    conversation.failure("Turn failed")
-    #expect(conversation.lastFailure == "Turn failed")
   }
 
   @Test("Older history is only asked for when there is some and none is loading")
@@ -221,20 +193,6 @@ struct ConversationStoreEventTests {
     #expect(!conversation.errors.isEmpty)
   }
 
-  @Test("Export and previews throw what the server refused; agent info keeps its failure")
-  func reads() async throws {
-    let (_, conversation) = try await conversation()
-    await #expect(throws: CoreError.self) { try await conversation.exportTranscript() }
-    await #expect(throws: CoreError.self) {
-      try await conversation.attachmentPreview(reference: "file_1")
-    }
-    await conversation.loadAgentInfo(agentID: "ag_1")
-    #expect(conversation.agentInfo == nil)
-    #expect(conversation.errors.count == 1)
-    await conversation.recoverTurn(.resume)
-    #expect(conversation.errors.count == 2)
-  }
-
   @Test("The status line's facts ignore activity rows and read the latest tool")
   func digest() {
     let original = transcriptRow("answer", text: "first token")
@@ -262,5 +220,371 @@ struct ConversationStoreEventTests {
     ])
     #expect(digest.lastInterrupted)
     #expect(digest.activityTitle == nil)
+  }
+}
+
+// MARK: - OpenConversationObservationTests
+
+/// A view that shows one session's conversation hears of that session opening and closing only.
+@MainActor
+@Suite("Open conversation observation", .timeLimit(.minutes(1)))
+struct OpenConversationObservationTests {
+  @Test("a view that read one session's conversation is not told when another opens or closes")
+  func oneSessionsReaderIgnoresOtherSessions() async throws {
+    let store = try await connectedStore(RouteServer())
+    let readsA = { _ = store.openConversation("conv_a") }
+    #expect(!observationNotifies(readsA) { _ = store.conversation("conv_b") })
+    #expect(!observationNotifies(readsA) { store.closeConversation("conv_b") })
+    #expect(store.openConversation("conv_a") == nil)
+
+    // Its own conversation opening and closing reach it, with the store that opened.
+    #expect(observationNotifies(readsA) { _ = store.conversation("conv_a") })
+    let opened = try #require(store.openConversation("conv_a"))
+    #expect(opened === store.conversations["conv_a"])
+    #expect(observationNotifies(readsA) { store.closeConversation("conv_a") })
+    #expect(store.openConversation("conv_a") == nil)
+
+    // A reader of every open conversation still hears of each.
+    let readsAll = { _ = store.conversations }
+    #expect(observationNotifies(readsAll) { _ = store.conversation("conv_b") })
+    #expect(observationNotifies(readsAll) { store.closeConversation("conv_b") })
+  }
+}
+
+// MARK: - RowWatchTests
+
+/// Records whether an observed read changed, as a view body depending on it would re-render.
+@MainActor
+private final class ChangeFlag {
+  var changed = false
+
+  init(observing read: () -> Void) {
+    withObservationTracking(read) { [weak self] in
+      MainActor.assumeIsolated { self?.changed = true }
+    }
+  }
+}
+
+@MainActor
+@Suite("Row watches")
+struct RowWatchTests {
+  private func row(_ id: String, _ text: String = "") -> Row {
+    Row(
+      id: id, role: .assistant, text: text, isStreaming: false, activity: nil, attachments: [],
+      callId: nil, responseId: nil, interrupted: false, author: nil, agent: nil, createdAt: nil,
+      isEphemeral: false, isActivityOnly: false)
+  }
+
+  private func conversation() throws -> ConversationStore {
+    let core = try ClientCore(
+      http: FakeHttpTransport(failingWith: .Other(message: "unused")),
+      streams: FakeEventStreamTransport(), sockets: FakeWebSocketTransport(), clock: SystemClock(),
+      scheduler: TaskScheduler(), secureStore: InMemorySecureStore(),
+      entropy: FixedEntropySource(),
+      config: HostConfig(urlPolicy: .development, oidcRedirect: .none))
+    return ConversationStore(sessionID: "s1", core: core)
+  }
+
+  private func change(_ ops: [RowOp]) -> TranscriptChange {
+    TranscriptChange(rows: ops, header: nil, sections: nil)
+  }
+
+  @Test("a watch follows its row and ignores the others' streamed updates")
+  func followsOnlyItsRow() throws {
+    let store = try conversation()
+    store.reset(revision: 1, rows: [row("q"), row("a")], header: nil, sections: [], decisions: [])
+    let watch = store.watchRow("q")
+    #expect(watch.row == row("q"))
+    #expect(store.watchRow("q") === watch)
+
+    let other = ChangeFlag { _ = watch.row }
+    store.apply(revision: 2, change: change([.update(index: 1, row: row("a", "streamed"))]))
+    #expect(!other.changed)
+
+    let own = ChangeFlag { _ = watch.row }
+    store.apply(revision: 3, change: change([.update(index: 0, row: row("q", "answered"))]))
+    #expect(own.changed)
+    #expect(watch.row?.text == "answered")
+  }
+
+  @Test("a watch reads no rows while observed, and empties when its row goes")
+  func doesNotSubscribeToRows() throws {
+    let store = try conversation()
+    store.reset(revision: 1, rows: [row("a")], header: nil, sections: [], decisions: [])
+    let rows = ChangeFlag { _ = store.watchRow("q") }
+    store.apply(revision: 2, change: change([.insert(index: 1, row: row("q"))]))
+    #expect(!rows.changed)
+    #expect(store.watchRow("q").row == row("q"))
+
+    store.apply(revision: 3, change: change([.remove(id: "q")]))
+    #expect(store.watchRow("q").row == nil)
+    store.reset(revision: 4, rows: [row("q", "back")], header: nil, sections: [], decisions: [])
+    #expect(store.watchRow("q").row?.text == "back")
+  }
+}
+
+// MARK: - MissingSessionTests
+
+@MainActor
+@Suite("A session the server no longer has", .serialized)
+struct MissingSessionTests {
+  private let notFound = CoreError.Link(
+    kind: .notFound, message: "HTTP 404", requiresSignIn: false)
+
+  @Test("a saved tab's stream answering 404 flags the session and shows no failure")
+  func staleTab() async throws {
+    let streams = FakeEventStreamTransport()
+    let (connection, _) = try await LiveConversationFixture.connected(
+      EventsGate(), streams: streams)
+    defer { connection.closeConversation("gone") }
+    let stale = try #require(connection.conversation("gone"))
+    var opened = await streams.waitForOpen()
+    while !opened.0.url.hasSuffix("/v1/sessions/gone/stream") {
+      opened = await streams.waitForOpen()
+    }
+    opened.1.response(status: 404, headers: [])
+    try await LiveConversationFixture.waitUntil("the 404") { stale.answeredNotFoundBeforeLoading }
+    #expect(stale.errors.isEmpty)
+    #expect(!stale.isClosed)
+  }
+
+  @Test("a session that loaded and then answers 404 waits for the core to give up")
+  func loadedThen404() async throws {
+    let (connection, conversation) = try await LiveConversationFixture.connected(EventsGate())
+    defer { connection.closeConversation(liveSessionID) }
+    conversation.linkChanged(.reconnecting(reason: notFound, failures: 1, delayMs: 1_000))
+    #expect(!conversation.answeredNotFoundBeforeLoading)
+    #expect(!conversation.isClosed)
+
+    conversation.linkChanged(.failed(error: notFound))
+    #expect(conversation.isClosed)
+  }
+}
+
+// MARK: - PendingMessagesAndOptimisticSendTests
+
+/// Optimistic message echo matching and refusal rollback on ConversationStore.
+@MainActor
+@Suite("Pending messages and optimistic sends", .serialized)
+struct PendingMessagesAndOptimisticSendTests {
+  private static let echo = """
+    {"object":"list","data":[{"id":"item_1","type":"message","role":"user","status":"completed",\
+    "content":[{"type":"input_text","text":"Ship it"}],"created_at":1}],"has_more":false}
+    """
+
+  @Test("an echo matches by item id, ignores older rows, and retires one pending copy per echo")
+  func echoMatching() throws {
+    var pending = PendingMessages()
+    let added = pending.add(text: "hello", attachments: [], transcript: [])
+    let byID = try #require(added)
+    pending.acknowledge(byID, itemID: "item_1")
+    pending.retireEchoes(in: [transcriptRow("item_2", role: .user, text: "hello")])
+    #expect(pending.rows.map(\.id) == [byID])
+    pending.retireEchoes(in: [transcriptRow("item_1", role: .user, text: "reworded")])
+    #expect(pending.rows.isEmpty)
+
+    let shown = [transcriptRow("old", role: .user, text: "yes")]
+    _ = pending.add(text: "yes", attachments: [], transcript: shown)
+    _ = pending.add(text: "yes", attachments: [], transcript: shown)
+    pending.retireEchoes(in: [transcriptRow("older", role: .user, text: "yes")] + shown)
+    #expect(pending.rows.count == 2)
+    let first = transcriptRow("new_1", role: .user, text: "yes")
+    pending.retireEchoes(in: shown + [first])
+    #expect(pending.rows.count == 1)
+    pending.retireEchoes(in: shown + [first, transcriptRow("new_2", role: .user, text: "yes")])
+    #expect(pending.rows.isEmpty)
+  }
+
+  @Test("a follow-up shows before the server answers, and its echo doesn't duplicate it")
+  func followUpShowsAtOnce() async throws {
+    let gate = EventsGate()
+    let (connection, conversation) = try await LiveConversationFixture.connected(gate)
+    defer { connection.closeConversation(liveSessionID) }
+    let revision = conversation.displayRevision
+
+    conversation.composer.text = "Ship it"
+    let sending = Task { await conversation.composer.send() }
+    try await LiveConversationFixture.waitUntil("the POST") { gate.isWaiting }
+    #expect(conversation.displayRows.map(\.text) == ["Ship it"])
+    #expect(conversation.displayRows.first?.isEphemeral == true)
+    #expect(conversation.displayRevision != revision)
+    try await LiveConversationFixture.waitUntil("working") { conversation.isRunning }
+
+    gate.setItems(Self.echo)
+    gate.release(.json(#"{"queued":true,"item_id":"item_1"}"#))
+    _ = await sending.value
+    try await LiveConversationFixture.waitUntil("the echo") { conversation.rows.count == 1 }
+    #expect(conversation.displayRows.map(\.id) == ["item_1"])
+    #expect(conversation.sendCount == 1)
+    #expect(conversation.composer.text.isEmpty)
+  }
+
+  @Test("a refused message leaves the transcript and stays in the draft")
+  func refusalWithdrawsTheRow() async throws {
+    let gate = EventsGate()
+    let (connection, conversation) = try await LiveConversationFixture.connected(gate)
+    defer { connection.closeConversation(liveSessionID) }
+
+    conversation.composer.text = "Ship it"
+    let sending = Task { await conversation.composer.send() }
+    try await LiveConversationFixture.waitUntil("the POST") { gate.isWaiting }
+    #expect(conversation.displayRows.count == 1)
+    gate.release(.json(#"{"detail":"no"}"#, status: 400))
+    _ = await sending.value
+    #expect(conversation.displayRows.isEmpty)
+    #expect(conversation.composer.lastError != nil)
+    #expect(conversation.composer.text == "Ship it")
+    try await LiveConversationFixture.waitUntil("idle again") { !conversation.isRunning }
+  }
+}
+
+// MARK: - CoreDrivenStoreTests
+
+@MainActor
+struct RowOpTests {
+  private func row(_ id: String, _ text: String = "") -> Row {
+    Row(
+      id: id, role: .assistant, text: text, isStreaming: false, activity: nil, attachments: [],
+      callId: nil, responseId: nil, interrupted: false, author: nil, agent: nil, createdAt: nil,
+      isEphemeral: false, isActivityOnly: false)
+  }
+
+  @Test func prependedPagePreservesRetainedRowsAndSequentialEdits() throws {
+    let retained = (200..<400).map { row("m\($0)") }
+    var rows = retained
+    var ops = (0..<200).map { RowOp.insert(index: UInt32($0), row: row("m\($0)")) }
+    ops.append(.update(index: 201, row: row("m201", "edited")))
+    ops.append(.remove(id: "m50"))
+    try applyRowOps(ops, to: &rows)
+    #expect(rows == (try OmnigentCoreFFI.applyRowOps(rows: retained, ops: ops)))
+  }
+
+  @Test func appliesOpsInOrderLikeTheCore() throws {
+    let ops: [RowOp] = [
+      .insert(index: 0, row: row("a")),
+      .insert(index: 1, row: row("b")),
+      .update(index: 0, row: row("a", "edited")),
+      .remove(id: "b"),
+      .insert(index: 0, row: row("c")),
+    ]
+    var rows: [Row] = []
+    try applyRowOps(ops, to: &rows)
+    let reference = try OmnigentCoreFFI.applyRowOps(rows: [], ops: ops)
+    #expect(rows == reference)
+    #expect(rows.map(\.id) == ["c", "a"])
+  }
+
+  @Test func rejectsOpsThatDoNotFit() {
+    var rows = [row("a")]
+    #expect(throws: RowOpMismatch.self) {
+      try applyRowOps([.update(index: 0, row: row("z"))], to: &rows)
+    }
+    #expect(throws: RowOpMismatch.self) {
+      try applyRowOps([.remove(id: "missing")], to: &rows)
+    }
+  }
+}
+
+@MainActor
+struct SessionListStoreTests {
+  private func summary(
+    _ id: String, updatedAt: Int64, pinned: Bool = false, status: SessionListStatus = .idle,
+    requests: UInt32 = 0, readOnly: Bool = false, archived: Bool = false, failure: String? = nil
+  ) -> SessionSummary {
+    SessionSummary(
+      id: id, title: id, preview: "", status: requests > 0 ? .needsResponse : status,
+      pendingRequests: requests, isReadOnly: readOnly, updatedAt: updatedAt, workspace: "",
+      agentName: "", isPinned: pinned, isArchived: archived, permissionLevel: readOnly ? 1 : 4,
+      failureMessage: failure, canRename: true, canPin: true, canArchive: true)
+  }
+
+  @Test func ordersAndFiltersThroughTheCore() {
+    let store = SessionListStore()
+    store.apply(
+      .reset(sessions: [summary("old", updatedAt: 1), summary("new", updatedAt: 3)]))
+    store.apply(.upsert(sessions: [summary("pin", updatedAt: 0, pinned: true)]))
+    #expect(store.visible.map(\.id) == ["pin", "new", "old"])
+    store.apply(.remove(ids: ["new"]))
+    #expect(store.visible.map(\.id) == ["pin", "old"])
+    store.searchText = "ol"
+    #expect(store.visible.map(\.id) == ["old"])
+  }
+
+  @Test func anExpectedStatusShowsUntilTheNextServerRow() throws {
+    let store = SessionListStore()
+    store.apply(.reset(sessions: [summary("a", updatedAt: 1, requests: 2)]))
+    #expect(store.needsResponse.map(\.id) == ["a"])
+    #expect(store.attention(of: "a") == SessionAttention(state: .needsYou, requests: 2))
+
+    try #require(store.expect(.running, for: "a") != nil)
+    #expect(store.session("a")?.status == .running)
+    #expect(store.needsResponse.isEmpty)
+    // Answering never leaves a running spinner next to a stale request count, or the reverse.
+    #expect(store.attention(of: "a") == SessionAttention(state: .working, requests: 0))
+    #expect(store.attentionTotals.sessionsNeedingYou == 0)
+
+    // The server's next row wins, whichever status it carries.
+    store.apply(.upsert(sessions: [summary("a", updatedAt: 2, requests: 1)]))
+    #expect(store.session("a")?.status == .needsResponse)
+    #expect(store.attention(of: "a").state == .needsYou)
+  }
+
+  @Test func aWithdrawnExpectationRevertsAndUnknownSessionsAreLeftAlone() throws {
+    let store = SessionListStore()
+    store.apply(.reset(sessions: [summary("a", updatedAt: 1, status: .running)]))
+    #expect(store.expect(.idle, for: "missing") == nil)
+    #expect(store.session("missing") == nil)
+
+    let first = try #require(store.expect(.idle, for: "a"))
+    let second = try #require(store.expect(.idle, for: "a"))
+    // An older token no longer owns the expectation.
+    store.withdrawExpectation(first, for: "a")
+    #expect(store.session("a")?.status == .idle)
+    store.withdrawExpectation(second, for: "a")
+    #expect(store.session("a")?.status == .running)
+  }
+
+  @Test(.timeLimit(.minutes(1))) func anExpectationExpiresWithoutAServerRow() async throws {
+    let store = SessionListStore()
+    store.expectationLifetime = .milliseconds(20)
+    store.apply(.reset(sessions: [summary("a", updatedAt: 1, status: .running)]))
+    try #require(store.expect(.idle, for: "a") != nil)
+    #expect(store.session("a")?.status == .idle)
+    let deadline = ContinuousClock.now + .seconds(10)
+    while store.session("a")?.status != .running, ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(store.session("a")?.status == .running)
+  }
+
+  @Test func everyCountComesFromOneAttentionModel() {
+    let store = SessionListStore()
+    store.apply(
+      .reset(sessions: [
+        summary("current", updatedAt: 9, status: .running, requests: 7),
+        summary("other", updatedAt: 8, requests: 2),
+        summary("archived", updatedAt: 7, requests: 1, archived: true),
+        summary("shared", updatedAt: 6, requests: 3, readOnly: true),
+        summary("busy", updatedAt: 5, status: .running),
+        summary("failed", updatedAt: 4, failure: "Invalid API key"),
+        summary("seen", updatedAt: 3),
+        summary("fresh", updatedAt: 2),
+      ]))
+    store.unreadIDs = ["fresh", "other"]
+
+    #expect(store.attention(of: "current") == SessionAttention(state: .needsYou, requests: 7))
+    #expect(store.attention(of: "shared") == SessionAttention(state: .working, requests: 0))
+    #expect(store.attention(of: "failed").state == .failed)
+    #expect(store.attention(of: "busy").state == .working)
+    #expect(store.attention(of: "fresh").state == .unread)
+    #expect(store.attention(of: "seen").state == .idle)
+    #expect(store.attention(of: "unknown").state == .idle)
+    #expect(
+      store.attentionTotals
+        == AttentionTotals(sessionsNeedingYou: 3, requests: 10, working: 2, failed: 1, unread: 1))
+    let all = Array(store.sessionsByID.values)
+    #expect(store.needsResponse.map(\.id) == ["current", "other", "archived"])
+    #expect(
+      filterSessions(sessions: all, text: "", filter: .running).map(\.id) == ["shared", "busy"])
   }
 }

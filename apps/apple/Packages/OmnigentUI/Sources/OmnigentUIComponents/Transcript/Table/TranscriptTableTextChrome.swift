@@ -1,6 +1,9 @@
 #if os(macOS)
   import AppKit
+  import Observation
+  import OmnigentCoreFFI
   import OmnigentPlatform
+  import QuartzCore
 
   /// A text cell's chrome: the actions hover reveals, and the message's context menu.
   extension TranscriptTableTextCell {
@@ -378,6 +381,356 @@
         sender?.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "Copy")
         sender?.setAccessibilityLabel("Copy")
       }
+    }
+  }
+
+  // MARK: - TranscriptTableTextFlash
+
+  /// A native chat row that can be highlighted when a link opens its message.
+  @MainActor
+  protocol TranscriptTableFlashCell: TranscriptTableCell {
+    var style: TranscriptTableTextStyle { get }
+    var flashFrame: CGRect { get }
+    var flashView: NSView? { get set }
+    var flashingRowID: String? { get set }
+    var flashFading: Task<Void, Never>? { get set }
+  }
+
+  extension TranscriptTableTextCell: TranscriptTableFlashCell {
+    var flashFrame: CGRect {
+      contentFrame.insetBy(dx: -Theme.Spacing.small, dy: -Theme.Spacing.small)
+    }
+  }
+
+  extension TranscriptTableFlashCell {
+    /// Tints the message while `flashedRowID` is the row shown, and stops otherwise.
+    func showFlash(_ flashedRowID: String?) {
+      guard let id = shown?.id, flashedRowID == id else {
+        endFlash()
+        return
+      }
+      guard flashingRowID != id else { return }
+      flashingRowID = id
+      let view = flashView ?? makeFlashView()
+      view.layer?.backgroundColor = flashColor()
+      view.frame = flashFrame
+      view.alphaValue = 1
+      view.isHidden = false
+      flashFading?.cancel()
+      flashFading = Task { [weak self] in
+        do {
+          try await Task.sleep(for: Theme.Timing.pause(.seconds(0.6)))
+        } catch {
+          return  // The flash ended, or another took over, with a fade of its own.
+        }
+        self?.fadeFlash()
+      }
+    }
+
+    /// Takes the tint away at once: the flash ended, or the cell shows another row.
+    func endFlash() {
+      flashFading?.cancel()
+      flashFading = nil
+      flashingRowID = nil
+      flashView?.isHidden = true
+    }
+
+    private func fadeFlash() {
+      guard let view = flashView else { return }
+      let reduceMotion = style.environment.values?.accessibilityReduceMotion ?? false
+      guard Theme.Motion.isEnabled, !reduceMotion else {
+        view.alphaValue = 0
+        return
+      }
+      NSAnimationContext.runAnimationGroup { context in
+        context.duration = 0.9
+        context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        view.animator().alphaValue = 0
+      }
+    }
+
+    /// The warning color at the flash's strength for the transcript's light or dark look.
+    private func flashColor() -> CGColor? {
+      guard let values = style.environment.values else { return nil }
+      let warning = ThemeColor.warning.resolve(in: values)
+      return warning.withAlphaComponent(values.colorScheme == .dark ? 0.24 : 0.16).cgColor
+    }
+
+    private func makeFlashView() -> NSView {
+      let view = TranscriptTableFlashView()
+      view.wantsLayer = true
+      view.layer?.cornerRadius = Theme.Radius.medium
+      view.layer?.cornerCurve = .continuous
+      addSubview(view, positioned: .below, relativeTo: nil)
+      flashView = view
+      return view
+    }
+  }
+
+  /// The tint behind a flashed message: it takes no clicks and reads as nothing.
+  final class TranscriptTableFlashView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func isAccessibilityElement() -> Bool { false }
+  }
+
+  extension TranscriptTableController {
+    /// Tint the visible message named by the window’s linked-message focus.
+    func watchFlash() {
+      guard !awaitsFlash, let focus = environment.values?.transcriptFocus else { return }
+      awaitsFlash = true
+      let flashed = withObservationTracking {
+        focus.flashedRowID
+      } onChange: { [weak self] in
+        MainRunLoop.perform {
+          MainActor.assumeIsolated {
+            self?.awaitsFlash = false
+            self?.watchFlash()
+          }
+        }
+      }
+      tableView.enumerateAvailableRowViews { rowView, _ in
+        guard rowView.numberOfColumns > 0 else { return }
+        (rowView.view(atColumn: 0) as? any TranscriptTableFlashCell)?.showFlash(flashed)
+      }
+    }
+  }
+
+  // MARK: - TranscriptTableTextFocus
+
+  /// What the system's assistive settings say, read as a text cell shows its actions; a test
+  /// gives its own.
+  @MainActor
+  struct TranscriptTableAssistive {
+    /// Full Keyboard Access allows the message itself to take focus.
+    var keyboardNavigates: @MainActor () -> Bool = {
+      NSApplication.shared.isFullKeyboardAccessEnabled
+    }
+    /// VoiceOver keeps message actions visible.
+    var voiceOverIsOn: @MainActor () -> Bool = { NSWorkspace.shared.isVoiceOverEnabled }
+  }
+
+  /// Keyboard focus rings the message and reveals its actions. Keep them visible as focus
+  /// moves from the message to one of its controls.
+  extension TranscriptTableTextCell {
+    static var assistive = TranscriptTableAssistive()
+
+    override var acceptsFirstResponder: Bool {
+      message != nil && Self.assistive.keyboardNavigates()
+    }
+
+    override var canBecomeKeyView: Bool { acceptsFirstResponder }
+
+    override func becomeFirstResponder() -> Bool {
+      let became = super.becomeFirstResponder()
+      if became { refreshActions(animated: true) }
+      return became
+    }
+
+    override func resignFirstResponder() -> Bool {
+      let resigned = super.resignFirstResponder()
+      // After the change settles, so the actions see whether focus went to one of them.
+      if resigned { focusMoved() }
+      return resigned
+    }
+
+    /// The actions show again or hide once focus has moved, here or within them.
+    func focusMoved() {
+      MainRunLoop.perform { [weak self] in
+        MainActor.assumeIsolated { self?.refreshActions(animated: true) }
+      }
+    }
+
+    /// Whether the message or one of its actions has the keyboard.
+    var hasKeyboardFocus: Bool {
+      guard let responder = unsafe window?.firstResponder as? NSView else { return false }
+      if responder === self { return true }
+      guard let actionsView else { return false }
+      return responder.isDescendant(of: actionsView)
+    }
+
+    override var focusRingMaskBounds: NSRect { contentFrame }
+
+    override func drawFocusRingMask() {
+      NSBezierPath(
+        roundedRect: contentFrame, xRadius: Theme.Radius.small, yRadius: Theme.Radius.small
+      ).fill()
+    }
+  }
+
+  // MARK: - TranscriptTableTextLinks
+
+  /// A message’s workspace citations become links once the session checks their folders.
+  extension TranscriptTableTextCell {
+    /// Returns link destinations in citation order. An empty result lets the row reuse its
+    /// prebuilt text. Changes to the observed listings refresh the row.
+    func linkedPaths(of message: TranscriptTableTextMessage, links: WorkspaceFileLinks?)
+      -> [URL?]
+    {
+      let cited = message.split.cited
+      guard let links, !cited.isEmpty else { return [] }
+      linkWatch += 1
+      let watch = linkWatch
+      let scope = links.scope
+      let linked = withObservationTracking {
+        cited.map { links.link(for: $0) }
+      } onChange: { [weak self, weak links] in
+        MainRunLoop.perform {
+          MainActor.assumeIsolated { self?.linksChanged(watch, recheck: links?.scope != scope) }
+        }
+      }
+      return linked.contains { $0 != nil } ? linked : []
+    }
+
+    /// A listing the shown row read changed: the row shows again with what it found.
+    private func linksChanged(_ watch: Int, recheck: Bool) {
+      guard watch == linkWatch else { return }
+      if recheck { restartLinkCheck() }
+      showAgain()
+    }
+
+    /// Lists the cited paths' folders for the row just shown, while the cell is in a window.
+    func restartLinkCheck() {
+      stopLinkCheck()
+      startLinkCheck()
+    }
+
+    func stopLinkCheck() {
+      linkCheck?.cancel()
+      linkCheck = nil
+    }
+
+    /// Check cited folders while this message is visible, reusing pending and cached listings.
+    private func startLinkCheck() {
+      guard linkCheck == nil, unsafe window != nil, let message, !message.row.isStreaming,
+        !message.split.cited.isEmpty,
+        let links = style.environment.values?.workspaceFileLinks
+      else { return }
+      let cited = message.split.cited
+      linkCheck = Task { await links.check(cited) }
+    }
+
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      if unsafe window == nil { stopLinkCheck() } else { startLinkCheck() }
+    }
+
+    /// Route workspace files through the session and other links through the transcript.
+    static func openURL(in values: NativeViewContext) -> @MainActor (URL) -> Void {
+      let action =
+        values.workspaceFileLinks?.openURLAction(fallback: values.openURL) ?? values.openURL
+      return { url in action(url) }
+    }
+  }
+
+  // MARK: - TranscriptTableTextVoiceOver
+
+  /// Expose the message’s available actions to VoiceOver by title.
+  extension TranscriptTableTextCell {
+    // AppKit's signature makes them optional.
+    // swiftlint:disable:next discouraged_optional_collection
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+      guard let message, let values = style.environment.values else { return nil }
+      let items = MessageActionItem.items(
+        for: message.row, actions: values.conversationActions,
+        copy: values.copyWithConfirmation)
+      return items.filter { $0.unavailableReason == nil }.map { item in
+        let perform = item.perform
+        return NSAccessibilityCustomAction(name: item.title) {
+          // VoiceOver performs an action on the main thread.
+          MainActor.assumeIsolated { perform() }
+          return true
+        }
+      }
+    }
+  }
+
+  extension TranscriptTableController {
+    /// Shows or hides the text cells' actions as VoiceOver turns on or off.
+    func watchVoiceOver() {
+      guard voiceOverWatch == nil else { return }
+      voiceOverWatch = NSWorkspace.shared.observe(\.isVoiceOverEnabled) { [weak self] _, _ in
+        MainRunLoop.perform {
+          MainActor.assumeIsolated { self?.refreshTextCellActions() }
+        }
+      }
+    }
+
+    /// The text cells on screen show their actions or hide them again.
+    func refreshTextCellActions() {
+      tableView.enumerateAvailableRowViews { rowView, _ in
+        guard rowView.numberOfColumns > 0 else { return }
+        (rowView.view(atColumn: 0) as? TranscriptTableTextCell)?.refreshActions()
+      }
+    }
+  }
+
+  // MARK: - TranscriptMessageActionButton
+
+  /// A hoverable action button that keeps its message controls visible while focused.
+  final class TranscriptMessageActionButton: NSButton {
+    /// Told once the button has taken or given up the keyboard.
+    var focusChanged: (() -> Void)?
+    /// The highlight's color; `nil` shows none.
+    var hoverColor: NSColor?
+    private var hoverArea: NSTrackingArea?
+    private(set) var isHovered = false
+
+    /// Duration of the hover transition in seconds.
+    static let hoverFade: CFTimeInterval = 0.16
+
+    override func accessibilityPerformPress() -> Bool {
+      isEnabled && sendAction(action, to: target)
+    }
+
+    override func becomeFirstResponder() -> Bool {
+      let became = super.becomeFirstResponder()
+      if became { focusChanged?() }
+      return became
+    }
+
+    override func resignFirstResponder() -> Bool {
+      let resigned = super.resignFirstResponder()
+      if resigned { focusChanged?() }
+      return resigned
+    }
+
+    override func updateTrackingAreas() {
+      super.updateTrackingAreas()
+      // One area that follows the visible rect, so scrolling rebuilds nothing.
+      guard hoverArea == nil else { return }
+      let area = NSTrackingArea(
+        rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+        owner: self)
+      addTrackingArea(area)
+      hoverArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+      super.mouseEntered(with: event)
+      setHovered(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+      super.mouseExited(with: event)
+      setHovered(false)
+    }
+
+    /// Highlight enabled buttons on hover, respecting reduced motion.
+    func setHovered(_ hovered: Bool) {
+      isHovered = hovered
+      wantsLayer = true
+      guard let layer else { return }
+      layer.cornerRadius = Theme.Radius.small
+      layer.cornerCurve = .continuous
+      let shown = hovered && isEnabled ? hoverColor : nil
+      let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+      CATransaction.begin()
+      CATransaction.setDisableActions(!Theme.Motion.isEnabled || reduced)
+      CATransaction.setAnimationDuration(Self.hoverFade)
+      CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+      layer.backgroundColor = (shown ?? .clear).cgColor
+      CATransaction.commit()
     }
   }
 #endif

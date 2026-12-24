@@ -12,7 +12,9 @@ use crate::http::HttpTransport;
 const PAGE_SIZE: &str = "50";
 
 /// One item as the server stores it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "RawSessionItem"))]
 pub struct RawItem {
     /// Its id, when it has one.
     pub id: Option<String>,
@@ -23,7 +25,9 @@ pub struct RawItem {
 }
 
 /// A page of items.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "RawSessionItemsPage"))]
 pub struct RawItemsPage {
     /// The items, oldest first.
     pub items: Vec<RawItem>,

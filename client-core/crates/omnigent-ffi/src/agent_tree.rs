@@ -4,83 +4,10 @@
 //! The rules are `omnigent_core::agent_tree`'s.
 
 use omnigent_core::agent_tree as core;
+pub use omnigent_core::agent_tree::{AgentActivity, AgentRole};
 
 use crate::client::ClientCore;
 use crate::errors::CoreError;
-
-/// Where an agent stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum AgentActivity {
-    /// Starting up.
-    Launching,
-    /// Working on a task.
-    Working,
-    /// Blocked on an approval or a question.
-    NeedsYou,
-    /// The latest task completed.
-    Done,
-    /// The latest task failed.
-    Failed,
-    /// The runner went away; the task did not fail.
-    Disconnected,
-    /// No task has run, or it is waiting for one.
-    Idle,
-    /// Another task status, shown as reported.
-    Other,
-}
-
-impl From<core::AgentActivity> for AgentActivity {
-    fn from(activity: core::AgentActivity) -> Self {
-        use core::AgentActivity as A;
-        match activity {
-            A::Launching => Self::Launching,
-            A::Working => Self::Working,
-            A::NeedsYou => Self::NeedsYou,
-            A::Done => Self::Done,
-            A::Failed => Self::Failed,
-            A::Disconnected => Self::Disconnected,
-            A::Idle => Self::Idle,
-            A::Other => Self::Other,
-        }
-    }
-}
-
-/// What a sub-agent does, by its type, for its icon.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum AgentRole {
-    /// Explores a codebase.
-    Explore,
-    /// Researches.
-    Research,
-    /// Plans or designs.
-    Plan,
-    /// Reviews.
-    Review,
-    /// Tests.
-    Test,
-    /// Writes documents.
-    Docs,
-    /// Writes code.
-    Code,
-    /// Anything else.
-    Generic,
-}
-
-impl From<core::AgentRole> for AgentRole {
-    fn from(role: core::AgentRole) -> Self {
-        use core::AgentRole as R;
-        match role {
-            R::Explore => Self::Explore,
-            R::Research => Self::Research,
-            R::Plan => Self::Plan,
-            R::Review => Self::Review,
-            R::Test => Self::Test,
-            R::Docs => Self::Docs,
-            R::Code => Self::Code,
-            R::Generic => Self::Generic,
-        }
-    }
-}
 
 /// One agent in the tree.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
@@ -124,8 +51,8 @@ impl From<core::AgentNode> for AgentNode {
             parent_id: node.parent_id,
             depth: node.depth,
             name: node.name,
-            role: node.role.into(),
-            activity: node.status.activity.into(),
+            role: node.role,
+            activity: node.status.activity,
             status_label: node.status.label,
             status_detail: node.status.detail,
             is_settled: node.status.activity.is_settled(),

@@ -1,3 +1,4 @@
+public import OmnigentCoreFFI
 public import OmnigentPlatform
 public import OmnigentWorkspaceUI
 

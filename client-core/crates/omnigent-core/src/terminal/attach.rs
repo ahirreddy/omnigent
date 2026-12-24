@@ -102,6 +102,8 @@ impl Default for AttachConfig {
 
 /// Why the terminal attach closed without an error.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "TerminalClosedReason"))]
 pub enum ClosedReason {
     /// 4404: the terminal is gone or not running (its process exited, or it was deleted).
     TerminalEnded {
@@ -211,7 +213,9 @@ pub enum AttachState {
 }
 
 /// Why input was not sent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "TerminalInputDropReason"))]
 pub enum DropReason {
     /// The socket is not open.
     NotAttached,

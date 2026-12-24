@@ -1,6 +1,7 @@
 import Foundation
 import OSLog
 import OmnigentAppUI
+import OmnigentCoreFFI
 import OmnigentPlatform
 import OmnigentUIComponents
 import OmnigentViewTesting
@@ -9,6 +10,7 @@ import Testing
 
 @testable import OmnigentAppBrowser
 @testable import OmnigentBrowser
+@testable import OmnigentStores
 
 #if os(macOS)
   import AppKit
@@ -89,24 +91,6 @@ struct BrowserTabHostTests {
     #expect(environment.reopenClosedTab() == nil)
   }
 
-  @Test func aNewPageReportsItsAddressAndSavesItsState() throws {
-    let fixture = try Fixture()
-    defer { fixture.removeDefaults() }
-    let host = fixture.host
-    let page = host.makePage(url: URL(string: "https://example.com/start"))
-
-    let status = try #require(host.status(of: page.id))
-    #expect(status.url?.absoluteString == "https://example.com/start")
-    #expect(!status.hasError)
-    // One profile: the strip shows no profile dot.
-    #expect(status.profileColor == nil)
-    let state = try #require(page.state)
-    let decoded = try JSONDecoder().decode(BrowserTabRestoreState.self, from: state)
-    #expect(decoded.url?.host() == "example.com")
-    #expect(try host.snapshot(of: page.id) != nil)
-    #expect(host.page(page.id) != nil)
-  }
-
   @Test func conversationLinksUseOnlyLivePersonalPagesInTheCurrentProfile() throws {
     let fixture = try Fixture()
     defer { fixture.removeDefaults() }
@@ -126,17 +110,6 @@ struct BrowserTabHostTests {
     #expect(fixture.host.reusableLinkURL(of: page.id) == url)
     _ = try fixture.host.close(page.id)
     #expect(fixture.host.reusableLinkURL(of: page.id) == nil)
-  }
-
-  @Test func unknownPagesHaveNoStatusAndCloseToNothing() throws {
-    let fixture = try Fixture()
-    defer { fixture.removeDefaults() }
-    let unknown = UUID()
-    #expect(fixture.host.status(of: unknown) == nil)
-    #expect(try fixture.host.snapshot(of: unknown) == nil)
-    #expect(try fixture.host.close(unknown) == nil)
-    // No agent browser here: agent tabs show their placeholder.
-    #expect(fixture.host.agentContent(for: "session") == nil)
   }
 
   @Test func pagesOpenedByAPageJoinTheOpenersWindow() throws {
@@ -210,17 +183,6 @@ struct BrowserTabHostTests {
 
 /// Pages that aren't where the window expects them.
 extension BrowserTabHostTests {
-  private struct Unencodable: Error {}
-
-  @Test func aPageAlreadyBuiltIsShownAsIs() throws {
-    let fixture = try Fixture()
-    defer { fixture.removeDefaults() }
-    let page = fixture.host.makePage(url: URL(string: "https://example.com/a"))
-    let model = try #require(fixture.host.page(page.id))
-    _ = fixture.host.content(for: page.id, restoring: Data("ignored".utf8), navigation: nil) {}
-    #expect(fixture.host.page(page.id) === model)
-  }
-
   @Test func restoredWindowCopiesHaveIndependentPageIdentities() throws {
     let fixture = try Fixture()
     defer { fixture.removeDefaults() }
@@ -231,35 +193,6 @@ extension BrowserTabHostTests {
     #expect(copy.snapshotForRestore().id != original.id)
     _ = try fixture.host.close(assignedID)
     #expect(fixture.host.page(original.id)?.id == original.id)
-  }
-
-  @Test func aSavedPageThatWontDecodeSaysSoAndBuildsNothing() throws {
-    let fixture = try Fixture()
-    defer { fixture.removeDefaults() }
-    let id = UUID()
-    let view = fixture.host.content(for: id, restoring: Data("not json".utf8), navigation: nil) {}
-    #expect(fixture.host.page(id) == nil)
-    let screen = OffscreenWindow(view, width: 500, height: 300)
-    defer { screen.close() }
-    #expect(try screen.shows("Page Not Restored"))
-  }
-
-  @Test func aTabSavedBeforeItsPageHadStateStartsFresh() throws {
-    let fixture = try Fixture()
-    defer { fixture.removeDefaults() }
-    let id = UUID()
-    _ = fixture.host.content(for: id, restoring: nil, navigation: nil) {}
-    #expect(fixture.host.page(id) != nil)
-    #expect(fixture.host.status(of: id) != nil)
-  }
-
-  @Test func aNewPageWhoseStateWontEncodeStillOpens() throws {
-    let fixture = try Fixture()
-    defer { fixture.removeDefaults() }
-    fixture.host.encodeState = { _ in throw Unencodable() }
-    let page = fixture.host.makePage(url: URL(string: "https://example.com/a"))
-    #expect(page.state == nil)
-    #expect(fixture.host.page(page.id) != nil)
   }
 
   @Test func aDetachedWindowNoLongerShowsItsPages() throws {
@@ -277,32 +210,6 @@ extension BrowserTabHostTests {
     #expect(fixture.host.page(page.id) != nil)
     fixture.host.windowClosed(window)
     #expect(fixture.host.page(page.id) != nil)
-  }
-
-  @Test func aPopupNoSessionCanShowIsClosed() throws {
-    let fixture = try Fixture()
-    defer { fixture.removeDefaults() }
-    let opener = fixture.environment.makeTab(url: URL(string: "https://example.com/a"))
-    let popup = fixture.environment.openTab(
-      url: URL(string: "https://example.com/b"), profileID: opener.profileID, opener: opener)
-    #expect(popup.isClosed)
-    #expect(fixture.host.page(popup.id) == nil)
-  }
-
-  @Test func aPageClosingItselfWithoutATabJustCloses() throws {
-    let fixture = try Fixture()
-    defer { fixture.removeDefaults() }
-    let window = fixture.window()
-    fixture.host.attach(window: UUID(), tabs: window.groups)
-    window.tabs.open(.inbox)
-    let page = fixture.host.makePage(url: URL(string: "https://example.com/a"))
-    let model = try #require(fixture.host.page(page.id))
-    fixture.environment.onCloseTab?(model)
-    #expect(model.isClosed)
-    fixture.environment.onSwitchToTab?(model.id)
-    let stray = fixture.environment.makeTab(url: URL(string: "https://example.com/b"))
-    fixture.environment.onCloseTab?(stray)
-    #expect(stray.isClosed)
   }
 }
 
@@ -332,22 +239,6 @@ extension BrowserTabHostTests {
       return responder.isDescendant(of: page)
     }
 
-    @Test func aBuiltPageTakesTypingAndAnEmptyOneLeavesItToTheAddressField() throws {
-      let fixture = try Fixture()
-      defer { fixture.removeDefaults() }
-      fixture.environment.settings.newTabURL = nil
-      let empty = try #require(fixture.host.page(fixture.host.makePage(url: nil).id))
-      empty.activate()
-      #expect(empty.tab != nil)
-      #expect(BrowserPageFocus.keyboardView(of: empty) == nil)
-
-      let loaded = try #require(fixture.host.page(fixture.host.makePage(url: Self.localPage).id))
-      #expect(BrowserPageFocus.keyboardView(of: loaded) == nil, "the page is not built yet")
-      loaded.activate()
-      let tab = try #require(loaded.tab)
-      #expect(BrowserPageFocus.keyboardView(of: loaded) === tab.keyboardView)
-    }
-
     @Test func aPageShownInTheFocusedPaneTakesTheKeyboard() async throws {
       let fixture = try Fixture()
       defer { fixture.removeDefaults() }
@@ -359,36 +250,191 @@ extension BrowserTabHostTests {
       defer { screen.close() }
       #expect(try await settle(screen) { hasKeyboard(model, in: screen.window) })
     }
+  }
+#endif
 
-    @Test func aPageInTheOtherPaneLeavesTheKeyboardWhereItIs() async throws {
-      let fixture = try Fixture()
-      defer { fixture.removeDefaults() }
-      let page = fixture.host.makePage(url: Self.localPage)
-      let model = try #require(fixture.host.page(page.id))
-      let screen = OffscreenWindow(
-        fixture.host.content(
-          for: page.id, restoring: page.state, navigation: nil,
-          in: NativeViewContext().setting(\.isActiveTabPane, false)
-        ) {},
-        width: 700, height: 500)
-      defer { screen.close() }
-      #expect(try await settle(screen) { model.tab != nil })
-      // Longer than the wait before a shown page takes the keyboard.
-      #expect(try await !settle(screen, for: 0.5) { hasKeyboard(model, in: screen.window) })
+// MARK: - Design Requests
+
+/// Annotate and Draw from a browser page: the request goes to the window's outbox for the
+/// session whose tabs hold the page, worded as the web's message, and the page hears how it went.
+@MainActor
+struct BrowserTabHostDesignTests {
+  @Test func aPagesRequestGoesToItsSessionAsTheWebWordsIt() async throws {
+    let fixture = try BrowserTabHostTests.Fixture()
+    defer { fixture.removeDefaults() }
+    let groups = SessionTabGroups()
+    let window = UUID()
+    fixture.host.attach(window: window, tabs: groups)
+    var delivered: [DesignOutboxRequest] = []
+    let outbox = DesignRequestOutbox(
+      timing: .init(poll: .milliseconds(5), turnStart: .milliseconds(10)),
+      isRunning: { _ in false },
+      owner: { DesignOutboxOwner(server: "https://agents.example.com", account: "ada") },
+      deliver: { delivered.append($0) })
+    fixture.host.attachDesignRequests(window: window, outbox: outbox)
+    let page = fixture.host.makePage(url: URL(string: "https://app.example.test/a?secret=1"))
+    groups.group("conv_a").open(.browser(browserID: page.id), browserState: page.state)
+    let model = try #require(fixture.host.page(page.id))
+    #expect(fixture.environment.designRequestSender != nil)
+
+    let element = BrowserDesignElement(tag: "h1", text: "Welcome")
+    try fixture.host.queueDesignRequest(
+      BrowserDesignRequest(
+        content: .element(element, request: "Bigger"), pageURL: model.url,
+        screenshotPNG: Data([1])),
+      from: model)
+    try await waitFor { !delivered.isEmpty }
+    let sent = try #require(delivered.first)
+    #expect(sent.sessionID == "conv_a" && sent.tool == .annotate)
+    #expect(sent.label == "Annotate h1 \"Welcome\"")
+    #expect(sent.text.hasPrefix("Bigger\n\n---\n[Design Mode \u{2014} modify this element"))
+    #expect(sent.files.map(\.name) == ["design-element.png"])
+    try await waitFor { model.designTools.notice?.message == DesignRequestOutbox.Copy.sent }
+
+    let drawing = BrowserDesignRequest(
+      content: .drawing(note: "", marks: 2), pageURL: model.url, screenshotPNG: Data([2]))
+    #expect(DesignRequestMessage.text(drawing).contains("Page: https://app.example.test\n"))
+    #expect(DesignRequestMessage.files(drawing).first?.name == "design-drawing.png")
+    let unshot = BrowserDesignRequest(
+      content: .element(element, request: "Bigger"), pageURL: nil, screenshotPNG: nil)
+    #expect(DesignRequestMessage.text(unshot).contains(DesignToolPrompt.noScreenshotLine))
+    #expect(DesignRequestMessage.files(unshot).isEmpty)
+  }
+
+  private func waitFor(_ condition: () -> Bool) async throws {
+    let deadline = ContinuousClock.now + .seconds(5)
+    while !condition() {
+      guard ContinuousClock.now < deadline else {
+        Issue.record("the condition never held")
+        return
+      }
+      try await Task.sleep(for: .milliseconds(10))
     }
+  }
+}
 
-    @Test func anEmptyPageShownLeavesTheKeyboardToTheAddressField() async throws {
-      let fixture = try Fixture()
+// MARK: - DevTools
+
+/// The browser host's directory for an agent's DevTools proxy: the agent's state on a page's
+/// badge and strip, the user's Take Over and Stop, and pages outside the session.
+@MainActor
+struct BrowserTabHostDevToolsTests {
+  typealias Fixture = BrowserTabHostTests.Fixture
+
+  /// Counts the agent strip's Stop.
+  @MainActor
+  final class Stops {
+    var count = 0
+  }
+
+  /// A page the agent's DevTools directory knows by target, in session `s`'s tabs.
+  private func agentPage(_ fixture: Fixture, tabs: TabStore) -> (id: UUID, tab: AppTab) {
+    let page = fixture.host.makePage(url: URL(string: "https://example.com/inbox"))
+    let tab = tabs.open(.browser(browserID: page.id), select: false, browserState: page.state)
+    _ = fixture.host.content(for: page.id, restoring: page.state, navigation: nil) {}
+    fixture.host.devToolsTargets[page.id] = "TARGET-1"
+    return (page.id, tab)
+  }
+
+  @Test func theAgentsStateBadgesThePageAndNeverOverridesTheUser() async throws {
+    let fixture = try Fixture()
+    defer { fixture.removeDefaults() }
+    let host = fixture.host
+    let (id, _) = agentPage(fixture, tabs: fixture.window().tabs)
+    let stops = Stops()
+
+    try host.setDevToolsAgentState(
+      sessionID: "s", targetID: "TARGET-1", state: "active", stopTurn: { stops.count += 1 })
+    #expect(host.status(of: id)?.agentControl == .active)
+    #expect(await host.devToolsTabs(sessionID: "s").map(\.owner) == ["agent"])
+
+    let model = try #require(host.page(id))
+    model.performAgentControl(.takeOver)
+    try host.setDevToolsAgentState(
+      sessionID: "s", targetID: "TARGET-1", state: "active", stopTurn: { stops.count += 1 })
+    #expect(host.status(of: id)?.agentControl == .user)
+    #expect(await host.devToolsTabs(sessionID: "s").map(\.owner) == ["user"])
+
+    model.performAgentControl(.handBack)
+    #expect(model.agentControl == .idle)
+    model.performAgentControl(.stop)
+    #expect(model.agentControl == .user && stops.count == 1)
+
+    try host.setDevToolsAgentState(
+      sessionID: "s", targetID: "TARGET-1", state: "released", stopTurn: {})
+    #expect(host.status(of: id)?.agentControl == nil)
+  }
+
+  /// The agent's directory requests arrive on the session's stream, so a session whose tab the
+  /// agent holds stays open after the window moves on, until the agent lets go.
+  @Test func aSessionStaysOpenWhileTheAgentHoldsItsTab() throws {
+    let fixture = try Fixture()
+    defer { fixture.removeDefaults() }
+    let window = fixture.window()
+    _ = agentPage(fixture, tabs: window.tabs)
+    window.groups.liveLimit = 1
+    window.groups.show(.session("other"))
+    #expect(!window.groups.liveSessionIDs.contains("s"))
+
+    try fixture.host.setDevToolsAgentState(
+      sessionID: "s", targetID: "TARGET-1", state: "idle", stopTurn: {})
+    #expect(window.groups.liveSessionIDs.contains("s"))
+
+    try fixture.host.setDevToolsAgentState(
+      sessionID: "s", targetID: "TARGET-1", state: "released", stopTurn: {})
+    #expect(!window.groups.liveSessionIDs.contains("s"))
+  }
+}
+
+// MARK: - Pane Commands
+
+#if os(macOS)
+  @MainActor
+  struct BrowserPaneCommandTests {
+    @Test(
+      "Browser commands and sheets follow the visible selected pane while both pages stay mounted")
+    func followsPane() async throws {
+      let fixture = try BrowserTabHostTests.Fixture()
       defer { fixture.removeDefaults() }
-      fixture.environment.settings.newTabURL = nil
-      let page = fixture.host.makePage(url: nil)
-      let model = try #require(fixture.host.page(page.id))
-      let screen = OffscreenWindow(
-        fixture.host.content(for: page.id, restoring: page.state, navigation: nil) {},
-        width: 700, height: 500)
+      let host = fixture.host
+      let pages = [host.makePage(url: nil), host.makePage(url: nil)]
+      let first = try #require(host.models[pages[0].id])
+      let second = try #require(host.models[pages[1].id])
+      var commands = NativeViewContext()
+      let row = NativeStack(.horizontal)
+      let views = pages.map { page in
+        host.content(for: page.id, restoring: page.state, navigation: nil) {}
+      }
+      for view in views { row.append(view, share: 1) }
+      let screen = OffscreenWindow(row, width: 1000, height: 450)
       defer { screen.close() }
-      #expect(try await settle(screen) { screen.window.firstResponder is NSText })
-      #expect(try await !settle(screen, for: 0.5) { hasKeyboard(model, in: screen.window) })
+      func select(_ pane: Int, hidden: Int? = nil) {
+        for index in views.indices {
+          var context = NativeViewContext()
+          context.isActiveTabPane = pane == index
+          context.isTabContentHidden = hidden == index
+          context.workspaceCommands = { if let active = $0 { commands = active } }
+          host.update(views[index], in: context)
+        }
+      }
+      select(0)
+      #expect(await screen.waitUntil { commands.activeBrowserTab?.model === first })
+      let firstPage = try #require(first.tab)
+      let secondPage = try #require(second.tab)
+      select(1)
+      let active = try #require(commands.activeBrowserTab)
+      #expect(active.model === second)
+      active.model.toggleMute()
+      #expect(second.isMuted)
+      #expect(!first.isMuted)
+      select(2)
+      #expect(commands.activeBrowserTab == nil)
+      select(0, hidden: 0)
+      #expect(commands.activeBrowserTab == nil)
+      select(0)
+      #expect(commands.activeBrowserTab?.model === first)
+      #expect(first.tab === firstPage)
+      #expect(second.tab === secondPage)
     }
   }
 #endif

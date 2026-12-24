@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 
 /// One answered question of a reply.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct QuestionReply {
     /// The question answered, when the entry names a non-empty one.
     pub question: Option<String>,
