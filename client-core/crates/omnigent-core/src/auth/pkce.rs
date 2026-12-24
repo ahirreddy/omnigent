@@ -122,9 +122,10 @@ mod tests {
 
     #[test]
     fn pkce_challenge_generation_entropy_errors_and_form_encoding() {
+        let want = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
         assert_eq!(
             code_challenge_s256("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
-            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+            want
         );
         let entropy = FixedEntropy::counting();
         let value = random_value(&entropy).unwrap();
@@ -133,24 +134,17 @@ mod tests {
         assert_eq!(pair.challenge, code_challenge_s256(pair.verifier.expose()));
         assert_ne!(pair.verifier.expose(), value);
 
-        assert_eq!(
-            random_value(&FixedEntropy::short(8)),
-            Err(EntropyError::ShortRead {
-                requested: 32,
-                received: 8
-            })
-        );
-        assert!(matches!(
-            PkcePair::generate(&FixedEntropy::failing()),
-            Err(EntropyError::Unavailable { .. })
-        ));
+        let short = EntropyError::ShortRead {
+            requested: 32,
+            received: 8,
+        };
+        assert_eq!(random_value(&FixedEntropy::short(8)), Err(short));
+        let fail = PkcePair::generate(&FixedEntropy::failing());
+        assert!(matches!(fail, Err(EntropyError::Unavailable { .. })));
 
+        let body = form_body(&[("grant_type", "refresh_token"), ("t", "a+b/c=d e&f~g")]);
         assert_eq!(
-            String::from_utf8(form_body(&[
-                ("grant_type", "refresh_token"),
-                ("t", "a+b/c=d e&f~g")
-            ]))
-            .unwrap(),
+            String::from_utf8(body).unwrap(),
             "grant_type=refresh_token&t=a%2Bb%2Fc%3Dd%20e%26f~g"
         );
         assert_eq!(percent_encode("é"), "%C3%A9");

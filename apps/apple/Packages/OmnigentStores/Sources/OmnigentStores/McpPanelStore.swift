@@ -2,11 +2,9 @@ public import Foundation
 public import Observation
 public import OmnigentCoreFFI
 
-/// A started session's `/mcp` panel (the web composer's MCP server list): read while it shows,
-/// read again as long as the core says a row is still settling, and a live server reconnected.
+/// A started session's `/mcp` panel.
 @Observable
 public final class McpPanelStore {
-  /// The session details the panel's sources depend on.
   struct Session: Equatable {
     var agentID: String?
     var harness: String?
@@ -77,15 +75,14 @@ public final class McpPanelStore {
     self.core = core
   }
 
-  /// Reads the panel, then again after each delay the core asks for, until cancelled when the
-  /// panel closes; a reconnect failure doesn't outlive it.
+  /// Reads the panel, then again after each delay the core asks for.
   public func watch() async {
     reconnectFailure = nil
     signInFailed = false
     let scope = scopeID
     while scope == scopeID, !Task.isCancelled {
       guard let delay = await load() else { return }
-      try? await Task.sleep(for: .milliseconds(delay))
+      await sleepUnlessCancelled(for: .milliseconds(delay))
     }
   }
 
@@ -112,7 +109,6 @@ public final class McpPanelStore {
     if scope == scopeID { reconnecting = nil }
   }
 
-  /// Reads the panel once.
   @discardableResult
   func load() async -> UInt32? {
     let scope = scopeID

@@ -10,7 +10,6 @@ import OmnigentUIComponents
   import UIKit
 #endif
 
-/// Mirrors the agent's offscreen page without forwarding input or moving its engine view.
 final class AgentBrowserMirror: NativeLayoutView {
   private let tab: any BrowserTab
   private let refreshInterval: Duration
@@ -53,9 +52,6 @@ final class AgentBrowserMirror: NativeLayoutView {
     update(in: context)
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
   func update(in context: NativeViewContext) {
     self.context = context
     showTitle()
@@ -89,19 +85,14 @@ final class AgentBrowserMirror: NativeLayoutView {
           if Task.isCancelled { break }
           self?.showFailure(error.localizedDescription)
         }
-        do { try await Task.sleep(for: refreshInterval) } catch { break }  // Hidden or detached.
+        if (try? await Task.sleep(for: refreshInterval)) == nil { break }  // Hidden or detached.
       }
     }
   }
 
   private func showFailure(_ message: String) {
     snapshot.image = nil
-    body.content = NativeStack(
-      spacing: 8, insets: .init(16),
-      views: [
-        context.formHeading("No Picture of the Page"),
-        contentCaption(message, symbol: "exclamationmark.triangle", in: context, selectable: true),
-      ])
+    body.content = browserErrorView("No Picture of the Page", message, in: context)
   }
 
   static func image(from data: Data) -> NativeImage? { NativeImage(data: data) }

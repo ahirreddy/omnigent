@@ -159,46 +159,42 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn session_message_input_reads_only_the_tools_own_structured_fields() {
-        let mut call: FunctionCallData = serde_json::from_value(json!({"name":"mcp__omnigent__sys_session_message","arguments": json!({"session_id":"recipient","message":"line one\nsession_id: different","token":"private"}).to_string()})).unwrap();
-        let input = message(&call).unwrap();
+    fn message_input_and_acknowledgement_keep_only_safe_fields() {
+        let args = json!({"session_id":"recipient","message":"line one\nsession_id: different","token":"private"}).to_string();
+        let mut call: FunctionCallData = serde_json::from_value(
+            json!({"name":"mcp__omnigent__sys_session_message","arguments": args}),
+        )
+        .unwrap();
+        let got: Value = serde_json::from_str(&message(&call).unwrap().text).unwrap();
         assert_eq!(
-            serde_json::from_str::<Value>(&input.text).unwrap(),
+            got,
             json!({"session_id":"recipient","message":"line one\nsession_id: different"})
         );
         call.name = "mcp__other__sys_session_message".into();
         assert!(message(&call).is_none());
-    }
 
-    #[test]
-    fn session_message_acknowledgement_keeps_only_typed_safe_fields() {
-        let handle = json!({"conversation_id":"child", "initial_message":{"queued":false, "token":"private"}, "debug":"internal"});
-        let expected = json!({"conversation_id":"child","initial_message":{"queued":false}});
-        for value in [
+        let handle = json!({"conversation_id":"child","initial_message":{"queued":false,"token":"private"},"debug":"internal"});
+        let want = json!({"conversation_id":"child","initial_message":{"queued":false}});
+        for v in [
             handle.clone(),
             json!([{"type":"text","text":handle.to_string()}]),
             json!({"result":handle.to_string()}),
         ] {
-            let receipt = receipt(&ToolOutput::Text(value.to_string())).unwrap();
-            assert_eq!(
-                serde_json::from_str::<Value>(&receipt.text).unwrap(),
-                expected
-            );
+            let got: Value =
+                serde_json::from_str(&receipt(&ToolOutput::Text(v.to_string())).unwrap().text)
+                    .unwrap();
+            assert_eq!(got, want);
         }
         assert!(receipt(&ToolOutput::Structured(json!({"queued":"false"}))).is_none());
         assert!(
             receipt(&ToolOutput::Structured(
-                json!({"queued":true, "hidden":true})
+                json!({"queued":true,"hidden":true})
             ))
             .is_none()
         );
+        let err_obj = json!({"error":{"message":"unavailable"}});
         assert_eq!(
-            acknowledgement(
-                json!({"error":{"message":"unavailable"}})
-                    .as_object()
-                    .unwrap()
-            )
-            .get("error"),
+            acknowledgement(err_obj.as_object().unwrap()).get("error"),
             Some(&json!("unavailable"))
         );
     }

@@ -211,69 +211,50 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_terminal_list_must_be_an_object_and_has_more_a_boolean() {
-        assert_eq!(
-            TerminalPage::decode(json!([])).map(|page| page.has_more),
-            Err("terminal list is not a JSON object".to_owned())
-        );
-        assert!(
-            !TerminalPage::decode(json!({"data": [], "has_more": null}))
-                .unwrap()
-                .has_more
-        );
-        assert!(TerminalPage::decode(json!({"data": [], "has_more": "yes"})).is_err());
-    }
-
-    #[test]
-    fn decodes_the_runner_shape_and_keeps_raw() {
-        let resource = TerminalResource::decode(json!({
+    fn decode_resources_direct_attach_and_pages() {
+        let dec = TerminalResource::decode;
+        let r = dec(json!({
             "id": "terminal_bash_s1", "object": "session.resource", "type": "terminal",
             "session_id": "conv_1", "name": "bash:s1", "environment": "default",
             "metadata": {"terminal_name": "bash", "session_key": "s1", "running": true,
-                          "tmux_socket": "/tmp/x", "tmux_target": "t", "future": 1}
+                         "tmux_socket": "/tmp/x", "tmux_target": "t", "future": 1}
         }))
         .unwrap();
-        assert_eq!(resource.id, "terminal_bash_s1");
-        assert_eq!(resource.terminal_name, "bash");
-        assert_eq!(resource.session_key, "s1");
-        assert_eq!(resource.running, Some(true));
-        assert_eq!(resource.environment.as_deref(), Some("default"));
-        assert_eq!(resource.display_label(), "bash · s1");
-        assert!(!resource.is_agent_terminal());
-        assert_eq!(resource.raw["metadata"]["future"], 1);
-    }
+        assert_eq!(r.id, "terminal_bash_s1");
+        assert_eq!(
+            (r.terminal_name.as_str(), r.session_key.as_str()),
+            ("bash", "s1")
+        );
+        assert_eq!(
+            (r.running, r.environment.as_deref()),
+            (Some(true), Some("default"))
+        );
+        assert_eq!(r.display_label(), "bash · s1");
+        assert!(!r.is_agent_terminal() && r.raw["metadata"]["future"] == 1);
 
-    #[test]
-    fn falls_back_to_name_and_flags_agent_terminals() {
-        let resource =
-            TerminalResource::decode(json!({"id": "terminal_claude_main", "name": "claude:main"}))
-                .unwrap();
-        assert_eq!(resource.terminal_name, "claude");
-        assert_eq!(resource.session_key, "main");
-        assert_eq!(resource.running, None);
-        assert!(resource.is_agent_terminal());
-        let bare = TerminalResource::decode(json!({"id": "terminal_x"})).unwrap();
-        assert_eq!(bare.display_label(), "terminal_x");
-    }
+        let ag = dec(json!({"id": "terminal_claude_main", "name": "claude:main"})).unwrap();
+        assert_eq!(
+            (ag.terminal_name.as_str(), ag.session_key.as_str()),
+            ("claude", "main")
+        );
+        assert_eq!(ag.running, None);
+        assert!(ag.is_agent_terminal());
+        assert_eq!(
+            dec(json!({"id": "terminal_x"})).unwrap().display_label(),
+            "terminal_x"
+        );
 
-    #[test]
-    fn only_loopback_direct_attach_urls_are_kept() {
-        let decode = |url: &str| {
-            TerminalResource::decode(json!({"id": "t1", "metadata": {"direct_attach_url": url}}))
+        let direct = |u: &str| {
+            dec(json!({"id": "t1", "metadata": {"direct_attach_url": u}}))
                 .unwrap()
                 .direct_attach_url
         };
-        assert_eq!(
-            decode("ws://127.0.0.1:5000/v1/x?token=a").as_deref(),
-            Some("ws://127.0.0.1:5000/v1/x?token=a")
-        );
-        assert_eq!(decode("wss://evil.example/x"), None);
-        assert_eq!(decode("ws://127.0.0.1.evil.example/x"), None);
-    }
+        let ok = "ws://127.0.0.1:5000/v1/x?token=a";
+        assert_eq!(direct(ok).as_deref(), Some(ok));
+        assert_eq!(direct("wss://evil.example/x"), None);
+        assert_eq!(direct("ws://127.0.0.1.evil.example/x"), None);
 
-    #[test]
-    fn rejects_wrong_types_and_ids() {
-        for value in [
+        for bad in [
             json!([]),
             json!({"type": "terminal"}),
             json!({"id": "a/b"}),
@@ -281,21 +262,26 @@ mod tests {
             json!({"id": "t", "metadata": []}),
             json!({"id": "t", "metadata": {"running": "yes"}}),
         ] {
-            assert!(TerminalResource::decode(value.clone()).is_err(), "{value}");
+            assert!(dec(bad).is_err());
         }
-    }
 
-    #[test]
-    fn pages_validate_cursors() {
-        let page = TerminalPage::decode(json!({
-            "object": "list", "data": [{"id": "t1"}], "first_id": "t1", "last_id": "t1",
-            "has_more": false
-        }))
-        .unwrap();
-        assert_eq!(page.terminals.len(), 1);
-        assert!(!page.has_more);
-        assert!(TerminalPage::decode(json!({"data": [], "has_more": true})).is_err());
-        assert!(TerminalPage::decode(json!({"data": [{"id": "t", "type": "file"}]})).is_err());
-        assert!(TerminalPage::decode(json!({})).is_err());
+        let page_dec = TerminalPage::decode;
+        let non_obj = page_dec(json!([])).map(|p| p.has_more);
+        assert_eq!(non_obj, Err("terminal list is not a JSON object".into()));
+        assert!(
+            !page_dec(json!({"data": [], "has_more": null}))
+                .unwrap()
+                .has_more
+        );
+        let p = page_dec(json!({"object": "list", "data": [{"id": "t1"}], "first_id": "t1", "last_id": "t1", "has_more": false})).unwrap();
+        assert_eq!((p.terminals.len(), p.has_more), (1, false));
+        for bad in [
+            json!({"data": [], "has_more": "yes"}),
+            json!({"data": [], "has_more": true}),
+            json!({"data": [{"id": "t", "type": "file"}]}),
+            json!({}),
+        ] {
+            assert!(page_dec(bad).is_err());
+        }
     }
 }

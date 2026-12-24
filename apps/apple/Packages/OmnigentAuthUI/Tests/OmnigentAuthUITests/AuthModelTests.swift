@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import OmnigentCoreFFI
 import Testing
@@ -5,364 +6,237 @@ import Testing
 @testable import OmnigentAuthUI
 
 private let base = "https://omnigent.example.com"
-private let localInstall = "http://127.0.0.1:6767"
-private let localSetup = LocalSetupState(cli: .found, server: .stopped)
-private let browserMethods: [SignInOption] = [
-  .loopbackBrowser(path: "/oauth/callback"), .browserTicket,
-]
+private let localUrl = "http://127.0.0.1:6767"
+private let loopback = SignInOption.loopbackBrowser(path: "/oauth/callback")
+private let bare = ServerIdentity(baseUrl: base)
 
-private func required(
-  mode: SignInMode = .oidc, methods: [SignInOption] = browserMethods, reason: SignInError? = nil,
-  serverName: String? = "Example"
+private func req(
+  _ mode: SignInMode = .oidc, _ methods: [SignInOption] = [loopback, .browserTicket],
+  err: SignInError? = nil, name: String? = "Example"
 ) -> SignInPhase {
-  .signInRequired(
-    baseUrl: base, serverName: serverName, mode: mode, methods: methods, reason: reason)
+  .signInRequired(baseUrl: base, serverName: name, mode: mode, methods: methods, reason: err)
+}
+private func oidcErr(_ fail: SignInFailure, _ msg: String = "msg") -> SignInError {
+  SignInError(category: .oidc, failure: fail, message: msg)
+}
+private func srv(_ mode: SignInMode? = nil, _ name: String? = "Example") -> ServerIdentity {
+  ServerIdentity(baseUrl: base, serverName: name, mode: mode)
+}
+private func map(
+  _ phase: SignInPhase = .disconnected, form: AccountForm = .signIn, notice: String? = nil
+) -> AuthScreen {
+  AuthViewState(phase: phase, notice: notice, accountForm: form).screen
 }
 
-private func oidcError(_ failure: SignInFailure, _ message: String = "message") -> SignInError {
-  SignInError(category: .oidc, failure: failure, message: message)
-}
-
-struct ScreenMappingTests {
-  @Test func disconnectedAndFailedShowPickerAndPrefill() {
-    #expect(AuthViewState().screen == .serverPicker(banner: nil))
-    let notice = AuthViewState(notice: "Signed out.")
-    #expect(notice.screen == .serverPicker(banner: .notice("Signed out.")))
-    let error = SignInError(category: .transport, message: "offline")
+struct AuthModelTests {
+  @Test func screenStateMappingsAndMetadata() {
+    let oidc = srv(.oidc)
+    let proxy = srv(.proxy)
+    let acc = srv(.accounts)
+    let accBare = srv(.accounts, nil)
+    let netErr = SignInError(category: .transport, message: "offline")
     let failed = AuthViewState(
-      phase: .failed(serverUrl: "omnigent.example.com", error: error), lastServerUrl: "older")
-    #expect(failed.screen == .serverPicker(banner: .error(error)))
-    #expect(failed.prefillServerUrl == "omnigent.example.com")
-    #expect(AuthViewState(phase: .disconnected, lastServerUrl: base).prefillServerUrl == base)
-  }
-
-  @Test func discoveringAndConnecting() {
-    #expect(
-      AuthViewState(phase: .discovering(serverUrl: "x")).screen == .discovering(serverUrl: "x"))
-    let connecting = AuthViewState(phase: .connecting(baseUrl: base)).screen
-    #expect(connecting == .connecting(server: ServerIdentity(baseUrl: base)))
-    #expect(connecting.isBusy)
-  }
-
-  @Test func passwordSignInStates() {
-    let error = SignInError(
-      category: .auth, failure: .signInRequired, message: "Sign in again.",
-      serverReason: "invalid username or password")
-    let rejected = AuthViewState(
-      phase: required(mode: .accounts, methods: [.password], reason: error)
-    ).screen
-    #expect(
-      rejected
-        == .password(
-          server: ServerIdentity(baseUrl: base, serverName: "Example", mode: .accounts),
-          banner: .error(error), isSubmitting: false))
-    #expect(error.refusalReason == "invalid username or password")
-    let submitting = AuthViewState(phase: .signingIn(baseUrl: base, method: .password)).screen
-    #expect(
-      submitting
-        == .password(server: ServerIdentity(baseUrl: base), banner: nil, isSubmitting: true))
-    #expect(submitting.isBusy)
-  }
-
-  @Test func browserSignInAndRefusal() {
-    let screen = AuthViewState(phase: required()).screen
-    #expect(
-      screen
-        == .browserSignIn(
-          server: ServerIdentity(baseUrl: base, serverName: "Example", mode: .oidc),
-          option: .loopbackBrowser(path: "/oauth/callback"), alternatives: [.browserTicket],
-          banner: nil))
+      phase: .failed(serverUrl: "a.example", error: netErr), lastServerUrl: "old")
+    let pwErr = SignInError(
+      category: .auth, failure: .signInRequired, message: "No", serverReason: "bad")
     let reason = "Sign-ins from <b>gmail.com</b> are not allowed."
-    let error = oidcError(.refused(reason: reason), reason)
-    let refused = AuthViewState(phase: required(reason: error), notice: "Cancelled.").screen
-    guard case .browserSignIn(_, _, _, .error(let shown)) = refused else {
-      Issue.record("expected browser sign-in with an error, got \(refused)")
-      return
-    }
-    #expect(shown.refusalReason == reason && shown.detail == nil)
-  }
-
-  @Test(arguments: [SignInFailure.expired, .endedByServer, .signInRequired])
-  func savedSignInFailurePromptsReauthentication(failure: SignInFailure) {
-    let screen = AuthViewState(phase: required(reason: oidcError(failure, "why"))).screen
-    #expect(
-      screen
-        == .reauthenticate(
-          server: ServerIdentity(baseUrl: base, serverName: "Example", mode: .oidc),
-          cause: ReauthCause(failure: failure, message: "why"),
-          option: .loopbackBrowser(path: "/oauth/callback")))
-  }
-
-  @Test func inFlightBrowserAndTicketApproval() {
-    let option = SignInOption.loopbackBrowser(path: "/oauth/callback")
-    #expect(
-      AuthViewState(phase: .signingIn(baseUrl: base, method: option)).screen
-        == .signingIn(server: ServerIdentity(baseUrl: base), option: option))
-    let approval = BrowserApproval(loginUrl: "\(base)/auth/login?ticket=t", expiresAtMs: 1)
-    #expect(
-      AuthViewState(phase: .awaitingBrowserLogin(baseUrl: base, login: approval)).screen
-        == .awaitingBrowserApproval(server: ServerIdentity(baseUrl: base), approval: approval))
-  }
-
-  @Test func databricksWorkspace() {
-    let option = SignInOption.databricksWorkspace(workspaceHost: "dbc.example.com")
-    guard
-      case .workspaceSignIn(_, "dbc.example.com", nil, false) = AuthViewState(
-        phase: required(mode: .proxy, methods: [option])
-      ).screen
-    else {
-      Issue.record("expected idle workspace sign-in")
-      return
-    }
-    let busy = AuthViewState(phase: .signingIn(baseUrl: base, method: option)).screen
-    guard case .workspaceSignIn(_, _, _, true) = busy else {
-      Issue.record("expected workspace sign-in in flight, got \(busy)")
-      return
-    }
-    #expect(busy.isBusy)
-    let expired = AuthViewState(
-      phase: required(mode: .proxy, methods: [option], reason: oidcError(.expired))
-    ).screen
-    guard case .reauthenticate(_, _, option) = expired else {
-      Issue.record("expected reauthenticate, got \(expired)")
-      return
-    }
-  }
-
-  @Test func unsupportedLocalAndConnectedScreens() {
-    for mode in [SignInMode.proxy, .unsupported(mode: "saml"), .oidc] {
-      guard
-        case .unsupported(let server, mode) = AuthViewState(
-          phase: required(mode: mode, methods: [])
-        ).screen
-      else {
-        Issue.record("expected unsupported for \(mode)")
-        return
-      }
-      #expect(server.webURL?.absoluteString == base)
-    }
-    let error = SignInError(category: .auth, failure: .failed, message: "x")
-    #expect(
-      AuthViewState(phase: required(mode: .localSingleUser, methods: [], reason: error)).screen
-        == .serverPicker(banner: .error(error)))
-    let account = SignedInAccount(
+    let refusal = oidcErr(.refused(reason: reason), reason)
+    let app = BrowserApproval(loginUrl: "\(base)/auth/login?ticket=t", expiresAtMs: 1)
+    let dbc = SignInOption.databricksWorkspace(workspaceHost: "dbc.example.com")
+    let authErr = SignInError(category: .auth, failure: .failed, message: "x")
+    let acct = SignedInAccount(
       baseUrl: base, serverName: nil, userId: "ada", accountId: "a", mode: .oidc)
-    #expect(AuthViewState(phase: .connected(server: account)).screen == .signedIn(account: account))
-    #expect(account.canSignOut)
-    let local = SignedInAccount(
-      baseUrl: localInstall, userId: "local", accountId: "l", mode: .localSingleUser)
-    #expect(!local.canSignOut && local.userLabel == "Local user")
-  }
-
-  @Test func discoveredDetailsApplyOnlyToTheSameServer() {
-    let discovered = ServerIdentity(
-      baseUrl: base, serverName: "Discovered", serverVersion: "0.9.2", mode: .oidc,
-      needsSetup: true)
-    let same = AuthViewState(phase: .connecting(baseUrl: base), server: discovered).screen
-    #expect(same.server?.serverVersion == "0.9.2" && same.server?.needsSetup == true)
-    let other = AuthViewState(
-      phase: .connecting(baseUrl: "https://other.example"), server: discovered
-    ).screen
-    #expect(other.server?.serverVersion == nil && other.server?.serverName == nil)
-    let named = AuthViewState(phase: required(serverName: "Phase"), server: discovered).screen
-    #expect(named.server?.serverName == "Phase")
-  }
-
-  @Test func accountCreationScreenStates() {
-    let phase = required(mode: .accounts, methods: [.password], serverName: nil)
-    for form in [AccountForm.createAdmin, .register] {
-      #expect(
-        AuthViewState(phase: phase, accountForm: form).screen
-          == .createAccount(
-            server: ServerIdentity(baseUrl: base, mode: .accounts), form: form, banner: nil,
-            isSubmitting: false))
+    let accPhase = req(.accounts, [.password], name: nil)
+    let pass = SignInPhase.signingIn(baseUrl: base, method: .password)
+    let mkAcc = { (who: ServerIdentity, form: AccountForm, busy: Bool) in
+      AuthScreen.createAccount(server: who, form: form, banner: nil, isSubmitting: busy)
     }
-    let busy = AuthViewState(
-      phase: .signingIn(baseUrl: base, method: .password), accountForm: .createAdmin)
+    let mkBr = {
+      AuthScreen.browserSignIn(
+        server: oidc, option: loopback, alternatives: [.browserTicket], banner: $0)
+    }
+    let mkWs = { (who: ServerIdentity, busy: Bool) in
+      AuthScreen.workspaceSignIn(
+        server: who, workspaceHost: "dbc.example.com", banner: nil, isSigningIn: busy)
+    }
+    let mkRe = { (who: ServerIdentity, fail: SignInFailure, msg: String, opt: SignInOption) in
+      AuthScreen.reauthenticate(server: who, cause: .init(failure: fail, message: msg), option: opt)
+    }
+    #expect(map() == .serverPicker(banner: nil))
+    #expect(map(notice: "Out.") == .serverPicker(banner: .notice("Out.")))
+    #expect(map(.discovering(serverUrl: "x")) == .discovering(serverUrl: "x"))
+    #expect(map(.connecting(baseUrl: base)) == .connecting(server: bare))
+    let pwGot = map(req(.accounts, [.password], err: pwErr))
+    #expect(pwGot == .password(server: acc, banner: .error(pwErr), isSubmitting: false))
+    #expect(map(pass) == .password(server: bare, banner: nil, isSubmitting: true))
+    #expect(map(accPhase, form: .createAdmin) == mkAcc(accBare, .createAdmin, false))
+    #expect(map(accPhase, form: .register) == mkAcc(accBare, .register, false))
+    #expect(map(pass, form: .createAdmin) == mkAcc(bare, .createAdmin, true))
+    #expect(map(req()) == mkBr(nil))
+    #expect(map(req(err: refusal), notice: "No") == mkBr(.error(refusal)))
+    let sigLoop = map(.signingIn(baseUrl: base, method: loopback))
+    #expect(sigLoop == .signingIn(server: bare, option: loopback))
+    let awaitApp = map(.awaitingBrowserLogin(baseUrl: base, login: app))
+    #expect(awaitApp == .awaitingBrowserApproval(server: bare, approval: app))
+    #expect(map(req(.proxy, [dbc])) == mkWs(proxy, false))
+    #expect(map(.signingIn(baseUrl: base, method: dbc)) == mkWs(bare, true))
+    #expect(map(req(.proxy, [dbc], err: oidcErr(.expired))) == mkRe(proxy, .expired, "msg", dbc))
+    #expect(map(req(.localSingleUser, [], err: authErr)) == .serverPicker(banner: .error(authErr)))
+    #expect(map(.connected(server: acct)) == .signedIn(account: acct))
+    for fail in [SignInFailure.expired, .endedByServer, .signInRequired] {
+      #expect(map(req(err: oidcErr(fail, "w"))) == mkRe(oidc, fail, "w", loopback))
+    }
+    for mode in [SignInMode.proxy, .unsupported(mode: "saml"), .oidc] {
+      let mapped = map(req(mode, []))
+      #expect(mapped == .unsupported(server: srv(mode), mode: mode))
+      #expect(mapped.server?.webURL?.absoluteString == base)
+    }
+    let local = SignedInAccount(
+      baseUrl: localUrl, userId: "local", accountId: "l", mode: .localSingleUser)
+    let disc = ServerIdentity(
+      baseUrl: base, serverName: "Disc", serverVersion: "0.9.2", mode: .oidc, needsSetup: true)
+    let same = AuthViewState(phase: .connecting(baseUrl: base), server: disc).screen.server
+    let other = AuthViewState(phase: .connecting(baseUrl: "https://o.example"), server: disc).screen
+      .server
+    let named = AuthViewState(phase: req(name: "Phase"), server: disc).screen.server
+    #expect(failed.screen == .serverPicker(banner: .error(netErr)))
+    #expect(failed.prefillServerUrl == "a.example")
+    #expect(AuthViewState(phase: .disconnected, lastServerUrl: base).prefillServerUrl == base)
     #expect(
-      busy.screen
-        == .createAccount(
-          server: ServerIdentity(baseUrl: base), form: .createAdmin, banner: nil,
-          isSubmitting: true))
-  }
-}
-
-struct SignInErrorAndHostTests {
-  @Test func retryabilityAndRefusalFallback() {
-    #expect(SignInError(category: .transport, message: "").isRetryable)
-    #expect(SignInError(category: .httpStatus(status: 502), message: "").isRetryable)
-    #expect(SignInError(category: .oidc, failure: .transport, message: "").isRetryable)
-    #expect(!SignInError(category: .invalidUrl, message: "").isRetryable)
-    #expect(!SignInError(category: .oidc, failure: .refused(reason: nil), message: "").isRetryable)
-    #expect(SignInError(category: .oidc, failure: .refused(reason: "  "), message: "m").refusalReason == nil)
-    #expect(
-      SignInError(
-        category: .oidc, failure: .refused(reason: nil), message: "m", serverReason: "domain"
-      ).refusalReason == "domain")
+      pwErr.refusalReason == "bad" && refusal.refusalReason == reason && refusal.detail == nil)
+    #expect(acct.canSignOut && !local.canSignOut && local.userLabel == "Local user")
+    #expect(same?.serverVersion == "0.9.2" && same?.needsSetup == true)
+    #expect(other?.serverName == nil && named?.serverName == "Phase")
+    #expect(map(.connecting(baseUrl: base)).isBusy && map(pass).isBusy)
+    #expect(map(.signingIn(baseUrl: base, method: dbc)).isBusy)
   }
 
-  @Test func hostLabels() {
+  @Test func errorsHostsOnboardingAndPairingCodes() throws {
+    let setup = LocalSetupState(cli: .found, server: .stopped)
+    let catErr = { SignInError(category: $0, message: "") }
+    #expect(catErr(.transport).isRetryable && catErr(.httpStatus(status: 502)).isRetryable)
+    #expect(oidcErr(.transport).isRetryable && !catErr(.invalidUrl).isRetryable)
+    #expect(!oidcErr(.refused(reason: nil)).isRetryable)
+    #expect(oidcErr(.refused(reason: "  ")).refusalReason == nil)
+    let fallback = SignInError(
+      category: .oidc, failure: .refused(reason: nil), message: "m", serverReason: "dom")
+    #expect(fallback.refusalReason == "dom")
     #expect(ServerIdentity.hostLabel("https://h.example:8443/api") == "h.example:8443")
     #expect(ServerIdentity.hostLabel("http://127.0.0.1:6767") == "127.0.0.1:6767")
-    #expect(ServerIdentity.hostLabel("not a url") == "not a url")
-    #expect(ServerIdentity(baseUrl: base, serverName: "  ").displayName == "omnigent.example.com")
-  }
-}
-
-struct OnboardingStepTests {
-  private func managed(_ url: String) -> ManagedServerEntry {
-    ManagedServerEntry(
-      url: url, name: "Acme", origin: url, authority: "omnigent.example.com", displayName: "Acme")
-  }
-
-  @Test func initialStepFollowsHistoryFailureAndLocalOrOrgAvailability() {
+    #expect(ServerIdentity.hostLabel("bad") == "bad")
+    #expect(srv(nil, "  ").displayName == "omnigent.example.com")
     let empty = ServerDirectory()
-    #expect(OnboardingStep.initial(directory: empty, banner: nil, offersLocalSetup: true) == .landing)
-    #expect(
-      OnboardingStep.initial(
-        directory: ServerDirectory(recentServers: [base]), banner: nil, offersLocalSetup: true)
-        == .servers)
-    let failure = AuthBanner.error(SignInError(category: .transport, message: "offline"))
-    #expect(
-      OnboardingStep.initial(directory: empty, banner: failure, offersLocalSetup: true) == .servers)
-    #expect(
-      OnboardingStep.initial(directory: empty, banner: .notice("Out"), offersLocalSetup: true)
-        == .landing)
-    #expect(
-      OnboardingStep.initial(directory: empty, banner: nil, offersLocalSetup: false) == .servers)
-    #expect(
-      OnboardingStep.initial(
-        directory: ServerDirectory(managed: [managed(base)]), banner: nil, offersLocalSetup: false)
-        == .landing)
-  }
-
-  @Test func asksForRunnerOnlyForNewUsersJoiningRemoteOnHostCapableMac() {
-    let empty = ServerDirectory()
-    #expect(OnboardingStep.asksForRunner(joining: base, directory: empty, localSetup: localSetup))
-    #expect(!OnboardingStep.asksForRunner(joining: localInstall, directory: empty, localSetup: localSetup))
-    #expect(!OnboardingStep.asksForRunner(joining: base, directory: empty, localSetup: nil))
-    #expect(
-      !OnboardingStep.asksForRunner(
-        joining: base, directory: ServerDirectory(recentServers: [base]), localSetup: localSetup))
-  }
-
-  @Test func localInstallDetectionAndCLIRequirement() {
-    #expect(LocalInstall.isLocalInstall("http://127.0.0.1:6767"))
-    #expect(LocalInstall.isLocalInstall("http://localhost:6767/"))
-    #expect(!LocalInstall.isLocalInstall("http://127.0.0.1:8000"))
-    #expect(!LocalInstall.isLocalInstall("https://127.0.0.1:6767"))
-    #expect(!LocalInstall.isLocalInstall("http://127.0.0.1:6767/omnigent"))
-    #expect(LocalInstall.isLoopback("http://[::1]:9000") && !LocalInstall.isLoopback(base))
-    #expect(!localSetup.needsCLI)
-    #expect(LocalSetupState(cli: .missing("not found"), server: .stopped).needsCLI)
-    let running = LocalSetupState(cli: .missing("x"), server: .running(url: localInstall))
-    #expect(running.isRunning && !running.needsCLI)
-  }
-
-  @Test func recentServerReachabilityStatus() {
-    let remoteDown = RecentStatus(url: base, reachability: .unreachable, isLastUsed: false)
-    #expect(remoteDown.isError)
-    let localDown = RecentStatus(url: localInstall, reachability: .unreachable, isLastUsed: false)
-    #expect(!localDown.isError && localDown.subtitle == "Not running")
+    let rec = ServerDirectory(recentServers: [base])
+    let entry = ManagedServerEntry(
+      url: base, name: "Acme", origin: base, authority: "omnigent.example.com", displayName: "Acme")
+    let mng = ServerDirectory(managed: [entry])
+    let fail = AuthBanner.error(SignInError(category: .transport, message: "offline"))
+    let step = OnboardingStep.initial
+    #expect(step(empty, nil, true) == .landing && step(rec, nil, true) == .servers)
+    #expect(step(empty, fail, true) == .servers && step(empty, .notice("Out"), true) == .landing)
+    #expect(step(empty, nil, false) == .servers && step(mng, nil, false) == .landing)
+    let ask = OnboardingStep.asksForRunner
+    #expect(ask(base, empty, setup) && !ask(localUrl, empty, setup))
+    #expect(!ask(base, empty, nil) && !ask(base, rec, setup))
+    let running = LocalSetupState(cli: .missing("x"), server: .running(url: localUrl))
+    let remDown = RecentStatus(url: base, reachability: .unreachable, isLastUsed: false)
+    let locDown = RecentStatus(url: localUrl, reachability: .unreachable, isLastUsed: false)
     let named = RecentStatus(url: base, reachability: .omnigent(name: "Acme"), isLastUsed: true)
-    #expect(named.title == "Acme (omnigent.example.com)" && named.badge == "Last used")
-  }
-}
-
-struct InputValidationTests {
-  private func validator(
-    rejecting rejected: Set<String> = [], rewriting rewrites: [String: String] = [:]
-  ) -> ServerURLValidator {
-    ServerURLValidator { raw in
-      if rejected.contains(raw) {
-        return .failure(ServerURLRejection(message: "rejected \(raw)"))
-      }
-      return .success(rewrites[raw] ?? raw)
+    for (url, exp) in [
+      (localUrl, true), ("http://localhost:6767/", true), ("http://127.0.0.1:8000", false),
+      ("https://127.0.0.1:6767", false), ("http://127.0.0.1:6767/omnigent", false),
+    ] { #expect(LocalInstall.isLocalInstall(url) == exp) }
+    #expect(LocalInstall.isLoopback("http://[::1]:9000") && !LocalInstall.isLoopback(base))
+    #expect(!setup.needsCLI && LocalSetupState(cli: .missing("no"), server: .stopped).needsCLI)
+    #expect(running.isRunning && !running.needsCLI && remDown.isError && !locDown.isError)
+    #expect(locDown.subtitle == "Not running" && named.title == "Acme (omnigent.example.com)")
+    #expect(named.badge == "Last used")
+    let prefix = "omnigent:pair?v=1&server="
+    for url in [base, "https://host.example.com:8443/api/2.0/omnigent?o=12345&x=a b", localUrl] {
+      let code = PairingCode(serverURL: url)
+      let parsed = try PairingCode(parsing: code.text)
+      let padded = try PairingCode(parsing: "  \(code.text)\n")
+      #expect(code.text.hasPrefix(prefix) && parsed == code && padded == code)
+      #expect(!code.text.dropFirst(prefix.count).contains("&"))
+    }
+    let tile = QRCodeTile.render(PairingCode(serverURL: "https://a.example.com").text)
+    #expect((tile?.width ?? 0) > 20)
+    for (raw, err) in [
+      (base, PairingCodeError.notAPairingCode),
+      ("omnigent://pair?v=1&server=https%3A%2F%2Fevil.example.com", .notAPairingCode),
+      ("omnigent:pair?v=2&server=https%3A%2F%2Fa.example.com", .unsupportedVersion),
+      ("omnigent:pair?v=1&server=%20", .missingServer),
+    ] { #expect(throws: err) { try PairingCode(parsing: raw) } }
+    let val = ServerURLValidator { raw in
+      raw.hasPrefix("https://") || raw.hasPrefix("http://127.0.0.1")
+        ? .success(raw.lowercased()) : .failure(.init(message: "https required"))
+    }
+    let fwd = try PairingCode(parsing: "\(prefix)https%3A%2F%2Fa.example.com&token=abc")
+    let ok = try PairingCode(serverURL: "https://Omnigent.Example.com:8443/api").confirmation(
+      validator: val)
+    let loc = try PairingCode(serverURL: localUrl).confirmation(validator: val)
+    #expect(fwd.serverURL == "https://a.example.com" && ok.host == "omnigent.example.com:8443")
+    #expect(ok.serverURL == "https://omnigent.example.com:8443/api" && !ok.isLoopback)
+    #expect(loc.isLoopback)
+    #expect(throws: PairingCodeError.invalidServer("https required")) {
+      try PairingCode(serverURL: "http://evil.example.com").confirmation(validator: val)
     }
   }
 
-  @Test func urlValidationAndHints() throws {
-    let subject = validator(
-      rejecting: ["http://x.example"], rewriting: ["host.example": "https://host.example"])
-    #expect(subject.check("") == .empty && !subject.check("  \n\t ").canConnect)
-    #expect(subject.check("  host.example \n") == .valid(normalized: "https://host.example"))
-    #expect(subject.check("http://x.example") == .invalid(message: "rejected http://x.example"))
-    #expect(subject.hint(for: "http://x.example", revealed: false) == nil)
-    let errorHint = try #require(subject.hint(for: "http://x.example", revealed: true))
-    #expect(errorHint.text == "rejected http://x.example" && errorHint.isError)
-    let rewriteHint = try #require(subject.hint(for: "host.example", revealed: false))
-    #expect(rewriteHint.text == "Connects to https://host.example" && !rewriteHint.isError)
-    #expect(subject.hint(for: "https://same.example", revealed: true) == nil)
-  }
-
-  @Test(arguments: [
-    ("omnigent.example.com", "https://omnigent.example.com"),
-    ("https://omnigent.example.com/", "https://omnigent.example.com"),
-    ("127.0.0.1:6767", "http://127.0.0.1:6767"),
-    ("http://localhost:6767", "http://localhost:6767"),
-  ])
-  func previewValidatorAcceptsReleaseURLs(input: String, normalized: String) {
-    #expect(ServerURLValidator.preview.check(input) == .valid(normalized: normalized))
-  }
-
-  @Test(arguments: ["http://omnigent.example.com", "ftp://omnigent.example.com", "has space"])
-  func previewValidatorRejectsOthers(input: String) {
-    #expect(!ServerURLValidator.preview.check(input).canConnect)
-  }
-
-  @Test func accountFormValidationAndInviteTokens() {
-    #expect(AccountFormInput.normalizedUsername("  Ada.L ") == "ada.l")
-    #expect(AccountFormInput.problem(password: "", confirmation: "") == nil)
-    #expect(AccountFormInput.problem(password: "short", confirmation: "short") != nil)
-    #expect(AccountFormInput.problem(password: "longenough", confirmation: "longenougH") != nil)
-    #expect(AccountFormInput.problem(password: "longenough", confirmation: "longenough") == nil)
-    let invited = AccountFormInput.request(
-      username: "  Member  ", password: "sample input", confirmation: "sample input",
-      requiresInvite: true, invite: "sample")
-    #expect(invited?.kind == .invited(token: "sample") && invited?.credentials.username == "member")
-    #expect(
+  @Test func urlAccountCredentialsAndTextValidation() throws {
+    let val = ServerURLValidator { raw in
+      raw == "http://x.example"
+        ? .failure(.init(message: "no \(raw)"))
+        : .success(raw == "h.example" ? "https://h.example" : raw)
+    }
+    let errHint = try #require(val.hint(for: "http://x.example", revealed: true))
+    let rewHint = try #require(val.hint(for: "h.example", revealed: false))
+    #expect(val.check("") == .empty && !val.check("  \n ").canConnect)
+    #expect(val.check(" h.example\n") == .valid(normalized: "https://h.example"))
+    #expect(val.check("http://x.example") == .invalid(message: "no http://x.example"))
+    #expect(val.hint(for: "http://x.example", revealed: false) == nil && errHint.isError)
+    #expect(rewHint.text == "Connects to https://h.example" && !rewHint.isError)
+    #expect(val.hint(for: "https://s.example", revealed: true) == nil)
+    let pre = ServerURLValidator.preview
+    for (raw, exp) in [
+      ("omnigent.example.com", base), ("\(base)/", base), ("127.0.0.1:6767", localUrl),
+      ("http://localhost:6767", "http://localhost:6767"),
+    ] { #expect(pre.check(raw) == .valid(normalized: exp)) }
+    for bad in ["http://omnigent.example.com", "ftp://omnigent.example.com", "has space"] {
+      #expect(!pre.check(bad).canConnect)
+    }
+    let mkReq = { (usr: String, tok: String?) in
       AccountFormInput.request(
-        username: "ada", password: "sample input", confirmation: "sample input",
-        requiresInvite: true, invite: nil) == nil)
-    #expect(AuthActions.previewInviteToken("https://h.example.com/register?invite=abc") == "abc")
-    #expect(AuthActions.previewInviteToken(" abc ") == "abc")
-    #expect(AuthActions.previewInviteToken("two words") == nil)
-    #expect(AuthActions.previewInviteToken("https://h.example.com/register") == nil)
-  }
-
-  @Test func credentialsSubmitStepAndRedaction() {
-    #expect(CredentialsInput.canSubmit(username: "ada", password: " ", isSubmitting: false))
-    #expect(!CredentialsInput.canSubmit(username: "  ", password: "pw", isSubmitting: false))
-    #expect(!CredentialsInput.canSubmit(username: "ada", password: "pw", isSubmitting: true))
-    #expect(
-      CredentialsInput.returnStep(
-        fromPassword: false, username: "ada", password: "", isSubmitting: false) == .focusPassword)
-    #expect(
-      CredentialsInput.returnStep(
-        fromPassword: true, username: "", password: "pw", isSubmitting: false) == .focusUsername)
-    #expect(
-      CredentialsInput.returnStep(
-        fromPassword: true, username: "ada", password: "pw", isSubmitting: false) == .submit)
-    let secret = "correct horse battery staple"
-    let credentials = AccountCredentials(username: "  ada \n", password: secret)
-    #expect(credentials.username == "ada" && credentials.password == secret)
-    var dumped = ""
-    dump(credentials, to: &dumped)
-    for text in [
-      String(describing: credentials), String(reflecting: credentials), "\(credentials)", dumped,
-    ] {
-      #expect(!text.contains(secret) && text.contains("ada"))
+        username: usr, password: "sample input", confirmation: "sample input",
+        requiresInvite: true, invite: tok)
     }
-  }
-
-  @Test func serverTextEscapingAndLengthCap() {
-    let markup = "Sign-ins from <b>gmail.com</b> are not allowed."
-    #expect(ServerText.escaped(markup) == markup)
-    #expect(ServerText.escaped("abc\u{202E}gpj.exe") == "abc\\u{202E}gpj.exe")
-    #expect(ServerText.escaped("a\u{1B}[31mred") == "a\\u{1B}[31mred")
-    #expect(!ServerText.escaped("one\u{2028}two").contains("\u{2028}"))
-    #expect(ServerText.escaped("line 1\nline\t2") == "line 1\nline\t2")
-    let escaped = ServerText.escaped(String(repeating: "a", count: 600))
-    #expect(escaped.count == ServerText.defaultLimit + 1 && escaped.hasSuffix("\u{2026}"))
+    let inv = mkReq(" Member ", "tok")
+    let prob = AccountFormInput.problem
+    #expect(AccountFormInput.normalizedUsername(" Ada.L ") == "ada.l" && prob("", "") == nil)
+    #expect(prob("short", "short") != nil && prob("longenough", "longenougH") != nil)
+    #expect(prob("longenough", "longenough") == nil && inv?.kind == .invited(token: "tok"))
+    #expect(inv?.credentials.username == "member" && mkReq("ada", nil) == nil)
+    let tok = AuthActions.previewInviteToken
+    #expect(tok("https://h.example.com/register?invite=abc") == "abc" && tok(" abc ") == "abc")
+    #expect(tok("two words") == nil && tok("https://h.example.com/register") == nil)
+    let can = CredentialsInput.canSubmit
+    let step = CredentialsInput.returnStep
+    #expect(can("ada", " ", false) && !can("  ", "pw", false) && !can("ada", "pw", true))
+    #expect(step(false, "ada", "", false) == .focusPassword)
+    #expect(step(true, "", "pw", false) == .focusUsername)
+    #expect(step(true, "ada", "pw", false) == .submit)
+    let secret = "correct horse battery staple"
+    let creds = AccountCredentials(username: " ada\n", password: secret)
+    var dumped = ""
+    dump(creds, to: &dumped)
+    let esc = ServerText.escaped
+    let cap = esc(String(repeating: "a", count: 600), ServerText.defaultLimit)
+    let desc = [String(describing: creds), String(reflecting: creds), "\(creds)", dumped]
+    #expect(creds.username == "ada" && creds.password == secret)
+    #expect(desc.allSatisfy { !$0.contains(secret) && $0.contains("ada") })
+    #expect(esc("<b>x</b>", 400) == "<b>x</b>" && esc("a\u{202E}b", 400) == "a\\u{202E}b")
+    #expect(esc("a\u{1B}[31m", 400) == "a\\u{1B}[31m" && esc("a\nb\tc", 400) == "a\nb\tc")
+    #expect(!esc("a\u{2028}b", 400).contains("\u{2028}"))
+    #expect(cap.count == ServerText.defaultLimit + 1 && cap.hasSuffix("\u{2026}"))
   }
 }

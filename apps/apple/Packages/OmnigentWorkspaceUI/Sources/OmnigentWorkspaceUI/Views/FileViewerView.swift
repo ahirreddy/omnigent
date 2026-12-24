@@ -7,11 +7,7 @@ public import OmnigentPlatform
   public import UIKit
 #endif
 
-/// A file: monospaced text with line numbers and light syntax highlighting, an image with its
-/// size, a PDF's pages, a video player, or a note for binary files. Notices say when the core clipped the text or the server
-/// truncated the file. `line` scrolls to and marks a 1-based line, for search results. With an
-/// editor the text can be edited (the Edit mode), and with a review context lines and
-/// selections offer comments and agent actions.
+/// Displays a workspace file in preview, source, edit, media, spreadsheet, or binary fallback mode.
 public struct FileViewerView: WorkspaceScreen {
   let file: WorkspaceFile
   let line: UInt64?
@@ -23,9 +19,7 @@ public struct FileViewerView: WorkspaceScreen {
   var browser: WorkspaceBrowserModel?
   var defaults = UserDefaults.standard
 
-  /// The chosen mode, kept across files and launches.
   static let viewModeKey = "workspace.fileViewMode"
-  /// Whether the comments panel shows, kept across files and launches.
   static let showsCommentsKey = "workspace.showsComments"
 
   /// Creates a file viewer screen.
@@ -43,22 +37,12 @@ public struct FileViewerView: WorkspaceScreen {
     self.linkedCommentID = linkedCommentID
   }
 
-  /// The view.
-  public func makeView() -> NativeView { create(context: nil) }
-
-  /// Creates the file viewer with the supplied renderers and appearance.
-  public func makeView(in context: NativeViewContext) -> NativeView { create(context: context) }
-
-  private func create(context: NativeViewContext?) -> NativeView {
-    let pane = FileViewerPane(defaults: defaults)
-    update(pane, context: context)
-    return pane
-  }
+  /// Creates the native file viewer.
+  public func makeView() -> NativeView { makeBoundView(FileViewerPane(defaults: defaults)) }
 
   /// Updates an existing file viewer in place.
   public func update(_ view: NativeView, context: NativeViewContext?) {
-    guard let pane = view as? FileViewerPane else { return }
-    pane.bind(context) { [weak pane] in pane?.show(self) }
+    updateBoundView(view, as: FileViewerPane.self, context: context) { $0.show(self) }
   }
 
   var modes: [FileViewMode] {
@@ -74,7 +58,6 @@ public struct FileViewerView: WorkspaceScreen {
     return modes
   }
 
-  /// The chosen mode when this file offers it, else the first it offers.
   var routing: WorkspaceMarkdownFileRouting {
     WorkspaceMarkdownFileRouting(file: file, editor: actions.canEdit ? editor : nil)
   }
@@ -92,7 +75,6 @@ public struct FileViewerView: WorkspaceScreen {
     return kind
   }
 
-  /// The viewer shows a data file's table rather than its text.
   var shownTable: DataTablePreview? {
     guard let editor, editor.isDirty else { return file.dataTable }
     _ = editor.textRevision
@@ -105,29 +87,23 @@ public struct FileViewerView: WorkspaceScreen {
     return editor.isDirty ? editor.text : text.text
   }
 
-  /// The comments panel beside the text when the viewer is wide, else below it, as the web
-  /// stacks it on narrow screens.
   func notice(showsTable: Bool) -> String? {
     switch file.preview {
     case .text(let text):
       let clipped = text.clipped && !showsTable
       guard text.serverTruncated || clipped else { return nil }
       return notice(for: text, clipped: clipped)
-    case .binary where showsTable && file.dataTable?.truncated == true:
-      return serverNotice
+    case .binary where showsTable && file.dataTable?.truncated == true: return serverNotice
     default: return nil
     }
   }
 
   private func notice(for text: TextPreview, clipped: Bool) -> String {
     let lines = text.lineCount.formatted()
-    if clipped {
-      return "Showing the first \(lines) lines. Open the file to see all of it."
-    }
+    if clipped { return "Showing the first \(lines) lines. Open the file to see all of it." }
     return serverNotice
   }
 
-  /// Downloads the whole file, where the host can.
   var downloadFile: (() -> Void)? {
     guard let download = actions.download else { return nil }
     let path = file.path
@@ -159,8 +135,6 @@ public struct FileViewerView: WorkspaceScreen {
     return parts.joined(separator: "  ")
   }
 }
-
-// MARK: - Pane
 
 final class FileViewerPane: WorkspaceSurface {
   private let mode: StoredPreference<FileViewMode>
@@ -194,8 +168,7 @@ final class FileViewerPane: WorkspaceSurface {
     identify("workspace.viewer")
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+  @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
   func show(_ next: FileViewerView) {
     let changed = model?.file.path != next.file.path || model?.source !== next.source
@@ -259,8 +232,7 @@ final class FileViewerPane: WorkspaceSurface {
   private func showContent(_ next: FileViewerView, table: Bool) {
     let file = next.file
     switch file.preview {
-    case .text(let text):
-      showText(text, next)
+    case .text(let text): showText(text, next)
     case .binary where table:
       install(FilePreviewView(kind: .dataTable, text: "", table: file.dataTable))
     case .image(let format, let data):

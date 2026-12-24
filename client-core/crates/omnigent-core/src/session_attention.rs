@@ -158,210 +158,125 @@ impl AttentionTotals {
 mod tests {
     use super::*;
 
-    fn session(id: &str) -> SessionSummary {
+    fn s(id: &str) -> SessionSummary {
         SessionSummary::new(id, id, "")
     }
 
-    fn waiting(id: &str, requests: u32) -> SessionSummary {
-        SessionSummary {
-            status: SummaryStatus::NeedsResponse,
-            pending_requests: requests,
-            ..session(id)
+    fn mk(id: &str, f: impl FnOnce(&mut SessionSummary)) -> SessionSummary {
+        let mut row = s(id);
+        f(&mut row);
+        row
+    }
+
+    fn waiting(id: &str, pending_requests: u32) -> SessionSummary {
+        mk(id, |r| {
+            (r.status, r.pending_requests) = (SummaryStatus::NeedsResponse, pending_requests);
+        })
+    }
+
+    #[test]
+    fn precedence_blocked_read_only_and_background_states() {
+        use AttentionState as A;
+        use SummaryStatus as S;
+
+        assert!(A::NeedsYou < A::Failed && A::Failed < A::Working);
+        assert!(A::Working < A::Unread && A::Unread < A::Idle);
+        let att = |state, requests| SessionAttention { state, requests };
+        let failed = mk("b", |r| r.failure_message = Some("err".into()));
+        let running = mk("c", |r| r.status = S::Running);
+        let blocked = mk("blk", |r| (r.status, r.pending_requests) = (S::Running, 2));
+        let mut ro = waiting("ro", 4);
+        ro.is_read_only = true;
+        let bg = mk("bg", |r| r.background_work_running = true);
+        let mut bg_fail = bg.clone();
+        bg_fail.failure_message = Some("boom".into());
+        let parked = mk("p", |r| {
+            (r.status, r.blocked_on) = (S::NeedsResponse, Some("prompt".into()));
+        });
+        let mut ro_parked = parked.clone();
+        ro_parked.is_read_only = true;
+
+        for (row, u, want) in [
+            (&waiting("a", 3), true, att(A::NeedsYou, 3)),
+            (&failed, true, att(A::Failed, 0)),
+            (&running, true, att(A::Working, 0)),
+            (&s("d"), true, att(A::Unread, 0)),
+            (&s("e"), false, att(A::Idle, 0)),
+            (&blocked, false, att(A::NeedsYou, 2)),
+            (&ro, false, att(A::Working, 0)),
+            (&bg, true, att(A::Working, 0)),
+            (&bg_fail, false, att(A::Failed, 0)),
+            (&parked, false, att(A::NeedsYou, 0)),
+            (&ro_parked, false, att(A::Working, 0)),
+        ] {
+            assert_eq!(SessionAttention::of(row, u), want, "{}", row.id);
         }
-    }
-
-    #[test]
-    fn precedence_is_needs_you_failed_working_unread_idle() {
-        assert!(AttentionState::NeedsYou < AttentionState::Failed);
-        assert!(AttentionState::Failed < AttentionState::Working);
-        assert!(AttentionState::Working < AttentionState::Unread);
-        assert!(AttentionState::Unread < AttentionState::Idle);
-
-        let needs = SessionAttention::of(&waiting("a", 3), true);
+        let got = AttentionTotals::of([&bg, &parked, &ro_parked], |_| false);
         assert_eq!(
-            needs,
-            SessionAttention {
-                state: AttentionState::NeedsYou,
-                requests: 3
-            }
-        );
-        let failed = SessionSummary {
-            failure_message: Some("Invalid API key".into()),
-            ..session("b")
-        };
-        assert_eq!(
-            SessionAttention::of(&failed, true).state,
-            AttentionState::Failed
-        );
-        let running = SessionSummary {
-            status: SummaryStatus::Running,
-            ..session("c")
-        };
-        assert_eq!(
-            SessionAttention::of(&running, true).state,
-            AttentionState::Working
-        );
-        assert_eq!(
-            SessionAttention::of(&session("d"), true).state,
-            AttentionState::Unread
-        );
-        assert_eq!(
-            SessionAttention::of(&session("e"), false).state,
-            AttentionState::Idle
+            (
+                got.sessions_needing_you,
+                got.requests,
+                got.working,
+                got.failed,
+                got.unread
+            ),
+            (1, 0, 2, 0, 0)
         );
     }
 
     #[test]
-    fn a_blocked_session_never_reads_as_working_for_someone_who_can_answer() {
-        // The server may still say `running` while a decision is pending.
-        let blocked = SessionSummary {
-            status: SummaryStatus::Running,
-            pending_requests: 2,
-            ..session("blocked")
-        };
-        assert_eq!(
-            SessionAttention::of(&blocked, false).state,
-            AttentionState::NeedsYou
-        );
-    }
-
-    #[test]
-    fn read_only_viewers_see_a_blocked_session_as_working_with_no_requests() {
-        let shared = SessionSummary {
-            is_read_only: true,
-            ..waiting("shared", 4)
-        };
-        assert_eq!(
-            SessionAttention::of(&shared, false),
-            SessionAttention {
-                state: AttentionState::Working,
-                requests: 0
-            }
-        );
-    }
-
-    #[test]
-    fn work_outliving_the_turn_is_working_and_a_terminal_prompt_needs_you() {
-        let background = SessionSummary {
-            background_work_running: true,
-            ..session("background")
-        };
-        assert_eq!(
-            SessionAttention::of(&background, true).state,
-            AttentionState::Working
-        );
-        // A failed turn still reads as failed while its background work goes on.
-        let failed = SessionSummary {
-            failure_message: Some("boom".into()),
-            ..background.clone()
-        };
-        assert_eq!(
-            SessionAttention::of(&failed, false).state,
-            AttentionState::Failed
-        );
-        let parked = SessionSummary {
-            status: SummaryStatus::NeedsResponse,
-            blocked_on: Some("permission prompt".into()),
-            ..session("parked")
-        };
-        assert_eq!(
-            SessionAttention::of(&parked, false),
-            SessionAttention {
-                state: AttentionState::NeedsYou,
-                requests: 0
-            }
-        );
-        // A viewer who cannot answer sees the prompt as work going on.
-        let shared = SessionSummary {
-            is_read_only: true,
-            ..parked.clone()
-        };
-        assert_eq!(
-            SessionAttention::of(&shared, false).state,
-            AttentionState::Working
-        );
-        let totals = AttentionTotals::of([&background, &parked, &shared], |_| false);
-        assert_eq!(
-            totals,
-            AttentionTotals {
-                sessions_needing_you: 1,
-                requests: 0,
-                working: 2,
-                failed: 0,
-                unread: 0,
-            }
-        );
-    }
-
-    #[test]
-    fn mirrors_count_the_origin_even_before_its_own_row_loads() {
+    fn mirrors_and_totals_with_archived_decisions() {
         let mut root = waiting("root", 3);
-        root.pending_mirrors.insert("worker".to_owned(), 2);
+        root.pending_mirrors.insert("worker".into(), 2);
         let mut middle = waiting("middle", 2);
-        middle.pending_mirrors.insert("worker".to_owned(), 2);
+        middle.pending_mirrors.insert("worker".into(), 2);
         let worker = waiting("worker", 2);
-        let expected = AttentionTotals {
+        let want = AttentionTotals {
             requests: 3,
             sessions_needing_you: 2,
             ..AttentionTotals::default()
         };
-        assert_eq!(AttentionTotals::of([&root], |_| false), expected);
+        assert_eq!(AttentionTotals::of([&root], |_| false), want);
         assert_eq!(
             AttentionTotals::of([&worker, &middle, &root], |_| false),
-            expected
+            want
         );
-        middle.blocked_on = Some("terminal prompt".to_owned());
-        middle.status = SummaryStatus::NeedsResponse;
+        (middle.blocked_on, middle.status) =
+            (Some("terminal prompt".into()), SummaryStatus::NeedsResponse);
         assert_eq!(
             AttentionTotals::of([&root, &middle, &worker], |_| false).sessions_needing_you,
             3
         );
         root.is_read_only = true;
-        assert_eq!(AttentionTotals::of([&root, &worker], |_| false).requests, 2);
-        assert_eq!(
-            AttentionTotals::of([&root, &worker], |_| false).sessions_needing_you,
-            1
-        );
-        // A stale mirror count must never add more requests than the row reported.
-        middle.pending_mirrors.insert("worker".to_owned(), 4);
+        let ro = AttentionTotals::of([&root, &worker], |_| false);
+        assert_eq!((ro.requests, ro.sessions_needing_you), (2, 1));
+        middle.pending_mirrors.insert("worker".into(), 4);
         assert_eq!(AttentionTotals::of([&middle], |_| false).requests, 2);
-    }
 
-    #[test]
-    fn totals_count_sessions_and_requests_and_keep_archived_decisions() {
+        let mut arch_wait = waiting("archived", 1);
+        arch_wait.is_archived = true;
         let sessions = [
             waiting("current", 7),
             waiting("other", 2),
-            SessionSummary {
-                is_archived: true,
-                ..waiting("archived", 1)
-            },
-            SessionSummary {
-                status: SummaryStatus::Running,
-                ..session("running")
-            },
-            SessionSummary {
-                status: SummaryStatus::Running,
-                is_archived: true,
-                ..session("archived-running")
-            },
-            SessionSummary {
-                failure_message: Some("boom".into()),
-                ..session("failed")
-            },
-            session("unread"),
-            session("idle"),
+            arch_wait,
+            mk("running", |r| r.status = SummaryStatus::Running),
+            mk("arch-run", |r| {
+                (r.status, r.is_archived) = (SummaryStatus::Running, true);
+            }),
+            mk("failed", |r| r.failure_message = Some("boom".into())),
+            s("unread"),
+            s("idle"),
         ];
-        let totals = AttentionTotals::of(&sessions, |id| id == "unread" || id == "current");
+        let tot = AttentionTotals::of(&sessions, |id| id == "unread" || id == "current");
         assert_eq!(
-            totals,
-            AttentionTotals {
-                sessions_needing_you: 3,
-                requests: 10,
-                working: 1,
-                failed: 1,
-                unread: 1,
-            }
+            (
+                tot.sessions_needing_you,
+                tot.requests,
+                tot.working,
+                tot.failed,
+                tot.unread
+            ),
+            (3, 10, 1, 1, 1)
         );
     }
 }

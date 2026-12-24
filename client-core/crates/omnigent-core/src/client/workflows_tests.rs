@@ -1,301 +1,172 @@
 //! Workflow calls: pagination, draft/clone/delete, plan fallback, run messages, and grants.
 
-use futures::executor::block_on;
-use serde_json::{Value, json};
-
-use super::super::SessionError;
-use super::super::test_support::{
-    Reply, RouteTransport, body_json, connected, path_of, query_value,
-};
+use super::super::SessionError::{HttpStatus, InvalidInput, MessageDenied};
+use super::super::test_support::{RouteTransport, connected, json_str, path_of, query_value, run};
+use crate::http::HttpRequest;
 use crate::session_journal::PlanStep;
 use crate::workflows::proposal::DescriptionWrite;
 
 const ID: &str = "0123456789abcdef0123456789abcdef";
 const SESSION: &str = "fedcba9876543210fedcba9876543210";
 
-fn workflow(name: &str) -> Value {
-    json!({"id": ID, "object": "workflow", "name": name, "description": "Rerun the suite",
-        "created_at": 1, "updated_at": 2, "is_draft": false, "viewer_role": "owner",
-        "steps": [{"id": "a", "name": "A", "goal": null, "depends_on": []}]})
+fn workflow(name: &str) -> String {
+    format!(
+        r#"{{"id":"{ID}","object":"workflow","name":"{name}","description":"Rerun the suite","created_at":1,"updated_at":2,"is_draft":false,"viewer_role":"owner","steps":[{{"id":"a","name":"A","goal":null,"depends_on":[]}}]}}"#
+    )
 }
 
-fn step() -> PlanStep {
-    PlanStep {
-        id: "a".to_owned(),
-        name: "A".to_owned(),
-        goal: Some("Do A".to_owned()),
-        depends_on: vec![],
-    }
+fn check_q(req: &HttpRequest, key: &str, want: &str) {
+    assert_eq!(query_value(req, key).as_deref(), Some(want));
 }
 
 #[test]
-fn run_message_and_journal_position_contracts() {
+fn run_messages_journal_and_paginated_reads() {
     let core = connected(RouteTransport::local());
-    let run = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    core.transport().enqueue(
-        "POST",
-        &format!("/v1/sessions/{SESSION}/events"),
-        vec![
-            Reply::json(200, r#"{"queued":false}"#),
-            Reply::json(200, r#"{"queued":false,"denied":true,"reason":"policy"}"#),
-        ],
-    );
-    block_on(core.send_workflow_run_message(SESSION, run, "Stop now.")).unwrap();
-    let body = core.transport().write_bodies().pop().unwrap();
-    assert_eq!(
-        (
-            &body["workflow_run_id"],
-            &body["type"],
-            &body["data"]["content"][0]["text"]
-        ),
-        (&json!(run), &json!("message"), &json!("Stop now."))
-    );
-    assert_eq!(
-        block_on(core.send_workflow_run_message(SESSION, run, "Go")).unwrap_err(),
-        SessionError::MessageDenied {
-            reason: Some("policy".to_owned())
-        }
-    );
-
-    core.transport().enqueue(
-        "GET",
-        &format!("/v1/sessions/{SESSION}/journal"),
-        vec![
-            Reply::json(
-                200,
-                r#"{"data":[{"id":"e","position":4,"created_at":1,"kind":"note"}]}"#,
-            ),
-            Reply::json(200, r#"{"data":[]}"#),
-            Reply::json(400, r#"{"error":{"code":"stale_cursor"}}"#),
-        ],
-    );
-    assert_eq!(
-        block_on(core.journal_entry_position(SESSION, "entry")).unwrap(),
-        Some(5)
-    );
-    let req = core.transport().taken().pop().unwrap();
-    assert_eq!(
-        (
-            query_value(&req, "order").as_deref(),
-            query_value(&req, "after").as_deref()
-        ),
-        (Some("desc"), Some("entry"))
-    );
-    assert_eq!(
-        block_on(core.journal_entry_position(SESSION, "entry")).unwrap(),
-        Some(0)
-    );
-    assert_eq!(
-        block_on(core.journal_entry_position(SESSION, "gone")).unwrap(),
-        None
-    );
-}
-
-#[test]
-#[allow(clippy::too_many_lines, reason = "consolidated scenario test")]
-fn lists_runs_and_automation_steps_paginate() {
-    let core = connected(RouteTransport::local());
+    let api = core.transport();
+    let rid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let ev_p = format!("/v1/sessions/{SESSION}/events");
+    let j_p = format!("/v1/sessions/{SESSION}/journal");
+    let denied = r#"{"queued":false,"denied":true,"reason":"policy"}"#;
+    let entry = r#"{"data":[{"id":"e","position":4,"created_at":1,"kind":"note"}]}"#;
+    let jq = [
+        (200, entry),
+        (200, r#"{"data":[]}"#),
+        (400, r#"{"error":{"code":"stale_cursor"}}"#),
+    ];
+    api.queue_ok("POST", &ev_p, [r#"{"queued":false}"#, denied]);
+    api.queue("GET", &j_p, jq);
+    run(core.send_workflow_run_message(SESSION, rid, "Stop now.")).unwrap();
+    let b = api.last_body();
+    assert!(b["workflow_run_id"] == rid && b["type"] == "message");
+    assert_eq!(b["data"]["content"][0]["text"], "Stop now.");
+    let err = run(core.send_workflow_run_message(SESSION, rid, "Go")).unwrap_err();
+    let reason = Some("policy".into());
+    assert_eq!(err, MessageDenied { reason });
+    let pos = |e| run(core.journal_entry_position(SESSION, e)).unwrap();
+    assert_eq!(pos("entry"), Some(5));
+    let req = api.taken().pop().unwrap();
+    check_q(&req, "order", "desc");
+    check_q(&req, "after", "entry");
+    assert_eq!((pos("entry"), pos("gone")), (Some(0), None));
     let runs = format!("/v1/workflows/{ID}/runs");
-    let run_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    let steps_path = format!("/v1/scheduled-tasks/{ID}/run-steps");
-    let run = |id: &str| json!({"run_id": id, "plan_id": ID, "is_current": false, "workflow_id": null, "steps": [{"id": "a", "name": "A", "depends_on": []}], "statuses": []});
-    core.transport()
-        .ok(
-            "/v1/workflows",
-            json!({"data": [workflow("A")], "has_more": true, "next_cursor": "n"}).to_string(),
+    let sp = format!("/v1/scheduled-tasks/{ID}/run-steps");
+    let pg = |id: &str| {
+        format!(
+            r#"{{"runs":[{{"run_id":"{id}","plan_id":"{ID}","is_current":false,"workflow_id":null,"steps":[{{"id":"a","name":"A","depends_on":[]}}],"statuses":[]}}],"next_cursor":"{id}"}}"#
         )
-        .ok(
-            "/v1/workflows/shared",
-            json!({"data": [workflow("B")], "next_cursor": null}).to_string(),
-        )
-        .ok(&runs, r#"{"data":[],"next_cursor":"older"}"#)
-        .ok(
-            &format!("{runs}/{run_id}/descendant_runs"),
-            r#"{"data":[],"next_cursor":null}"#,
-        )
-        .enqueue(
-            "GET",
-            &steps_path,
-            vec![
-                Reply::json(
-                    200,
-                    json!({"runs": [run("r1")], "next_cursor": "r1"}).to_string(),
-                ),
-                Reply::json(
-                    200,
-                    json!({"runs": [run("r2")], "next_cursor": "r2"}).to_string(),
-                ),
-            ],
-        );
-
-    assert_eq!(
-        block_on(core.workflows(Some("c1")))
-            .unwrap()
-            .next_cursor
-            .as_deref(),
-        Some("n")
-    );
-    let req = core.transport().taken().pop().unwrap();
-    assert_eq!(
-        (
-            query_value(&req, "limit").as_deref(),
-            query_value(&req, "after").as_deref()
-        ),
-        (Some("200"), Some("c1"))
-    );
-    assert!(block_on(core.shared_workflows(None)).unwrap().workflows[0].shared_with_me);
-    assert_eq!(
-        block_on(core.workflow(ID)).unwrap_err(),
-        SessionError::HttpStatus { status: 404 }
-    );
-
-    assert_eq!(
-        block_on(core.workflow_runs(ID, Some("b1"), Some(SESSION)))
-            .unwrap()
-            .next_cursor
-            .as_deref(),
-        Some("older")
-    );
-    block_on(core.workflow_run_descendants(ID, run_id, SESSION, Some("d1"))).unwrap();
-    let desc_req = core.transport().taken().pop().unwrap();
-    assert_eq!(
-        (
-            query_value(&desc_req, "after").as_deref(),
-            query_value(&desc_req, "session_id").as_deref()
-        ),
-        (Some("d1"), Some(SESSION))
-    );
-
-    let ids: Vec<_> = block_on(core.automation_run_steps(ID))
-        .unwrap()
-        .into_iter()
-        .map(|r| r.run_id)
-        .collect();
-    assert_eq!(ids, ["r1", "r2"], "stops after two pages");
-    let reqs: Vec<_> = core
-        .transport()
-        .taken()
-        .into_iter()
-        .filter(|r| path_of(r) == steps_path)
-        .collect();
-    assert_eq!(
-        (
-            query_value(&reqs[0], "limit").as_deref(),
-            query_value(&reqs[1], "after").as_deref()
-        ),
-        (Some("50"), Some("r1"))
-    );
-}
-
-#[test]
-fn draft_clone_and_delete_contracts() {
-    let core = connected(RouteTransport::local());
-    assert!(matches!(
-        block_on(core.create_workflow_draft("  ", "Do it")),
-        Err(SessionError::InvalidInput { .. })
-    ));
-    assert_eq!(core.transport().writes(), []);
-
-    core.transport().ok(
-        &format!("/v1/workflows/{ID}"),
-        workflow("Triage").to_string(),
-    );
-    core.transport().enqueue(
-        "POST",
-        "/v1/workflows",
-        vec![
-            Reply::json(200, workflow("Fix flaky").to_string()),
-            Reply::json(409, r#"{"detail":"taken"}"#),
-            Reply::json(200, workflow("Triage (copy 2)").to_string()),
-        ],
-    );
-    assert_eq!(
-        block_on(core.create_workflow_draft(" Fix flaky ", " Rerun "))
-            .unwrap()
-            .workflow
-            .name,
-        "Fix flaky"
-    );
-    assert_eq!(
-        block_on(core.clone_workflow(ID)).unwrap().workflow.name,
-        "Triage (copy 2)"
-    );
-    let bodies = core.transport().write_bodies();
-    assert_eq!(
-        bodies[0],
-        json!({"name": "Fix flaky", "description": "Rerun", "steps": []})
-    );
-    assert_eq!(
-        (&bodies[1]["name"], &bodies[2]["name"]),
-        (&json!("Triage (copy)"), &json!("Triage (copy 2)"))
-    );
-
-    core.transport().ok(
-        &format!("/v1/workflows/{ID}"),
-        json!({"id": ID, "deleted": true}).to_string(),
-    );
-    block_on(core.delete_workflow(ID)).unwrap();
-    let del = core.transport().writes().pop().unwrap();
-    assert_eq!(del.method, "DELETE");
-    assert_eq!(path_of(&del), format!("/v1/workflows/{ID}"));
-}
-
-#[test]
-fn save_plan_description_and_planning_session_patches() {
-    let core = connected(RouteTransport::local());
-    let path = format!("/v1/workflows/{ID}");
-    let write = DescriptionWrite {
-        description: "New".to_owned(),
-        expected_description: "Old".to_owned(),
-        description_source: "plan-3".to_owned(),
     };
-    core.transport().enqueue("PATCH", &path, vec![
-        Reply::json(422, json!({"detail": [{"type": "extra_forbidden", "loc": ["body", "expected_description"]}]}).to_string()),
-        Reply::json(200, workflow("Triage").to_string()),
-        Reply::json(200, workflow("Triage").to_string()),
-        Reply::json(200, workflow("Triage").to_string()),
-    ]);
-    block_on(core.save_workflow_plan(ID, &[step()], Some(&write))).unwrap();
-    block_on(core.save_workflow_description(ID, " Mine ")).unwrap();
-    block_on(core.set_workflow_planning_session(ID, SESSION)).unwrap();
-    assert!(matches!(
-        block_on(core.save_workflow_description(ID, " ")),
-        Err(SessionError::InvalidInput { .. })
-    ));
-    let bodies = core.transport().write_bodies();
-    assert_eq!(
-        (
-            &bodies[0]["expected_description"],
-            &bodies[0]["description_source"]
-        ),
-        (&json!("Old"), &json!("plan-3"))
+    let w_a = format!(
+        r#"{{"data":[{}],"has_more":true,"next_cursor":"n"}}"#,
+        workflow("A")
     );
+    let w_b = format!(r#"{{"data":[{}],"next_cursor":null}}"#, workflow("B"));
+    let desc_p = format!("{runs}/{rid}/descendant_runs");
+    api.ok("/v1/workflows", w_a).ok("/v1/workflows/shared", w_b);
+    api.ok(&runs, r#"{"data":[],"next_cursor":"older"}"#);
+    api.ok(&desc_p, r#"{"data":[],"next_cursor":null}"#);
+    api.queue_ok("GET", &sp, [pg("r1"), pg("r2")]);
+    let listed = run(core.workflows(Some("c1"))).unwrap();
+    assert_eq!(listed.next_cursor.as_deref(), Some("n"));
+    let req = api.taken().pop().unwrap();
+    check_q(&req, "limit", "200");
+    check_q(&req, "after", "c1");
+    assert!(run(core.shared_workflows(None)).unwrap().workflows[0].shared_with_me);
     assert_eq!(
-        bodies[1],
-        json!({"steps": [{"id": "a", "name": "A", "goal": "Do A", "depends_on": []}]})
+        run(core.workflow(ID)).unwrap_err(),
+        HttpStatus { status: 404 }
     );
-    assert_eq!(bodies[2], json!({"description": "Mine"}));
-    assert_eq!(bodies[3], json!({"planning_session_id": SESSION}));
+    let r = run(core.workflow_runs(ID, Some("b1"), Some(SESSION))).unwrap();
+    assert_eq!(r.next_cursor.as_deref(), Some("older"));
+    run(core.workflow_run_descendants(ID, rid, SESSION, Some("d1"))).unwrap();
+    let dreq = api.taken().pop().unwrap();
+    check_q(&dreq, "after", "d1");
+    check_q(&dreq, "session_id", SESSION);
+    let steps = run(core.automation_run_steps(ID)).unwrap();
+    let ids: Vec<_> = steps.into_iter().map(|x| x.run_id).collect();
+    assert_eq!(ids, ["r1", "r2"], "stops after two pages");
+    let all = api.taken();
+    let reqs: Vec<_> = all.iter().filter(|r| path_of(r) == sp).collect();
+    check_q(reqs[0], "limit", "50");
+    check_q(reqs[1], "after", "r1");
 }
 
 #[test]
-fn grants_list_add_and_remove_read_access() {
+fn draft_clone_delete_plan_patches_and_grants() {
     let core = connected(RouteTransport::local());
-    let path = format!("/v1/workflows/{ID}/permissions");
-    core.transport().ok(&path, r#"{"permissions":[{"user_id":"owner","level":4},{"user_id":"ada@example.com","display_name":"Ada","level":1}],"next_cursor":null}"#);
-    let grants = block_on(core.workflow_grants(ID)).unwrap();
-    assert_eq!((grants.len(), grants[0].display_name.as_str()), (1, "Ada"));
-    block_on(core.grant_workflow_access(ID, " bob@example.com ")).unwrap();
-    let put = core.transport().writes().pop().unwrap();
-    assert_eq!(
-        (put.method.as_str(), body_json(&put)),
-        ("PUT", json!({"user_id": "bob@example.com", "level": 1}))
+    let api = core.transport();
+    let path = format!("/v1/workflows/{ID}");
+    let blank = run(core.create_workflow_draft("  ", "Do it"));
+    assert!(matches!(blank, Err(InvalidInput { .. })));
+    assert_eq!(api.writes(), []);
+    let (w1, w2) = (workflow("Fix flaky"), workflow("Triage (copy 2)"));
+    let responses = [(200, w1), (409, r#"{"detail":"taken"}"#.into()), (200, w2)];
+    api.ok(&path, workflow("Triage"))
+        .queue("POST", "/v1/workflows", responses);
+    let draft_name = run(core.create_workflow_draft(" Fix flaky ", " Rerun "))
+        .unwrap()
+        .workflow
+        .name;
+    let clone_name = run(core.clone_workflow(ID)).unwrap().workflow.name;
+    assert!(draft_name == "Fix flaky" && clone_name == "Triage (copy 2)");
+    let bodies = api.write_bodies();
+    let b0 = json_str(r#"{"name":"Fix flaky","description":"Rerun","steps":[]}"#);
+    assert!(
+        bodies[0] == b0
+            && bodies[1]["name"] == "Triage (copy)"
+            && bodies[2]["name"] == "Triage (copy 2)"
     );
-    core.transport()
-        .ok(&format!("{path}/bob@example.com"), "{}");
-    block_on(core.revoke_workflow_access(ID, "bob@example.com")).unwrap();
-    assert_eq!(
-        path_of(&core.transport().writes().pop().unwrap()),
-        format!("{path}/bob@example.com")
+    let del_ok = format!(r#"{{"id":"{ID}","deleted":true}}"#);
+    api.on_ok("DELETE", &path, del_ok);
+    run(core.delete_workflow(ID)).unwrap();
+    let del = api.writes().pop().unwrap();
+    assert!(del.method == "DELETE" && path_of(&del) == path);
+    let desc_write = DescriptionWrite {
+        description: "New".into(),
+        expected_description: "Old".into(),
+        description_source: "plan-3".into(),
+    };
+    let step = PlanStep {
+        id: "a".into(),
+        name: "A".into(),
+        goal: Some("Do A".into()),
+        depends_on: Vec::new(),
+    };
+    let extra = r#"{"detail":[{"type":"extra_forbidden","loc":["body","expected_description"]}]}"#
+        .to_owned();
+    let triage = workflow("Triage");
+    let pq = [
+        (422, extra),
+        (200, triage.clone()),
+        (200, triage.clone()),
+        (200, triage),
+    ];
+    api.queue("PATCH", &path, pq);
+    run(core.save_workflow_plan(ID, &[step], Some(&desc_write))).unwrap();
+    run(core.save_workflow_description(ID, " Mine ")).unwrap();
+    run(core.set_workflow_planning_session(ID, SESSION)).unwrap();
+    let empty_d = run(core.save_workflow_description(ID, " "));
+    assert!(matches!(empty_d, Err(InvalidInput { .. })));
+    let all = api.write_bodies();
+    let plan_bodies = &all[all.len() - 4..];
+    assert!(
+        plan_bodies[0]["expected_description"] == "Old"
+            && plan_bodies[0]["description_source"] == "plan-3"
     );
+    let b1 = json_str(r#"{"steps":[{"id":"a","name":"A","goal":"Do A","depends_on":[]}]}"#);
+    let b2 = json_str(r#"{"description":"Mine"}"#);
+    let b3 = json_str(&format!(r#"{{"planning_session_id":"{SESSION}"}}"#));
+    assert_eq!(plan_bodies[1..], [b1, b2, b3]);
+    let perms = format!("{path}/permissions");
+    let list = r#"{"permissions":[{"user_id":"owner","level":4},{"user_id":"ada@example.com","display_name":"Ada","level":1}],"next_cursor":null}"#;
+    api.ok(&perms, list)
+        .ok(&format!("{perms}/bob@example.com"), "{}");
+    let grants = run(core.workflow_grants(ID)).unwrap();
+    assert!(grants.len() == 1 && grants[0].display_name == "Ada");
+    run(core.grant_workflow_access(ID, " bob@example.com ")).unwrap();
+    let put = api.writes().pop().unwrap();
+    let grant_payload = json_str(r#"{"user_id":"bob@example.com","level":1}"#);
+    assert!(put.method == "PUT" && api.last_body() == grant_payload);
+    run(core.revoke_workflow_access(ID, "bob@example.com")).unwrap();
+    let revoke_path = api.write_paths().pop().unwrap();
+    assert_eq!(revoke_path, format!("{perms}/bob@example.com"));
 }

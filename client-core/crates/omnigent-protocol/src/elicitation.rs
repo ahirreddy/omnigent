@@ -285,25 +285,20 @@ mod tests {
     fn every_fixture_request_decodes_with_its_extras() {
         let mut count = 0;
         for (path, values) in all_fixtures() {
-            for value in values {
-                let mut stack = vec![value];
-                while let Some(value) = stack.pop() {
-                    match value {
-                        Value::Object(fields) => {
-                            if fields.contains_key("elicitation_id")
-                                && fields.contains_key("params")
-                            {
-                                let request =
-                                    ElicitationRequest::from_value(Value::Object(fields.clone()))
-                                        .unwrap_or_else(|error| panic!("{path}: {error}"));
-                                assert_ne!(request.elicitation_id, "");
-                                count += 1;
-                            }
-                            stack.extend(fields.into_iter().map(|(_, value)| value));
+            let mut stack = values;
+            while let Some(value) = stack.pop() {
+                match value {
+                    Value::Object(fields) => {
+                        if fields.contains_key("elicitation_id") && fields.contains_key("params") {
+                            let req = ElicitationRequest::from_value(Value::Object(fields.clone()))
+                                .unwrap_or_else(|e| panic!("{path}: {e}"));
+                            assert_ne!(req.elicitation_id, "");
+                            count += 1;
                         }
-                        Value::Array(values) => stack.extend(values),
-                        _ => {}
+                        stack.extend(fields.into_values());
                     }
+                    Value::Array(vals) => stack.extend(vals),
+                    _ => {}
                 }
             }
         }
@@ -314,6 +309,7 @@ mod tests {
     fn request_validation_resolutions_result_and_lookup() {
         use ElicitationResolution as R;
         use ElicitationValue as V;
+
         let raw = json!({"elicitation_id": "p1", "params": {"command": "swift test", "requestedSchema": "raw", "target_session_id": "child"}});
         let req = ElicitationRequest::from_value(raw).unwrap();
         assert_eq!(req.params.mode, ElicitationMode::Form);
@@ -348,16 +344,17 @@ mod tests {
         );
         assert_eq!(res(r#"{"elicitation_id":"e"}"#), R::AnsweredElsewhere);
 
+        let content = BTreeMap::from([
+            ("n".into(), V::Text("O".into())),
+            ("i".into(), V::Integer(2)),
+            ("f".into(), V::Number(0.5)),
+            ("b".into(), V::Bool(false)),
+            ("l".into(), V::TextList(vec!["a".into()])),
+            ("z".into(), V::Null),
+        ]);
         let body = ElicitationResult {
             action: ElicitationAction::Accept,
-            content: Some(BTreeMap::from([
-                ("n".into(), V::Text("O".into())),
-                ("i".into(), V::Integer(2)),
-                ("f".into(), V::Number(0.5)),
-                ("b".into(), V::Bool(false)),
-                ("l".into(), V::TextList(vec!["a".into()])),
-                ("z".into(), V::Null),
-            ])),
+            content: Some(content),
             meta: None,
         };
         let enc = serde_json::to_value(&body).unwrap();

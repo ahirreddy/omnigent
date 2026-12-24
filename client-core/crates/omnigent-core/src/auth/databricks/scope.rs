@@ -142,9 +142,8 @@ mod tests {
     #[test]
     fn scope_canonicalizes_isolates_org_and_client_and_validates_org_query() {
         let base = format!("https://dbc-123.cloud.{WORKSPACE_DOMAIN}");
-        let legacy = scope(&format!(
-            "https://DBC-123.cloud.{WORKSPACE_DOMAIN}:443/omnigent?view=chat#view"
-        ));
+        let raw = format!("https://DBC-123.cloud.{WORKSPACE_DOMAIN}:443/omnigent?view=chat#view");
+        let legacy = scope(&raw);
         assert_eq!(legacy, scope(&base));
         assert_eq!(
             legacy.store_key().namespace,
@@ -154,11 +153,9 @@ mod tests {
             legacy.account(),
             format!("{}:{base}test-client", base.len())
         );
-        assert_ne!(
-            legacy,
-            CredentialScope::new(&Url::parse(&base).unwrap(), &config_with("other-client"))
-                .unwrap()
-        );
+        let other_cli =
+            CredentialScope::new(&Url::parse(&base).unwrap(), &config_with("other-client"));
+        assert_ne!(legacy, other_cli.unwrap());
         assert_ne!(
             legacy,
             scope(&format!("https://adb-123.{AZURE_WORKSPACE_DOMAIN}"))
@@ -166,8 +163,7 @@ mod tests {
 
         let org1 = scope(&format!("{base}/omnigent?o=123"));
         let org1_same = scope(&format!("{base}/omnigent/c/abc?view=chat&o=123#frag"));
-        assert_eq!(org1, org1_same);
-        assert_eq!(org1.workspace_id(), Some("123"));
+        assert_eq!((&org1, org1.workspace_id()), (&org1_same, Some("123")));
         assert_eq!(
             org1.account(),
             format!("o:3:123:{}:{base}test-client", base.len())
@@ -177,12 +173,11 @@ mod tests {
             scope(&format!("{base}/omnigent?o=456")).account()
         );
 
+        let cfg = config_with("test-client");
         for bad in ["o=", "o=123&o=456", "o=abc", "o=-1"] {
+            let u = Url::parse(&format!("{base}/omnigent?{bad}")).unwrap();
             assert_eq!(
-                CredentialScope::new(
-                    &Url::parse(&format!("{base}/omnigent?{bad}")).unwrap(),
-                    &config_with("test-client")
-                ),
+                CredentialScope::new(&u, &cfg),
                 Err(DatabricksError::InvalidWorkspace),
                 "{bad}"
             );

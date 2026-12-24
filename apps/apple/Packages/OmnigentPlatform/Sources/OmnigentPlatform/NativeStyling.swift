@@ -37,6 +37,35 @@ extension NativeColor {
     #endif
   }
 
+  /// Primary window or canvas background color.
+  public static var windowBackground: NativeColor {
+    #if os(macOS)
+      .windowBackgroundColor
+    #else
+      .systemBackground
+    #endif
+  }
+
+  /// Grouped settings row surface fill color.
+  public static var groupedSurfaceFill: NativeColor {
+    #if os(macOS)
+      .controlBackgroundColor
+    #else
+      .secondarySystemGroupedBackground
+    #endif
+  }
+
+  /// Creates a color in the sRGB color space across AppKit and UIKit.
+  public static func sRGB(
+    red: CGFloat, green: CGFloat, blue: CGFloat, alpha: CGFloat = 1
+  ) -> NativeColor {
+    #if os(macOS)
+      NSColor(srgbRed: red, green: green, blue: blue, alpha: alpha)
+    #else
+      UIColor(red: red, green: green, blue: blue, alpha: alpha)
+    #endif
+  }
+
   /// Subtle quaternary fill for hover and badge backdrops.
   public static var quaternaryFill: NativeColor { .quaternarySystemFill }
 

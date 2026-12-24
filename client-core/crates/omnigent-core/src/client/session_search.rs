@@ -159,109 +159,66 @@ mod tests {
     use futures::executor::block_on;
 
     use super::SearchScope;
+    use crate::client::SessionError;
     use crate::client::test_support::{RouteTransport, connected, path_of, query_value};
 
     #[test]
-    fn a_title_search_says_so_and_an_unreadable_list_is_reported() {
-        let transport = RouteTransport::local();
-        transport.ok("/v1/sessions", "[5]");
-        let core = connected(transport);
-        assert!(matches!(
-            block_on(core.search_sessions("x", SearchScope::Title, 10)),
-            Err(crate::client::SessionError::MalformedResponse { detail })
-                if detail.contains("search_query")
-        ));
-        let request = core.transport().taken().pop().unwrap();
-        assert_eq!(path_of(&request), "/v1/sessions");
-        assert_eq!(
-            query_value(&request, "search_scope").as_deref(),
-            Some("title")
+    fn search_scopes_recents_paging_and_validation() {
+        let t = RouteTransport::local();
+        t.ok("/v1/sessions", "[5]");
+        let c = connected(t);
+        assert!(
+            matches!(block_on(c.search_sessions("x", SearchScope::Title, 10)), Err(SessionError::MalformedResponse { detail }) if detail.contains("search_query"))
         );
-    }
+        let r = c.transport().taken().pop().unwrap();
+        assert_eq!(
+            (
+                path_of(&r).as_str(),
+                query_value(&r, "search_scope").as_deref()
+            ),
+            ("/v1/sessions", Some("title"))
+        );
 
-    #[test]
-    fn palette_recents_include_archived_and_do_not_search_for_an_empty_string() {
-        let transport = RouteTransport::local();
-        transport.ok(
-            "/v1/sessions",
-            r#"{"data":[{"id":"a","title":"Archived","archived":true,"status":"idle","created_at":1,"pull_requests_synced":true}],"has_more":false}"#,
-        );
-        let core = connected(transport);
-        let recent = block_on(core.recent_palette_sessions(5)).unwrap();
-        assert!(recent[0].is_archived && recent[0].pull_requests_synced);
-        let request = core.transport().taken().pop().unwrap();
-        assert_eq!(
-            query_value(&request, "include_archived").as_deref(),
-            Some("true")
-        );
-        assert_eq!(query_value(&request, "limit").as_deref(), Some("5"));
-        assert_eq!(
-            query_value(&request, "sort_by").as_deref(),
-            Some("updated_at")
-        );
-        assert_eq!(query_value(&request, "search_query"), None);
-    }
+        c.transport().ok("/v1/sessions", r#"{"data":[{"id":"a","title":"Archived","archived":true,"status":"idle","created_at":1,"pull_requests_synced":true}],"has_more":false}"#);
+        let rec = block_on(c.recent_palette_sessions(5)).unwrap();
+        assert!(rec[0].is_archived && rec[0].pull_requests_synced);
+        let r = c.transport().taken().pop().unwrap();
+        assert_eq!(query_value(&r, "include_archived").as_deref(), Some("true"));
+        assert_eq!(query_value(&r, "limit").as_deref(), Some("5"));
+        assert_eq!(query_value(&r, "sort_by").as_deref(), Some("updated_at"));
+        assert_eq!(query_value(&r, "search_query"), None);
 
-    #[test]
-    fn content_search_sends_the_scope_and_keeps_the_snippet() {
-        let transport = RouteTransport::local();
-        transport.ok(
-            "/v1/sessions",
-            r#"{"data":[{"id":"a","status":"idle","created_at":1,"title":"Deploy","search_snippet":"...the rollout..."}],"has_more":false}"#,
-        );
-        let core = connected(transport);
-        let found = block_on(core.search_sessions(" rollout ", SearchScope::Content, 10)).unwrap();
+        c.transport().ok("/v1/sessions", r#"{"data":[{"id":"a","status":"idle","created_at":1,"title":"Deploy","search_snippet":"...the rollout..."}],"has_more":false}"#);
+        let found = block_on(c.search_sessions(" rollout ", SearchScope::Content, 10)).unwrap();
         assert_eq!(found[0].preview, "...the rollout...");
-        let request = core
-            .transport()
-            .taken()
-            .into_iter()
-            .rfind(|request| path_of(request) == "/v1/sessions")
-            .unwrap();
+        let r = c.transport().taken().pop().unwrap();
+        assert_eq!(query_value(&r, "search_query").as_deref(), Some("rollout"));
+        assert_eq!(query_value(&r, "search_scope").as_deref(), Some("content"));
+        let before = c.transport().taken().len();
         assert_eq!(
-            query_value(&request, "search_query").as_deref(),
-            Some("rollout")
-        );
-        assert_eq!(
-            query_value(&request, "search_scope").as_deref(),
-            Some("content")
-        );
-        let before = core.transport().taken().len();
-        assert_eq!(
-            block_on(core.search_sessions("  ", SearchScope::Title, 10)),
+            block_on(c.search_sessions("  ", SearchScope::Title, 10)),
             Ok(vec![])
         );
-        assert_eq!(core.transport().taken().len(), before);
-    }
+        assert_eq!(c.transport().taken().len(), before);
 
-    #[test]
-    fn a_search_page_leaves_archived_out_when_asked_and_names_the_next_page() {
-        let transport = RouteTransport::local();
-        transport.ok(
-            "/v1/sessions",
-            r#"{"data":[{"id":"a","status":"idle","created_at":1,"title":"Lead"}],"has_more":true,"last_id":"a"}"#,
-        );
-        let core = connected(transport);
+        c.transport().ok("/v1/sessions", r#"{"data":[{"id":"a","status":"idle","created_at":1,"title":"Lead"}],"has_more":true,"last_id":"a"}"#);
         let page =
-            block_on(core.search_session_page("lead", SearchScope::Title, false, Some("z"), 20))
+            block_on(c.search_session_page("lead", SearchScope::Title, false, Some("z"), 20))
                 .unwrap();
-        assert_eq!(page.sessions.len(), 1);
-        assert_eq!(page.next_cursor.as_deref(), Some("a"));
-        let request = core
-            .transport()
-            .taken()
-            .into_iter()
-            .rfind(|request| path_of(request) == "/v1/sessions")
-            .unwrap();
         assert_eq!(
-            query_value(&request, "include_archived").as_deref(),
+            (page.sessions.len(), page.next_cursor.as_deref()),
+            (1, Some("a"))
+        );
+        let r = c.transport().taken().pop().unwrap();
+        assert_eq!(
+            query_value(&r, "include_archived").as_deref(),
             Some("false")
         );
-        assert_eq!(query_value(&request, "after").as_deref(), Some("z"));
-        assert_eq!(query_value(&request, "limit").as_deref(), Some("20"));
+        assert_eq!(query_value(&r, "after").as_deref(), Some("z"));
+        assert_eq!(query_value(&r, "limit").as_deref(), Some("20"));
         assert!(matches!(
-            block_on(core.search_session_page("lead", SearchScope::Title, false, Some(""), 20)),
-            Err(crate::client::SessionError::InvalidPagination)
+            block_on(c.search_session_page("lead", SearchScope::Title, false, Some(""), 20)),
+            Err(SessionError::InvalidPagination)
         ));
     }
 }

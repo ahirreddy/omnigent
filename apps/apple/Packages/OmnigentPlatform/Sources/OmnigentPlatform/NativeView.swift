@@ -86,7 +86,6 @@ extension NativeValue {
 @MainActor
 public protocol NativeContextKey {
   associatedtype Value
-  /// Used for standalone views.
   static var defaultValue: Value { get }
 }
 

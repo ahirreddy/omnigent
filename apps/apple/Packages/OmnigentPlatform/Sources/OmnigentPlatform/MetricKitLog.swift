@@ -3,10 +3,6 @@
   import MetricKit
   import OSLog
 
-  /// Logs MetricKit's payloads (hitch-time ratios, launch and resume times, hangs) under
-  /// ``FrameMonitor/subsystem`` while the frame monitor runs. The system delivers them about once
-  /// a day on a device, and on demand from Xcode's Debug > Simulate MetricKit Payloads; the
-  /// simulator never sends them on its own.
   final class MetricKitLog: NSObject, MXMetricManagerSubscriber {
     private static let logger = Logger(subsystem: FrameMonitor.subsystem, category: "metrickit")
 
@@ -26,7 +22,6 @@
       logger.notice("\(line, privacy: .public)")
     }
 
-    /// What one payload logs, or `nil` when its JSON isn't UTF-8.
     static func logLine(_ kind: String, _ json: Data) -> String? {
       String(bytes: json, encoding: .utf8).map { "\(kind) \($0)" }
     }

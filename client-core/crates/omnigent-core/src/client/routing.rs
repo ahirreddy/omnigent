@@ -339,247 +339,192 @@ mod tests {
     fn labels(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         pairs
             .iter()
-            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect()
     }
 
     #[test]
-    fn a_folder_skill_read_is_addressed_to_the_host_it_names() {
-        let routing = ReplicaRouting::default();
-        let addressing = routing.address(
+    fn session_ancestors_and_skill_routing() {
+        use Reported as R;
+
+        let mut rt = ReplicaRouting::default();
+        let q_host = [("host_id", "host_b".into()), ("session_id", String::new())];
+        let a = rt.address("GET", "/v1/skills", &q_host, None);
+        assert_eq!(
+            (a.host.as_deref(), a.unresolved_session),
+            (Some("host_b"), None)
+        );
+        let unk = rt.address(
             "GET",
             "/v1/skills",
-            &[
-                ("host_id", "host_b".to_owned()),
-                ("session_id", String::new()),
-            ],
+            &[("session_id", "conv_child".into())],
             None,
         );
-        assert_eq!(addressing.host.as_deref(), Some("host_b"));
-    }
+        assert_eq!(
+            (unk.host, unk.unresolved_session.as_deref()),
+            (None, Some("conv_child"))
+        );
 
-    #[test]
-    fn a_move_into_a_sandbox_goes_where_the_new_sandbox_lives() {
-        let mut routing = ReplicaRouting::default();
-        routing.record("conv_a", Reported::Value("host_a"), Reported::Unsaid, None);
-        let body = serde_json::json!({"sandbox_provider": "modal", "host_id": "host_new"});
-        let moved = routing.address("POST", "/v1/sessions/conv_a/managed-host", &[], Some(&body));
-        assert_eq!(moved.host.as_deref(), Some("host_new"));
-        let unminted = serde_json::json!({"sandbox_provider": "modal"});
-        let moved = routing.address(
-            "POST",
-            "/v1/sessions/conv_a/managed-host",
-            &[],
-            Some(&unminted),
-        );
-        assert_eq!(moved.host, None);
-        let released = routing.address("PATCH", "/v1/sessions/conv_a", &[], Some(&body));
-        assert_eq!(released.host.as_deref(), Some("host_a"));
-    }
+        for (m, p, ok) in [
+            ("POST", "/v1/sessions", true),
+            ("POST", "/v1/imports/local", true),
+            ("POST", "/v1/imports/local/scan", true),
+            ("GET", "/v1/sessions", false),
+            ("POST", "/v1/imports", false),
+        ] {
+            assert_eq!(is_body_host_keyed(m, p), ok);
+        }
 
-    #[test]
-    fn creates_and_imports_name_their_host_in_the_body() {
-        assert!(is_body_host_keyed("POST", "/v1/sessions"));
-        assert!(is_body_host_keyed("POST", "/v1/imports/local"));
-        assert!(is_body_host_keyed("POST", "/v1/imports/local/scan"));
-        assert!(!is_body_host_keyed("GET", "/v1/sessions"));
-        assert!(!is_body_host_keyed("POST", "/v1/imports"));
-    }
-
-    #[test]
-    fn session_routes_key_by_the_sessions_host_or_its_ancestors() {
-        let mut routing = ReplicaRouting::default();
-        routing.record("conv_a", Reported::Value("host_a"), Reported::Unsaid, None);
-        routing.record(
-            "conv_child",
-            Reported::Cleared,
-            Reported::Value("conv_a"),
-            None,
-        );
-        routing.record(
-            "conv_side",
-            Reported::Unsaid,
-            Reported::Unsaid,
-            Some(&labels(&[(SIDE_CHAT_SOURCE_LABEL, "conv_child")])),
-        );
-        routing.record(
-            "conv_new",
-            Reported::Cleared,
-            Reported::Unsaid,
-            Some(&labels(&[(REQUESTED_HOST_LABEL, "host_new")])),
-        );
-        for (session, host) in [
+        let side = labels(&[(SIDE_CHAT_SOURCE_LABEL, "conv_child")]);
+        let req_h = labels(&[(REQUESTED_HOST_LABEL, "host_new")]);
+        rt.record("conv_a", R::Value("host_a"), R::Unsaid, None);
+        rt.record("conv_child", R::Cleared, R::Value("conv_a"), None);
+        rt.record("conv_side", R::Unsaid, R::Unsaid, Some(&side));
+        rt.record("conv_new", R::Cleared, R::Unsaid, Some(&req_h));
+        for (sid, h) in [
             ("conv_a", Some("host_a")),
             ("conv_child", Some("host_a")),
             ("conv_side", Some("host_a")),
             ("conv_new", Some("host_new")),
             ("conv_unknown", None),
         ] {
-            let address =
-                routing.address("GET", &format!("/v1/sessions/{session}/items"), &[], None);
-            assert_eq!(address.host.as_deref(), host, "{session}");
-            assert_eq!(address.keyed, host.is_some(), "{session}");
+            let ad = rt.address("GET", &format!("/v1/sessions/{sid}/items"), &[], None);
+            assert_eq!((ad.host.as_deref(), ad.keyed), (h, h.is_some()), "{sid}");
         }
-        let unknown = routing.address("GET", "/v1/sessions/conv_unknown/items", &[], None);
-        assert_eq!(unknown.unresolved_session.as_deref(), Some("conv_unknown"));
-        let snapshot = routing.address("GET", "/v1/sessions/conv_unknown", &[], None);
+        let g = |p| rt.address("GET", p, &[], None);
         assert_eq!(
-            snapshot.unresolved_session, None,
-            "the snapshot is host-agnostic"
+            g("/v1/sessions/conv_unknown/items")
+                .unresolved_session
+                .as_deref(),
+            Some("conv_unknown")
         );
-
-        // A cycle ends the walk.
-        routing.record("conv_x", Reported::Cleared, Reported::Value("conv_y"), None);
-        routing.record("conv_y", Reported::Cleared, Reported::Value("conv_x"), None);
-        assert_eq!(routing.session_host("conv_x"), None);
+        assert_eq!(g("/v1/sessions/conv_unknown").unresolved_session, None);
+        rt.record("conv_x", R::Cleared, R::Value("conv_y"), None);
+        rt.record("conv_y", R::Cleared, R::Value("conv_x"), None);
+        assert_eq!(rt.session_host("conv_x"), None);
     }
 
     #[test]
-    fn a_child_listed_under_its_parent_routes_by_the_parents_host() {
-        let mut routing = ReplicaRouting::default();
-        routing.record("conv_a", Reported::Value("host_a"), Reported::Unsaid, None);
-        assert!(routing.needs_lookup("conv_child"));
-        routing.mark_hostless("conv_child");
+    fn parent_lookup_sandbox_and_keyless() {
+        use Reported as R;
+        use serde_json::json;
+
+        let mut tr = ReplicaRouting::default();
+        tr.record("conv_a", R::Value("host_a"), R::Unsaid, None);
+        assert!(tr.needs_lookup("conv_child"));
+        tr.mark_hostless("conv_child");
+        assert!(!tr.needs_lookup("conv_child"));
+        tr.record_parent("conv_child", "conv_a");
+        assert_eq!(tr.session_host("conv_child"), Some("host_a"));
+        assert!(!tr.needs_lookup("conv_child"));
+        let st = tr.address("GET", "/v1/sessions/conv_child/stream", &[], None);
+        assert_eq!(
+            (st.host.as_deref(), st.keyed, st.unresolved_session),
+            (Some("host_a"), true, None)
+        );
+        tr.mark_hostless("conv_gc");
+        tr.record_parent("conv_gc", "conv_unknown");
+        assert!(tr.needs_lookup("conv_gc"));
+        for (c, p) in [("conv_a", "conv_a"), ("", "conv_a"), ("conv_x", "")] {
+            tr.record_parent(c, p);
+        }
+        assert_eq!((tr.parent("conv_a"), tr.parent("conv_x")), (None, None));
+        tr.record_ancestor("conv_child", "conv_other");
+        tr.record_ancestor("conv_deep", "conv_a");
+        assert_eq!(
+            (tr.parent("conv_child"), tr.session_host("conv_deep")),
+            (Some("conv_a"), Some("host_a"))
+        );
+
+        let body = json!({"sandbox_provider": "modal", "host_id": "host_new"});
+        let unm = json!({"sandbox_provider": "modal"});
+        let mh = "/v1/sessions/conv_a/managed-host";
+        assert_eq!(
+            tr.address("POST", mh, &[], Some(&body)).host.as_deref(),
+            Some("host_new")
+        );
+        assert_eq!(tr.address("POST", mh, &[], Some(&unm)).host, None);
+        assert_eq!(
+            tr.address("PATCH", "/v1/sessions/conv_a", &[], Some(&body))
+                .host
+                .as_deref(),
+            Some("host_a")
+        );
+        assert!(tr.addressed_to("host_a").keyed);
+        tr.mark_keyless("host_a");
+        let kl = tr.address("GET", "/v1/sessions/conv_a/items", &[], None);
+        assert_eq!(
+            (
+                kl.host.as_deref(),
+                kl.keyed,
+                tr.addressed_to("host_a").keyed
+            ),
+            (Some("host_a"), false, false)
+        );
+        tr.clear_keyless("host_a");
         assert!(
-            !routing.needs_lookup("conv_child"),
-            "an empty lookup is not repeated"
-        );
-
-        routing.record_parent("conv_child", "conv_a");
-        assert_eq!(routing.session_host("conv_child"), Some("host_a"));
-        assert!(!routing.needs_lookup("conv_child"));
-        let address = routing.address("GET", "/v1/sessions/conv_child/stream", &[], None);
-        assert_eq!(address.host.as_deref(), Some("host_a"));
-        assert!(address.keyed);
-        assert_eq!(address.unresolved_session, None);
-
-        // A child of an unknown parent is looked up again; nonsense links are ignored.
-        routing.mark_hostless("conv_grandchild");
-        routing.record_parent("conv_grandchild", "conv_unknown");
-        assert!(routing.needs_lookup("conv_grandchild"));
-        routing.record_parent("conv_a", "conv_a");
-        routing.record_parent("", "conv_a");
-        routing.record_parent("conv_x", "");
-        assert_eq!(routing.parent("conv_a"), None);
-        assert_eq!(routing.parent("conv_x"), None);
-
-        // A mirrored request's carrying session stands in only while no parent is known.
-        routing.record_ancestor("conv_child", "conv_other");
-        assert_eq!(routing.parent("conv_child"), Some("conv_a"));
-        routing.record_ancestor("conv_deep", "conv_a");
-        assert_eq!(routing.session_host("conv_deep"), Some("host_a"));
-
-        // A host learned later is addressed with or without the key, as the host stands.
-        assert!(routing.addressed_to("host_a").keyed);
-        routing.mark_keyless("host_a");
-        let demoted = routing.addressed_to("host_a");
-        assert_eq!(demoted.host.as_deref(), Some("host_a"));
-        assert!(!demoted.keyed);
-    }
-
-    #[test]
-    fn a_skill_read_for_a_session_with_no_known_host_names_the_session_to_look_up() {
-        let routing = ReplicaRouting::default();
-        let query = [("session_id", "conv_child".to_owned())];
-        let address = routing.address("GET", "/v1/skills", &query, None);
-        assert_eq!(address.host, None);
-        assert_eq!(address.unresolved_session.as_deref(), Some("conv_child"));
-        let by_host = [("host_id", "host_b".to_owned())];
-        let address = routing.address("GET", "/v1/skills", &by_host, None);
-        assert_eq!(address.unresolved_session, None);
-    }
-
-    #[test]
-    fn host_body_and_unscoped_routes() {
-        let mut routing = ReplicaRouting::default();
-        routing.record("conv_1", Reported::Value("host_b"), Reported::Unsaid, None);
-        routing.record("conv_2", Reported::Value("host_b"), Reported::Unsaid, None);
-        routing.record("conv_3", Reported::Value("host_c"), Reported::Unsaid, None);
-        assert_eq!(
-            routing.address("GET", "/v1/sessions", &[], None).host,
-            None,
-            "nothing before the modal is frozen"
-        );
-        routing.resolve_modal();
-        routing.record("conv_4", Reported::Value("host_c"), Reported::Unsaid, None);
-        routing.record("conv_5", Reported::Value("host_c"), Reported::Unsaid, None);
-        routing.resolve_modal();
-        assert_eq!(routing.modal(), Some("host_b"), "frozen at the first list");
-        assert_eq!(
-            routing
-                .address("GET", "/v1/sessions", &[], None)
-                .host
-                .as_deref(),
-            Some("host_b")
-        );
-        assert_eq!(
-            routing
-                .address("GET", "/v1/hosts/host_z/runners", &[], None)
-                .host
-                .as_deref(),
-            Some("host_z")
-        );
-        let create = serde_json::json!({"host_id": "host_q"});
-        assert_eq!(
-            routing
-                .address("POST", "/v1/sessions", &[], Some(&create))
-                .host
-                .as_deref(),
-            Some("host_q")
-        );
-        assert_eq!(
-            routing
-                .address("POST", "/v1/sessions", &[], Some(&serde_json::json!({})))
-                .host,
-            None,
-            "a create without a host stays unkeyed, never the modal"
-        );
-        let managed = serde_json::json!({"host_type": "managed", "host_id": "host_m"});
-        assert_eq!(
-            routing
-                .address("POST", "/v1/sessions/conv_1/fork", &[], Some(&managed))
-                .host
-                .as_deref(),
-            Some("host_m")
-        );
-        assert_eq!(
-            routing
-                .address("POST", "/v1/sessions/conv_1/fork", &[], None)
-                .host
-                .as_deref(),
-            Some("host_b")
-        );
-        let skills = [("session_id", "conv_3".to_owned())];
-        assert_eq!(
-            routing
-                .address("GET", "/v1/skills", &skills, None)
-                .host
-                .as_deref(),
-            Some("host_c")
-        );
-    }
-
-    #[test]
-    fn keyless_hosts_are_addressed_without_the_key() {
-        let mut routing = ReplicaRouting::default();
-        routing.record("conv_a", Reported::Value("host_a"), Reported::Unsaid, None);
-        routing.mark_keyless("host_a");
-        let address = routing.address("GET", "/v1/sessions/conv_a/items", &[], None);
-        assert_eq!(address.host.as_deref(), Some("host_a"));
-        assert!(!address.keyed);
-        routing.clear_keyless("host_a");
-        assert!(
-            routing
-                .address("GET", "/v1/sessions/conv_a/items", &[], None)
+            tr.address("GET", "/v1/sessions/conv_a/items", &[], None)
                 .keyed
         );
     }
 
     #[test]
-    fn wrong_replica_is_the_400_code_only() {
-        let body = br#"{"error":{"code":"wrong_replica","message":"host shell inventory is on another replica"}}"#;
-        assert!(is_wrong_replica(400, body));
-        assert!(!is_wrong_replica(409, body));
+    fn modal_routing_and_wrong_replica() {
+        use Reported as R;
+        use serde_json::json;
+
+        let mut m = ReplicaRouting::default();
+        for (s, h) in [
+            ("conv_1", "host_b"),
+            ("conv_2", "host_b"),
+            ("conv_3", "host_c"),
+        ] {
+            m.record(s, R::Value(h), R::Unsaid, None);
+        }
+        assert_eq!(m.address("GET", "/v1/sessions", &[], None).host, None);
+        m.resolve_modal();
+        for s in ["conv_4", "conv_5"] {
+            m.record(s, R::Value("host_c"), R::Unsaid, None);
+        }
+        m.resolve_modal();
+        assert_eq!(m.modal(), Some("host_b"));
+        let h_of = |meth, p, q: &[(&str, String)], b: Option<&Value>| m.address(meth, p, q, b).host;
+        let q3 = [("session_id", "conv_3".into())];
+        let mgd = json!({"host_type": "managed", "host_id": "host_m"});
+        let hq = json!({"host_id": "host_q"});
+        let empty = json!({});
+        for (meth, p, q, b, want) in [
+            ("GET", "/v1/sessions", &[][..], None, Some("host_b")),
+            (
+                "GET",
+                "/v1/hosts/host_z/runners",
+                &[][..],
+                None,
+                Some("host_z"),
+            ),
+            ("POST", "/v1/sessions", &[][..], Some(&hq), Some("host_q")),
+            ("POST", "/v1/sessions", &[][..], Some(&empty), None),
+            (
+                "POST",
+                "/v1/sessions/conv_1/fork",
+                &[][..],
+                Some(&mgd),
+                Some("host_m"),
+            ),
+            (
+                "POST",
+                "/v1/sessions/conv_1/fork",
+                &[][..],
+                None,
+                Some("host_b"),
+            ),
+            ("GET", "/v1/skills", &q3[..], None, Some("host_c")),
+        ] {
+            assert_eq!(h_of(meth, p, q, b).as_deref(), want, "{meth} {p}");
+        }
+
+        let wr = br#"{"error":{"code":"wrong_replica","message":"elsewhere"}}"#;
+        assert!(is_wrong_replica(400, wr) && !is_wrong_replica(409, wr));
         assert!(!is_wrong_replica(
             400,
             br#"{"error":{"code":"runner_unavailable"}}"#

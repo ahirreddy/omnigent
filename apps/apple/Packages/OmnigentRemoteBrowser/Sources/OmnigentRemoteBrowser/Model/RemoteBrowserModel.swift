@@ -69,7 +69,6 @@ extension RemoteBrowserSnapshot {
   }
 }
 
-/// Commands shared by the AppKit and UIKit page menus.
 struct ChromePageCommand {
   let title: String
   let symbol: String
@@ -94,17 +93,12 @@ struct ChromePageCommand {
   }
 }
 
-/// A server's remote browsers: profiles, tab creation and the attach factory. The app uses the
-/// core (``CoreRemoteBrowserConnector``); previews and tests use ``FixtureRemoteBrowser``.
+/// A server's remote browsers: profiles, tab creation and the attach factory.
 nonisolated public protocol RemoteBrowserConnecting: AnyObject, Sendable {
-  /// The agent machine's browser profiles for a session.
   func profiles(sessionID: String) async throws -> [RemoteBrowserProfile]
-  /// Creates a remote tab.
   func createTab(sessionID: String, url: String?, profile: String?) async throws
     -> RemoteBrowserTab
-  /// Closes a remote tab; one that is already gone counts as closed.
   func closeTab(sessionID: String, tabID: String) async throws
-  /// Attaches to a tab; the driver is idle until `start()`.
   func attach(
     sessionID: String, tabID: String, mode: RemoteBrowserMode, hostID: String?,
     listener: any RemoteBrowserListener
@@ -158,7 +152,6 @@ public final class CoreRemoteBrowserConnector: RemoteBrowserConnecting {
 }
 
 extension CoreError {
-  /// The message of a remote browser error, else the error's description.
   nonisolated var remoteBrowserMessage: String {
     if case .RemoteBrowser(.runnerUnavailable, _, false) = self {
       return "Can’t reach the browser’s host. Check that the host is online and try again."
@@ -171,10 +164,7 @@ extension CoreError {
 /// The remote tab's address pill display, shared with the local browser.
 public typealias RemoteAddressDisplay = BrowserAddressDisplay
 
-/// Safari's collapse on scroll for the remote tab's bars: scrolling the page down collapses the
-/// address pill to the domain and hides the bottom toolbar; scrolling up or reaching the top
-/// brings them back. Driven by the host's scroll reports, since the page is not a local scroll
-/// view.
+/// Safari's collapse on scroll for the remote tab's bars.
 nonisolated public struct RemoteChromeCollapse: Hashable, Sendable {
   /// How far the page must move in one direction before the bars change, in CSS px.
   public static let threshold = 24.0
@@ -183,9 +173,7 @@ nonisolated public struct RemoteChromeCollapse: Hashable, Sendable {
 
   /// Whether the bars are collapsed.
   public private(set) var isCollapsed = false
-  /// The offset where the current movement started.
   private var anchor: Double?
-  /// The layout viewport's height in the last report, to tell a resize from a scroll.
   private var viewportHeight: Double?
 
   /// Expanded.
@@ -238,22 +226,15 @@ nonisolated public struct RemoteChromeCollapse: Hashable, Sendable {
   }
 }
 
-/// Who drives the remote page, from this client's side: what the control button offers and the
-/// line that says so.
+/// Who drives the remote page, from this client's side.
 nonisolated public struct RemoteControlStatus: Hashable, Sendable {
   /// The situation.
   public enum Kind: Hashable, Sendable {
-    /// Not attached yet, reconnecting, or ended.
     case unavailable
-    /// Attached to watch only.
     case viewing
-    /// The agent drives; this client may take over.
     case agentBrowsing
-    /// The agent asked for the user (a sign-in, a CAPTCHA), with its reason.
     case agentNeedsYou(String)
-    /// This client holds control.
     case inControl
-    /// The user holds control from another device.
     case otherDevice
   }
 
@@ -334,17 +315,11 @@ nonisolated public struct RemoteViewportSize: Hashable, Sendable, Codable {
   }
 }
 
-/// How the remote viewport relates to this view while this client holds control (design doc
-/// section 16.1). A per-device preference; it changes nothing while the agent has the tab.
+/// How the remote viewport relates to this view while this client holds control.
 nonisolated public enum RemoteViewportMode: Hashable, Sendable, Codable {
-  /// The remote keeps its size (the agent's), letterboxed to fit.
   case keep
-  /// The remote takes this view's size at DPR 1 (desktop layout), following resizes.
   case fitWindow
-  /// The remote takes a chosen size.
   case fixed(RemoteViewportSize)
-  /// The remote becomes exactly this view: CSS px = points, DPR = screen scale, mobile layout;
-  /// `site` also requests mobile websites (a mobile user agent).
   case mobile(site: Bool)
 
   /// Sizes offered under "Set Remote Size".
@@ -394,12 +369,10 @@ nonisolated public enum RemoteViewportMode: Hashable, Sendable, Codable {
     return false
   }
 
-  /// Double-tap zooms in the desktop modes; mobile pages fit the view, so taps there have no
-  /// double-tap delay (as Safari does for `width=device-width` pages).
+  /// Double-tap zooms in the desktop modes.
   public var allowsDoubleTapZoom: Bool { !isMobile }
 
-  /// Desktop pages draw classic scroll bars whose thumb can be dragged; mobile pages use
-  /// overlay scroll bars, so the client draws its own indicator instead.
+  /// Desktop pages draw classic scroll bars whose thumb can be dragged.
   public var hasPageScrollBars: Bool { !isMobile }
 
   /// A short name for menus and accessibility.
@@ -415,8 +388,7 @@ nonisolated public enum RemoteViewportMode: Hashable, Sendable, Codable {
 
 /// Reads and writes the per-device viewport mode.
 nonisolated public enum RemoteViewportModeDefaults {
-  /// The defaults key; UI tests set it with `-remoteBrowser.viewportMode '"<json>"'` (quoted
-  /// as a plist string, since the argument domain drops an unquoted `{...}`).
+  /// The defaults key.
   public static let key = "remoteBrowser.viewportMode"
 
   /// The saved mode, or `keep`.
@@ -440,7 +412,6 @@ nonisolated public enum RemoteViewportModeDefaults {
     defaults.set(try text(of: try JSONEncoder().encode(mode)), forKey: key)
   }
 
-  /// Encoded JSON as text.
   static func text(of data: Data) throws -> String {
     guard let text = String(bytes: data, encoding: .utf8) else {
       throw CocoaError(.fileWriteInapplicableStringEncoding)
@@ -451,9 +422,7 @@ nonisolated public enum RemoteViewportModeDefaults {
   private static let log = Logger(subsystem: "ai.omnigent.remote-browser", category: "viewport")
 }
 
-/// Native input (the shared `OmnigentInput` values) to the core's remote input records: view
-/// points to CSS pixels, CEF modifier bits to the core's bits, wheel signs to the DOM's, and
-/// macOS key codes to DOM `key` values. The core maps key codes to DOM `code`.
+/// Native input (the shared `OmnigentInput` values) to the core's remote input records.
 nonisolated public enum RemoteInputMapping {
   /// The core's modifier bits for CEF modifier bits.
   public static func modifiers(_ modifiers: InputModifiers) -> RemoteModifiers {

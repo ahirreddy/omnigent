@@ -3,7 +3,6 @@
   import OmnigentCoreFFI
   import OmnigentPlatform
 
-  /// Navigation buttons and the address field retain identity while the stream changes.
   final class RemoteBrowserToolbar: NativeLayoutView {
     private let store: RemoteBrowserStore
     private let back: NativeButton
@@ -54,7 +53,9 @@
         if self.store.isChrome { self.showChromeTabs() } else { self.videoSettings() }
       }
       profile.identify("remote-browser.profile")
-      for child in [back, forward, load, address, viewport, video, server, profile] as [NativeView] {
+      for child in [back, forward, load, address, viewport, video, server, profile]
+        as [NativeView]
+      {
         addSubview(child)
       }
       attachmentDidChange = { [weak self] attached in
@@ -158,6 +159,7 @@
       input.identify("remote-browser.address", label: "Search or enter address")
       addSubview(icon)
       addSubview(input)
+      onAppearanceChange { [weak self] in self?.updateBorder() }
       observation.bind {
         State(url: store.navigation.url, ended: store.navigationDisabled)
       } update: { [weak self] in
@@ -185,11 +187,6 @@
       input.place(
         x: rtl ? 10 : 32, y: floor(rect.midY - height / 2), width: max(0, rect.width - 42),
         height: height)
-      updateBorder()
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-      super.viewDidChangeEffectiveAppearance()
       updateBorder()
     }
 
@@ -244,6 +241,7 @@
       button.onPress = { [weak self] in self?.changeControl() }
       for child in [icon, caption, button, rule] as [NativeView] { addSubview(child) }
       applyBackground()
+      onAppearanceChange { [weak self] in self?.applyBackground() }
       observation.bind {
         RemoteControlStatus(connection: store.snapshot.connection, control: store.snapshot.control)
       } update: { [weak self] in
@@ -251,12 +249,7 @@
       }
     }
 
-    private func applyBackground() { setSurface(background: .windowBackgroundColor) }
-
-    override func viewDidChangeEffectiveAppearance() {
-      super.viewDidChangeEffectiveAppearance()
-      applyBackground()
-    }
+    private func applyBackground() { setSurface(background: .windowBackground) }
 
     private func show(_ state: RemoteControlStatus) {
       isHidden = state.kind == .unavailable

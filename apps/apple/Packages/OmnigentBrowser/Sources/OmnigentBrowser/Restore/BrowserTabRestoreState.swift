@@ -38,8 +38,7 @@ nonisolated public struct BrowserNavigationHistory: Codable, Hashable, Sendable 
     entries.indices.contains(currentIndex) ? entries[currentIndex] : nil
   }
 
-  /// The list as it should be saved: restore placeholders mapped back to their pages, blank
-  /// entries dropped, and at most `maximumSavedEntries` entries around the current one.
+  /// Normalizes history for saving: unwraps placeholders, drops blanks, and caps length.
   public func normalizedForSaving() -> Self {
     var kept: [BrowserNavigationEntry] = []
     var current = 0
@@ -59,23 +58,13 @@ nonisolated public struct BrowserNavigationHistory: Codable, Hashable, Sendable 
   }
 }
 
-/// Rebuilds a back/forward list in an engine that cannot restore one natively (Chromium through
-/// CEF, or WebKit without `interactionState`).
-///
-/// The tab loads `startURL` (an `about:blank` page), then `rebuildScript` adds one same-document
-/// entry per saved page with `history.pushState`, each an `about:blank#omnigent-restore&u=…&t=…`
-/// placeholder, moves to the current one and replaces it with the real page. When the user later
-/// goes back or forward onto a placeholder, the engine loads `about:blank` with that fragment and
-/// `replaceScript` swaps in the real page, so each entry loads only when it is visited. The
-/// scripts run with a user gesture (Chromium's `Runtime.evaluate` sets one, WebKit's evaluation
-/// is user-initiated), so Chromium's history-manipulation intervention does not skip the entries.
+/// Rebuilds back/forward history when an engine cannot restore it natively.
 nonisolated public enum BrowserRestorePlaceholder {
   static let marker = "omnigent-restore"
 
   /// The page a rebuild starts from.
   public static let startURL = makeStartURL()
 
-  /// The literal always parses; the fallback is unreachable.
   private static func makeStartURL() -> URL {
     URL(string: "about:blank#\(marker)") ?? URL(fileURLWithPath: "/")
   }
@@ -107,13 +96,10 @@ nonisolated public enum BrowserRestorePlaceholder {
   private static let unreserved = CharacterSet(
     charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
 
-  /// The fragment (`#omnigent-restore&u=…&t=…`) for one entry, relative to `about:blank`.
   static func fragment(for entry: BrowserNavigationEntry) -> String {
     "#\(marker)&u=\(escape(entry.url.absoluteString))&t=\(escape(entry.title))"
   }
 
-  /// Percent-encodes everything but unreserved characters, so values survive both
-  /// `URLSearchParams` (which reads `+` as a space) and `removingPercentEncoding`.
   static func escape(_ value: String) -> String {
     value.addingPercentEncoding(withAllowedCharacters: unreserved) ?? ""
   }
@@ -157,11 +143,9 @@ nonisolated public enum BrowserRestorePlaceholder {
     """
 }
 
-/// Everything needed to bring a browser tab back after a relaunch, a crash or "reopen closed
-/// tab". Codable, so the tab system stores it with its other tab kinds.
+/// Everything needed to bring a browser tab back after a relaunch, a crash or "reopen closed tab".
 nonisolated public struct BrowserTabRestoreState: Codable, Hashable, Sendable, Identifiable {
-  /// The version this build writes. Newer versions fail to decode with
-  /// `BrowserError.restoreStateUnsupported`.
+  /// The version this build writes.
   public static let currentVersion = 1
 
   /// Format version.
@@ -178,15 +162,13 @@ nonisolated public struct BrowserTabRestoreState: Codable, Hashable, Sendable, I
   public var faviconPNG: Data?
   /// The back/forward list.
   public var history: BrowserNavigationHistory
-  /// WebKit's `interactionState` (history plus scroll positions); used when restoring into
-  /// WebKit.
+  /// WebKit's `interactionState` (history plus scroll positions); used when restoring into WebKit.
   public var webKitInteractionState: Data?
   /// Whether the tab is pinned (owned by the tab strip).
   public var isPinned: Bool
   /// Whether the tab is muted.
   public var isMuted: Bool
-  /// The engine the tab keeps whatever the preference (an agent's tab stays on Chromium);
-  /// `nil` follows the preference.
+  /// Pinned engine for this tab (e.g. Chromium for agent tabs), or `nil` for default.
   public var engine: BrowserEngineKind?
 
   /// Creates a state.
@@ -234,7 +216,6 @@ nonisolated public struct BrowserTabRestoreState: Codable, Hashable, Sendable, I
     engine = try container.decodeIfPresent(BrowserEngineKind.self, forKey: .engine)
   }
 
-  /// The history to rebuild: the saved list, or just the current page.
   var effectiveHistory: BrowserNavigationHistory {
     let saved = history.normalizedForSaving()
     if !saved.entries.isEmpty { return saved }
@@ -258,8 +239,7 @@ nonisolated public struct BrowserSessionSnapshot: Codable, Hashable, Sendable {
   }
 }
 
-/// Recently closed browser tabs, newest last, for "Reopen Closed Tab". Persisted (debounced)
-/// so the list survives relaunch.
+/// Recently closed browser tabs, newest last, for "Reopen Closed Tab".
 @Observable
 public final class BrowserRecentlyClosedStore {
   /// Tabs kept.
@@ -304,7 +284,5 @@ public final class BrowserRecentlyClosedStore {
   }
 
   /// Writes pending changes.
-  public func flush() throws(BrowserError) {
-    try file?.flush()
-  }
+  public func flush() throws(BrowserError) { try file?.flush() }
 }

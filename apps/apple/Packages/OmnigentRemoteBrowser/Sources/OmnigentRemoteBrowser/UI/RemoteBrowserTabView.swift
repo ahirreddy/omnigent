@@ -32,7 +32,6 @@ public final class RemoteBrowserTabController: NativeViewController {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-  /// Installs the native page without wrapping its video surface.
   public override func loadView() {
     view = page
     #if os(iOS)
@@ -162,7 +161,6 @@ final class RemoteBrowserPage: NativeLayoutView {
   #endif
 }
 
-/// The connection state changes independently of the video surface, which stays mounted.
 final class RemoteBrowserStatusOverlay: NativeLayoutView {
   private enum State: Equatable {
     case live, connecting
@@ -192,11 +190,11 @@ final class RemoteBrowserStatusOverlay: NativeLayoutView {
     title.align(.center)
     detail.alignment = .center
     button.onPress = { [weak self] in self?.pressed() }
+    button.disableKeyEquivalent()
     #if os(macOS)
       configureAccessibility(role: .group, isElement: true)
-      button.keyEquivalent = ""
-      button.bezelColor = .controlAccentColor
     #endif
+    onAppearanceChange { [weak self] in self?.applyBackground() }
     for child in [title, messageView, symbol, button] as [NativeView] { addSubview(child) }
     let canReopen = reopen != nil
     observation.bind {
@@ -239,21 +237,14 @@ final class RemoteBrowserStatusOverlay: NativeLayoutView {
     }
   }
 
-  private var overlayBackground: NativeColor {
-    #if os(macOS)
-      .windowBackgroundColor
-    #else
-      .systemBackground
-    #endif
-  }
-
   private func applyBackground() {
-    setSurface(background: reconnecting ? .clear : overlayBackground)
+    setSurface(background: reconnecting ? .clear : .windowBackground)
   }
 
   private func show(_ next: State) {
     state = next
     isHidden = next == .live
+    hitTestBehavior = reconnecting ? .passThroughBackground : .normal
     statusView?.removeFromSuperview()
     statusView = nil
     let id: String
@@ -303,23 +294,6 @@ final class RemoteBrowserStatusOverlay: NativeLayoutView {
     }
   }
 
-  #if os(macOS)
-    override func viewDidChangeEffectiveAppearance() {
-      super.viewDidChangeEffectiveAppearance()
-      applyBackground()
-    }
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-      let hit = super.hitTest(point)
-      return reconnecting && hit === self ? nil : hit
-    }
-  #else
-    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-      let hit = super.hitTest(point, with: event)
-      return reconnecting && hit === self ? nil : hit
-    }
-  #endif
-
   override func arrange(in rect: CGRect) {
     if let statusView {
       statusView.place(in: rect)
@@ -347,7 +321,6 @@ final class RemoteBrowserStatusOverlay: NativeLayoutView {
   }
 }
 
-/// The selected options are always the choices confirmed by the host.
 struct RemoteStreamOptions: Equatable {
   struct Item: Equatable {
     let title: String
@@ -411,7 +384,6 @@ extension StreamCodec {
   }
 }
 
-/// A retained inspector for the stream. Statistics are requested only while it's attached.
 final class RemoteStreamSettingsView: NativeLayoutView {
   private final class Content: NativeLayoutView {
     var layoutBlock: ((CGFloat, Bool) -> CGFloat)?
@@ -617,7 +589,6 @@ extension RemoteBrowserStore {
   }
 }
 
-/// A custom viewport uses whole CSS pixels, including when the fields show grouping separators.
 enum RemoteSizeForm {
   static func parse(width: String, height: String, sharp: Bool) -> RemoteViewportSize? {
     func edge(_ text: String) -> Int? {
@@ -637,7 +608,6 @@ enum RemoteSizeForm {
   }
 }
 
-/// Cross-platform custom remote viewport size form presented via ``NativeViewContext/presentSheet``.
 final class RemoteCustomSizeSheet: NativeLayoutView {
   let widthField = NativeTextField(
     "Width", id: "remote-browser.viewport.custom.width", label: "Width")

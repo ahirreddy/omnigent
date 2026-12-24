@@ -8,29 +8,15 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-private func parentView(of view: NativeView) -> NativeView? {
-  #if os(macOS)
-    unsafe view.superview
-  #else
-    view.superview
-  #endif
-}
-
 private func makeTerminalActionButton(
   _ title: String, id: String? = nil, prominent: Bool = false,
   perform: (@MainActor () -> Void)? = nil
 ) -> NativeButton {
   let button = NativeButton(title, role: prominent ? .primary : .standard, id: id, pressed: perform)
-  #if os(macOS)
-    if prominent {
-      button.keyEquivalent = ""
-      button.bezelColor = .controlAccentColor
-    }
-  #endif
+  if prominent { button.disableKeyEquivalent() }
   return button
 }
 
-/// Hosts a Ghostty terminal surface and its read-only, find, clipboard, error, and status chrome.
 final class AttachedTerminalView: NativeLayoutView {
   private weak var controller: TerminalSurfaceController?
   private let links = TerminalLinkHandler()
@@ -46,11 +32,7 @@ final class AttachedTerminalView: NativeLayoutView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    #if os(macOS)
-      configureAccessibility(role: .group, isElement: true)
-    #else
-      accessibilityContainerType = .semanticGroup
-    #endif
+    configureSemanticGroup()
   }
 
   func show(
@@ -62,10 +44,10 @@ final class AttachedTerminalView: NativeLayoutView {
       // Seed the renderer before layout; only a laid-out grid belongs on the wire.
       if !bounds.isEmpty || next.gridSize == nil { next.view.frame = bounds }
       insertSurface(next.view)
-    } else if parentView(of: next.view) == nil {
+    } else if next.view.parentView == nil {
       insertSurface(next.view)
     }
-    guard parentView(of: next.view) === self else { return }
+    guard next.view.parentView === self else { return }
     links.bind(to: next, opener: opener)
     configureAccessibility(label: next.title ?? String(localized: "Terminal"))
     let appearance = next.runtime.appearance
@@ -73,16 +55,8 @@ final class AttachedTerminalView: NativeLayoutView {
       backgroundAppearance = appearance
       setSurface(background: appearance.color(for: .background))
     }
-    #if os(macOS)
-      let direction: NSUserInterfaceLayoutDirection =
-        context.layoutDirection == .rightToLeft ? .rightToLeft : .leftToRight
-      if userInterfaceLayoutDirection != direction {
-        userInterfaceLayoutDirection = direction
-        requestLayout()
-      }
-    #else
-      isUserInteractionEnabled = context.isEnabled
-    #endif
+    applyLayoutDirection(context.layoutDirection)
+    setInteractionEnabled(context.isEnabled)
     let enabled = context.isEnabled
     readOnly = notice(
       next.state == .attached(readOnly: true) ? .readOnly : nil,
@@ -99,7 +73,7 @@ final class AttachedTerminalView: NativeLayoutView {
 
   func unmount() {
     links.unbind(from: controller)
-    if let surface = controller?.view, parentView(of: surface) === self {
+    if let surface = controller?.view, surface.parentView === self {
       surface.removeFromSuperview()
     }
     controller = nil
@@ -116,22 +90,17 @@ final class AttachedTerminalView: NativeLayoutView {
   }
 
   override func arrange(in rect: CGRect) {
-    guard let surface = controller?.view, parentView(of: surface) === self else { return }
+    guard let surface = controller?.view, surface.parentView === self else { return }
     if !rect.isEmpty { surface.place(in: rect) }
-    #if os(macOS)
-      let safe = rect
-    #else
-      let safe = rect.inset(by: safeAreaInsets)
-    #endif
+    let safe = safeContentRect(in: rect)
     status?.place(in: safe)
     let inset = min(8, safe.width / 2)
     let width = max(0, safe.width - 2 * inset)
     var top = safe.minY + 8
     let rtl = isLayoutRightToLeft
+    let direction: InterfaceDirection = rtl ? .rightToLeft : .leftToRight
     for case let view? in [readOnly, finder, consent, error] as [NativeView?] {
-      #if os(macOS)
-        view.userInterfaceLayoutDirection = userInterfaceLayoutDirection
-      #endif
+      view.applyLayoutDirection(direction)
       let size: CGSize
       let left: CGFloat
       if let notice = view as? TerminalNoticeBanner {
@@ -183,9 +152,7 @@ final class AttachedTerminalView: NativeLayoutView {
       return
     }
     let bar = finder ?? makeFindBar(for: controller)
-    #if os(macOS)
-      bar.userInterfaceLayoutDirection = userInterfaceLayoutDirection
-    #endif
+    bar.applyLayoutDirection(isLayoutRightToLeft ? .rightToLeft : .leftToRight)
     bar.apply(controller, enabled: enabled)
   }
 
@@ -216,7 +183,7 @@ final class AttachedTerminalView: NativeLayoutView {
       }
       view.isRetryEnabled = enabled
       view.show(controller.state, wasAttached: controller.wasAttached) { [weak self] in
-        guard let self, let controller = self.controller, parentView(of: controller.view) === self
+        guard let self, let controller = self.controller, controller.view.parentView === self
         else { return }
         if case .reconnecting = controller.state {
           controller.connection?.foreground()
@@ -228,27 +195,18 @@ final class AttachedTerminalView: NativeLayoutView {
   }
 
   private func insertSurface(_ surface: NativeView) {
-    #if os(macOS)
-      addSubview(surface, positioned: .below, relativeTo: nil)
-    #else
-      insertSubview(surface, at: 0)
-    #endif
+    insertAtBack(surface)
     requestLayout()
   }
 
   private func insertNotice(_ view: NativeView) {
-    #if os(macOS)
-      addSubview(view, positioned: status == nil ? .above : .below, relativeTo: status)
-    #else
-      if let status { insertSubview(view, belowSubview: status) } else { addSubview(view) }
-    #endif
+    insert(view, below: status)
     requestLayout()
   }
 }
 
 // MARK: - Notices
 
-/// A read-only badge, clipboard consent request, or dismissible error above the terminal.
 final class TerminalNoticeBanner: NativeBlurSurface {
   enum Kind: Equatable {
     case readOnly
@@ -299,8 +257,8 @@ final class TerminalNoticeBanner: NativeBlurSurface {
   }
 
   private var isMounted: Bool {
-    guard let page = parentView(of: self), let surface = controller?.view else { return false }
-    return parentView(of: surface) === page
+    guard let page = parentView, let surface = controller?.view else { return false }
+    return surface.parentView === page
   }
 
   private func addAction(
@@ -351,7 +309,8 @@ final class TerminalNoticeBanner: NativeBlurSurface {
         view.place(
           x: rtl ? width - leading - itemWidth : leading, y: top, width: itemWidth, height: height)
       }
-      set(icon, leading: inset, top: vInset + (firstHeight - glyph) / 2, width: glyph, height: glyph)
+      set(
+        icon, leading: inset, top: vInset + (firstHeight - glyph) / 2, width: glyph, height: glyph)
       set(
         label, leading: inset + glyph + gap, top: vInset + (firstHeight - textHeight) / 2,
         width: textWidth, height: textHeight)
@@ -369,7 +328,6 @@ final class TerminalNoticeBanner: NativeBlurSurface {
 
 // MARK: - Status overlay
 
-/// Connection progress, reconnect pill, or dead-terminal status card over the terminal surface.
 final class TerminalStatusOverlay: NativeLayoutView {
   private enum Presentation: Equatable {
     case quiet, connecting
@@ -423,8 +381,10 @@ final class TerminalStatusOverlay: NativeLayoutView {
     let width = isCard ? maxWidth : min(maxWidth, panel.contentSizeThatFits(width: nil).width)
     let height = panel.contentSizeThatFits(width: width).height
     let top =
-      atBottom ? max(rect.minY, rect.maxY - height - 12) : floor(rect.minY + (rect.height - height) / 2)
-    panel.place(x: floor(rect.minX + (rect.width - width) / 2), y: top, width: width, height: height)
+      atBottom
+      ? max(rect.minY, rect.maxY - height - 12) : floor(rect.minY + (rect.height - height) / 2)
+    panel.place(
+      x: floor(rect.minX + (rect.width - width) / 2), y: top, width: width, height: height)
   }
 
   #if os(macOS)
@@ -525,7 +485,6 @@ final class TerminalStatusOverlay: NativeLayoutView {
 
 // MARK: - Find bar
 
-/// Find in the terminal's screen and scrollback, backed by Ghostty's search.
 final class TerminalFindBar: NativeBlurSurface {
   private let field = NativeSearchField(
     String(localized: "Find"), label: String(localized: "Find in terminal"))
@@ -574,11 +533,7 @@ final class TerminalFindBar: NativeBlurSurface {
   func detach() { controller = nil }
 
   func apply(_ controller: TerminalSurfaceController, enabled: Bool) {
-    #if os(macOS)
-      if controls.userInterfaceLayoutDirection != userInterfaceLayoutDirection {
-        controls.userInterfaceLayoutDirection = userInterfaceLayoutDirection
-      }
-    #endif
+    controls.applyLayoutDirection(isLayoutRightToLeft ? .rightToLeft : .leftToRight)
     self.controller = controller
     let search = controller.search
     field.value = search?.needle ?? ""

@@ -17,8 +17,17 @@ import os
   public import UIKit
 #endif
 
-/// One server connection on screen: the core-backed ``ConnectionStore`` and the
-/// ``SignInController`` that signs it in. Each window (Mac) or scene (iOS) owns one.
+enum AppPlatform {
+  static var isMac: Bool {
+    #if os(macOS)
+      true
+    #else
+      false
+    #endif
+  }
+}
+
+/// One server connection on screen.
 @Observable
 public final class ServerSession {
   /// The connection and its stores.
@@ -26,8 +35,7 @@ public final class ServerSession {
   let forkRequests: ForkRequests
   /// Sign-in for `connection`.
   public let signIn: SignInController
-  /// Terminal surfaces of open sessions, kept while the session is open so the screen and
-  /// scrollback survive switching between Chat and Terminal.
+  /// Terminal surfaces of open sessions.
   public private(set) var terminalStores: [String: TerminalStore] = [:]
   /// Workspace browsers (Files, Changes, documents) of open sessions.
   public private(set) var workspaces: [String: WorkspaceBrowserModel] = [:]
@@ -39,11 +47,8 @@ public final class ServerSession {
   public let tabs = SessionTabGroups()
   /// The Browser design tools' requests on their way to this window's sessions.
   public let designOutbox: DesignRequestOutbox
-  /// The drafts of new side chats, by tab.
   let sideChatDrafts = SideChatDrafts()
-  /// What Add nested agent composers keep while the user is elsewhere, by source session.
   let nestedComposerDrafts = NestedComposerDrafts()
-  /// The sessions waiting for the side chat their agent forks from a typed `/side`.
   let forkedSideChats = ForkedSideChats()
   /// Messages that `?message=` links ask the transcript to scroll to.
   public let transcriptFocus = TranscriptFocus()
@@ -55,18 +60,14 @@ public final class ServerSession {
   public private(set) var declaredTerminals: [String: [String]] = [:]
   /// Remote browser tabs; `nil` when this build has no remote browser connector.
   public let remoteBrowsers: RemoteBrowserTabs?
-  /// A given connector or a development default offers remote tabs without asking the server.
   let remoteBrowsersForced: Bool
-  /// A successful capability read confirmed that this server does not offer streamed tabs.
   var remoteBrowserUnavailable = false
-  /// The connected account that supplied the last streaming capability.
   var remoteBrowserOfferAccount: String?
   var sandboxChromeProvider: String?
   var sandboxChromeHosts: Set<String> = []
   private let remoteBrowserSignIn = NativeObservation()
   /// Runs on the core's offline demo server (``demo()``).
   public private(set) var isDemo = false
-  /// Files to show once their session's workspace opens: path and character offset.
   @ObservationIgnored private var pendingFiles: [String: (path: String, offset: UInt64?)] = [:]
 
   /// Wraps an existing store.
@@ -128,8 +129,7 @@ public final class ServerSession {
     }
   }
 
-  /// A session over the live host services, with this build's Keychain (see
-  /// ``KeychainModeSelection``).
+  /// A session over the live host services.
   public static func live(keychain: KeychainModeSelection.Choice) -> ServerSession {
     let connection = ConnectionStore(
       services: .live(
@@ -139,9 +139,7 @@ public final class ServerSession {
     return ServerSession(connection: connection, designOutboxStorage: .shared)
   }
 
-  /// A session over the core's offline demo server: sample sessions, approvals and replies that
-  /// stream on a timer. For previews, screenshots and trying the UI without a server.
-  /// - Throws: `CoreError` when the bundled sample does not load.
+  /// A session over the core's offline demo server.
   public static func demo() throws -> ServerSession {
     let session = ServerSession(connection: try PreviewData.demoStore())
     session.isDemo = true
@@ -182,8 +180,7 @@ public final class ServerSession {
     Task { await loadDeclaredTerminalNames([sessionID]) }
   }
 
-  /// Shows a workspace file in `sessionID`'s right panel, now or once the session opens, and
-  /// marks the line holding the character at `offset` (a file comment's start).
+  /// Shows a workspace file in `sessionID`'s right panel, now or once the session opens.
   public func openFile(_ path: String, at offset: UInt64?, in sessionID: String) {
     guard let workspace = workspaces[sessionID] else {
       pendingFiles[sessionID] = (path, offset)
@@ -199,9 +196,7 @@ public final class ServerSession {
     }
   }
 
-  /// Closes `sessionID`: its stream, terminal attaches and workspace browser. Unsaved file
-  /// edits are saved first; a workspace whose edits cannot be saved stays, so reopening the
-  /// session shows them and closing the window or quitting asks about them.
+  /// Closes `sessionID`: its stream, terminal attaches and workspace browser.
   public func close(_ sessionID: String) {
     connection.closeConversation(sessionID)
     forkedSideChats.sessionClosed(sessionID)
@@ -220,44 +215,37 @@ public final class ServerSession {
     }
   }
 
-  /// Saves a closed session's unsaved edits, then drops its workspace unless the session
-  /// reopened meanwhile.
   private func saveThenDrop(_ workspace: WorkspaceBrowserModel, of sessionID: String) {
     Task { [weak self] in
       let unsaved = await workspace.saveAll()
-      guard let self, unsaved.isEmpty, !self.openSessionIDs.contains(sessionID),
-        self.workspaces[sessionID] === workspace
+      guard let self, unsaved.isEmpty, !openSessionIDs.contains(sessionID),
+        workspaces[sessionID] === workspace
       else { return }
-      self.changingStores(of: sessionID) { self.workspaces[sessionID] = nil }
+      changingStores(of: sessionID) { self.workspaces[sessionID] = nil }
     }
   }
 
-  /// A session's terminal surfaces, for a reader that another session opening or closing should
-  /// not redraw; ``workspace(of:)`` and ``panel(of:)`` read the same way.
+  /// A session's terminal surfaces.
   public func terminals(of sessionID: String) -> TerminalStore? {
-    access(keyPath: \.[storesOf: sessionID])
-    return self[storesOf: sessionID].terminals
+    readStores(of: sessionID).terminals
   }
 
   /// A session's workspace browser.
   public func workspace(of sessionID: String) -> WorkspaceBrowserModel? {
-    access(keyPath: \.[storesOf: sessionID])
-    return self[storesOf: sessionID].workspace
+    readStores(of: sessionID).workspace
   }
 
   /// A session's right panel data.
-  public func panel(of sessionID: String) -> SessionPanelStore? {
-    access(keyPath: \.[storesOf: sessionID])
-    return self[storesOf: sessionID].panel
-  }
+  public func panel(of sessionID: String) -> SessionPanelStore? { readStores(of: sessionID).panel }
 
   /// A session's Tasks tab journal.
-  public func tasks(of sessionID: String) -> SessionTasksStore? {
+  public func tasks(of sessionID: String) -> SessionTasksStore? { readStores(of: sessionID).tasks }
+
+  private func readStores(of sessionID: String) -> SessionStores {
     access(keyPath: \.[storesOf: sessionID])
-    return self[storesOf: sessionID].tasks
+    return self[storesOf: sessionID]
   }
 
-  /// One session's stores, which its readers are told about together.
   private struct SessionStores {
     let terminals: TerminalStore?
     let workspace: WorkspaceBrowserModel?
@@ -275,13 +263,11 @@ public final class ServerSession {
     _declaredTerminals[sessionID].map(DeclaredTerminals.names) ?? .unknown
   }
 
-  /// Applies `change` to `sessionID`'s stores, telling the views that read that session.
   private func changingStores(of sessionID: String, _ change: () -> Void) {
     withMutation(keyPath: \.[storesOf: sessionID], change)
   }
 
-  /// Opens and closes sessions so exactly `wanted` are open: the sessions the window showed
-  /// most recently (``SessionTabGroups/liveSessionIDs``).
+  /// Opens and closes sessions so exactly `wanted` are open.
   public func keepOpen(_ wanted: Set<String>) {
     for id in openSessionIDs.subtracting(wanted) { close(id) }
     for id in wanted.subtracting(openSessionIDs) { open(id) }
@@ -290,17 +276,13 @@ public final class ServerSession {
   /// The terminal New Terminal starts while the agent's declared names are unknown.
   public static let defaultTerminalName = "Shell"
 
-  /// The terminal names `sessionID`'s agent declares, for New Terminal and the new-tab page:
-  /// ``DeclaredTerminals/unknown`` until ``loadDeclaredTerminalNames(_:)`` reads them, and for a
-  /// server too old to report them.
+  /// The terminal names `sessionID`'s agent declares, for New Terminal and the new-tab page.
   public func declaredTerminalNames(in sessionID: String) -> DeclaredTerminals {
     access(keyPath: \.[declaredTerminalsOf: sessionID])
     return self[declaredTerminalsOf: sessionID]
   }
 
-  /// Reads the declared terminal names of sessions not read yet. A failure stays on the
-  /// session's terminal store (``SessionTerminalsStore/lastError``, shown in its Terminals
-  /// panel) and leaves the names unknown.
+  /// Reads the declared terminal names of sessions not read yet.
   public func loadDeclaredTerminalNames(_ sessionIDs: [String]) async {
     for id in sessionIDs where declaredTerminals[id] == nil {
       guard let terminals = connection.terminals(id) else { continue }
@@ -316,12 +298,10 @@ public final class ServerSession {
   /// Whether the connection is signed in.
   public var isSignedIn: Bool { connection.isSignedIn }
 
-  /// Whether the app shows the server's sessions rather than sign-in: signed in, or offline with
-  /// this device's saved copy of them.
+  /// Whether the app shows the server's sessions rather than sign-in.
   public var showsSessions: Bool { connection.showsSessions }
 
-  /// Reconnect: reopens the streams when signed in, and connects again when offline or when the
-  /// last connect could not reach the server.
+  /// Reconnect: reopens the streams when signed in.
   public func reconnect() {
     if isSignedIn {
       connection.foreground()
@@ -331,37 +311,10 @@ public final class ServerSession {
   }
 
   /// The connected server's canonical URL.
-  public var connectedURL: URL? {
-    connection.connectedServer.flatMap { URL(string: $0.baseUrl) }
-  }
-}
+  public var connectedURL: URL? { connection.connectedServer.flatMap { URL(string: $0.baseUrl) } }
 
-/// The terminals a session's agent declares.
-public enum DeclaredTerminals: Hashable, Sendable {
-  /// Not read yet, or a server that does not report them: New Terminal offers
-  /// ``ServerSession/defaultTerminalName``.
-  case unknown
-  /// The declared names; empty when the agent declares none, so no terminal can start.
-  case names([String])
-
-  /// What New Terminal offers.
-  var choices: [String] {
-    switch self {
-    case .unknown: [ServerSession.defaultTerminalName]
-    case .names(let names): names
-    }
-  }
-}
-
-// MARK: - Unsaved Edits
-
-/// The window's unsaved file edits, for the question asked before it closes (Mac) and the save
-/// when its scene goes to the background (iOS).
-extension ServerSession {
   /// The files with unsaved edits in this window's workspaces, by path.
-  public var unsavedFilePaths: [String] {
-    workspaces.values.flatMap(\.unsavedPaths).sorted()
-  }
+  public var unsavedFilePaths: [String] { workspaces.values.flatMap(\.unsavedPaths).sorted() }
 
   /// Saves every unsaved edit in this window's workspaces.
   @discardableResult
@@ -377,30 +330,35 @@ extension ServerSession {
   }
 }
 
+/// The terminals a session's agent declares.
+public enum DeclaredTerminals: Hashable, Sendable {
+  case unknown
+  case names([String])
+
+  var choices: [String] {
+    switch self {
+    case .unknown: [ServerSession.defaultTerminalName]
+    case .names(let names): names
+    }
+  }
+}
+
 // MARK: - Automatic Reconnect
 
-/// Tries the server again without the user asking: at once when the network or VPN comes back,
-/// and on a widening schedule while nothing else will (offline with the saved copy, a connect
-/// that could not reach the server, or a live link that gave up). The core retries a dropped
-/// link itself; this covers what it leaves to the app.
 struct AutomaticReconnect {
   let session: ServerSession
-  /// The network's readings; a test passes its own.
   var paths: @MainActor () -> AsyncStream<NetworkPath> = { NetworkPathMonitor.paths() }
 
   static func waitsForTheApp(_ connection: ConnectionStore) -> Bool {
-    switch connection.health.reachability {
-    case .offline, .unreachable: true
-    case .online, .reconnecting: false
-    }
+    if case .offline = connection.health.reachability { return true }
+    if case .unreachable = connection.health.reachability { return true }
+    return false
   }
 
-  /// The wait before the app's `attempt`-th try (from 1): 2, 4, 8 and 16 seconds, then 30.
   static func delay(attempt: Int) -> Duration {
     .seconds(min(30, 1 << min(max(attempt, 1), 5)))
   }
 
-  /// Whether a connect is already on its way, which a new one would only restart.
   static func isConnecting(_ connection: ConnectionStore) -> Bool {
     switch connection.phase {
     case .discovering, .connecting, .signingIn, .awaitingBrowserLogin: true
@@ -412,11 +370,7 @@ struct AutomaticReconnect {
     var attempt = 0
     while !Task.isCancelled {
       attempt += 1
-      do {
-        try await Task.sleep(for: Self.delay(attempt: attempt))
-      } catch {
-        return  // Cancelled: the server came back or the view left.
-      }
+      guard (try? await Task.sleep(for: Self.delay(attempt: attempt))) != nil else { return }
       guard Self.waitsForTheApp(session.connection) else { return }
       if !Self.isConnecting(session.connection) { session.reconnect() }
     }
@@ -434,7 +388,6 @@ struct AutomaticReconnect {
   }
 }
 
-/// Path observation stays alive across sign-in and page switches. Only an outage starts a retry timer.
 final class ServerReconnectWatch {
   private let reachability = NativeObservation()
   private var paths: Task<Void, Never>?
@@ -464,8 +417,7 @@ final class ServerReconnectWatch {
 
 // MARK: - Server Root View
 
-/// What a window or scene shows for its ``ServerSession``: the sign-in flow until the core is
-/// connected, then the connected app.
+/// What a window or scene shows for its ``ServerSession``.
 public struct ServerRootView {
   fileprivate let session: ServerSession
   @NativeValue fileprivate var selection: SidebarDestination?
@@ -518,9 +470,6 @@ private final class ServerRootHost: NativeSlot {
     attachmentDidChange = { [weak self] visible in self?.mounted(visible) }
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
   private func mounted(_ visible: Bool) {
     guard attached != visible else { return }
     attached = visible
@@ -560,10 +509,10 @@ private final class ServerRootHost: NativeSlot {
     imports?.stop()
     approvals = nil
     context.workspaceCommands?(nil)
-    var options = AuthViewOptions()
     #if os(iOS)
-      options = context.phoneAuthOptions
+      let options = context.phoneAuthOptions
     #else
+      var options = AuthViewOptions()
       options.accent = context.controlAccent
       options.openURL = context.openURL
       options.locale = context.locale
@@ -575,12 +524,10 @@ private final class ServerRootHost: NativeSlot {
       AuthFlowView(state: signIn.state, actions: signIn.actions, validator: .app)
     } deliver: { [weak self] auth in
       guard let self else { return }
-      if let view = self.content as? AuthView {
+      if let view = content as? AuthView {
         auth.update(view)
       } else {
-        let view = auth.makeView(options: options)
-        view.identify("auth.flow")
-        self.content = view
+        content = auth.makeView(options: options).named("auth.flow")
       }
     }
   }
@@ -622,8 +569,6 @@ private final class ServerRootHost: NativeSlot {
 
 // MARK: - Server Branding Environment
 
-/// Puts the connected server's branding in the environment: its app name, the main logo once
-/// read, and whether "Powered by Omnigent" shows.
 @MainActor @Observable
 final class ServerBrandingEnvironment {
   let connection: ConnectionStore
@@ -642,17 +587,16 @@ final class ServerBrandingEnvironment {
       requestedPath = path
       load?.cancel()
       logo = nil
-      load = nil
-      if let path, let core = connection.core {
-        load = Task { [weak self] in
-          do {
-            let image = Data(try await core.brandingLogo(path: path))
-            guard !Task.isCancelled else { return }
-            self?.logo = image
-          } catch {
-            guard !Task.isCancelled else { return }
-            Logger(subsystem: "ai.omnigent.app", category: "branding").error(
-              "Could not read the server's logo: \(error.localizedDescription, privacy: .public)")
+      load = path.flatMap { path in
+        connection.core.map { core in
+          Task { [weak self] in
+            do {
+              let image = Data(try await core.brandingLogo(path: path))
+              if !Task.isCancelled { self?.logo = image }
+            } catch  where !Task.isCancelled {
+              Logger(subsystem: "ai.omnigent.app", category: "branding").error(
+                "Could not read the server's logo: \(error.localizedDescription, privacy: .public)")
+            } catch {}
           }
         }
       }
@@ -660,7 +604,6 @@ final class ServerBrandingEnvironment {
     context.appBranding = Self.appBranding(branding, logo: logo)
   }
 
-  /// The environment's branding: `nil` (the built-in look) when the server sets none.
   static func appBranding(_ branding: ServerBranding?, logo: Data?) -> AppBranding? {
     guard let branding else { return nil }
     return AppBranding(appName: branding.appName, logo: logo, poweredBy: branding.poweredBy)
@@ -674,26 +617,23 @@ struct ConnectionIssuesBanner {
   var retry: (@MainActor () -> Void)?
 
   func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let stack = NativeStack()
     let status = ObservedContent {
       Self.status(connection.health)
-    } render: { status in
-      guard let status else { return nil }
-      return ConnectionStatusBanner(state: status, retry: retry).makeView(in: context)
+    } render: {
+      $0.map { ConnectionStatusBanner(state: $0, retry: retry).makeView(in: context) }
     }
-    stack.append(status)
     let issue = ObservedContent { () -> String? in
       let issues = Self.shownIssues(connection)
       guard let issue = issues.last else { return nil }
       return issues.count > 1
         ? "\(issue.error.message) (\(issues.count) problems)" : issue.error.message
-    } render: { message in
-      guard let message else { return nil }
-      return TabFailureBanner(message: message, dismiss: connection.dismissIssues)
-        .makeView(in: context, identifier: "connection.issue", buttonID: "issues.dismiss")
+    } render: {
+      $0.map {
+        TabFailureBanner(message: $0, dismiss: connection.dismissIssues)
+          .makeView(in: context, identifier: "connection.issue", buttonID: "issues.dismiss")
+      }
     }
-    stack.append(issue)
-    return stack.named("connection.issues")
+    return NativeStack(views: [status, issue]).named("connection.issues")
   }
 
   static func status(_ health: ConnectionHealth) -> ConnectionBannerState? {
@@ -705,8 +645,6 @@ struct ConnectionIssuesBanner {
     }
   }
 
-  /// Whether the state line covers an outage of the server connection, which the composer
-  /// then leaves to it.
   static func showsOutage(_ health: ConnectionHealth) -> Bool {
     switch health.visibleDisruption {
     case .reconnecting, .unreachable: true
@@ -714,8 +652,6 @@ struct ConnectionIssuesBanner {
     }
   }
 
-  /// The failures to show: while the server can't be reached the state line says so, and its
-  /// return clears them, so failures that only say the network is down wait unseen.
   static func shownIssues(_ connection: ConnectionStore) -> [CoreIssue] {
     connection.issues.filter { !$0.error.isConnectivityProblem }
   }
@@ -743,7 +679,6 @@ struct TabFailureBanner {
 
 // MARK: - Device UI Feature Sheet
 
-/// Device overrides follow live server defaults while this settings sheet is open.
 struct DeviceUIFeatureSheet {
   let pages: PagesStore
 
@@ -774,4 +709,8 @@ struct DeviceUIFeatureSheet {
     }
     return NativeScrollPane(content: content)
   }
+}
+
+extension SessionListStore {
+  func title(of id: String) -> String? { sessionWithoutActivity(id)?.title }
 }

@@ -1,17 +1,4 @@
-//! Databricks workspace sign-in.
-//!
-//! The host side of `omnigent_core::auth::databricks`: the core's machines decide, and this
-//! module performs their effects through the host traits:
-//!
-//! - [`LoginManager`] runs one interactive login at a time. The host presents the authorize URL
-//!   and passes the callback to [`ClientCore::complete_databricks_sign_in`]; the code is
-//!   exchanged ([`OAuthClient::exchange`]), the tokens are persisted, and the connection is
-//!   established with the access token as its bearer.
-//! - [`TokenManager`] owns the saved grant per credential scope: lookups load it from the secure
-//!   store, refresh it single-flight in a task that outlives its caller (a rotated refresh token
-//!   is always saved), and persist every change before any caller sees it.
-//! - Before the access token expires it is refreshed and rotated into the live connection
-//!   without a reconnect.
+//! Databricks workspace sign-in host driver.
 
 #![allow(
     clippy::significant_drop_tightening,
@@ -26,13 +13,14 @@ use futures::channel::oneshot;
 use omnigent_core::auth::SecureStore as _;
 use omnigent_core::auth::databricks::login::{BrowserOutcome, LoginId};
 use omnigent_core::auth::databricks::token_manager::{
-    LookupMode, LookupStep, RefreshStep, RefreshTicket, StoreWrite, WaiterCompletion, WaiterId,
-    refresh_due_in_ms,
+    LoadTicket, LookupMode, LookupStep, RefreshStep, RefreshTicket, StoreWrite, WaiterCompletion,
+    WaiterId, refresh_due_in_ms,
 };
 use omnigent_core::auth::databricks::{
     CredentialScope, DatabricksError, DatabricksTokens, LoginManager, OAuthClient,
     OAuthConfiguration, TokenManager,
 };
+use omnigent_core::auth::{SecureStoreError, SecureStoreKey};
 use url::Url;
 
 use crate::client::{ClientCore, Inner, RENEWAL_RETRY_MS};
@@ -43,7 +31,6 @@ use crate::events::{ConnectedServer, ConnectionPhase, CoreEvent, DatabricksChall
 
 type Answer = Result<Option<DatabricksTokens>, DatabricksError>;
 
-/// The login and token machines, and the callers waiting for a shared refresh.
 #[derive(Default)]
 struct DatabricksState {
     tokens: TokenManager,
@@ -53,10 +40,7 @@ struct DatabricksState {
     waiters: HashMap<WaiterId, oneshot::Sender<Answer>>,
 }
 
-/// The build's Databricks OAuth client and the per-core sign-in state.
 pub(crate) struct DatabricksAuth {
-    /// The validated client, or why the build settings are unusable (reported when a Databricks
-    /// server is used, never hidden).
     configuration: Result<OAuthConfiguration, DatabricksError>,
     state: Mutex<DatabricksState>,
 }
@@ -69,18 +53,15 @@ impl fmt::Debug for DatabricksAuth {
     }
 }
 
-/// The next effect of a token lookup.
 enum Next {
     Write(StoreWrite),
-    Load(omnigent_core::auth::databricks::token_manager::LoadTicket),
+    Load(LoadTicket),
     Ready(Option<DatabricksTokens>),
     Refresh(RefreshTicket, oneshot::Receiver<Answer>),
     Wait(oneshot::Receiver<Answer>),
 }
 
 impl DatabricksState {
-    /// Registers the caller of a refresh step in the same critical section that produced it, so
-    /// its answer cannot arrive unheard.
     fn settle(&mut self, step: LookupStep) -> Next {
         match step {
             LookupStep::Write(write) => Next::Write(write),
@@ -101,11 +82,10 @@ impl DatabricksState {
 
     fn deliver(&mut self, completions: Vec<WaiterCompletion>) {
         for completion in completions {
-            if let Some(sender) = self.waiters.remove(&completion.waiter) {
-                // A dropped receiver is a caller that went away; the result is persisted anyway.
-                if let Err(unheard) = sender.send(completion.result) {
-                    drop(unheard);
-                }
+            if let Some(sender) = self.waiters.remove(&completion.waiter)
+                && let Err(unheard) = sender.send(completion.result)
+            {
+                drop(unheard);
             }
         }
     }
@@ -118,7 +98,6 @@ impl DatabricksState {
 }
 
 impl DatabricksAuth {
-    /// The sign-in state for the build's client `settings`.
     pub(crate) fn new(settings: &DatabricksOAuthSettings) -> Self {
         Self {
             configuration: OAuthConfiguration::new(&settings.client_id, &settings.redirect_url),
@@ -132,7 +111,6 @@ impl DatabricksAuth {
             .map_err(|error| CoreError::from(error.clone()))
     }
 
-    /// Abandons the interactive login, if any (a new connection generation began).
     pub(crate) fn reset_login(&self) {
         lock(&self.state).cancel_login();
     }
@@ -150,8 +128,8 @@ fn not_databricks() -> CoreError {
     CoreError::invalid_state("Connect to a Databricks workspace server before signing in.")
 }
 
-fn store_unavailable(error: CoreError) -> omnigent_core::auth::SecureStoreError {
-    omnigent_core::auth::SecureStoreError::Other {
+fn store_unavailable(error: CoreError) -> SecureStoreError {
+    SecureStoreError::Other {
         message: error.to_string(),
     }
 }
@@ -166,21 +144,15 @@ impl Inner {
             .databricks_workspace
             .as_ref()
             .ok_or_else(not_databricks)?;
-        let configuration = self.databricks_auth()?.configuration()?;
-        CredentialScope::new(workspace, configuration).map_err(CoreError::from)
+        CredentialScope::new(workspace, self.databricks_auth()?.configuration()?)
+            .map_err(CoreError::from)
     }
 
-    async fn load_saved(
-        &self,
-        key: omnigent_core::auth::SecureStoreKey,
-    ) -> Result<Option<Vec<u8>>, omnigent_core::auth::SecureStoreError> {
+    async fn load_saved(&self, key: SecureStoreKey) -> Result<Option<Vec<u8>>, SecureStoreError> {
         self.store().map_err(store_unavailable)?.get(key).await
     }
 
-    async fn perform_write(
-        &self,
-        write: &StoreWrite,
-    ) -> Result<(), omnigent_core::auth::SecureStoreError> {
+    async fn perform_write(&self, write: &StoreWrite) -> Result<(), SecureStoreError> {
         let store = self.store().map_err(store_unavailable)?;
         match &write.value {
             Some(bytes) => store.set(write.key.clone(), bytes.clone()).await,
@@ -188,7 +160,6 @@ impl Inner {
         }
     }
 
-    /// Performs a store write the token manager issued and answers the waiters it settles.
     async fn persist(
         &self,
         auth: &DatabricksAuth,
@@ -201,8 +172,6 @@ impl Inner {
         outcome.result
     }
 
-    /// The usable saved tokens for `scope` (refreshed when due or `Rejected`), or `None` when
-    /// there is no reusable grant.
     async fn databricks_tokens(
         self: &Arc<Self>,
         scope: &CredentialScope,
@@ -246,8 +215,6 @@ impl Inner {
         }
     }
 
-    /// Sends one refresh and persists its outcome. Runs on its own task so a cancelled caller
-    /// cannot lose a rotated grant.
     async fn run_refresh(self: Arc<Self>, auth: &DatabricksAuth, refresh: RefreshTicket) {
         let now = self.host.unix_ms();
         let result = OAuthClient::new(&self.transport)
@@ -263,7 +230,6 @@ impl Inner {
             .refresh_finished(refresh.id, result);
         match step {
             RefreshStep::Persist(write) => {
-                // The outcome reaches every waiter through the write's completions.
                 if let Err(error) = self.persist(auth, &write).await {
                     self.post(Msg::Emit(CoreEvent::Error {
                         scope: ErrorScope::Connection,
@@ -276,8 +242,6 @@ impl Inner {
         }
     }
 
-    /// Connects with the saved grant for the workspace, refreshing it when due; otherwise asks
-    /// for the Databricks sign-in.
     pub(crate) async fn connect_databricks(
         self: &Arc<Self>,
         generation: u64,
@@ -307,7 +271,6 @@ impl Inner {
             Ok(None) => Ok(self.sign_in_required(resolved, None)),
             Err(error) => {
                 let error = CoreError::from(error);
-                // Not reaching the workspace says nothing about the grant: offer Retry.
                 if error.requires_sign_in() {
                     Ok(self.sign_in_required(resolved, Some(error)))
                 } else {
@@ -373,7 +336,10 @@ impl Inner {
                 }
             }
             Ok(None) => {
-                self.databricks_grant_lost(&resolved, DatabricksError::ReauthenticationRequired);
+                self.databricks_grant_lost_with(
+                    &resolved,
+                    DatabricksError::ReauthenticationRequired.into(),
+                );
             }
             Err(error) if error.is_cancelled() => {}
             Err(error) => {
@@ -391,10 +357,6 @@ impl Inner {
         }
     }
 
-    fn databricks_grant_lost(&self, resolved: &Resolved, error: DatabricksError) {
-        self.databricks_grant_lost_with(resolved, error.into());
-    }
-
     fn databricks_grant_lost_with(&self, resolved: &Resolved, error: CoreError) {
         self.post(Msg::Disconnected {
             phase: ConnectionPhase::Disconnected,
@@ -403,7 +365,6 @@ impl Inner {
         self.sign_in_required(resolved, Some(error));
     }
 
-    /// Deletes the saved grant for the workspace (sign-out).
     pub(crate) async fn forget_databricks_grant(
         &self,
         resolved: &Resolved,
@@ -424,18 +385,11 @@ impl Inner {
 
 #[uniffi::export]
 impl ClientCore {
-    /// Starts a Databricks workspace sign-in for the connected-to server and passes the callback
-    /// to [`Self::complete_databricks_sign_in`]. For a loopback client (`SignInMethod::
-    /// DatabricksWorkspace { loopback: true, .. }`) `loopback_port` is the port the host's
-    /// listener bound, and `authorize_url` opens in the system browser; otherwise it is `None`
-    /// and the sign-in sheet intercepts the HTTPS callback. A login still in progress is
-    /// abandoned.
+    /// Starts a Databricks workspace sign-in for the current server.
     ///
     /// # Errors
     ///
-    /// [`CoreError::InvalidState`] before connecting to a Databricks workspace server, or when
-    /// `loopback_port` does not fit the client; [`CoreError::Databricks`] for an unusable build
-    /// client, port or workspace URL, or a failed RNG.
+    /// Returns [`CoreError`] when not connected to a Databricks server or configuration fails.
     pub fn begin_databricks_sign_in(
         &self,
         loopback_port: Option<u16>,
@@ -488,16 +442,11 @@ impl ClientCore {
         })
     }
 
-    /// Finishes a Databricks sign-in with the callback URL the sheet intercepted: the code is
-    /// exchanged at the workspace's verified issuer, the grant is saved, and the server is
-    /// connected with the access token. It is refreshed and rotated in place before it
-    /// expires.
+    /// Finishes a Databricks sign-in with the intercepted callback URL and connects.
     ///
     /// # Errors
     ///
-    /// [`CoreError::InvalidState`] for an unknown attempt; [`CoreError::Databricks`] for an
-    /// invalid callback, a refusal, a failed exchange or a failed save (the phase returns to
-    /// `SignInRequired`); then connect failures.
+    /// Returns [`CoreError`] for an unknown attempt, callback/exchange failure, or connect error.
     pub async fn complete_databricks_sign_in(
         &self,
         attempt_id: u64,
@@ -511,7 +460,6 @@ impl ClientCore {
             .attempts
             .remove(&attempt_id)
             .ok_or_else(|| CoreError::invalid_state("This sign-in is no longer in progress."))?;
-        // A login a newer one or a disconnect cancelled does not own the phase any more.
         let fail = |error: DatabricksError| {
             let cancelled = error.is_cancelled();
             let error = CoreError::from(error);
@@ -564,8 +512,7 @@ impl ClientCore {
         Ok(server)
     }
 
-    /// Abandons a Databricks sign-in (the user closed the sheet, or it could not be presented).
-    /// The phase returns to `SignInRequired`; saved credentials are untouched.
+    /// Abandons an in-progress Databricks sign-in.
     pub fn cancel_databricks_sign_in(&self, attempt_id: u64) {
         let inner = &self.inner;
         let Some(auth) = inner.databricks.as_ref() else {

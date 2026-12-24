@@ -39,7 +39,6 @@ public final class BrowserHistoryController: NativeViewController {
   public override func loadView() { view = panel }
 }
 
-/// Cross-platform history sheet combining search, sectioned list, selection removal, and clear data.
 final class BrowserHistoryPanel: NativeLayoutView {
   private let store: BrowserHistoryStore
   private let open: (URL, Bool) -> Void
@@ -74,16 +73,12 @@ final class BrowserHistoryPanel: NativeLayoutView {
     self.store = store
     self.open = open
     self.clearDataAction = clearData
-    #if os(macOS)
-      list = NativeListView(style: .inset, rowHeight: .fixed(38))
-    #else
-      list = NativeListView(style: .insetGrouped, rowHeight: .automatic(estimated: 66))
-    #endif
+    list = NativeListView(
+      style: browserValue(mac: .inset, touch: .insetGrouped),
+      rowHeight: browserValue(mac: .fixed(38), touch: .automatic(estimated: 66)))
     super.init(frame: .zero)
     configureAccessibility(id: "browser.history", role: .group, isElement: true)
-    #if os(iOS)
-      backgroundColor = .systemGroupedBackground
-    #endif
+    applyGroupedBackground()
     heading.font = NativeFont.preferredFont(forTextStyle: .title2).boldVariant()
     heading.isHeading = true
     error.textColor = .systemRed
@@ -132,25 +127,21 @@ final class BrowserHistoryPanel: NativeLayoutView {
     list.emptyView = NativeStack.centered([
       NativeIcon(symbol: "clock.arrow.circlepath", pointSize: 36), emptyTitle,
     ])
-    #if os(iOS)
-      list.showsSeparators = true
-    #endif
+    list.showsSeparators = browserValue(mac: false, touch: true)
     list.makeRow = { _ in HistoryVisitRowView() }
     list.configureRow = { [weak self] view, id, _ in
       guard let self, let visit = visitByID[id], let row = view as? HistoryVisitRowView else {
         return
       }
       let summary = row.configure(visit, timeFormat: timeFormat)
-      #if os(iOS)
-        row.configureAccessibility(label: summary, isElement: true)
-        row.accessibilityCustomActions = HistoryVisitAction.allCases.map { action in
-          UIAccessibilityCustomAction(name: action.title(locale: self.locale)) { [weak self] _ in
-            self?.perform(action, id: id) ?? false
-          }
-        }
-      #else
-        _ = summary
-      #endif
+      row.configureAccessibility(label: summary, isElement: browserValue(mac: false, touch: true))
+      row.setMobileCustomActions(
+        HistoryVisitAction.allCases.map { action in
+          (
+            action.title(locale: self.locale),
+            { @MainActor [weak self] in self?.perform(action, id: id) ?? false }
+          )
+        })
     }
     list.onSelectionChanged = { [weak self] _ in self?.syncSelectionState() }
     list.onActivate = { [weak self] id, _ in _ = self?.perform(.open, id: id) }
@@ -172,11 +163,7 @@ final class BrowserHistoryPanel: NativeLayoutView {
       query = text
       refresh()
     }
-    search.onSubmit = { [weak self] in
-      #if os(iOS)
-        self?.search.searchField.resignFirstResponder()
-      #endif
-    }
+    search.onSubmit = { [weak self] in self?.search.dismissKeyboard() }
     search.onEscape = { [weak self] in
       guard let self else { return }
       if !query.isEmpty {
@@ -220,8 +207,7 @@ final class BrowserHistoryPanel: NativeLayoutView {
     case .open, .newTab:
       open(visit.url, action == .newTab)
       if action == .open { BrowserSheets.dismiss(from: self) }
-    case .remove:
-      store.remove(visitIDs: [id])
+    case .remove: store.remove(visitIDs: [id])
     }
     return true
   }
@@ -274,18 +260,7 @@ final class BrowserHistoryPanel: NativeLayoutView {
     requestLayout()
   }
 
-  override func arrange(in rect: CGRect) {
-    #if os(macOS)
-      root.place(in: rect)
-    #else
-      var area = rect.inset(by: safeAreaInsets)
-      let keyboard = keyboardLayoutGuide.layoutFrame
-      if keyboard.height > 0 {
-        area.size.height = max(0, min(area.height, keyboard.minY - area.minY))
-      }
-      root.place(in: area)
-    #endif
-  }
+  override func arrange(in rect: CGRect) { root.place(in: keyboardAdjustedBounds(in: rect)) }
 }
 
 private final class HistoryVisitRowView: NativeLayoutView {
@@ -301,27 +276,10 @@ private final class HistoryVisitRowView: NativeLayoutView {
       addSubview(label)
     }
     applyFonts()
-    #if os(iOS)
-      registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
-        (view: HistoryVisitRowView, _) in
-        view.applyFonts()
-        view.invalidateMeasurement()
-      }
-    #endif
-  }
-
-  private func applyFonts() {
-    #if os(macOS)
-      clock.font = .monospacedDigit(size: NativeFont.preferredFont(forTextStyle: .caption1).pointSize)
-    #else
-      let traits = traitCollection
-      page.font = .preferredFont(forTextStyle: .body, compatibleWith: traits)
-      address.font = .preferredFont(forTextStyle: .caption1, compatibleWith: traits)
-      clock.font = .monospacedDigit(size: address.font.pointSize)
-      isAccessibilitySize = traits.preferredContentSizeCategory.isAccessibilityCategory
-      page.maximumNumberOfLines = isAccessibilitySize ? 0 : 1
-      address.maximumNumberOfLines = isAccessibilitySize ? 0 : 1
-    #endif
+    onAppearanceChange { [weak self] in
+      self?.applyFonts()
+      self?.invalidateMeasurement()
+    }
   }
 
   @discardableResult
@@ -336,48 +294,72 @@ private final class HistoryVisitRowView: NativeLayoutView {
       .compactMap { $0 }.joined(separator: ", ")
   }
 
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    let totalWidth = limit.width ?? (bounds.width > 0 ? bounds.width : 320)
-    #if os(macOS)
-      return CGSize(width: totalWidth, height: 38)
-    #else
+  #if os(macOS)
+    private func applyFonts() {
+      clock.font = .monospacedDigit(
+        size: NativeFont.preferredFont(forTextStyle: .caption1).pointSize)
+    }
+
+    override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+      CGSize(width: limit.width ?? (bounds.width > 0 ? bounds.width : 320), height: 38)
+    }
+
+    override func arrange(in rect: CGRect) {
+      arrangeHorizontal(
+        in: rect, clockSize: clock.intrinsicContentSize, clockWidth: min(rect.width, 64))
+    }
+  #else
+    private func applyFonts() {
+      let traits = traitCollection
+      page.font = .preferredFont(forTextStyle: .body, compatibleWith: traits)
+      address.font = .preferredFont(forTextStyle: .caption1, compatibleWith: traits)
+      clock.font = .monospacedDigit(size: address.font.pointSize)
+      isAccessibilitySize = traits.preferredContentSizeCategory.isAccessibilityCategory
+      page.maximumNumberOfLines = isAccessibilitySize ? 0 : 1
+      address.maximumNumberOfLines = isAccessibilitySize ? 0 : 1
+    }
+
+    override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+      let totalWidth = limit.width ?? (bounds.width > 0 ? bounds.width : 320)
       let contentWidth = max(1, totalWidth - 32)
       if isAccessibilitySize {
-        let h =
+        let height =
           clock.height(for: contentWidth) + 8 + page.height(for: contentWidth) + 1
           + address.height(for: contentWidth)
-        return CGSize(width: totalWidth, height: ceil(29 + h))
+        return CGSize(width: totalWidth, height: ceil(29 + height))
       }
       let clockSize = clock.contentSizeThatFits(width: contentWidth)
       let clockWidth = min(contentWidth, max(64, clockSize.width))
       let textWidth = max(1, contentWidth - clockWidth - min(max(0, contentWidth - clockWidth), 8))
       return CGSize(
         width: totalWidth,
-        height: ceil(29 + max(clockSize.height, page.height(for: textWidth) + 1 + address.height(for: textWidth))))
-    #endif
-  }
+        height: ceil(
+          29
+            + max(
+              clockSize.height, page.height(for: textWidth) + 1 + address.height(for: textWidth))))
+    }
 
-  override func arrange(in rect: CGRect) {
-    #if os(iOS)
+    override func arrange(in rect: CGRect) {
       let area = rect.insetBy(dx: 16, dy: 14.5)
       guard area.width > 0, area.height > 0 else { return }
       if isAccessibilitySize {
-        let ch = clock.height(for: area.width)
-        let ph = page.height(for: area.width)
-        clock.place(x: area.minX, y: area.minY, width: area.width, height: ch)
-        page.place(x: area.minX, y: area.minY + ch + 8, width: area.width, height: ph)
+        let clockHeight = clock.height(for: area.width)
+        let pageHeight = page.height(for: area.width)
+        clock.place(x: area.minX, y: area.minY, width: area.width, height: clockHeight)
+        page.place(
+          x: area.minX, y: area.minY + clockHeight + 8, width: area.width, height: pageHeight)
         address.place(
-          x: area.minX, y: area.minY + ch + 8 + ph + 1, width: area.width,
+          x: area.minX, y: area.minY + clockHeight + 8 + pageHeight + 1, width: area.width,
           height: address.height(for: area.width))
         return
       }
       let clockSize = clock.contentSizeThatFits(width: area.width)
-      let clockWidth = min(area.width, max(64, clockSize.width))
-    #else
-      let area = rect
-      let clockSize = clock.intrinsicContentSize
-      let clockWidth = min(area.width, 64)
-    #endif
+      arrangeHorizontal(
+        in: area, clockSize: clockSize, clockWidth: min(area.width, max(64, clockSize.width)))
+    }
+  #endif
+
+  private func arrangeHorizontal(in area: CGRect, clockSize: CGSize, clockWidth: CGFloat) {
     let gap = min(max(0, area.width - clockWidth), 8)
     let remaining = max(0, area.width - clockWidth - gap)
     let pageHeight = page.height(for: remaining)

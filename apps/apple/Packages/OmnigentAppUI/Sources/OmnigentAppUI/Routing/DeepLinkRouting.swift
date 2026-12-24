@@ -11,8 +11,7 @@ public import OmnigentUIComponents
 
 // MARK: - Destinations
 
-/// Where a page or settings link lands in the app, shared by the Mac windows and the iPhone and
-/// iPad scenes.
+/// Where a page or settings link lands in the app.
 public enum DeepLinkDestinations {
   /// The sidebar destination of a page link.
   public static func selection(for page: DeepLinkPage) -> SidebarDestination {
@@ -26,8 +25,7 @@ public enum DeepLinkDestinations {
     }
   }
 
-  /// The Settings place of `/settings/<section>`, by the web's section ids: the app's own tabs,
-  /// else `server`'s pane. Unknown sections open General.
+  /// The Settings place of `/settings/<section>`, by the web's section ids.
   public static func settings(section: String?, server: String?) -> SettingsDestination {
     switch section {
     case "appearance": return .tab(SettingsNavigator.appearanceTab)
@@ -41,7 +39,6 @@ public enum DeepLinkDestinations {
     return .server(url: server, pane: pane)
   }
 
-  /// The server pane for a web settings section id.
   static func serverPane(_ section: String) -> ServerSettingsPane? {
     switch section {
     case "custom-agents": .customAgents
@@ -53,17 +50,11 @@ public enum DeepLinkDestinations {
 
 // MARK: - Scene Link Plan
 
-/// What a single-server scene (an iPhone or iPad window) does with an `omnigent://` link. A
-/// scene shows one server at a time, so a link to another server moves the scene there.
+/// What a single-server scene (an iPhone or iPad window) does with an `omnigent://` link.
 public enum SceneLinkPlan: Equatable, Sendable {
-  /// Apply the route now: the scene is on the link's server, or the route (an invite) applies
-  /// while it signs in.
   case apply(OmnigentDeepLinks.DeepLinkRoute)
-  /// The scene is connecting to the link's server: apply the route once it is signed in.
   case applyWhenReady(OmnigentDeepLinks.DeepLinkRoute)
-  /// Move the scene to a server the user connected to before, then apply the route.
   case switchServer(URL, OmnigentDeepLinks.DeepLinkRoute)
-  /// The server was never used: ask before connecting to it.
   case confirm
 
   /// Plans a link with the desktop's routing rules, the scene being its one window.
@@ -81,15 +72,12 @@ public enum SceneLinkPlan: Equatable, Sendable {
     let strategy = DeepLinkRouting.strategy(
       target: link.origin, windows: windows ?? [], knownOrigins: Set(known.keys), focused: 0)
     switch strategy {
-    case .navigate:
-      return .apply(link.route)
+    case .navigate: return .apply(link.route)
     case .navigateWhenReady:
       return link.route.appliesBeforeSignIn ? .apply(link.route) : .applyWhenReady(link.route)
     case .openKnownServer:
-      guard let url = known[link.origin] else { return .confirm }
-      return .switchServer(url, link.route)
-    case .requireConsent:
-      return .confirm
+      return known[link.origin].map { .switchServer($0, link.route) } ?? .confirm
+    case .requireConsent: return .confirm
     }
   }
 
@@ -106,19 +94,13 @@ public enum SceneLinkPlan: Equatable, Sendable {
 }
 
 extension ServerOrigin {
-  /// The origin of an http(s) server URL, or `nil` for anything else.
   init?(validURL url: URL) {
-    do {
-      try self.init(url: url)
-    } catch {
-      return nil
-    }
+    do { try self.init(url: url) } catch { return nil }
   }
 }
 
 extension ServerSession {
-  /// The server the session is connected, connecting or signing in to; `nil` while it shows the
-  /// server list.
+  /// The server the session is connected, connecting or signing in to.
   public var targetURL: URL? {
     let url: String? =
       switch connection.phase {
@@ -138,6 +120,25 @@ extension ServerSession {
     return ServerChoice.normalizedID(lhs.absoluteString)
       == ServerChoice.normalizedID(rhs.absoluteString)
   }
+
+  func applyImmediateRoute(_ route: OmnigentDeepLinks.DeepLinkRoute) -> SidebarDestination? {
+    switch route {
+    case .page(let page): return DeepLinkDestinations.selection(for: page)
+    case .automation(let id):
+      connection.pages?.requestedAutomationID = id
+      return .automations
+    case .workflow(let id):
+      connection.workflows?.requestedWorkflowID = id
+      return .workflows
+    case .canvas(let board, let sessionID):
+      connection.canvas?.requestedLink = CanvasLinkRequest(board: board, sessionID: sessionID)
+      return .canvas
+    case .extensionPage(let extensionID, let route):
+      return .extensionPage(extensionID: extensionID, route: route)
+    case .home, .conversation, .file, .message, .settings, .register, .approval:
+      return nil
+    }
+  }
 }
 
 // MARK: - Scene Return
@@ -148,8 +149,7 @@ public enum SceneReturn {
   public enum Phase: Sendable { case background, inactive, active }
 
   /// Whether `previous` to `phase` brings a scene that was on screen before back from the
-  /// background. A cold launch to open a link starts the scene in the background; the launch
-  /// connect opens the streams, so that first move out of the background is not a return.
+  /// background.
   public static func isReturn(
     from previous: Phase, to phase: Phase, hasBeenActive: Bool
   ) -> Bool {
@@ -228,15 +228,12 @@ public enum SceneReturn {
       if let problem, context.acknowledge("Can’t Open This Link", message: problem) {
         self.problem = nil
       } else if let link = consent {
-        let message = """
-          This link will connect Omnigent to \(link.origin.authority). Only open links from \
-          a server you trust. Once connected, it can show notifications.
-          """
+        let message =
+          "This link will connect Omnigent to \(link.origin.authority). Only open links from "
+          + "a server you trust. Once connected, it can show notifications."
         if context.confirm(
           "Open this Omnigent link?", message: message, accept: "Open",
-          action: { [weak self] in
-            self?.open(link)
-          })
+          action: { [weak self] in self?.open(link) })
         {
           consent = nil
         }
@@ -255,18 +252,13 @@ public enum SceneReturn {
         link, sceneServer: session.targetURL ?? restoringServer, isReady: readyServer != nil,
         knownServers: knownServers)
       switch plan {
-      case .apply(let route):
-        apply(route, server: session.targetURL ?? link.origin.url)
-      case .applyWhenReady(let route):
-        pending = (route, link.origin)
-      case .switchServer(let url, let route):
-        move(to: url, then: route, origin: link.origin)
-      case .confirm:
-        consent = link
+      case .apply(let route): apply(route, server: session.targetURL ?? link.origin.url)
+      case .applyWhenReady(let route): pending = (route, link.origin)
+      case .switchServer(let url, let route): move(to: url, then: route, origin: link.origin)
+      case .confirm: consent = link
       }
     }
 
-    /// The user agreed to connect to the link's server.
     private func open(_ link: OmnigentDeepLink) {
       guard let url = link.origin.url else {
         problem = "\(link.origin.authority) isn’t a server address this app can open."
@@ -301,8 +293,11 @@ public enum SceneReturn {
     }
 
     // One case per route: a new route fails to compile here instead of going nowhere.
-    // swiftlint:disable:next cyclomatic_complexity
     private func apply(_ route: OmnigentDeepLinks.DeepLinkRoute, server: URL?) {
+      if let destination = session?.applyImmediateRoute(route) {
+        selection = destination
+        return
+      }
       switch route {
       case .home:
         selection = nil
@@ -319,20 +314,6 @@ public enum SceneReturn {
       case .message(let sessionID, let messageID):
         session?.transcriptFocus.focus(messageID, in: sessionID)
         showChat(sessionID)
-      case .page(let page):
-        selection = DeepLinkDestinations.selection(for: page)
-      case .automation(let id):
-        session?.connection.pages?.requestedAutomationID = id
-        selection = .automations
-      case .workflow(let id):
-        session?.connection.workflows?.requestedWorkflowID = id
-        selection = .workflows
-      case .canvas(let board, let sessionID):
-        session?.connection.canvas?.requestedLink = CanvasLinkRequest(
-          board: board, sessionID: sessionID)
-        selection = .canvas
-      case .extensionPage(let extensionID, let route):
-        selection = .extensionPage(extensionID: extensionID, route: route)
       case .settings(let section):
         // The screen shows the scene's own server.
         context.openSettingsAt?(DeepLinkDestinations.settings(section: section, server: nil))
@@ -342,12 +323,11 @@ public enum SceneReturn {
         session?.signIn.openInvite(link)
       case .approval:
         session?.approvalLink = ApprovalLinkRequest(route)
+      case .page, .automation, .workflow, .canvas, .extensionPage:
+        break
       }
     }
 
-    /// Shows the session's chat. A side chat or terminal of the session already selects it at
-    /// compact widths, so the selection alone would not change; its chat tab is focused too. A
-    /// sub-agent or side chat shows in the strip of the session it runs under.
     private func showChat(_ sessionID: String) {
       guard let session else { return }
       navigation = Task { [weak self] in
@@ -356,7 +336,6 @@ public enum SceneReturn {
       }
     }
 
-    /// Pairing codes, valid or not, belong to the pairing confirmation.
     private static func isPairingCode(_ url: URL) -> Bool {
       do {
         _ = try PairingCode(parsing: url.absoluteString)
@@ -368,12 +347,9 @@ public enum SceneReturn {
       }
     }
   }
-#endif
+  // MARK: - Phone Window Request
 
-// MARK: - Phone Window Request
-
-#if os(iOS)
-  /// The server and page requested for a new iPad window. UIKit keeps the window ID across launches.
+  /// The server and page requested for a new iPad window.
   public struct PhoneWindowRequest: Hashable, Sendable {
     /// Stable identifier used by the window’s tab archive.
     public let window: UUID

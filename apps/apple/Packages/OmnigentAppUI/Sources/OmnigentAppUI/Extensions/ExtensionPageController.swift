@@ -5,46 +5,29 @@ import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
 
-/// What an extension page's host methods do in the app.
 @MainActor
 protocol ExtensionHostServices: AnyObject {
-  /// Runs `method` with `params` (JSON) and answers with its result as JSON; an
-  /// ``ExtensionHostFault`` names the code the extension is told, anything else is `HostError`.
   func perform(_ method: String, params: String?) async throws -> String
 }
 
-/// The page's end of the channel: the frame's relay, or a stand-in in tests.
 @MainActor
 protocol ExtensionFramePort: AnyObject {
-  /// Hands the page `init` with the channel's other port; whether it took it.
   func start(_ message: String) async -> Bool
-  /// Sends the page a message.
   func send(_ message: String)
-  /// Closes the channel.
   func close()
 }
 
 extension ExtensionFrameChannel: ExtensionFramePort {}
 
-/// Where an extension page's bundle comes from.
 struct ExtensionBundleSource {
-  /// Reads one of an extension's assets.
   var read: @MainActor (_ extensionID: String, _ url: String) async throws -> ExtensionAsset
-  /// Reads the catalog again, after an asset's digest went stale.
   var refresh: @MainActor () async -> [Extension]
 }
 
-/// One mount of an extension page, as the web's `ExtensionViewHost` runs it: it reads the bundle
-/// (reading the catalog again once when a digest is stale), frames it, opens the channel when the
-/// frame loads, waits up to ten seconds for the page to say it is ready, and answers the page's
-/// requests with the host methods its permissions grant: at most 32 at once, each within ten
-/// seconds, in the order they finish.
 @MainActor
 @Observable
 final class ExtensionPageController {
-  /// Where the page stands, for its view.
   private(set) var state: ExtensionPageState
-  /// The relay to the page's frame.
   let channel: ExtensionFrameChannel
   @ObservationIgnored private let port: any ExtensionFramePort
 
@@ -64,7 +47,6 @@ final class ExtensionPageController {
   @ObservationIgnored private var staleRetryDone = false
   @ObservationIgnored private(set) var isDark = false
 
-  /// Creates a mount of `page`.
   init(
     extensionItem: Extension, page: ExtensionPage, bundle: ExtensionBundleSource,
     services: any ExtensionHostServices, timeout: Duration = .seconds(10),
@@ -87,21 +69,19 @@ final class ExtensionPageController {
     channel.received = { [weak self] in self?.receive($0) }
   }
 
-  /// 24 random bytes as lowercase hex, as the web's nonce.
   nonisolated static func randomNonce() -> String {
     var generator = SystemRandomNumberGenerator()
     return (0..<24).map { _ in
-      let hex = String(UInt8.random(in: .min ... .max, using: &generator), radix: 16)
-      return hex.count == 1 ? "0" + hex : hex
+      let byte = UInt8.random(in: .min ... .max, using: &generator)
+      let hex = String(byte, radix: 16)
+      return byte < 16 ? "0\(hex)" : hex
     }.joined()
   }
 
-  /// Whether this mounts `page` of `item`.
   func matches(_ item: Extension, _ page: ExtensionPage) -> Bool {
     item.id == extensionItem.id && page == self.page
   }
 
-  /// Reads the bundle and mounts the page; a mount already running is torn down first.
   func start() {
     closeRuntime()
     handshakeDone = false
@@ -110,31 +90,26 @@ final class ExtensionPageController {
     loading = Task { [weak self] in await self?.mount() }
   }
 
-  /// Mounts the page again after a failure, and may read the catalog again.
   func retry() {
     staleRetryDone = false
     start()
   }
 
-  /// Tears the mount down: the page is told to dispose and nothing more is answered.
   func stop() {
     loading?.cancel()
     loading = nil
     closeRuntime()
   }
 
-  /// The appearance changed; a running page hears `theme.changed`.
   func themeChanged(dark: Bool) {
-    let changed = dark != isDark
+    guard dark != isDark else { return }
     isDark = dark
-    if changed, state.phase == .ready { sendTheme() }
+    if state.phase == .ready { sendTheme() }
   }
 
   private func mount() async {
     let source: (script: String, styles: String)
-    do {
-      source = try await readBundle(extensionItem)
-    } catch let failure as BundleFailure {
+    do { source = try await readBundle(extensionItem) } catch let failure as BundleFailure {
       if !Task.isCancelled { fail(failure.message) }
       return
     } catch {
@@ -154,8 +129,7 @@ final class ExtensionPageController {
       hostPage: extensionHostPage(document: document, title: page.title, nonce: identity.nonce),
       mountID: identity.nonce)
     activation = Task { [weak self, timeout] in
-      try? await Task.sleep(for: timeout)
-      guard !Task.isCancelled else { return }
+      guard (try? await Task.sleep(for: timeout)) != nil else { return }
       self?.fail("Extension activation timed out")
     }
   }
@@ -171,7 +145,6 @@ final class ExtensionPageController {
     Task { [port] in _ = await port.start(message) }
   }
 
-  /// A message from the page.
   func receive(_ text: String) {
     guard let identity, let message = extensionInbound(text: text, identity: identity) else {
       return
@@ -199,6 +172,14 @@ final class ExtensionPageController {
     }
   }
 
+  private func sendError(
+    _ requestID: String, code: String, message: String, identity: ExtensionIdentity
+  ) {
+    port.send(
+      extensionErrorMessage(
+        identity: identity, requestId: requestID, code: code, message: message))
+  }
+
   private func handle(
     _ requestID: String, method: String, params: String?, identity: ExtensionIdentity
   ) {
@@ -207,30 +188,21 @@ final class ExtensionPageController {
         ("MethodNotFound", "Host method is not available")
       } else if pending[requestID] != nil {
         ("DuplicateRequest", "Request ID is already active")
-      } else if pending.count >= 32 {
-        ("Busy", "Too many extension host requests")
-      } else {
-        nil
-      }
+      } else if pending.count >= 32 { ("Busy", "Too many extension host requests") } else { nil }
     if let refusal {
-      port.send(
-        extensionErrorMessage(
-          identity: identity, requestId: requestID, code: refusal.code, message: refusal.message))
+      sendError(requestID, code: refusal.code, message: refusal.message, identity: identity)
       return
     }
     let services = services
     let work = Task { [weak self] in
       let outcome: Result<String, ExtensionHostFault>
-      do {
-        outcome = .success(try await services.perform(method, params: params))
-      } catch {
+      do { outcome = .success(try await services.perform(method, params: params)) } catch {
         outcome = .failure(Self.fault(error))
       }
       self?.finish(requestID, method: method, outcome: outcome, identity: identity)
     }
     let timer = Task { [weak self, timeout] in
-      try? await Task.sleep(for: timeout)
-      guard !Task.isCancelled else { return }
+      guard (try? await Task.sleep(for: timeout)) != nil else { return }
       self?.timedOut(requestID, identity: identity)
     }
     pending[requestID] = (work, timer)
@@ -250,13 +222,10 @@ final class ExtensionPageController {
         extensionResponseMessage(
           identity: identity, requestId: requestID, method: method, resultJson: result))
     case .failure(.Failed(let code, let message)):
-      port.send(
-        extensionErrorMessage(
-          identity: identity, requestId: requestID, code: code, message: message))
+      sendError(requestID, code: code, message: message, identity: identity)
     }
   }
 
-  /// What the extension is told of a failed call.
   nonisolated static func fault(_ error: any Error) -> ExtensionHostFault {
     switch error {
     case let fault as ExtensionHostFault: fault
@@ -271,10 +240,8 @@ final class ExtensionPageController {
       return
     }
     entry.work.cancel()
-    port.send(
-      extensionErrorMessage(
-        identity: identity, requestId: requestID, code: "RequestTimeout",
-        message: "Host request timed out"))
+    sendError(
+      requestID, code: "RequestTimeout", message: "Host request timed out", identity: identity)
   }
 
   private func sendTheme() {
@@ -290,7 +257,6 @@ final class ExtensionPageController {
     state = ExtensionPageState(title: page.title, phase: .failed(String(message.prefix(512))))
   }
 
-  /// Stops every timer and request and tells the page to dispose.
   private func closeRuntime() {
     activation?.cancel()
     activation = nil
@@ -305,21 +271,18 @@ final class ExtensionPageController {
     }
     identity = nil
   }
-}
 
-// MARK: The bundle
+  // MARK: Bundle
 
-extension ExtensionPageController {
-  fileprivate struct BundleFailure: Error {
+  private struct BundleFailure: Error {
     let message: String
     let isStale: Bool
   }
 
-  /// The bundle's script and styles; a stale digest reads the catalog again, once.
-  fileprivate func readBundle(_ item: Extension) async throws -> (script: String, styles: String) {
-    do {
-      return try await readAssets(item)
-    } catch let failure as BundleFailure where failure.isStale && !staleRetryDone {
+  private func readBundle(_ item: Extension) async throws -> (script: String, styles: String) {
+    do { return try await readAssets(item) } catch let failure as BundleFailure
+      where failure.isStale && !staleRetryDone
+    {
       staleRetryDone = true
       guard let refreshed = await bundle.refresh().first(where: { $0.id == item.id }) else {
         throw failure
@@ -334,18 +297,16 @@ extension ExtensionPageController {
       throw BundleFailure(message: "Extension bundle is unavailable", isStale: false)
     }
     let script = try await asset(item.id, assets.scriptUrl, kind: "script")
-    var styles = ""
-    if let styleURL = assets.styleUrl {
-      styles = try await asset(item.id, styleURL, kind: "styles")
-    }
+    let styles =
+      if let styleURL = assets.styleUrl {
+        try await asset(item.id, styleURL, kind: "styles")
+      } else { "" }
     return (script, styles)
   }
 
   private func asset(_ extensionID: String, _ url: String, kind: String) async throws -> String {
     let read: ExtensionAsset
-    do {
-      read = try await bundle.read(extensionID, url)
-    } catch {
+    do { read = try await bundle.read(extensionID, url) } catch {
       let reason = (error as? CoreError)?.message ?? String(describing: error)
       throw BundleFailure(message: "Extension \(kind) failed to load: \(reason)", isStale: false)
     }
@@ -359,16 +320,11 @@ extension ExtensionPageController {
 
 // MARK: - Page Adapter
 
-/// An extension's page at `/extensions/<extension id>/<route>`: a spinner while the extensions
-/// are read, the page once its extension lists it, else "Page not found", as the web's
-/// `ExtensionPageRoute`. The page mounts while it shows and is torn down when it leaves.
 struct ExtensionPageAdapter: PageAdapter {
   let connection: ConnectionStore
   let extensionID: String
   let route: String
-  /// Shows a destination: another page of the extension, or a session.
   let show: @MainActor (SidebarDestination) -> Void
-  /// Opens New session, filed into a project when given.
   let newSession: @MainActor (ProjectSummary?) -> Void
 
   var local = NativeValue<ExtensionPageController?>.local(nil)
@@ -376,18 +332,19 @@ struct ExtensionPageAdapter: PageAdapter {
 
   func render(in page: PageAdapterContent<Self>) {
     let open = page.context.openURL
-    page.load("mount", key: mountKey) { mount(open: open) }
+    page.load("mount", key: "\(extensionID)/\(route)/\(resolved?.1.id ?? "")") { mount(open: open) }
     if let controller = local.value {
       page.show(
         ExtensionPageView(
           state: controller.state, channel: controller.channel,
           actions: ExtensionPageActions(
-            retry: { controller.retry() },
-            themeChanged: { controller.themeChanged(dark: $0) })))
+            retry: { controller.retry() }, themeChanged: { controller.themeChanged(dark: $0) })))
     } else {
+      let phase: ExtensionPageState.Phase =
+        connection.extensions?.isLoading == true ? .loading : .notFound
       page.show(
         ExtensionPageView(
-          state: ExtensionPageState(title: "", phase: isReading ? .loading : .notFound),
+          state: ExtensionPageState(title: "", phase: phase),
           channel: ExtensionFrameChannel(), actions: .inert))
     }
   }
@@ -398,21 +355,13 @@ struct ExtensionPageAdapter: PageAdapter {
     connection.extensions?.page(extensionID: extensionID, route: route)
   }
 
-  private var isReading: Bool { connection.extensions?.isLoading == true }
-
-  /// Changes when the page changes or its extension is first listed.
-  private var mountKey: String {
-    "\(extensionID)/\(route)/\(resolved?.1.id ?? "")"
-  }
-
   private func mount(open: @escaping @MainActor (URL) -> Void) {
     let controller = local.value
-    guard let resolved else {
+    guard let (item, page) = resolved else {
       controller?.stop()
       local.value = nil
       return
     }
-    let (item, page) = resolved
     if let controller, controller.matches(item, page) {
       controller.start()
       return
@@ -420,19 +369,16 @@ struct ExtensionPageAdapter: PageAdapter {
     controller?.stop()
     let made = Self.controller(
       item, page: page, connection: connection,
-      routes: ExtensionNavigationRoutes(
-        show: show, newSession: newSession, openExternal: open))
+      routes: ExtensionNavigationRoutes(show: show, newSession: newSession, openExternal: open))
     local.value = made
     made.start()
   }
 
-  /// A mount of `page` over the connection's core, extensions and lists.
   static func controller(
     _ item: Extension, page: ExtensionPage, connection: ConnectionStore,
     routes: ExtensionNavigationRoutes
   ) -> ExtensionPageController {
-    let server = connection.connectedServer
-    let storage = server.map {
+    let storage = connection.connectedServer.map {
       ExtensionUserStorage(server: $0.baseUrl, userID: $0.userId, extensionID: item.id)
     }
     let services = LiveExtensionHostServices(
@@ -455,20 +401,14 @@ struct ExtensionPageAdapter: PageAdapter {
 
 // MARK: - User Storage
 
-/// What an extension keeps for its user (`storage.user`), on this device, by server, user and
-/// extension, with the web's limits: 256 KB and 128 keys an extension, 32 KB a value (the core
-/// checks keys and values). Each extension's values are one defaults entry of JSON texts.
 @MainActor
 final class ExtensionUserStorage {
-  /// The most an extension may keep, in UTF-8 bytes of its values' JSON.
   static let maxBytes = 256 * 1024
-  /// The most keys an extension may keep.
   static let maxKeys = 128
 
   private let defaults: UserDefaults
   private let key: String
 
-  /// Storage for one extension of one user on one server.
   init(server: String, userID: String, extensionID: String, defaults: UserDefaults = .standard) {
     self.defaults = defaults
     let parts = [server, userID, extensionID].map {
@@ -481,27 +421,19 @@ final class ExtensionUserStorage {
     defaults.dictionary(forKey: key) as? [String: String] ?? [:]
   }
 
-  /// The value under `key` as JSON text, or `nil` when there is none.
-  func get(_ key: String) -> String? {
-    values[key]
-  }
+  func get(_ key: String) -> String? { values[key] }
 
-  /// Keeps `write`'s value under its key.
-  /// - Throws: `QuotaExceeded` when it would take the extension past its limits.
   func set(_ write: ExtensionStorageWrite) throws(ExtensionHostFault) {
     var stored = values
     stored[write.key] = write.json
-    let bytes = stored.values.reduce(0) { $0 + $1.utf8.count }
-    guard bytes <= Self.maxBytes, stored.count <= Self.maxKeys else {
-      throw .Failed(code: "QuotaExceeded", message: "Extension storage quota exceeded")
-    }
+    guard stored.values.reduce(0, { $0 + $1.utf8.count }) <= Self.maxBytes,
+      stored.count <= Self.maxKeys
+    else { throw .Failed(code: "QuotaExceeded", message: "Extension storage quota exceeded") }
     defaults.set(stored, forKey: key)
   }
 
-  /// Removes the value under `key`, if any.
   func delete(_ key: String) {
     var stored = values
-    guard stored.removeValue(forKey: key) != nil else { return }
-    defaults.set(stored, forKey: self.key)
+    if stored.removeValue(forKey: key) != nil { defaults.set(stored, forKey: self.key) }
   }
 }

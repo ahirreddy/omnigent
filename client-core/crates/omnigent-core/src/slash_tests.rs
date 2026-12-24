@@ -2,22 +2,7 @@ use serde_json::{Value, json};
 
 use super::*;
 
-fn session(harness: &str) -> SessionConfiguration {
-    SessionConfiguration {
-        harness: Some(harness.to_owned()),
-        ..SessionConfiguration::default()
-    }
-}
-
-fn skill(name: &str) -> Skill {
-    Skill {
-        name: name.to_owned(),
-        description: format!("{name} desc"),
-        display_name: None,
-    }
-}
-
-const NO_OPTIONS: SlashOptions = SlashOptions {
+const NO_OPTS: SlashOptions = SlashOptions {
     server_clears: false,
     smart_routing: false,
     routes_native_panes: false,
@@ -27,97 +12,77 @@ const NO_OPTIONS: SlashOptions = SlashOptions {
     workflows: false,
 };
 
-fn act(
-    text: &str,
-    attachments: bool,
-    cfg: &SessionConfiguration,
-    skills: &[Skill],
-) -> Option<SlashAction> {
-    slash_action(text, attachments, cfg, skills, &NO_OPTIONS)
-}
-
-fn codex() -> SessionConfiguration {
+fn sess(h: &str) -> SessionConfiguration {
     SessionConfiguration {
-        wrapper: Some("codex-native-ui".to_owned()),
-        ..session("codex-native")
+        harness: Some(h.into()),
+        ..SessionConfiguration::default()
     }
 }
 
-fn names(commands: &[SlashCommand]) -> Vec<String> {
-    commands
-        .iter()
-        .map(|c| format!("{}{}", c.prefix, c.name))
-        .collect()
+fn skill(name: &str) -> Skill {
+    Skill {
+        name: name.into(),
+        description: format!("{name} desc"),
+        display_name: None,
+    }
 }
 
-fn main_info() -> SlashOptions {
-    let env =
-        crate::client::test_support::fixture_json("sessions/ComposerParity--v1-info-main.json");
-    SlashOptions::from_info(&env["response"]).expect("decodes")
+fn codex() -> SessionConfiguration {
+    let mut c = sess("codex-native");
+    c.wrapper = Some("codex-native-ui".into());
+    c
+}
+
+fn joined(cmds: &[SlashCommand]) -> String {
+    cmds.iter()
+        .map(|c| format!("{}{}", c.prefix, c.name))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[test]
-fn catalog_and_menu_composition_follow_harness_prefixes_and_flags() {
-    let catalog = SkillCatalog::from_value(&json!({
-        "skills": [{"name": "triage", "description": "Triage", "display_name": "Triage"}, {"name": "bare"}],
-        "warnings": ["warn", "warn", 3]
-    }))
-    .expect("decodes");
+#[allow(clippy::too_many_lines, reason = "consolidated table-driven test")]
+fn catalog_menu_and_invocation() {
+    let raw: Value = serde_json::from_str(
+        r#"{"skills":[{"name":"triage","description":"Triage","display_name":"Triage"},{"name":"bare"}],"warnings":["warn","warn",3]}"#,
+    ).unwrap();
+    let cat = SkillCatalog::from_value(&raw).unwrap();
+    assert_eq!(cat.skills[0].display_name.as_deref(), Some("Triage"));
     assert_eq!(
-        (
-            catalog.skills[0].display_name.as_deref(),
-            catalog.skills[1].description.as_str()
-        ),
-        (Some("Triage"), "")
+        (cat.skills[1].description.as_str(), cat.warnings.as_slice()),
+        ("", &["warn".to_owned()][..])
     );
-    assert_eq!(catalog.warnings, vec!["warn".to_owned()]);
     assert!(SkillCatalog::from_value(&json!({"warnings": []})).is_err());
 
+    let rev = [skill("review")];
+    let oa = joined(&slash_commands(&sess("openai-agents"), &rev, &NO_OPTS));
+    assert_eq!(oa, "/context /mcp /new /side /help /review");
+    let cx = joined(&slash_commands(&codex(), &rev, &NO_OPTS));
     assert_eq!(
-        names(&slash_commands(
-            &session("openai-agents"),
-            &[skill("review")],
-            &NO_OPTIONS
-        )),
-        ["/context", "/mcp", "/new", "/side", "/help", "/review"]
+        cx,
+        "/compact /context /effort /model /mcp /permissions /new /side /help $review"
     );
     assert_eq!(
-        names(&slash_commands(&codex(), &[skill("review")], &NO_OPTIONS)),
-        [
-            "/compact",
-            "/context",
-            "/effort",
-            "/model",
-            "/mcp",
-            "/permissions",
-            "/new",
-            "/side",
-            "/help",
-            "$review"
-        ]
-    );
-    assert_eq!(
-        names(&skill_commands(Some("native-codex"), &[skill("triage")])),
-        ["$triage"]
+        joined(&skill_commands(Some("native-codex"), &[skill("triage")])),
+        "$triage"
     );
 
-    let wf_skills = [skill("workflow"), skill("save-workflow"), skill("triage")];
-    let skill_rows = |workflows| {
-        let rows: Vec<_> = slash_commands(
-            &session("claude-native"),
-            &wf_skills,
-            &SlashOptions {
-                workflows,
-                ..NO_OPTIONS
-            },
-        )
-        .into_iter()
-        .filter(|c| c.is_skill)
-        .collect();
-        names(&rows)
+    let wf = [skill("workflow"), skill("save-workflow"), skill("triage")];
+    let wf_str = |workflows| {
+        let o = SlashOptions {
+            workflows,
+            ..NO_OPTS
+        };
+        let rows: Vec<_> = slash_commands(&sess("claude-native"), &wf, &o)
+            .into_iter()
+            .filter(|c| c.is_skill)
+            .collect();
+        joined(&rows)
     };
-    assert_eq!(skill_rows(false), ["/triage"]);
-    assert_eq!(skill_rows(true), ["/workflow", "/save-workflow", "/triage"]);
+    assert_eq!(
+        (wf_str(false).as_str(), wf_str(true).as_str()),
+        ("/triage", "/workflow /save-workflow /triage")
+    );
     assert!(is_workflow_skill("save-workflow") && !is_workflow_skill("triage"));
     assert!(
         SlashOptions::from_info(&json!({"features": {"workflows": true}}))
@@ -125,27 +90,19 @@ fn catalog_and_menu_composition_follow_harness_prefixes_and_flags() {
             .workflows
     );
 
-    let named = Skill {
-        display_name: Some("Review PR".into()),
-        ..skill("review-pr")
-    };
-    assert_eq!(
-        slash_commands(&session("openai-agents"), &[named], &NO_OPTIONS)
-            .last()
-            .map(|c| c.description.as_str()),
-        Some("Review PR \u{2014} review-pr desc")
-    );
-}
+    let mut named = skill("review-pr");
+    named.display_name = Some("Review PR".into());
+    let last = slash_commands(&sess("openai-agents"), &[named], &NO_OPTS)
+        .pop()
+        .unwrap();
+    assert_eq!(last.description, "Review PR \u{2014} review-pr desc");
 
-#[test]
-fn invocation_matching_and_skill_dispatch() {
     let cmds = slash_commands(
-        &session("openai-agents"),
+        &sess("openai-agents"),
         &[skill("review"), skill("review-pr")],
-        &NO_OPTIONS,
+        &NO_OPTS,
     );
-    let (cmd, args) =
-        match_invocation("  /review-pr https://example.com/pr/1 ", &cmds).expect("match");
+    let (cmd, args) = match_invocation("  /review-pr https://example.com/pr/1 ", &cmds).unwrap();
     assert_eq!(
         (cmd.name.as_str(), args.as_str()),
         ("review-pr", "https://example.com/pr/1")
@@ -159,189 +116,148 @@ fn invocation_matching_and_skill_dispatch() {
         Some("help")
     );
 
-    let skills = [skill("review")];
-    assert_eq!(
-        act("/review diff", false, &session("openai-agents"), &skills),
-        Some(SlashAction::RunSkill {
-            name: "review".into(),
-            arguments: "diff".into()
-        })
-    );
-    assert_eq!(
-        act("/review", false, &session("claude-native"), &skills),
-        Some(SlashAction::SendText)
-    );
-    assert_eq!(
-        act("$review", false, &session("codex-native"), &skills),
-        Some(SlashAction::SendText)
-    );
-    assert_eq!(
-        act("/review", true, &session("openai-agents"), &skills),
-        None
-    );
+    let run = Some(SlashAction::RunSkill {
+        name: "review".into(),
+        arguments: "diff".into(),
+    });
+    let txt = Some(SlashAction::SendText);
+    for (inp, att, h, want) in [
+        ("/review diff", false, "openai-agents", run),
+        ("/review", false, "claude-native", txt.clone()),
+        ("$review", false, "codex-native", txt),
+        ("/review", true, "openai-agents", None),
+    ] {
+        assert_eq!(
+            slash_action(inp, att, &sess(h), &rev, &NO_OPTS),
+            want,
+            "{inp}"
+        );
+    }
 }
 
 #[test]
-#[allow(clippy::too_many_lines, reason = "consolidated scenario test")]
-fn builtin_clear_rewind_and_goal_dispatch() {
-    let claude = session("claude-native");
-    let sdk = session("claude-sdk");
-    let codex = codex();
-    assert_eq!(
-        act("/compact", false, &claude, &[]),
-        Some(SlashAction::SendText)
+fn builtins_clear_rewind_and_goal() {
+    let (cl, sdk, cx, pi) = (
+        sess("claude-native"),
+        sess("claude-sdk"),
+        codex(),
+        sess("pi-native"),
     );
-    assert_eq!(
-        act("/compact", false, &session("pi-native"), &[]),
-        Some(SlashAction::Compact)
-    );
-    assert_eq!(
-        act("/new", false, &claude, &[]),
-        Some(SlashAction::NewSession)
-    );
-    assert_eq!(
-        act("/model opus", false, &claude, &[]),
+    let set_m = |m: Option<&str>| {
         Some(SlashAction::SetModel {
-            model: Some("opus".into())
+            model: m.map(str::to_owned),
         })
-    );
-    assert_eq!(
-        act("/model Default", false, &claude, &[]),
-        Some(SlashAction::SetModel { model: None })
-    );
-    assert_eq!(
-        act("/effort default", false, &codex, &[]),
-        Some(SlashAction::SetEffort { effort: None })
-    );
-    assert_eq!(
-        act("/side why?", false, &claude, &[]),
-        Some(SlashAction::SideChat {
-            question: "why?".into()
-        })
-    );
-    assert_eq!(
-        act("/side why?", false, &codex, &[]),
-        Some(SlashAction::SendText)
-    );
-    assert_eq!(
-        act("/permissions", false, &codex, &[]),
-        Some(SlashAction::Permissions)
-    );
-    assert_eq!(act("/permissions", false, &claude, &[]), None);
+    };
+    let eff = Some(SlashAction::SetEffort { effort: None });
+    let side = Some(SlashAction::SideChat {
+        question: "why?".into(),
+    });
+    for (inp, cfg, want) in [
+        ("/compact", &cl, Some(SlashAction::SendText)),
+        ("/compact", &pi, Some(SlashAction::Compact)),
+        ("/new", &cl, Some(SlashAction::NewSession)),
+        ("/model opus", &cl, set_m(Some("opus"))),
+        ("/model Default", &cl, set_m(None)),
+        ("/effort default", &cx, eff),
+        ("/side why?", &cl, side),
+        ("/side why?", &cx, Some(SlashAction::SendText)),
+        ("/permissions", &cx, Some(SlashAction::Permissions)),
+        ("/permissions", &cl, None),
+    ] {
+        assert_eq!(slash_action(inp, false, cfg, &[], &NO_OPTS), want, "{inp}");
+    }
 
-    let options = main_info();
-    assert!(options.server_clears && options.claude_sdk_clears && options.rewinds && !options.goal);
-    assert_eq!(
-        slash_action("/clear", false, &sdk, &[], &options),
-        Some(SlashAction::Clear)
-    );
-    assert_eq!(
-        slash_action(" /Rewind ", false, &sdk, &[], &options),
-        Some(SlashAction::Rewind)
-    );
-    assert_eq!(slash_action("/rewind", true, &sdk, &[], &options), None);
+    let env =
+        crate::client::test_support::fixture_json("sessions/ComposerParity--v1-info-main.json");
+    let opts = SlashOptions::from_info(&env["response"]).unwrap();
+    let go = |s, att| slash_action(s, att, &sdk, &[], &opts);
+    assert!(opts.server_clears && opts.claude_sdk_clears && opts.rewinds && !opts.goal);
+    assert_eq!(go("/clear", false), Some(SlashAction::Clear));
+    assert_eq!(go(" /Rewind ", false), Some(SlashAction::Rewind));
+    assert_eq!(go("/rewind", true), None);
     assert!(matches!(
-        slash_action("/rewind 3", false, &sdk, &[], &options),
+        go("/rewind 3", false),
         Some(SlashAction::Show { .. })
     ));
-    let codex_names = names(&slash_commands(&codex, &[], &options));
-    assert!(
-        codex_names.contains(&"/clear".to_owned()) && !codex_names.contains(&"/rewind".to_owned())
-    );
+    let cx_str = joined(&slash_commands(&cx, &[], &opts));
+    assert!(cx_str.contains("/clear") && !cx_str.contains("/rewind"));
 
     let older = SlashOptions::from_info(&json!({"session_event_types": ["clear"]})).unwrap();
     assert_eq!(slash_action("/clear", false, &sdk, &[], &older), None);
+    let rw = Some(SlashAction::RunSkill {
+        name: "rewind".into(),
+        arguments: String::new(),
+    });
     assert_eq!(
         slash_action("/rewind", false, &sdk, &[skill("rewind")], &older),
-        Some(SlashAction::RunSkill {
-            name: "rewind".into(),
-            arguments: String::new()
-        })
+        rw
     );
 
-    let goal_on = SlashOptions {
+    let g_on = SlashOptions {
         goal: true,
-        ..NO_OPTIONS
+        ..NO_OPTS
     };
+    let g_sk = [skill("goal")];
     assert_eq!(
-        slash_action("/goal", false, &sdk, &[skill("goal")], &goal_on),
+        slash_action("/goal", false, &sdk, &g_sk, &g_on),
         Some(SlashAction::Goal)
     );
-    assert_eq!(
-        slash_action("/GOAL\n ship ", false, &sdk, &[], &goal_on),
-        Some(SlashAction::SendGoal {
-            message: "/goal ship".into()
-        })
-    );
-    assert_eq!(slash_action("/goal", true, &sdk, &[], &goal_on), None);
-    assert!(
-        names(&slash_commands(&codex, &[skill("goal")], &goal_on)).contains(&"$goal".to_owned())
-    );
+    let send = Some(SlashAction::SendGoal {
+        message: "/goal ship".into(),
+    });
+    assert_eq!(slash_action("/GOAL\n ship ", false, &sdk, &[], &g_on), send);
+    assert_eq!(slash_action("/goal", true, &sdk, &[], &g_on), None);
+    assert!(joined(&slash_commands(&cx, &g_sk, &g_on)).contains("$goal"));
 }
 
 #[test]
-fn smart_routing_and_usage_reports() {
-    let info = |body: Value| SlashOptions::from_info(&body).expect("decodes");
-    assert!(!info(json!({"smart_routing_enabled": false})).smart_routing);
-    assert!(info(json!({"smart_routing_enabled": true})).routes_native_panes);
-    assert!(!info(json!({"smart_routing_enabled": true, "smart_routing_sources": {"external": false, "oss": false}})).routes_native_panes);
+fn smart_routing_and_reports() {
+    let info = |s: &str| SlashOptions::from_info(&serde_json::from_str(s).unwrap()).unwrap();
+    assert!(!info(r#"{"smart_routing_enabled":false}"#).smart_routing);
+    assert!(info(r#"{"smart_routing_enabled":true}"#).routes_native_panes);
+    let no_ext =
+        r#"{"smart_routing_enabled":true,"smart_routing_sources":{"external":false,"oss":false}}"#;
+    assert!(!info(no_ext).routes_native_panes);
 
-    let routes = SlashOptions {
-        smart_routing: true,
-        routes_native_panes: true,
-        ..NO_OPTIONS
-    };
-    let agent = |h: &str| SessionConfiguration {
-        agent_id: Some("a1".into()),
-        ..session(h)
-    };
-    assert!(offers_smart_routing(&agent("openai-agents"), &routes));
-    assert!(offers_smart_routing(&agent("native-codex"), &routes));
-    assert!(!offers_smart_routing(&session("openai-agents"), &routes));
-    assert!(!offers_smart_routing(&agent("pi-native"), &routes));
-    assert!(!offers_smart_routing(
-        &SessionConfiguration {
-            parent_id: Some("p".into()),
-            ..agent("openai-agents")
-        },
-        &routes
-    ));
-    assert!(!offers_smart_routing(
-        &agent("claude-native"),
-        &SlashOptions {
-            routes_native_panes: false,
-            ..routes
-        }
-    ));
+    for (h, ag, par, native, want) in [
+        ("openai-agents", true, false, true, true),
+        ("native-codex", true, false, true, true),
+        ("openai-agents", false, false, true, false),
+        ("pi-native", true, false, true, false),
+        ("openai-agents", true, true, true, false),
+        ("claude-native", true, false, false, false),
+    ] {
+        let mut c = sess(h);
+        (c.agent_id, c.parent_id) = (ag.then(|| "a1".into()), par.then(|| "p".into()));
+        let o = SlashOptions {
+            smart_routing: true,
+            routes_native_panes: native,
+            ..NO_OPTS
+        };
+        assert_eq!(offers_smart_routing(&c, &o), want);
+    }
 
-    let cfg = SessionConfiguration {
-        base_model: Some("gpt-5".into()),
-        model_override: Some("o3".into()),
-        ..session("codex-native")
+    let mut cfg = sess("codex-native");
+    (cfg.base_model, cfg.model_override) = (Some("gpt-5".into()), Some("o3".into()));
+    let u = ContextUsage {
+        tokens_used: Some(50_000),
+        context_window: Some(200_000),
+        items: 12,
     };
-    let report = context_report(
-        Some(&cfg),
-        ContextUsage {
-            tokens_used: Some(50_000),
-            context_window: Some(200_000),
-            items: 12,
-        },
-    );
+    let rep = context_report(Some(&cfg), u);
     assert!(
-        report.contains("Model: o3 (override)")
-            && report.contains("50,000 / 200,000 tokens (25.0%)")
+        rep.contains("Model: o3 (override)") && rep.contains("50,000 / 200,000 tokens (25.0%)")
     );
-    let over = context_report(
-        None,
-        ContextUsage {
-            tokens_used: Some(u64::MAX),
-            context_window: Some(1),
-            items: 0,
-        },
-    );
+    let mu = ContextUsage {
+        tokens_used: Some(u64::MAX),
+        context_window: Some(1),
+        items: 0,
+    };
+    let over = context_report(None, mu);
     assert!(over.contains("(100.0%)") && over.matches('\u{2588}').count() == 20);
+    let mcp = mcp_report(Some(&["github".into()]));
     assert_eq!(
-        mcp_report(Some(&["github".to_owned()])),
+        mcp,
         "MCP servers enabled for this session:\n\u{2022} github"
     );
     assert!(mcp_report(None).contains("not loaded yet"));

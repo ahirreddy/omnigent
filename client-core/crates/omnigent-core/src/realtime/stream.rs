@@ -609,11 +609,12 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use super::{ConnectionState as CS, LinkError as LE, StreamInput as I, StreamOutput as O};
     use crate::http::HttpHeader;
     use crate::realtime::test_support::{FixedJitter, recorded_sse_stream};
     use crate::sse::SseError;
 
-    const HEARTBEAT: &[u8] =
+    const HB: &[u8] =
         b"event: session.heartbeat\ndata: {\"type\": \"session.heartbeat\", \"server_time\": null}\n\n";
 
     struct Harness {
@@ -623,61 +624,47 @@ mod tests {
 
     impl Harness {
         fn new() -> Self {
-            Self::with_config(StreamConfig::default())
+            Self::with(StreamConfig::default())
         }
-
-        fn with_config(config: StreamConfig) -> Self {
+        fn with(cfg: StreamConfig) -> Self {
             Self {
-                machine: SessionStream::new(config, FixedJitter(0)),
+                machine: SessionStream::new(cfg, FixedJitter(0)),
                 now: 1_000,
             }
         }
-
-        fn run(&mut self, input: StreamInput) -> Vec<StreamOutput> {
+        fn run(&mut self, input: I) -> Vec<O> {
             self.machine.handle(self.now, input)
         }
-
-        fn advance(&mut self, ms: u64) {
-            self.now += ms;
+        fn id(&self) -> AttemptId {
+            self.machine.current_attempt().expect("attempt")
         }
-
-        fn attempt(&self) -> AttemptId {
-            self.machine
-                .current_attempt()
-                .expect("an attempt in flight")
+        fn tick(&mut self, token: TimerToken) -> Vec<O> {
+            self.run(I::TimerFired { token })
         }
-
-        fn respond(&mut self, status: u16, content_type: &str) -> Vec<StreamOutput> {
-            let attempt = self.attempt();
-            self.run(StreamInput::Response {
-                attempt,
-                head: head(status, content_type),
-            })
+        fn respond(&mut self, status: u16, ct: &str) -> Vec<O> {
+            let attempt = self.id();
+            let head = StreamResponseHead {
+                status,
+                headers: vec![HttpHeader::new("Content-Type", ct)],
+            };
+            self.run(I::Response { attempt, head })
         }
-
-        fn chunk(&mut self, bytes: &[u8]) -> Vec<StreamOutput> {
-            let attempt = self.attempt();
-            self.run(StreamInput::Chunk {
+        fn chunk(&mut self, bytes: &[u8]) -> Vec<O> {
+            let attempt = self.id();
+            self.run(I::Chunk {
                 attempt,
                 bytes: bytes.to_vec(),
             })
         }
-
-        fn finish(&mut self, result: Result<(), ConnectionFailure>) -> Vec<StreamOutput> {
-            let attempt = self.attempt();
-            self.run(StreamInput::Finished { attempt, result })
+        fn finish(&mut self, result: Result<(), ConnectionFailure>) -> Vec<O> {
+            let attempt = self.id();
+            self.run(I::Finished { attempt, result })
         }
-
         fn live(&mut self) -> AttemptId {
-            self.run(StreamInput::Start);
-            self.accept_and_ready()
-        }
-
-        fn accept_and_ready(&mut self) -> AttemptId {
+            self.run(I::Start);
             assert_eq!(self.respond(200, "text/event-stream; charset=utf-8"), []);
-            let attempt = self.attempt();
-            let outputs = self.chunk(HEARTBEAT);
-            assert!(outputs.contains(&StreamOutput::Ready {
+            let attempt = self.id();
+            assert!(self.chunk(HB).contains(&O::Ready {
                 attempt,
                 resumed: attempt.0 > 1
             }));
@@ -685,389 +672,310 @@ mod tests {
         }
     }
 
-    fn head(status: u16, content_type: &str) -> StreamResponseHead {
-        StreamResponseHead {
-            status,
-            headers: vec![HttpHeader::new("Content-Type", content_type)],
-        }
-    }
-
-    fn events(outputs: &[StreamOutput]) -> Vec<&StreamEvent> {
-        outputs
-            .iter()
+    fn events(out: &[O]) -> Vec<&StreamEvent> {
+        out.iter()
             .filter_map(|o| match o {
-                StreamOutput::Event { event, .. } => Some(event),
+                O::Event { event, .. } => Some(event),
                 _ => None,
             })
             .collect()
     }
 
-    fn scheduled(outputs: &[StreamOutput], kind: TimerKind) -> Vec<(TimerToken, u64)> {
-        outputs
-            .iter()
-            .filter_map(|o| match o {
-                StreamOutput::ScheduleTimer { token, delay_ms } if token.kind == kind => {
-                    Some((*token, *delay_ms))
-                }
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn opens(outputs: &[StreamOutput]) -> Vec<AttemptId> {
-        outputs
-            .iter()
-            .filter_map(|o| match o {
-                StreamOutput::Open { attempt } => Some(*attempt),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn last_state(outputs: &[StreamOutput]) -> Option<&ConnectionState> {
-        outputs.iter().rev().find_map(|o| match o {
-            StreamOutput::StateChanged { state } => Some(state),
+    fn timer(out: &[O], kind: TimerKind) -> Option<(TimerToken, u64)> {
+        out.iter().find_map(|o| match o {
+            O::ScheduleTimer { token, delay_ms } if token.kind == kind => Some((*token, *delay_ms)),
             _ => None,
         })
     }
 
+    fn opens(out: &[O]) -> Vec<AttemptId> {
+        out.iter()
+            .filter_map(|o| match o {
+                O::Open { attempt } => Some(*attempt),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn state(out: &[O]) -> Option<&CS> {
+        out.iter().rev().find_map(|o| match o {
+            O::StateChanged { state } => Some(state),
+            _ => None,
+        })
+    }
+
+    fn recon(out: &[O]) -> Option<&LE> {
+        match state(out) {
+            Some(CS::Reconnecting { reason, .. }) => Some(reason),
+            _ => None,
+        }
+    }
+
+    fn failed(out: &[O]) -> Option<&LE> {
+        match state(out) {
+            Some(CS::Failed { error }) => Some(error),
+            _ => None,
+        }
+    }
+
     fn offline() -> ConnectionFailure {
         ConnectionFailure::Transport(TransportError::Offline {
-            message: "The network connection was lost.".into(),
+            message: "lost".into(),
         })
     }
 
     #[test]
-    fn start_recorded_turn_heartbeats_and_done_lifecycle() {
-        let recorded = recorded_sse_stream("recorded-turn-text-tool-completion.jsonl");
-        let mut harness = Harness::new();
-        let start = harness.run(StreamInput::Start);
+    fn start_recorded_turn_heartbeats_and_done() {
+        let rec = recorded_sse_stream("recorded-turn-text-tool-completion.jsonl");
+        let mut h = Harness::new();
+        let start = h.run(I::Start);
         assert_eq!(opens(&start), [AttemptId(1)]);
-        assert_eq!(scheduled(&start, TimerKind::Watchdog)[0].1, 45_000);
-        assert_eq!(harness.run(StreamInput::Start), []);
-
-        assert_eq!(harness.respond(200, "text/event-stream"), []);
-        let outputs = harness.chunk(&recorded.bytes);
-        assert!(outputs.contains(&StreamOutput::Ready {
+        assert_eq!(timer(&start, TimerKind::Watchdog).unwrap().1, 45_000);
+        assert_eq!(h.run(I::Start), []);
+        assert_eq!(h.respond(200, "text/event-stream"), []);
+        let out = h.chunk(&rec.bytes);
+        assert!(out.contains(&O::Ready {
             attempt: AttemptId(1),
             resumed: false
         }));
-        let expected_count = recorded
+        let want = rec
             .frames
             .iter()
             .filter(|f| f.event != "session.heartbeat")
             .count();
-        assert_eq!(events(&outputs).len(), expected_count);
-        assert_eq!(
-            harness.chunk(
-                b"event: response.heartbeat\ndata: {\"type\":\"response.heartbeat\"}\n\n: ping\n\n"
-            ),
-            []
-        );
-
-        let done = harness.chunk(
+        assert_eq!(events(&out).len(), want);
+        let hb =
+            b"event: response.heartbeat\ndata: {\"type\":\"response.heartbeat\"}\n\n: ping\n\n";
+        assert_eq!(h.chunk(hb), []);
+        let done = h.chunk(
             b"event: session.status\ndata: {\"type\":\"session.status\",\"status\":\"idle\"}\n\n\
               data: [DONE]\n\nevent: session.status\ndata: {\"type\":\"session.status\"}\n\n",
         );
-        assert_eq!(events(&done).len(), 1);
-        assert_eq!(last_state(&done), Some(&ConnectionState::Closed));
-        assert_eq!(scheduled(&done, TimerKind::Reconnect), []);
-        // Reopening after [DONE] starts a fresh attempt.
-        assert_eq!(opens(&harness.run(StreamInput::Start)), [AttemptId(2)]);
+        assert_eq!((events(&done).len(), state(&done)), (1, Some(&CS::Closed)));
+        assert_eq!(timer(&done, TimerKind::Reconnect), None);
+        assert_eq!(opens(&h.run(I::Start)), [AttemptId(2)]);
     }
 
     #[test]
-    fn terminal_http_tls_auth_and_host_contract_failures_do_not_retry() {
+    fn terminal_http_tls_auth_and_contract_failures() {
+        use ConnectionFailure as CF;
         for status in [302, 401, 403] {
-            let mut harness = Harness::new();
-            let start = harness.run(StreamInput::Start);
-            let watchdog = scheduled(&start, TimerKind::Watchdog)[0].0;
-            let outputs = harness.respond(status, "application/json");
-            assert_eq!(
-                last_state(&outputs),
-                Some(&ConnectionState::Failed {
-                    error: LinkError::HttpStatus { status }
-                })
-            );
-            assert_eq!(opens(&outputs), []);
-            assert_eq!(harness.run(StreamInput::TimerFired { token: watchdog }), []);
+            let mut h = Harness::new();
+            let wd = timer(&h.run(I::Start), TimerKind::Watchdog).unwrap().0;
+            let o = h.respond(status, "application/json");
+            assert_eq!(failed(&o), Some(&LE::HttpStatus { status }));
+            assert_eq!((opens(&o), h.tick(wd)), (vec![], vec![]));
         }
-        for failure in [
-            ConnectionFailure::Transport(TransportError::Tls {
-                message: "untrusted".into(),
-            }),
-            ConnectionFailure::Transport(TransportError::Cancelled),
-            ConnectionFailure::AuthenticationRequired {
-                message: "challenge".into(),
-            },
-        ] {
-            let mut harness = Harness::new();
-            harness.run(StreamInput::Start);
-            let outputs = harness.finish(Err(failure.clone()));
-            assert_eq!(
-                last_state(&outputs),
-                Some(&ConnectionState::Failed {
-                    error: LinkError::Connection(failure)
-                })
-            );
+        let tls = CF::Transport(TransportError::Tls {
+            message: "tls".into(),
+        });
+        let auth = CF::AuthenticationRequired {
+            message: "auth".into(),
+        };
+        for failure in [tls, CF::Transport(TransportError::Cancelled), auth] {
+            let mut h = Harness::new();
+            h.run(I::Start);
+            let o = h.finish(Err(failure.clone()));
+            assert_eq!(failed(&o), Some(&LE::Connection(failure)));
         }
-        // Host contract violations (chunk before head, duplicate head) fail terminally.
-        let mut harness = Harness::new();
-        harness.run(StreamInput::Start);
+        let mut h = Harness::new();
+        h.run(I::Start);
         assert!(matches!(
-            last_state(&harness.chunk(b"data: early\n\n")),
-            Some(ConnectionState::Failed {
-                error: LinkError::HostContract { .. }
-            })
+            failed(&h.chunk(b"data: early\n\n")),
+            Some(LE::HostContract { .. })
         ));
     }
 
     #[test]
-    fn healthy_eof_reconnects_immediately_and_unhealthy_backs_off() {
-        let mut harness = Harness::new();
-        harness.live();
-        harness.advance(30_000);
-        let outputs = harness.finish(Ok(()));
+    fn eof_backoff_ramp_and_resume_transitions() {
+        let mut h = Harness::new();
+        h.live();
+        h.now += 30_000;
+        let out = h.finish(Ok(()));
+        let want = CS::Reconnecting {
+            reason: LE::EndOfStream,
+            failures: 0,
+            delay_ms: 0,
+        };
         assert_eq!(
-            last_state(&outputs),
-            Some(&ConnectionState::Reconnecting {
-                reason: LinkError::EndOfStream,
-                failures: 0,
-                delay_ms: 0,
-            })
+            (state(&out), opens(&out)),
+            (Some(&want), vec![AttemptId(2)])
         );
-        assert_eq!(opens(&outputs), [AttemptId(2)]);
-        harness.respond(200, "text/event-stream");
-        let resumed = harness.chunk(HEARTBEAT);
-        assert!(resumed.contains(&StreamOutput::Ready {
+        h.respond(200, "text/event-stream");
+        assert!(h.chunk(HB).contains(&O::Ready {
             attempt: AttemptId(2),
             resumed: true
         }));
 
-        // Unhealthy losses ramp across [cap/2, cap) up to 2500ms (with FixedJitter(0)).
         let mut ramp = Harness::new();
-        ramp.run(StreamInput::Start);
+        ramp.run(I::Start);
         let mut delays = Vec::new();
         for _ in 0..7 {
             ramp.respond(200, "text/event-stream");
-            ramp.chunk(HEARTBEAT);
-            ramp.advance(1_000);
-            let out = ramp.finish(Ok(()));
-            let (token, delay) = scheduled(&out, TimerKind::Reconnect)[0];
-            delays.push(delay);
-            ramp.advance(delay);
-            ramp.run(StreamInput::TimerFired { token });
+            ramp.chunk(HB);
+            ramp.now += 1_000;
+            let (tok, d) = timer(&ramp.finish(Ok(())), TimerKind::Reconnect).unwrap();
+            delays.push(d);
+            ramp.now += d;
+            ramp.tick(tok);
         }
         assert_eq!(delays, [125, 250, 500, 1_000, 2_000, 2_500, 2_500]);
-        // Restart after terminal failure uses a fresh ramp.
         ramp.respond(401, "text/plain");
-        ramp.run(StreamInput::Start);
-        assert_eq!(
-            scheduled(&ramp.respond(500, "text/plain"), TimerKind::Reconnect)[0].1,
-            125
-        );
-    }
+        ramp.run(I::Start);
+        let r500 = ramp.respond(500, "text/plain");
+        assert_eq!(timer(&r500, TimerKind::Reconnect).unwrap().1, 125);
 
-    #[test]
-    fn resume_expedites_reconnect_replaces_stale_live_stream_and_starts_stopped() {
-        let mut harness = Harness::new();
-        let first = harness.live();
-        harness.advance(34_999);
-        assert_eq!(harness.run(StreamInput::Resume), []);
-        harness.advance(1);
-        let stale = harness.run(StreamInput::Resume);
-        assert!(stale.contains(&StreamOutput::Cancel { attempt: first }));
+        let mut r = Harness::new();
+        let first = r.live();
+        r.now += 34_999;
+        assert_eq!(r.run(I::Resume), []);
+        r.now += 1;
+        let stale = r.run(I::Resume);
+        assert!(stale.contains(&O::Cancel { attempt: first }));
         assert_eq!(opens(&stale), [AttemptId(2)]);
-
-        harness.accept_and_ready();
-        harness.advance(1_000);
-        let lost = harness.finish(Err(offline()));
-        let (token, _) = scheduled(&lost, TimerKind::Reconnect)[0];
-        let expedited = harness.run(StreamInput::Resume);
-        assert!(expedited.contains(&StreamOutput::CancelTimer { token }));
-        assert_eq!(opens(&expedited), [AttemptId(3)]);
-        assert_eq!(harness.run(StreamInput::TimerFired { token }), []);
-
-        harness.run(StreamInput::Stop);
-        assert_eq!(opens(&harness.run(StreamInput::Resume)), [AttemptId(4)]);
+        assert_eq!(r.respond(200, "text/event-stream"), []);
+        r.chunk(HB);
+        r.now += 1_000;
+        let (tok, _) = timer(&r.finish(Err(offline())), TimerKind::Reconnect).unwrap();
+        let exp = r.run(I::Resume);
+        assert!(exp.contains(&O::CancelTimer { token: tok }));
+        assert_eq!(opens(&exp), [AttemptId(3)]);
+        assert_eq!(r.tick(tok), []);
+        r.run(I::Stop);
+        assert_eq!(opens(&r.run(I::Resume)), [AttemptId(4)]);
     }
 
     #[test]
-    fn stall_watchdog_reschedules_on_activity_handles_clock_jump_and_stalls() {
-        let mut harness = Harness::new();
-        let start = harness.run(StreamInput::Start);
-        let first = scheduled(&start, TimerKind::Watchdog)[0].0;
-        harness.respond(200, "text/event-stream");
-        harness.advance(30_000);
-        harness.chunk(HEARTBEAT);
-        harness.advance(15_000);
-        let rescheduled = harness.run(StreamInput::TimerFired { token: first });
-        let (second, remaining) = scheduled(&rescheduled, TimerKind::Watchdog)[0];
-        assert_eq!(remaining, 30_000);
-
-        // Backward clock only re-arms without stalling.
-        let saved_now = harness.now;
-        harness.now = 0;
-        let rearmed = harness.run(StreamInput::TimerFired { token: second });
-        assert_eq!(last_state(&rearmed), None);
-        let (third, _) = scheduled(&rearmed, TimerKind::Watchdog)[0];
-        harness.now = saved_now + 30_000;
-        let stalled = harness.run(StreamInput::TimerFired { token: third });
+    fn watchdog_and_bounded_refusal_retries() {
+        let mut h = Harness::new();
+        let wd1 = timer(&h.run(I::Start), TimerKind::Watchdog).unwrap().0;
+        h.respond(200, "text/event-stream");
+        h.now += 30_000;
+        h.chunk(HB);
+        h.now += 15_000;
+        let (wd2, rem) = timer(&h.tick(wd1), TimerKind::Watchdog).unwrap();
+        assert_eq!(rem, 30_000);
+        let saved = h.now;
+        h.now = 0;
+        let rearm = h.tick(wd2);
+        assert_eq!(state(&rearm), None);
+        let (wd3, _) = timer(&rearm, TimerKind::Watchdog).unwrap();
+        h.now = saved + 30_000;
+        let stalled = h.tick(wd3);
+        let want = CS::Reconnecting {
+            reason: LE::Stalled { silent_ms: 45_000 },
+            failures: 0,
+            delay_ms: 0,
+        };
         assert_eq!(
-            last_state(&stalled),
-            Some(&ConnectionState::Reconnecting {
-                reason: LinkError::Stalled { silent_ms: 45_000 },
-                failures: 0,
-                delay_ms: 0,
-            })
+            (state(&stalled), opens(&stalled)),
+            (Some(&want), vec![AttemptId(2)])
         );
-        assert_eq!(opens(&stalled), [AttemptId(2)]);
-    }
 
-    #[test]
-    fn bounded_not_found_and_refusal_retries_exhaust_after_ten() {
         for status in [404, 400] {
-            let mut harness = Harness::new();
-            harness.run(StreamInput::Start);
+            let mut h = Harness::new();
+            h.run(I::Start);
             for _ in 0..10 {
-                let out = harness.respond(status, "application/json");
-                let (token, _) = scheduled(&out, TimerKind::Reconnect)[0];
-                harness.run(StreamInput::TimerFired { token });
+                let (tok, _) =
+                    timer(&h.respond(status, "application/json"), TimerKind::Reconnect).unwrap();
+                h.tick(tok);
             }
             assert_eq!(
-                last_state(&harness.respond(status, "application/json")),
-                Some(&ConnectionState::Failed {
-                    error: LinkError::HttpStatus { status }
-                })
+                failed(&h.respond(status, "application/json")),
+                Some(&LE::HttpStatus { status })
             );
         }
-        // Interleaved 503 breaks a refusal streak.
-        let mut harness = Harness::new();
-        harness.run(StreamInput::Start);
-        for round in 0..15 {
-            let status = if round == 9 { 503 } else { 400 };
-            let out = harness.respond(status, "application/json");
-            let (token, _) = scheduled(&out, TimerKind::Reconnect)[0];
-            harness.run(StreamInput::TimerFired { token });
+        let mut streak = Harness::new();
+        streak.run(I::Start);
+        for i in 0..15 {
+            let st = if i == 9 { 503 } else { 400 };
+            let (tok, _) = timer(
+                &streak.respond(st, "application/json"),
+                TimerKind::Reconnect,
+            )
+            .unwrap();
+            streak.tick(tok);
         }
         assert!(!is_refusal(503) && !is_refusal(429) && !is_refusal(401));
     }
 
     #[test]
-    fn retryable_content_type_malformed_events_and_framing_errors_reconnect() {
-        let mut harness = Harness::new();
-        harness.run(StreamInput::Start);
+    fn retryable_framing_stop_and_hydration_failures() {
+        let mut h = Harness::new();
+        h.run(I::Start);
         assert!(matches!(
-            last_state(&harness.respond(200, "text/html")),
-            Some(ConnectionState::Reconnecting {
-                reason: LinkError::UnexpectedContentType { .. },
-                ..
-            })
+            recon(&h.respond(200, "text/html")),
+            Some(LE::UnexpectedContentType { .. })
         ));
-
-        // Earlier event delivered before malformed frame triggers reconnect; event name fallback works.
-        let mut harness = Harness::new();
-        harness.run(StreamInput::Start);
-        harness.respond(200, "text/event-stream");
-        let out = harness.chunk(b"event: session.title\ndata: {\"title\":\"T\"}\n\ndata: {bad\n\n");
-        assert_eq!(events(&out).len(), 1);
-        assert_eq!(events(&out)[0].event_type, "session.title");
-        assert!(matches!(
-            last_state(&out),
-            Some(ConnectionState::Reconnecting {
-                reason: LinkError::MalformedEvent { .. },
-                ..
-            })
-        ));
-
-        // Oversized line hits SseLimits.
-        let mut bounded = Harness::with_config(StreamConfig {
-            limits: SseLimits {
-                max_line_bytes: 64,
-                max_event_bytes: 128,
-            },
+        let mut bad = Harness::new();
+        bad.run(I::Start);
+        bad.respond(200, "text/event-stream");
+        let o = bad.chunk(b"event: session.title\ndata: {\"title\":\"T\"}\n\ndata: {bad\n\n");
+        assert_eq!(
+            (events(&o).len(), events(&o)[0].event_type.as_str()),
+            (1, "session.title")
+        );
+        assert!(matches!(recon(&o), Some(LE::MalformedEvent { .. })));
+        let limits = SseLimits {
+            max_line_bytes: 64,
+            max_event_bytes: 128,
+        };
+        let mut lim = Harness::with(StreamConfig {
+            limits,
             ..StreamConfig::default()
         });
-        bounded.run(StreamInput::Start);
-        bounded.respond(200, "text/event-stream");
+        lim.run(I::Start);
+        lim.respond(200, "text/event-stream");
         assert!(matches!(
-            last_state(&bounded.chunk(&[b'x'; 65])),
-            Some(ConnectionState::Reconnecting {
-                reason: LinkError::Sse(SseError::LineTooLong { .. }),
-                ..
-            })
+            recon(&lim.chunk(&[b'x'; 65])),
+            Some(LE::Sse(SseError::LineTooLong { .. }))
         ));
-    }
 
-    #[test]
-    fn stop_and_hydration_failures_behave_per_contract() {
-        let mut harness = Harness::new();
-        let start = harness.run(StreamInput::Start);
-        let watchdog = scheduled(&start, TimerKind::Watchdog)[0].0;
-        let stopped = harness.run(StreamInput::Stop);
-        assert_eq!(last_state(&stopped), Some(&ConnectionState::Stopped));
-        assert!(stopped.contains(&StreamOutput::CancelTimer { token: watchdog }));
-        assert_eq!(harness.run(StreamInput::TimerFired { token: watchdog }), []);
+        let mut stop = Harness::new();
+        let wd = timer(&stop.run(I::Start), TimerKind::Watchdog).unwrap().0;
+        let stopped = stop.run(I::Stop);
+        assert_eq!(state(&stopped), Some(&CS::Stopped));
+        assert!(stopped.contains(&O::CancelTimer { token: wd }));
+        assert_eq!(stop.tick(wd), []);
 
-        // Transient hydration failure reopens; 401 hydration stops terminally.
-        let mut transient = Harness::new();
-        let attempt = transient.live();
-        let out = transient.run(StreamInput::HydrationFailed {
+        let mut tr = Harness::new();
+        let attempt = tr.live();
+        let hf = I::HydrationFailed {
             attempt,
             failure: HydrationFailure::Connection(offline()),
-        });
-        let (token, _) = scheduled(&out, TimerKind::Reconnect)[0];
-        assert_eq!(
-            opens(&transient.run(StreamInput::TimerFired { token })),
-            [AttemptId(2)]
-        );
-
-        let mut unauth = Harness::new();
-        let attempt = unauth.live();
-        let out = unauth.run(StreamInput::HydrationFailed {
+        };
+        let (tok, _) = timer(&tr.run(hf), TimerKind::Reconnect).unwrap();
+        assert_eq!(opens(&tr.tick(tok)), [AttemptId(2)]);
+        let mut un = Harness::new();
+        let attempt = un.live();
+        let hf = I::HydrationFailed {
             attempt,
             failure: HydrationFailure::HttpStatus { status: 401 },
-        });
-        assert!(
-            matches!(last_state(&out), Some(ConnectionState::Failed { error }) if error.requires_sign_in())
-        );
-    }
-
-    fn split_at_cuts(bytes: &[u8], cuts: &[usize]) -> Vec<Vec<u8>> {
-        let mut points: Vec<usize> = cuts.iter().map(|cut| cut % (bytes.len() + 1)).collect();
-        points.extend([0, bytes.len()]);
-        points.sort_unstable();
-        points.dedup();
-        points
-            .windows(2)
-            .map(|pair| bytes[pair[0]..pair[1]].to_vec())
-            .collect()
+        };
+        assert!(failed(&un.run(hf)).is_some_and(LE::requires_sign_in));
     }
 
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(128))]
 
-        /// Any split of the recorded stream yields the same machine outputs, `[DONE]` included.
         #[test]
         fn any_split_yields_the_same_outputs(cuts in prop::collection::vec(any::<usize>(), 0..48)) {
             let mut bytes = recorded_sse_stream("recorded-turn-text-tool-completion.jsonl").bytes;
             bytes.extend_from_slice(b"data: [DONE]\n\n");
-            let run = |chunks: &[Vec<u8>]| {
-                let mut harness = Harness::new();
-                harness.run(StreamInput::Start);
-                harness.respond(200, "text/event-stream");
-                let mut outputs = Vec::new();
-                for chunk in chunks {
-                    outputs.extend(harness.run(StreamInput::Chunk {
-                        attempt: AttemptId(1),
-                        bytes: chunk.clone(),
-                    }));
-                }
-                outputs
+            let mut pts: Vec<usize> = cuts.iter().map(|c| c % (bytes.len() + 1)).collect();
+            pts.extend([0, bytes.len()]);
+            pts.sort_unstable();
+            pts.dedup();
+            let chunks: Vec<Vec<u8>> = pts.windows(2).map(|p| bytes[p[0]..p[1]].to_vec()).collect();
+            let run = |parts: &[Vec<u8>]| -> Vec<O> {
+                let mut h = Harness::new();
+                h.run(I::Start);
+                h.respond(200, "text/event-stream");
+                parts.iter().flat_map(|b| h.chunk(b)).collect()
             };
             let whole = run(std::slice::from_ref(&bytes));
-            prop_assert_eq!(last_state(&whole), Some(&ConnectionState::Closed));
-            prop_assert_eq!(run(&split_at_cuts(&bytes, &cuts)), whole);
+            prop_assert_eq!(state(&whole), Some(&CS::Closed));
+            prop_assert_eq!(run(&chunks), whole);
         }
     }
 }

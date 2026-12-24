@@ -4,30 +4,18 @@ import Observation
 import UniformTypeIdentifiers
 import os
 
-/// One video's playback, as the web's `VideoPlayer` runs it: nothing is read until Play, the
-/// player then streams the file (``WorkspaceVideoLoader``) and starts once it can, and closing
-/// releases it.
 @Observable
 final class WorkspaceVideoPlayback {
-  /// Where playback stands.
   enum Phase: Equatable {
-    /// Not asked to play.
     case idle
-    /// Reading the file until it can play.
     case loading
-    /// Playing or paused.
     case ready
-    /// It could not play.
     case failed
   }
 
-  /// Where playback stands.
   private(set) var phase = Phase.idle
-  /// The player once asked to play.
   private(set) var player: AVPlayer?
-  /// The playhead, in seconds.
   private(set) var time = 0.0
-  /// The length, once known.
   private(set) var duration: Double?
 
   @ObservationIgnored private var loader: WorkspaceVideoLoader?
@@ -35,8 +23,6 @@ final class WorkspaceVideoPlayback {
   @ObservationIgnored private var clock: Any?
   @ObservationIgnored private var pendingSeek: Double?
 
-  /// Starts reading and playing `path`.
-  /// - Parameter read: Reads a byte range of the video.
   func play(_ read: @escaping WorkspaceVideoLoader.Read) {
     guard phase == .idle else { return }
     phase = .loading
@@ -47,7 +33,6 @@ final class WorkspaceVideoPlayback {
     start(AVPlayerItem(asset: asset))
   }
 
-  /// Direct links use AVFoundation's URL loading, only after an explicit play request.
   func play(url: URL) {
     guard phase == .idle else { return }
     phase = .loading
@@ -78,7 +63,6 @@ final class WorkspaceVideoPlayback {
     self.player = player
   }
 
-  /// Moves the playhead to `seconds`, starting playback first when it has not started.
   func seek(to seconds: Double, read: @escaping WorkspaceVideoLoader.Read) {
     time = seconds
     guard phase == .ready, let player else {
@@ -89,7 +73,6 @@ final class WorkspaceVideoPlayback {
     player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
   }
 
-  /// Releases the player, back to before Play (the web's Retry, and closing the file).
   func stop() {
     player?.pause()
     if let clock { player?.removeTimeObserver(clock) }
@@ -125,44 +108,26 @@ final class WorkspaceVideoPlayback {
   }
 }
 
-// MARK: - Ranged Resource Loader
-
-/// Streams a workspace video to AVFoundation through ranged reads, as the web's player streams
-/// the file's download URL: each byte range AVFoundation asks for is read in chunks through the
-/// data source, so a long recording plays and seeks without downloading all of it.
 nonisolated final class WorkspaceVideoLoader: NSObject, AVAssetResourceLoaderDelegate, Sendable {
-  /// Reads `length` bytes from `offset`.
   typealias Read =
     @MainActor @Sendable (UInt64, UInt64) async throws(WorkspaceFailure) -> WorkspaceVideoChunk
 
-  /// The scheme of the asset URL, so AVFoundation asks this loader for every byte.
   static let scheme = "omnigent-workspace-video"
-  /// The most one read asks for.
   static let chunkLength: UInt64 = 2 * 1024 * 1024
 
-  /// Where AVFoundation calls the loader.
   let queue = DispatchQueue(label: "omnigent.workspace.video-loader")
   private let read: Read
   private let requests = OSAllocatedUnfairLock(
     initialState: [ObjectIdentifier: Task<Void, Never>]())
 
-  /// Why a video could not be streamed.
   enum Failure: Error, Equatable {
-    /// The server's type is not one the player accepts.
     case unsupportedType
-    /// The server did not say how long the file is.
     case unknownLength
-    /// The server answered with other bytes than those asked for.
     case misplacedBytes
   }
 
-  /// A loader.
-  /// - Parameter read: Reads a byte range of the video.
-  init(read: @escaping Read) {
-    self.read = read
-  }
+  init(read: @escaping Read) { self.read = read }
 
-  /// A URL only this loader can answer.
   static func assetURL() -> URL {
     URL(string: "\(scheme)://video/\(UUID().uuidString)") ?? URL(filePath: "/")
   }
@@ -190,7 +155,6 @@ nonisolated final class WorkspaceVideoLoader: NSObject, AVAssetResourceLoaderDel
     task?.cancel()
   }
 
-  /// Stops every read in flight.
   func cancelAll() {
     let tasks = requests.withLock { requests in
       defer { requests.removeAll() }
@@ -199,7 +163,6 @@ nonisolated final class WorkspaceVideoLoader: NSObject, AVAssetResourceLoaderDel
     for task in tasks { task.cancel() }
   }
 
-  /// Answers one request: the content facts when asked, then its bytes, chunk by chunk.
   private static func serve(_ wrapped: LoadingRequest, read: Read) async {
     let request = wrapped.request
     do {
@@ -231,7 +194,6 @@ nonisolated final class WorkspaceVideoLoader: NSObject, AVAssetResourceLoaderDel
     }
   }
 
-  /// Fills in the type and length AVFoundation needs to play and seek.
   static func describe(
     _ information: AVAssetResourceLoadingContentInformationRequest, from chunk: WorkspaceVideoChunk
   ) throws(Failure) {
@@ -241,7 +203,6 @@ nonisolated final class WorkspaceVideoLoader: NSObject, AVAssetResourceLoaderDel
     information.isByteRangeAccessSupported = true
   }
 
-  /// The uniform type and length of the video `chunk` is part of.
   static func facts(of chunk: WorkspaceVideoChunk) throws(Failure) -> (type: String, length: Int64)
   {
     guard let type = chunk.videoType, let uniform = UTType(mimeType: type) else {
@@ -253,8 +214,6 @@ nonisolated final class WorkspaceVideoLoader: NSObject, AVAssetResourceLoaderDel
     return (uniform.identifier, length)
   }
 
-  /// The bytes of `chunk` from `offset`, at most `length`; a server that ignored the range sent
-  /// the whole file, so its start is skipped.
   static func slice(_ chunk: WorkspaceVideoChunk, from offset: UInt64, length: UInt64)
     throws(Failure) -> Data
   {
@@ -266,7 +225,6 @@ nonisolated final class WorkspaceVideoLoader: NSObject, AVAssetResourceLoaderDel
     return chunk.data.subdata(in: start..<(start + take))
   }
 
-  /// Which bytes a request wants: from `start`, to `end` or to the file's end.
   struct Plan {
     let start: UInt64
     let end: UInt64?
@@ -289,7 +247,6 @@ nonisolated final class WorkspaceVideoLoader: NSObject, AVAssetResourceLoaderDel
       self.init(start: start, end: end)
     }
 
-    /// How much the next read asks for at `offset`.
     func length(from offset: UInt64) -> UInt64 {
       guard let end else { return WorkspaceVideoLoader.chunkLength }
       return offset >= end ? 0 : min(WorkspaceVideoLoader.chunkLength, end - offset)
@@ -297,12 +254,8 @@ nonisolated final class WorkspaceVideoLoader: NSObject, AVAssetResourceLoaderDel
   }
 }
 
-/// A loading request handed to the task that answers it; AVFoundation's requests may be
-/// answered from any thread.
 nonisolated private final class LoadingRequest: @unchecked Sendable {
   let request: AVAssetResourceLoadingRequest
 
-  init(_ request: AVAssetResourceLoadingRequest) {
-    self.request = request
-  }
+  init(_ request: AVAssetResourceLoadingRequest) { self.request = request }
 }

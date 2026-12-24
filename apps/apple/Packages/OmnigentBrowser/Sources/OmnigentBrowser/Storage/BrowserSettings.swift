@@ -2,12 +2,7 @@ public import Foundation
 public import Observation
 internal import os
 
-/// A versioned JSON file, written atomically (a temporary file renamed into place, so a crash
-/// never leaves half a file), either at once or debounced.
-///
-/// The file holds `{"version": N, "value": ...}`. Reading a file whose version is newer than
-/// `version` throws `BrowserError.restoreStateUnsupported`; older versions decode with the
-/// current type, whose new fields must be optional or defaulted.
+/// Versioned JSON file store supporting atomic immediate or debounced writes.
 public final class BrowserPersistentFile<Value: Codable> {
   /// Where the file lives.
   public let url: URL
@@ -59,8 +54,7 @@ public final class BrowserPersistentFile<Value: Codable> {
     }
   }
 
-  /// Reads the value; a damaged file is moved aside (`<name>.damaged-<time>`) so a fresh one can
-  /// be written, and the error is returned with nil.
+  /// Reads the stored value, quarantining corrupt files and returning any error.
   public func loadMovingAsideIfDamaged() -> (value: Value?, error: BrowserError?) {
     do {
       return (try load(), nil)
@@ -185,9 +179,7 @@ nonisolated public struct BrowserSearchEngine: Codable, Hashable, Identifiable, 
       let url = URL(string: template.replacingOccurrences(of: "%s", with: "q")),
       let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
       url.host() != nil
-    else {
-      return false
-    }
+    else { return false }
     return true
   }
 
@@ -207,7 +199,6 @@ public final class BrowserSettings {
   static let customTemplateKey = "ai.omnigent.browser.searchEngine.customTemplate"
   static let bookmarksBarKey = "ai.omnigent.browser.showsBookmarksBar"
   static let newTabURLKey = "ai.omnigent.browser.newTabURL"
-  /// The local preference for advanced legacy relay tools.
   private static let advancedAgentToolsKey = "ai.omnigent.browser.advancedAgentTools"
   /// Public so start-up code can read it before the settings exist.
   public static let agentDevToolsKey = "ai.omnigent.browser.agentDevTools"
@@ -308,9 +299,7 @@ public final class BrowserZoomStore {
   }
 
   /// Writes pending changes.
-  public func flush() throws(BrowserError) {
-    try file?.flush()
-  }
+  public func flush() throws(BrowserError) { try file?.flush() }
 
   /// The next step above (or below) `factor`.
   public static func step(from factor: Double, upward: Bool) -> Double {

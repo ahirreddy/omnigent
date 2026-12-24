@@ -1,79 +1,57 @@
 import Foundation
 public import OmnigentCoreFFI
 
-/// One repository a new sandbox clones (the core's `SandboxRepo`).
+/// One repository a new sandbox clones.
 public typealias SandboxRepoChoice = OmnigentCoreFFI.SandboxRepo
-
+/// A repository visible to the caller's GitHub connection.
+public typealias GithubRepoOption = OmnigentCoreFFI.GithubRepo
+/// A server-defined sandbox profile.
+public typealias SandboxProfileOption = OmnigentCoreFFI.SandboxProfile
 nonisolated extension SandboxRepo: @retroactive Identifiable {
-  /// The URL.
+  /// The repository URL.
   public var id: String { url }
-
   /// Creates a choice using the repository's default branch.
-  public init(url: String) {
-    self.init(url: url, branch: "")
-  }
+  public init(url: String) { self.init(url: url, branch: "") }
 }
-
-/// A repository the caller's GitHub connection sees.
-nonisolated public struct GithubRepoOption: Hashable, Sendable, Identifiable {
-  /// `owner/name`.
-  public var fullName: String
-  /// Clone URL.
-  public var cloneURL: String
-  /// Default branch.
-  public var defaultBranch: String?
-  /// Private.
-  public var isPrivate: Bool
-
-  /// The full name.
+nonisolated extension GithubRepo: @retroactive Identifiable {
+  /// The full `owner/name` identifier.
   public var id: String { fullName }
-
-  /// Creates an option.
+  var cloneURL: String { cloneUrl }
+  /// Creates an option using UI property names.
   public init(fullName: String, cloneURL: String, defaultBranch: String?, isPrivate: Bool) {
-    self.fullName = fullName
-    self.cloneURL = cloneURL
-    self.defaultBranch = defaultBranch
-    self.isPrivate = isPrivate
+    self.init(
+      fullName: fullName, cloneUrl: cloneURL, defaultBranch: defaultBranch, isPrivate: isPrivate)
   }
 }
-
-/// The sandbox repository picker (the web's `SandboxRepositoryPicker`): the chosen
-/// repositories with their branches, the caller's GitHub repositories to add, and a URL field.
+/// The sandbox repository picker state.
 nonisolated public struct SandboxRepositoriesState: Hashable, Sendable {
-  /// The chosen repositories, in clone order.
+  /// Chosen repositories in clone order.
   public var repos: [SandboxRepoChoice]
-  /// How many the provider clones.
+  /// Maximum repositories the provider clones.
   public var maxRepos: Int
-  /// GitHub repositories to add; empty when GitHub is not connected.
+  /// GitHub repositories to add; empty when not connected.
   public var githubRepos: [GithubRepoOption]
-  /// More GitHub repositories exist than are listed.
+  /// More GitHub repositories exist than listed.
   public var githubTruncated: Bool
-  /// Why the GitHub repositories could not be read.
+  /// Why GitHub repositories could not be read.
   public var githubError: String?
-  /// Branch names by GitHub `owner/name`, once read.
+  /// Branch names by GitHub `owner/name`.
   public var branches: [String: [String]]
-  /// Notes about a repository's branch, by URL (a fork's unpushed branch).
+  /// Notes about a repository's branch, by URL.
   public var notes: [String: String]
   /// Why the repositories cannot start a sandbox.
   public var problem: String?
-
-  /// Creates state.
+  /// Creates repository picker state.
   public init(
     repos: [SandboxRepoChoice] = [], maxRepos: Int = 1, githubRepos: [GithubRepoOption] = [],
     githubTruncated: Bool = false, githubError: String? = nil, branches: [String: [String]] = [:],
     notes: [String: String] = [:], problem: String? = nil
   ) {
-    self.repos = repos
-    self.maxRepos = maxRepos
-    self.githubRepos = githubRepos
-    self.githubTruncated = githubTruncated
-    self.githubError = githubError
-    self.branches = branches
-    self.notes = notes
-    self.problem = problem
+    (self.repos, self.maxRepos, self.githubRepos) = (repos, maxRepos, githubRepos)
+    (self.githubTruncated, self.githubError) = (githubTruncated, githubError)
+    (self.branches, self.notes, self.problem) = (branches, notes, problem)
   }
-
-  /// The chip's label: none, the one repository's name, or a count.
+  /// The chip's label: none, the single repository's name, or a count.
   public func label(name: (String) -> String) -> String {
     switch repos.count {
     case 0: "No repository"
@@ -82,14 +60,13 @@ nonisolated public struct SandboxRepositoriesState: Hashable, Sendable {
     }
   }
 }
-
 /// The repository picker's actions.
 public struct SandboxRepositoriesActions {
   /// Replace the chosen repositories.
   public var setRepos: @MainActor ([SandboxRepoChoice]) -> Void
-  /// Why a typed URL cannot be added to the chosen ones.
+  /// Why a typed URL cannot be added.
   public var urlProblem: @MainActor (String, [SandboxRepoChoice]) -> String?
-  /// Why a branch of a repository cannot be used.
+  /// Why a repository branch cannot be used.
   public var branchProblem: @MainActor (_ url: String, _ branch: String) -> String?
   /// A repository's display name.
   public var repoName: @MainActor (String) -> String
@@ -97,8 +74,7 @@ public struct SandboxRepositoriesActions {
   public var isSameRepo: @MainActor (String, String) -> Bool
   /// Read a GitHub repository's branches.
   public var loadBranches: (@MainActor (String) -> Void)?
-
-  /// Creates actions.
+  /// Creates repository picker actions.
   public init(
     setRepos: @escaping @MainActor ([SandboxRepoChoice]) -> Void,
     urlProblem: @escaping @MainActor (String, [SandboxRepoChoice]) -> String?,
@@ -107,55 +83,39 @@ public struct SandboxRepositoriesActions {
     isSameRepo: @escaping @MainActor (String, String) -> Bool,
     loadBranches: (@MainActor (String) -> Void)? = nil
   ) {
-    self.setRepos = setRepos
-    self.urlProblem = urlProblem
-    self.branchProblem = branchProblem
-    self.repoName = repoName
-    self.isSameRepo = isSameRepo
-    self.loadBranches = loadBranches
+    (self.setRepos, self.urlProblem, self.branchProblem) = (setRepos, urlProblem, branchProblem)
+    (self.repoName, self.isSameRepo, self.loadBranches) = (repoName, isSameRepo, loadBranches)
   }
 }
-
-/// A server-defined sandbox profile (the core's `SandboxProfile`).
-public typealias SandboxProfileOption = OmnigentCoreFFI.SandboxProfile
-
 nonisolated extension SandboxProfile: @retroactive Identifiable {
   /// Creates a profile option without specifying the provider.
   public init(id: String, name: String, description: String = "", revision: String) {
     self.init(id: id, name: name, description: description, provider: "", revision: revision)
   }
 }
-
-/// The sandbox profile picker (the web's `SandboxProfilePicker`), shown when the provider's
-/// sandboxes launch with a profile.
+/// The sandbox profile picker state.
 nonisolated public struct SandboxProfilesState: Hashable, Sendable {
-  /// The provider's first profiles.
+  /// Available profiles.
   public var profiles: [SandboxProfileOption]
-  /// The chosen profile.
+  /// Chosen profile.
   public var selected: SandboxProfileOption?
-  /// The list is loading.
+  /// Whether the list is loading.
   public var isLoading: Bool
   /// Why the list could not be read.
   public var error: String?
-  /// More match than are listed.
+  /// More profiles match than listed.
   public var hasMore: Bool
-  /// The chosen profile changed on the server since it was chosen, or is gone.
+  /// Whether the chosen profile changed or disappeared on the server.
   public var isStale: Bool
-
-  /// Creates state.
+  /// Creates profile picker state.
   public init(
     profiles: [SandboxProfileOption] = [], selected: SandboxProfileOption? = nil,
     isLoading: Bool = false, error: String? = nil, hasMore: Bool = false, isStale: Bool = false
   ) {
-    self.profiles = profiles
-    self.selected = selected
-    self.isLoading = isLoading
-    self.error = error
-    self.hasMore = hasMore
-    self.isStale = isStale
+    (self.profiles, self.selected, self.isLoading) = (profiles, selected, isLoading)
+    (self.error, self.hasMore, self.isStale) = (error, hasMore, isStale)
   }
-
-  /// The chip's label: the chosen profile, marked "(changed)" when it is stale, as on the web.
+  /// Chip label, marking stale selections as "(changed)".
   public var label: String {
     if let selected { return isStale ? "\(selected.name) (changed)" : selected.name }
     if isLoading { return "Loading profiles\u{2026}" }
@@ -163,57 +123,38 @@ nonisolated public struct SandboxProfilesState: Hashable, Sendable {
     return profiles.isEmpty ? "No profiles available" : "Choose profile"
   }
 }
-
 /// The profile picker's actions.
 public struct SandboxProfilesActions {
   /// Choose a profile.
   public var select: @MainActor (SandboxProfileOption) -> Void
-  /// Profiles matching a search.
+  /// Search matching profiles.
   public var search:
     (@MainActor (String) async -> Result<[SandboxProfileOption], FolderBrowseError>)?
-  /// Read the list again after a failure.
+  /// Retry loading profiles after a failure.
   public var retry: (@MainActor () -> Void)?
-
-  /// Creates actions.
+  /// Creates profile picker actions.
   public init(
     select: @escaping @MainActor (SandboxProfileOption) -> Void,
     search: (@MainActor (String) async -> Result<[SandboxProfileOption], FolderBrowseError>)? =
       nil,
     retry: (@MainActor () -> Void)? = nil
-  ) {
-    self.select = select
-    self.search = search
-    self.retry = retry
-  }
+  ) { (self.select, self.search, self.retry) = (select, search, retry) }
 }
 
 // MARK: - SandboxStatusState
-
 nonisolated extension SandboxOperation {
   /// Stable action identifier passed to ``SandboxStatusActions/perform``.
-  public var identifier: String {
-    switch self {
-    case .wake: "wake"
-    case .stop: "stop"
-    }
-  }
+  public var identifier: String { self == .wake ? "wake" : "stop" }
 }
-
-/// A session's managed sandbox, as the titlebar's status control and its panel show it.
+/// A session's managed sandbox status for the titlebar control and panel.
 nonisolated public struct SandboxStatusState: Hashable, Sendable {
-  /// The small state mark on the control's icon.
+  /// Small status mark on the control icon.
   public enum Mark: String, Hashable, Sendable, CaseIterable {
-    /// Launching or waking: a spinner.
     case progress
-    /// The agent is connected: a steady mark.
     case running
-    /// Asleep, stopped or not reported: a dim mark.
     case resting
-    /// The launch waits on the user: the attention color.
     case attention
-    /// The launch failed: the failure color.
     case failed
-
     /// The mark for a core sandbox phase.
     public init(_ phase: SandboxPhase) {
       switch phase {
@@ -224,8 +165,7 @@ nonisolated public struct SandboxStatusState: Hashable, Sendable {
       case .agentAsleep, .asleep, .offline, .unknown: self = .resting
       }
     }
-
-    /// The mark in a word, for assistive technology.
+    /// Accessibility label for the mark.
     public var label: String {
       switch self {
       case .progress: "In progress"
@@ -236,17 +176,13 @@ nonisolated public struct SandboxStatusState: Hashable, Sendable {
       }
     }
   }
-
-  /// Whether the server reports something as connected.
+  /// Whether the server reports a component as connected.
   public enum Link: String, Hashable, Sendable {
-    /// Connected.
     case online
-    /// Not connected.
     case offline
-    /// The server has not said.
     case unreported
-
-    // swiftlint:disable:next discouraged_optional_boolean
+    // swiftlint:disable discouraged_optional_boolean
+    /// Creates a link from an optional online flag.
     public init(_ isOnline: Bool?) {
       switch isOnline {
       case true?: self = .online
@@ -254,8 +190,8 @@ nonisolated public struct SandboxStatusState: Hashable, Sendable {
       case nil: self = .unreported
       }
     }
-
-    /// The link in words.
+    // swiftlint:enable discouraged_optional_boolean
+    /// Human-readable label for the link state.
     public var label: String {
       switch self {
       case .online: "Online"
@@ -264,32 +200,26 @@ nonisolated public struct SandboxStatusState: Hashable, Sendable {
       }
     }
   }
-
-  /// One thing the server or local runtime sheet can be asked to do with the sandbox.
+  /// One operation offered for the sandbox.
   public struct Operation: Hashable, Sendable, Identifiable {
-    /// The operation's name, passed back to ``SandboxStatusActions/perform``.
+    /// Operation identifier passed to ``SandboxStatusActions/perform``.
     public var id: String
-    /// The button's title.
+    /// Button title.
     public var title: String
-    /// What it does.
+    /// Tooltip description.
     public var help: String
-    /// Why it does not apply now; `nil` when it does.
+    /// Why the operation does not apply now; `nil` when available.
     public var unavailableReason: String?
-    /// It ends running work, so it asks first while a turn runs.
+    /// Whether the operation interrupts running work.
     public var isDestructive: Bool
-
     /// Creates an operation.
     public init(
       id: String, title: String, help: String = "", unavailableReason: String? = nil,
       isDestructive: Bool = false
     ) {
-      self.id = id
-      self.title = title
-      self.help = help
-      self.unavailableReason = unavailableReason
-      self.isDestructive = isDestructive
+      (self.id, self.title, self.help) = (id, title, help)
+      (self.unavailableReason, self.isDestructive) = (unavailableReason, isDestructive)
     }
-
     /// Creates an operation from the core's ``SandboxOperationState``.
     public init(_ core: SandboxOperationState) {
       self.init(
@@ -297,63 +227,49 @@ nonisolated public struct SandboxStatusState: Hashable, Sendable {
         unavailableReason: core.unavailableReason, isDestructive: core.isDestructive)
     }
   }
-
-  /// The mark on the icon.
+  /// Status mark on the icon.
   public var mark: Mark
-  /// The provider's name, for example "Modal Sandbox".
+  /// Provider display name.
   public var title: String
-  /// The profile it launched with.
+  /// Launch profile name.
   public var profile: String?
-  /// The state in words, for example "Cloning repository" or "Asleep".
+  /// Short state summary.
   public var summary: String
-  /// What happens next without the user.
+  /// Next-step hint when transitioning.
   public var hint: String?
-  /// What the user must do, while the launch waits on them.
+  /// User action details when waiting on input.
   public var details: String?
-  /// Why the launch failed.
+  /// Launch failure message.
   public var error: String?
-  /// The sandbox's host.
+  /// Sandbox host connection state.
   public var host = Link.unreported
-  /// The agent's runner.
+  /// Agent runner connection state.
   public var runner = Link.unreported
-  /// A turn is running, which a destructive operation would cut short.
+  /// Whether a turn is currently running.
   public var isTurnRunning = false
-  /// The operations the server supports, each with why it does not apply now.
+  /// Supported sandbox operations.
   public var operations: [Operation]
-
-  /// Creates a state.
+  /// Creates sandbox status state.
   public init(mark: Mark, title: String, summary: String, operations: [Operation] = []) {
-    self.mark = mark
-    self.title = title
-    self.summary = summary
-    self.operations = operations
+    (self.mark, self.title, self.summary, self.operations) = (mark, title, summary, operations)
   }
-
-  /// Creates a state directly from the core's ``OmnigentCoreFFI/SandboxState``.
+  /// Creates state directly from the core's ``OmnigentCoreFFI/SandboxState``.
   public init(_ core: OmnigentCoreFFI.SandboxState, isTurnRunning: Bool = false) {
     self.init(
       mark: Mark(core.phase), title: core.title, summary: core.summary,
       operations: core.operations.map(Operation.init))
-    profile = core.profile
-    hint = core.hint
-    details = core.details
-    error = core.error
-    host = Link(core.hostOnline)
-    runner = Link(core.runnerOnline)
+    (profile, hint, details, error) = (core.profile, core.hint, core.details, core.error)
+    (host, runner) = (Link(core.hostOnline), Link(core.runnerOnline))
     self.isTurnRunning = isTurnRunning
   }
-
-  /// The summary, with an ellipsis while the sandbox is on its way.
+  /// Summary text, adding an ellipsis while in progress.
   public var statusLine: String { mark == .progress ? "\(summary)\u{2026}" : summary }
 }
-
-/// What the sandbox panel's buttons do.
+/// Actions for the sandbox status panel.
 public struct SandboxStatusActions {
-  /// Asks the server for the operation with this id. Returns why it failed, or `nil` once the
-  /// server took it. Without it the panel shows no buttons.
+  /// Runs a sandbox operation by id, returning an error message or `nil` on success.
   public var perform: (@MainActor (SandboxStatusState.Operation.ID) async -> String?)?
-
-  /// Creates the actions.
+  /// Creates sandbox status actions.
   public init(perform: (@MainActor (SandboxStatusState.Operation.ID) async -> String?)? = nil) {
     self.perform = perform
   }

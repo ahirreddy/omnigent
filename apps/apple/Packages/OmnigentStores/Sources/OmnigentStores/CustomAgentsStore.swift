@@ -2,9 +2,7 @@ public import Foundation
 public import Observation
 public import OmnigentCoreFFI
 
-/// Custom agents on one server: creating one from the form or a `.tar.gz` bundle, and the
-/// Settings list, configuration edits and removal. Writes are never retried; failures are kept
-/// for the sheet.
+/// Custom agents on one server.
 @Observable
 public final class CustomAgentsStore {
   /// The server's agents.
@@ -17,15 +15,12 @@ public final class CustomAgentsStore {
   public private(set) var isSaving = false
   /// The last write's failure.
   public private(set) var error: CoreError?
-  /// Set when a removal was refused because sessions still use the agent: the server's
-  /// explanation. Remove again with `force` to remove it anyway.
+  /// Set when a removal was refused because sessions still use the agent: the server's explanation.
   public private(set) var inUseMessage: String?
 
   private let core: ClientCore
 
-  init(core: ClientCore) {
-    self.core = core
-  }
+  init(core: ClientCore) { self.core = core }
 
   /// Reads both lists.
   public func load() async {
@@ -66,8 +61,7 @@ public final class CustomAgentsStore {
     return true
   }
 
-  /// Removes `agentID`. Without `force`, an agent still in use is kept and ``inUseMessage``
-  /// says why.
+  /// Removes `agentID`.
   @discardableResult
   public func remove(_ agentID: String, force: Bool = false) async -> Bool {
     inUseMessage = nil
@@ -86,9 +80,7 @@ public final class CustomAgentsStore {
   }
 
   /// Records a bundle the app could not read before installing it.
-  public func recordImportFailure(_ message: String) {
-    error = .InvalidState(message: message)
-  }
+  public func recordImportFailure(_ message: String) { error = .InvalidState(message: message) }
 
   /// Clears the last failure and in-use notice.
   public func dismissMessages() {
@@ -97,22 +89,13 @@ public final class CustomAgentsStore {
   }
 
   private func write<Value>(_ body: (ClientCore) async throws -> Value) async -> Value? {
-    guard !isSaving else { return nil }
-    isSaving = true
-    error = nil
-    defer { isSaving = false }
-    do {
-      return try await body(core)
-    } catch {
-      self.error = coreError(error)
-      return nil
+    await performSaving(on: self, busy: \.isSaving, error: \.error, rejectIfBusy: true) {
+      try await body(core)
     }
   }
 }
 
 extension ConnectionStore {
   /// Custom agents for this server: a new store each time a sheet or Settings opens.
-  public func customAgents() -> CustomAgentsStore? {
-    core.map { CustomAgentsStore(core: $0) }
-  }
+  public func customAgents() -> CustomAgentsStore? { core.map(CustomAgentsStore.init) }
 }

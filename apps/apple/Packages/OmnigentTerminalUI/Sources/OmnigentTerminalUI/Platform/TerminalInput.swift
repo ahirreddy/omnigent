@@ -1,11 +1,6 @@
 import Foundation
 import OmnigentGhosttyKit
-
-#if os(macOS)
-  import AppKit
-#else
-  import UIKit
-#endif
+import OmnigentPlatform
 
 /// Keys the on-screen accessory row and commands send through Ghostty's key encoder.
 public enum TerminalKey: String, CaseIterable, Sendable, Identifiable {
@@ -17,7 +12,6 @@ public enum TerminalKey: String, CaseIterable, Sendable, Identifiable {
   /// The stable identity.
   public var id: String { rawValue }
 
-  /// The macOS virtual keycode, which libghostty uses as the native keycode on macOS and iOS.
   var macKeyCode: UInt32 {
     switch self {
     case .escape: 0x35
@@ -69,28 +63,11 @@ public struct TerminalModifiers: OptionSet, Hashable, Sendable {
   }
 }
 
-/// The system clipboard.
 enum TerminalPasteboard {
-  static func read() -> String? {
-    #if os(macOS)
-      NSPasteboard.general.string(forType: .string)
-    #else
-      UIPasteboard.general.string
-    #endif
-  }
-
-  static func write(_ text: String) {
-    #if os(macOS)
-      NSPasteboard.general.clearContents()
-      NSPasteboard.general.setString(text, forType: .string)
-    #else
-      UIPasteboard.general.string = text
-    #endif
-  }
+  static func read() -> String? { Pasteboard.string }
+  static func write(_ text: String) { Pasteboard.copy(text) }
 }
 
-/// Opens links the terminal detected. Only web and mail links open; a remote program must not
-/// be able to launch local apps through custom URL schemes or `file:` URLs.
 enum TerminalLinks {
   static let allowedSchemes: Set<String> = ["http", "https", "mailto"]
 
@@ -104,18 +81,10 @@ enum TerminalLinks {
   }
 
   static func openSystemURL(_ url: URL) -> Bool {
-    #if os(macOS)
-      return NSWorkspace.shared.open(url)
-    #else
-      UIApplication.shared.open(url)
-      return true
-    #endif
+    ExternalURLOpener.openImmediately(url)
   }
 }
 
-/// Decodes terminal bytes as UTF-8, replacing invalid sequences with U+FFFD. Terminal text
-/// (titles, screen contents) is not guaranteed to be valid UTF-8, and showing a replacement
-/// character is the intended behavior rather than dropping the whole string.
 func lossyUTF8(_ bytes: some Sequence<UInt8>) -> String {
   // swiftlint:disable:next optional_data_string_conversion
   String(decoding: Array(bytes), as: UTF8.self)
@@ -130,7 +99,6 @@ func lossyUTF8(_ bytes: some Sequence<UInt8>) -> String {
 // Hashimoto, Ghostty contributors), which is based on Chromium's `dom_code_data.inc`
 // (BSD-3-Clause, Copyright 2013 The Chromium Authors). See THIRD_PARTY_NOTICES.md.
 enum HIDKeyCodes {
-  /// HID usage → macOS virtual keycode.
   static let macKeyCode: [Int: UInt32] = [
     0x0004: 0x00,  // KeyA
     0x0005: 0x0B,  // KeyB
@@ -256,7 +224,6 @@ enum HIDKeyCodes {
 
 // MARK: - Touch momentum
 
-/// Vertical touch momentum in points per second, integrated between presentation times.
 struct TerminalMomentum {
   private var velocity: CGFloat
   private var previousTarget: TimeInterval?

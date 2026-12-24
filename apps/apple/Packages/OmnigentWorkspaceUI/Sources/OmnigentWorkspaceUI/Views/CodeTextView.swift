@@ -9,21 +9,15 @@ public import OmnigentPlatform
   public import UIKit
 #endif
 
-/// Lines with a gutter, rendered lazily so a long file scrolls smoothly. With a review context,
-/// lines with comments show a marker in the gutter and every line's context menu offers
-/// Comment, Attach to Agent and Ask About This (a long press on touch screens).
 struct CodeTextView: WorkspaceScreen {
   let preview: TextPreview
   let markedLine: UInt64?
   var path = ""
   var review: FileReviewContext?
   var selectedCommentID: String?
-  /// Opens the comment composer for a span.
   var comment: (FileTextSpan) -> Void = { _ in }
-  /// Shows a comment in the comments panel (a gutter marker's tap).
   var showComment: (String) -> Void = { _ in }
 
-  /// Split on `\n` scalars, so CRLF lines (one `Character` each) split too.
   var lines: [Substring] {
     var lines = preview.text.unicodeScalars
       .split(separator: "\n", omittingEmptySubsequences: false).map(Substring.init)
@@ -31,16 +25,11 @@ struct CodeTextView: WorkspaceScreen {
     return lines
   }
 
-  func makeView() -> NativeView {
-    let pane = SourcePane(frame: .zero)
-    update(pane)
-    return pane
-  }
+  func makeView() -> NativeView { makeBoundView(SourcePane(frame: .zero)) }
 
   func update(_ view: NativeView, context: NativeViewContext?) {
-    guard let pane = view as? SourcePane else { return }
-    pane.bind(context) { [weak pane] in
-      pane?.show(
+    updateBoundView(view, as: SourcePane.self, context: context) { pane in
+      pane.show(
         SourcePresentation(
           viewer: self, font: CodeTypography.shared.nativeFont(size: 12),
           gutterFont: CodeTypography.shared.nativeFont(size: 11),
@@ -53,6 +42,34 @@ struct CodeTextView: WorkspaceScreen {
       return nil
     }
     return (FileSpanCommand.available(for: span, review: review, comment: comment), span)
+  }
+
+  func reviewMenuItems(
+    for number: UInt64, comments: [FileCommentLine], locale: Locale = .current
+  ) -> [NativeMenuItem] {
+    var items: [NativeMenuItem] = []
+    if comments.count > 1 {
+      items.append(
+        NativeMenuItem(
+          title: String(localized: "Show Comment", locale: locale),
+          children: comments.map { message in
+            NativeMenuItem(title: message.body) { showComment(message.id) }
+          }))
+    }
+    guard let commands = reviewCommands(for: number) else { return items }
+    for (index, command) in commands.actions.enumerated() {
+      items.append(
+        NativeMenuItem(
+          title: String(localized: command.title, locale: locale), symbol: command.symbol,
+          identifier: command.id, help: String(localized: command.help, locale: locale),
+          separatorBefore: index == 0 && !items.isEmpty, perform: command.perform))
+    }
+    items.append(
+      NativeMenuItem(
+        title: String(localized: "Copy Line", locale: locale), symbol: "doc.on.doc",
+        separatorBefore: !commands.actions.isEmpty
+      ) { Pasteboard.copy(commands.span.text) })
+    return items
   }
 }
 
@@ -75,24 +92,14 @@ private final class SourcePane: WorkspaceSurface {
     addSubview(source)
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
   func show(_ presentation: SourcePresentation) {
-    #if os(macOS)
-      source.locale = context.locale
-    #endif
-    source.show(presentation, scheme: context.colorScheme)
+    source.show(presentation, scheme: context.colorScheme, locale: context.locale)
   }
 
   override func placeContents() { source.place(in: bounds) }
 }
 
-// MARK: - Typography
-
-/// Settings › Appearance › Code typography, under the web's keys: the code font's size, family
-/// and weight for code blocks, files and diffs. Views read ``nativeFont(size:)`` in their bodies, so a
-/// change redraws them.
+/// Persisted code font size, family, and weight for code blocks, files, and diffs.
 @Observable
 public final class CodeTypography {
   /// `omnigent:code-font-size`: points.
@@ -137,7 +144,6 @@ public final class CodeTypography {
   @ObservationIgnored private var isReloading = false
 
   /// Loads the preferences; values out of range read as the defaults.
-  /// - Parameter defaults: The store.
   public init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
     let stored = defaults.double(forKey: Self.sizeKey)
@@ -146,8 +152,7 @@ public final class CodeTypography {
     isHeavier = defaults.integer(forKey: Self.weightKey) == 500
   }
 
-  /// Rereads the store after its keys changed underneath (an import or reset), leaving an unset
-  /// key unset.
+  /// Reloads preferences from the store after an import or reset.
   public func reload() {
     let stored = CodeTypography(defaults: defaults)
     isReloading = true
@@ -169,9 +174,6 @@ public final class CodeTypography {
   }
 }
 
-// MARK: - Source Lines
-
-/// Source lines retain their original UTF-16 positions, including CRLF terminators.
 struct SourceLines {
   var text: [Substring] = []
   var offsets: [Int] = []
@@ -220,14 +222,10 @@ struct SourceLines {
   }
 }
 
-// MARK: - Comment Marks
-
-/// A part of a comment's source range visible on one line, in Unicode scalar columns.
 struct SourceCommentMark: Equatable {
   let id: String
   let columns: Range<Int>
 
-  /// Splits marks at line breaks without adding work to an uncommented file.
   static func lines(_ lines: [Substring], comments: [FileCommentLine], selected: String?) -> [Int:
     [Self]]
   {
@@ -261,16 +259,13 @@ struct SourceCommentMark: Equatable {
 
   static func link(at index: Int) -> URL? { URL(string: "\(scheme):\(index)") }
 
-  /// Resolves only links assigned to this line's own comment ranges.
   static func comment(for url: URL, in marks: [Self]) -> String? {
     // These links have an opaque resource identifier; URL.path() can be empty.
     let prefix = scheme + ":"
     let reference = url.absoluteString
     guard reference.hasPrefix(prefix), let index = Int(reference.dropFirst(prefix.count)),
       marks.indices.contains(index), reference == "\(prefix)\(index)"
-    else {
-      return nil
-    }
+    else { return nil }
     return marks[index].id
   }
 
@@ -291,7 +286,6 @@ struct SourceCommentMark: Equatable {
 }
 
 #if os(macOS)
-  // MARK: - macOS Gutter
 
   private final class SourceGutter: NSRulerView {
     struct Badge {
@@ -370,8 +364,6 @@ struct SourceCommentMark: Equatable {
     }
   }
 
-  // MARK: - macOS Source Text
-
   final class MacSourceScrollView: NSScrollView, NSTextViewDelegate {
     var locale = Locale.current
     private let storage = NSTextStorage()
@@ -439,11 +431,10 @@ struct SourceCommentMark: Equatable {
         object: contentView)
     }
 
-    @available(*, unavailable) required init?(coder: NSCoder) {
-      fatalError("init(coder:) is not supported")
-    }
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
-    func show(_ next: SourcePresentation, scheme: InterfaceScheme) {
+    func show(_ next: SourcePresentation, scheme: InterfaceScheme, locale: Locale = .current) {
+      self.locale = locale
       let previous = viewer
       let viewer = next.viewer
       self.viewer = viewer
@@ -457,9 +448,7 @@ struct SourceCommentMark: Equatable {
         rowElements.removeAll()
         lines = SourceLines(viewer.lines)
       }
-      if styleChanged {
-        applyStyle(next, scheme: scheme, newText: newText)
-      }
+      if styleChanged { applyStyle(next, scheme: scheme, newText: newText) }
       if styleChanged || previous?.review?.comments != viewer.review?.comments
         || previous?.selectedCommentID != viewer.selectedCommentID
       {
@@ -547,7 +536,6 @@ struct SourceCommentMark: Equatable {
       updatePending = true
       DispatchQueue.main.async { [weak self] in self?.updateViewport() }
     }
-
   }
 
   extension MacSourceScrollView {
@@ -674,30 +662,9 @@ struct SourceCommentMark: Equatable {
       let rect = lineRect(index)
       guard point.y >= rect.minY, point.y < rect.maxY else { return nil }
       let number = UInt64(index + 1)
-      guard let commands = viewer.reviewCommands(for: number) else { return nil }
-      var items: [NativeMenuItem] = []
-      if let messages = comments[number], messages.count > 1 {
-        let title = String(localized: "Show Comment", locale: locale)
-        items.append(
-          NativeMenuItem(
-            title: title,
-            children: messages.map { message in
-              NativeMenuItem(title: message.body) { viewer.showComment(message.id) }
-            }))
-      }
-      for (index, command) in commands.actions.enumerated() {
-        items.append(
-          NativeMenuItem(
-            title: String(localized: command.title, locale: locale), symbol: command.symbol,
-            identifier: command.id, help: String(localized: command.help, locale: locale),
-            separatorBefore: index == 0 && !items.isEmpty, perform: command.perform))
-      }
-      items.append(
-        NativeMenuItem(
-          title: String(localized: "Copy Line", locale: locale), symbol: "doc.on.doc",
-          separatorBefore: !commands.actions.isEmpty
-        ) { Pasteboard.copy(commands.span.text) })
-      return NativeMenu.makeNSMenu(items)
+      let items = viewer.reviewMenuItems(
+        for: number, comments: comments[number] ?? [], locale: locale)
+      return items.isEmpty ? nil : NativeMenu.makeNSMenu(items)
     }
 
     func showComment(_ id: String) { viewer?.showComment(id) }

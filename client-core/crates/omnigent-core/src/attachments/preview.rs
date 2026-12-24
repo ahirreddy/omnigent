@@ -338,10 +338,8 @@ mod tests {
     fn reference_resolution_enforces_session_origin_and_org() {
         let f1 = "LocalAttachment--ReferenceResolutionAcceptsOnlyExactSessionResources.json";
         let fix = fixture_json(f1);
-        let (base, def) = (
-            Url::parse(s(&fix["base_url"])).unwrap(),
-            s(&fix["session_id"]),
-        );
+        let base = Url::parse(s(&fix["base_url"])).unwrap();
+        let def = s(&fix["session_id"]);
         for c in fix["cases"].as_array().unwrap() {
             let sid = c["session_id"].as_str().unwrap_or(def);
             let got = attachment_file_id(&base, None, c["reference"].as_str(), sid);
@@ -372,6 +370,7 @@ mod tests {
     #[test]
     fn fetch_mime_size_limits_and_http_errors() {
         use PreviewError as E;
+
         let dec = preview_from_response;
         let req = preview_request(&local(), "fixture", "file_1").unwrap();
         assert_eq!(req.method, "GET");
@@ -393,8 +392,10 @@ mod tests {
         }
         let f3 = "LocalAttachment--UnsupportedActiveOrUnknownMIMEIsRejected.jsonl";
         for env in fixture_lines(f3) {
-            let err = dec(env_resp(&env)).unwrap_err();
-            assert!(matches!(err, E::UnsupportedMedia { .. }));
+            assert!(matches!(
+                dec(env_resp(&env)),
+                Err(E::UnsupportedMedia { .. })
+            ));
         }
         for name in [
             "LocalAttachment--AdvertisedContentLengthOverLimitIsRejected.json",
@@ -410,8 +411,10 @@ mod tests {
             ))
         };
         assert_eq!(cl("1", vec![b'A'; MAX_PREVIEW_BYTES + 1]), Err(E::TooLarge));
-        let bad_cl = cl("ten", Vec::new()).unwrap_err();
-        assert!(matches!(bad_cl, E::MalformedContentLength { .. }));
+        assert!(matches!(
+            cl("ten", Vec::new()),
+            Err(E::MalformedContentLength { .. })
+        ));
         let f4 =
             "LocalAttachment--RedirectsDifferentResponseOriginsAndHTTPFailuresAreExplicit.jsonl";
         let errs: Vec<_> = fixture_lines(f4)
@@ -419,13 +422,8 @@ mod tests {
             .filter(|e| e.get("response_url").is_none())
             .map(|e| dec(env_resp(e)).unwrap_err())
             .collect();
-        let want = [
-            E::RedirectNotAllowed { status: 302 },
-            E::Unauthorized,
-            E::Forbidden,
-            E::HttpStatus { status: 404 },
-            E::HttpStatus { status: 500 },
-        ];
-        assert_eq!(errs, want);
+        let r302 = E::RedirectNotAllowed { status: 302 };
+        let (h404, h500) = (E::HttpStatus { status: 404 }, E::HttpStatus { status: 500 });
+        assert_eq!(errs, [r302, E::Unauthorized, E::Forbidden, h404, h500]);
     }
 }

@@ -1,8 +1,7 @@
 public import Foundation
 public import Observation
 
-/// Browser UI a page asks for, the same for every engine. Engines create prompts; the app's
-/// `BrowserTabDelegate` (normally `BrowserPromptPresenter`) answers them, or an agent does.
+/// Browser UI a page asks for, the same for every engine.
 public enum BrowserPrompt: Identifiable {
   /// `alert`, `confirm`, `prompt` or `beforeunload`.
   case dialog(BrowserDialogPrompt)
@@ -47,6 +46,19 @@ public enum BrowserPrompt: Identifiable {
     case .color: "color"
     }
   }
+
+  /// Cancels or denies this prompt with its safe default rejection.
+  public func cancelOrDeny() {
+    switch self {
+    case .dialog(let dialog): dialog.cancel()
+    case .permission(let permission): permission.deny()
+    case .fileChooser(let chooser): chooser.cancel()
+    case .download(let download): download.cancel()
+    case .authentication(let auth): auth.cancel()
+    case .certificateError(let certificate): certificate.cancel()
+    case .color(let color): color.cancel()
+    }
+  }
 }
 
 /// What every prompt shares.
@@ -61,15 +73,12 @@ public class BrowserPromptBase {
 
   init() {}
 
-  /// Marks the prompt answered. Returns false when it already was, so the engine is not told
-  /// twice.
   func finish() -> Bool {
     guard !isFinished else { return false }
     isFinished = true
     return true
   }
 
-  /// Called by engines when the page or engine withdrew the prompt.
   package func withdraw(reason: String) {
     cancellationReason = reason
     isFinished = true
@@ -100,7 +109,6 @@ public final class BrowserDialogPrompt: BrowserPromptBase {
   public let defaultText: String
   private let answer: (_ accepted: Bool, _ text: String?) -> Void
 
-  /// Creates a prompt; `answer` runs once.
   package init(
     kind: BrowserDialogKind, origin: URL?, message: String, defaultText: String,
     answer: @escaping (_ accepted: Bool, _ text: String?) -> Void
@@ -144,8 +152,7 @@ nonisolated public struct BrowserPermissions: OptionSet, Sendable, Hashable {
   public static let screenCapture = Self(rawValue: 1 << 5)
   /// MIDI.
   public static let midi = Self(rawValue: 1 << 6)
-  /// Loopback and private-network requests, such as Okta FastPass probing Okta Verify on
-  /// 127.0.0.1 (Chromium's Local Network Access).
+  /// Loopback and private-network requests (Chromium Local Network Access).
   public static let localNetwork = Self(rawValue: 1 << 7)
   /// Anything else; always denied.
   public static let other = Self(rawValue: 1 << 30)
@@ -183,7 +190,6 @@ public final class BrowserPermissionPrompt: BrowserPromptBase {
   public let permissions: BrowserPermissions
   private let answer: (BrowserPermissionAnswer) -> Void
 
-  /// Creates a prompt; `answer` runs once.
   package init(
     origin: String, permissions: BrowserPermissions,
     answer: @escaping (BrowserPermissionAnswer) -> Void
@@ -233,7 +239,6 @@ public final class BrowserFileChooserPrompt: BrowserPromptBase {
   public let suggestedName: String
   private let answer: ([URL]) -> Void
 
-  /// Creates a prompt; `answer` gets the chosen file URLs, empty when cancelled.
   package init(
     mode: BrowserFileChooserMode, allowedExtensions: [String], allowedMIMETypes: [String],
     suggestedName: String, answer: @escaping ([URL]) -> Void
@@ -268,7 +273,6 @@ public final class BrowserDownloadPrompt: BrowserPromptBase {
   public let totalBytes: Int64?
   private let answer: (URL?) -> Void
 
-  /// Creates a prompt; `answer` gets the destination, or nil to cancel.
   package init(
     url: URL?, suggestedName: String, mimeType: String, totalBytes: Int64?,
     answer: @escaping (URL?) -> Void
@@ -338,7 +342,6 @@ public final class BrowserAuthPrompt: BrowserPromptBase {
   public let space: BrowserProtectionSpace
   private let answer: (BrowserCredential?) -> Void
 
-  /// Creates a prompt; `answer` gets credentials, or nil to cancel.
   package init(space: BrowserProtectionSpace, answer: @escaping (BrowserCredential?) -> Void) {
     self.space = space
     self.answer = answer
@@ -371,7 +374,6 @@ public final class BrowserCertificatePrompt: BrowserPromptBase {
   public let isOverridable: Bool
   private let answer: (_ proceed: Bool) -> Void
 
-  /// Creates a prompt; `answer` gets whether to proceed.
   package init(
     url: URL?, message: String, errorCode: Int, subject: String, issuer: String,
     isOverridable: Bool, answer: @escaping (Bool) -> Void
@@ -406,7 +408,6 @@ public final class BrowserColorPrompt: BrowserPromptBase {
   public let initialColor: String
   private let answer: (String?) -> Void
 
-  /// Creates a prompt; `answer` gets "#rrggbb", or nil to leave the input unchanged.
   package init(initialColor: String, answer: @escaping (String?) -> Void) {
     self.initialColor = initialColor
     self.answer = answer

@@ -1,8 +1,6 @@
 public import Foundation
 
-/// How long the main thread's run-loop passes took, from each wake-up to the next wait: where a
-/// frame's work, layout and commit happen. A pass longer than a refresh (8.3 ms at 120 Hz,
-/// 16.7 ms at 60 Hz) can miss it, which a simulator's 60 Hz frames don't show.
+/// How long the main thread's run-loop passes took, from each wake-up to the next wait.
 nonisolated public struct RunLoopPassStats: Sendable, Equatable {
   /// Passes recorded.
   public private(set) var passes = 0
@@ -20,7 +18,6 @@ nonisolated public struct RunLoopPassStats: Sendable, Equatable {
   public init() {}
 
   /// Adds one pass.
-  /// - Parameter duration: Seconds from the wake-up to the wait.
   public mutating func record(_ duration: TimeInterval) {
     guard duration >= 0 else { return }
     passes += 1
@@ -31,8 +28,7 @@ nonisolated public struct RunLoopPassStats: Sendable, Equatable {
     durations.append(duration)
   }
 
-  /// The pass duration that `fraction` of the passes took at most (0.95 for the 95th
-  /// percentile), in seconds; 0 without passes.
+  /// The pass duration that `fraction` of the passes took at most, in seconds; 0 without passes.
   public func percentile(_ fraction: Double) -> TimeInterval {
     guard !durations.isEmpty else { return 0 }
     let sorted = durations.sorted()

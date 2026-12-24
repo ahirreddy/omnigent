@@ -2,79 +2,49 @@ public import CoreGraphics
 public import Foundation
 public import OmnigentCoreFFI
 
-/// Where an agent stands (the core's `AgentActivity`); the raw value is its key, as a `child-<id>`
-/// section's `state` detail carries it.
+/// Agent activity state.
 public typealias AgentTreeActivity = OmnigentCoreFFI.AgentActivity
-
-/// What a sub-agent does, for its icon (the core's `AgentRole`).
+/// Sub-agent role for icon display.
 public typealias AgentTreeRole = OmnigentCoreFFI.AgentRole
-
 nonisolated extension AgentActivity: @retroactive CaseIterable {
   /// All activity cases in display order.
   public static let allCases: [AgentActivity] = [
     .launching, .working, .needsYou, .done, .failed, .disconnected, .idle, .other,
   ]
-
+  private var metadata: (raw: String, title: String) {
+    switch self {
+    case .launching: ("launching", "Launching")
+    case .working: ("working", "Working")
+    case .needsYou: ("needs_you", "Needs you")
+    case .done: ("done", "Done")
+    case .failed: ("failed", "Failed")
+    case .disconnected: ("disconnected", "Disconnected")
+    case .idle: ("idle", "Idle")
+    case .other: ("other", "Other")
+    }
+  }
   /// Wire key carried by a `child-<id>` section's `state` detail.
-  public var rawValue: String {
-    switch self {
-    case .launching: "launching"
-    case .working: "working"
-    case .needsYou: "needs_you"
-    case .done: "done"
-    case .failed: "failed"
-    case .disconnected: "disconnected"
-    case .idle: "idle"
-    case .other: "other"
-    }
-  }
-
-  /// Creates an activity from a `child-<id>` section's `state` wire key.
-  public init?(rawValue: String) {
-    switch rawValue {
-    case "launching": self = .launching
-    case "working": self = .working
-    case "needs_you": self = .needsYou
-    case "done": self = .done
-    case "failed": self = .failed
-    case "disconnected": self = .disconnected
-    case "idle": self = .idle
-    case "other": self = .other
-    default: return nil
-    }
-  }
-
-  /// The word for it, where the core gave none.
-  public var title: String {
-    switch self {
-    case .launching: "Launching"
-    case .working: "Working"
-    case .needsYou: "Needs you"
-    case .done: "Done"
-    case .failed: "Failed"
-    case .disconnected: "Disconnected"
-    case .idle: "Idle"
-    case .other: "Other"
-    }
-  }
-
-  /// The composer's sub-agent count lists it (web `SubagentTaskIndicator`): starting, working,
-  /// waiting on the user, disconnected or failed. Finished and idle agents drop out.
-  public var isTallied: Bool {
+  public var rawValue: String { metadata.raw }
+  /// Display title when the core supplies none.
+  public var title: String { metadata.title }
+  var isTallied: Bool {
     switch self {
     case .launching, .working, .needsYou, .disconnected, .failed: true
     case .done, .idle, .other: false
     }
   }
+  /// Creates an activity from a `child-<id>` section's `state` wire key.
+  public init?(rawValue: String) {
+    guard let match = Self.allCases.first(where: { $0.rawValue == rawValue }) else { return nil }
+    self = match
+  }
 }
-
 nonisolated extension AgentRole: @retroactive CaseIterable {
   /// All agent role cases.
   public static let allCases: [AgentRole] = [
     .explore, .research, .plan, .review, .test, .docs, .code, .generic,
   ]
-
-  /// The SF Symbol.
+  /// SF Symbol for the role.
   public var systemImage: String {
     switch self {
     case .explore: "magnifyingglass"
@@ -88,95 +58,65 @@ nonisolated extension AgentRole: @retroactive CaseIterable {
     }
   }
 }
-
-/// One agent of the spawn tree, wrapping the core's ``AgentNode`` plus UI cost tag.
+/// One agent node in the spawn tree, wrapping ``AgentNode`` with an optional cost tag.
 @dynamicMemberLookup
-nonisolated public struct AgentTreeNode: Hashable, Sendable, Identifiable {
-  /// The core node payload.
+nonisolated public struct AgentTreeNode: Hashable, Sendable, Identifiable, CoreRecordWrapping {
+  /// Core node payload.
   public var core: AgentNode
-  /// What the agent cost (`$0.42`, `~$0.10` estimated), when the server reports it.
+  /// Formatted agent cost tag, when reported.
   public var costLabel: String?
-
-  /// Its session.
+  /// Core key path for dynamic member lookup.
+  public static var coreKeyPath: WritableKeyPath<Self, AgentNode> { \.core }
+  /// Session id.
   public var id: String {
     get { core.sessionId }
     set { core.sessionId = newValue }
   }
-  /// The agent it runs under; `nil` for the root.
-  public var parentID: String? {
-    get { core.parentId }
-    set { core.parentId = newValue }
-  }
-  /// Levels below the root.
-  public var depth: Int {
-    get { Int(core.depth) }
-    set { core.depth = UInt32(max(0, newValue)) }
-  }
-  /// Sub-agents listed under it.
-  public var childCount: Int {
-    get { Int(core.childCount) }
-    set { core.childCount = UInt32(max(0, newValue)) }
-  }
-
-  /// Forwards mutable core node properties.
-  public subscript<Value>(dynamicMember keyPath: WritableKeyPath<AgentNode, Value>) -> Value {
-    get { core[keyPath: keyPath] }
-    set { core[keyPath: keyPath] = newValue }
-  }
-
-  /// Forwards read-only core node properties.
-  public subscript<Value>(dynamicMember keyPath: KeyPath<AgentNode, Value>) -> Value {
-    core[keyPath: keyPath]
-  }
-
-  /// Creates a node directly from the core's ``AgentNode``.
+  /// Parent session id, or `nil` for the root.
+  public var parentID: String? { core.parentId }
+  /// Depth below the root.
+  public var depth: Int { Int(core.depth) }
+  /// Number of sub-agents under this node.
+  public var childCount: Int { Int(core.childCount) }
+  /// Creates a node from ``AgentNode``.
   public init(_ core: AgentNode, costLabel: String? = nil) {
-    self.core = core
-    self.costLabel = costLabel
+    (self.core, self.costLabel) = (core, costLabel)
   }
-
   var knownHarness: HarnessAppearance? {
-    guard let harness = core.harness else { return nil }
-    let appearance = HarnessAppearance(harness: harness)
-    return appearance.identifier == "fallback" ? nil : appearance
+    core.harness.flatMap { harness in
+      let appearance = HarnessAppearance(harness: harness)
+      return appearance.identifier == "fallback" ? nil : appearance
+    }
   }
-
   var accessibilityLabel: String {
     if let label = knownHarness?.label, label != core.name {
       return "\(core.name), \(label), \(core.statusLabel)"
     }
     return "\(core.name), \(core.statusLabel)"
   }
-
-  /// "Working: tunnel closed".
-  public var statusHelp: String {
+  var statusHelp: String {
     core.statusDetail.map { "\(core.statusLabel): \($0)" } ?? core.statusLabel
   }
 }
-
-/// The Agents tab's spawn tree, from the session's top-level ancestor (web `SubagentsPanel`).
+/// Agents tab spawn tree state.
 nonisolated public struct AgentTreeState: Hashable, Sendable {
-  /// The agents, root first, each followed by its own sub-agents.
+  /// Nodes in pre-order traversal, root first.
   public var nodes: [AgentTreeNode]
-  /// The session this chat shows, highlighted in the tree.
+  /// Currently viewed session id.
   public var currentID: String
-  /// The first read is in flight.
+  /// Whether the first load is in flight.
   public var isLoading: Bool
-  /// Why the latest read failed.
+  /// Latest load error message.
   public var errorMessage: String?
-
-  /// Creates the state.
+  /// Creates agent tree state.
   public init(
     nodes: [AgentTreeNode], currentID: String, isLoading: Bool = false,
     errorMessage: String? = nil
   ) {
-    self.nodes = nodes
-    self.currentID = currentID
-    self.isLoading = isLoading
+    (self.nodes, self.currentID, self.isLoading) = (nodes, currentID, isLoading)
     self.errorMessage = errorMessage
   }
-
-  /// The nodes shown with `collapsed` folded: a folded agent hides everything under it.
+  /// Visible nodes after hiding descendants of `collapsed` ids.
   public func visible(collapsed: Set<String>) -> [AgentTreeNode] {
     var hidden = Set<String>()
     return nodes.filter { node in
@@ -189,38 +129,23 @@ nonisolated public struct AgentTreeState: Hashable, Sendable {
     }
   }
 }
-
-/// The Agents tab's actions.
+/// Actions for the Agents tab.
 public struct AgentTreeActions {
-  /// Opens an agent's chat.
+  /// Open an agent's chat by session id.
   public var open: (@MainActor (String) -> Void)?
-  /// Reads the tree again.
+  /// Refresh the agent tree.
   public var refresh: (@MainActor () -> Void)?
-
-  /// Creates actions.
+  /// Creates agent tree actions.
   public init(
     open: (@MainActor (String) -> Void)? = nil, refresh: (@MainActor () -> Void)? = nil
-  ) {
-    self.open = open
-    self.refresh = refresh
-  }
+  ) { (self.open, self.refresh) = (open, refresh) }
 }
-
-/// The graph view's top-down layout (web `subagentGraphLayout`): each agent centered over its
-/// sub-agents, siblings side by side.
 nonisolated enum AgentTreeLayout {
-  /// A node's size.
   static let nodeSize = CGSize(width: 180, height: 64)
-  /// Space between siblings.
   static let horizontalGap: CGFloat = 32
-  /// Space between levels.
   static let verticalGap: CGFloat = 36
-
-  /// Node centers, and the size the tree takes, with its top-left corner at the origin.
-  static func layout(_ nodes: [AgentTreeNode]) -> (centers: [String: CGPoint], size: CGSize)
-  {
+  static func layout(_ nodes: [AgentTreeNode]) -> (centers: [String: CGPoint], size: CGSize) {
     guard let root = nodes.first else { return ([:], .zero) }
-    // Parents come first, so taking each id once under a parent already placed can't form a cycle.
     var children: [String: [String]] = [:]
     var placed: Set<String> = [root.id]
     for node in nodes.dropFirst() {
@@ -259,19 +184,15 @@ nonisolated enum AgentTreeLayout {
 }
 
 // MARK: - AgentGraphGeometry
-
-/// Logical graph coordinates stay the same while either native scroll view zooms.
 nonisolated struct AgentGraphGeometry {
   struct Edge {
     let nodeIndex: Int
     let path: CGPath
     let bounds: CGRect
   }
-
   let size: CGSize
   let frames: [String: CGRect]
   let edges: [Edge]
-
   init(_ nodes: [AgentTreeNode]) {
     let layout = AgentTreeLayout.layout(nodes)
     let nodeSize = AgentTreeLayout.nodeSize
@@ -298,11 +219,9 @@ nonisolated struct AgentGraphGeometry {
         nodeIndex: index, path: path, bounds: path.boundingBoxOfPath.insetBy(dx: -1, dy: -1))
     }
   }
-
   static func sameTopology(_ first: [AgentTreeNode], _ second: [AgentTreeNode]) -> Bool {
     first.elementsEqual(second) { $0.id == $1.id && $0.parentID == $1.parentID }
   }
-
   func drawEdges(in context: CGContext, dirtyRect: CGRect, nodes: [AgentTreeNode], color: CGColor) {
     context.saveGState()
     context.setStrokeColor(color)
@@ -315,7 +234,6 @@ nonisolated struct AgentGraphGeometry {
     }
     context.restoreGState()
   }
-
   enum Zoom {
     static let minimum: CGFloat = 0.4
     static let maximum: CGFloat = 2
@@ -325,31 +243,29 @@ nonisolated struct AgentGraphGeometry {
 }
 
 // MARK: - SubagentState
-
-/// One sub-agent of the parent, from its `child-<id>` section.
+/// One sub-agent derived from a parent's `child-<id>` section.
 nonisolated public struct SubagentChild: Hashable, Sendable, Identifiable {
-  /// The child session's id.
+  /// Child session id.
   public var id: String
-  /// The `child-<id>` section it came from.
+  /// Source `child-<id>` section id.
   public var sectionID: String
-  /// Its title.
+  /// Session title.
   public var title: String
-  /// The agent or tool ("researcher", "Codex").
+  /// Agent or tool name.
   public var agent: String?
-  /// What it was asked to do.
+  /// Assigned goal text.
   public var goal: String?
-  /// Its latest message.
+  /// Latest activity message.
   public var activity: String?
-  /// Why its latest task failed.
+  /// Latest task failure message.
   public var error: String?
-  /// Where it stands.
+  /// Current activity status.
   public var status: AgentTreeActivity
-  /// The word for where it stands ("Working", or a task status as reported).
+  /// Display label for status.
   public var statusLabel: String
-  /// When it started.
+  /// Start timestamp.
   public var startedAt: Date?
-
-  /// Creates a child.
+  /// Creates a sub-agent child summary.
   public init(
     id: String, sectionID: String? = nil, title: String, agent: String? = nil,
     goal: String? = nil, activity: String? = nil, error: String? = nil,
@@ -357,20 +273,14 @@ nonisolated public struct SubagentChild: Hashable, Sendable, Identifiable {
   ) {
     self.id = id
     self.sectionID = sectionID ?? "child-\(id)"
-    self.title = title
-    self.agent = agent
-    self.goal = goal
-    self.activity = activity
-    self.error = error
-    self.status = status
+    (self.title, self.agent, self.goal, self.activity) = (title, agent, goal, activity)
+    (self.error, self.status) = (error, status)
     self.statusLabel = statusLabel ?? status.title
     self.startedAt = startedAt
   }
-
-  /// What its row is called (web `subagentLabel`): its task, else its title.
+  /// Display name (goal if set, otherwise title).
   public var name: String { goal ?? title }
 }
-
 extension SubagentChild {
   var composerSubtitle: String? { agent == name ? nil : agent }
   var composerShowsProgress: Bool { status == .launching || status == .working }
@@ -384,33 +294,23 @@ extension SubagentChild {
     }
   }
 }
-
-/// The parent's sub-agents, from its `child-<id>` sections, for the composer's count and the
-/// Agents tab.
+/// Parent session's sub-agents derived from `child-<id>` sections.
 nonisolated public struct SubagentGroup: Hashable, Sendable {
-  /// Children in the order the core lists them (by start).
+  /// Children in start order.
   public var children: [SubagentChild]
-
-  /// Creates a group.
-  public init(children: [SubagentChild]) {
-    self.children = children
-  }
-
-  /// The children of `state`'s `child-<id>` sections; `nil` when the session has none. A child
-  /// with an unanswered mirrored request needs the user whatever its section says, so a pending
-  /// request is never hidden.
+  /// Creates a sub-agent group.
+  public init(children: [SubagentChild]) { self.children = children }
+  /// Extracts children from `state`'s `child-<id>` sections; `nil` when empty.
   public init?(state: ConversationViewState) {
     let children: [SubagentChild] = state.sections.compactMap { section in
       guard section.id.hasPrefix("child-"), let id = section.sessionId else { return nil }
       let detail = { (key: String) -> String? in
-        section.details.first { $0.id == key }.map(\.text).flatMap { $0.isEmpty ? nil : $0 }
+        section.details.first { $0.id == key }?.text.nilIfEmpty
       }
       let waiting = state.decisions.contains { card in
         guard card.isMirrored, card.targetSessionId == id else { return false }
-        switch state.phase(of: card) {
-        case .pending, .resolving, .failed: return true
-        case .answered: return false
-        }
+        if case .answered = state.phase(of: card) { return false }
+        return true
       }
       let reported = detail("state").flatMap(AgentTreeActivity.init(rawValue:)) ?? .idle
       let status = waiting ? .needsYou : reported
@@ -425,11 +325,9 @@ nonisolated public struct SubagentGroup: Hashable, Sendable {
     guard !children.isEmpty else { return nil }
     self.init(children: children)
   }
-
-  /// The children the composer's count lists, in order: see ``AgentTreeActivity/isTallied``.
+  /// Children tallied in the composer's sub-agent indicator.
   public var tally: [SubagentChild] { children.filter(\.status.isTallied) }
-
-  /// "Subagent · Write auth tests" for a mirrored card, when its child is known.
+  /// Context subtitle for a mirrored sub-agent decision card.
   public static func context(for card: DecisionCard, in state: ConversationViewState) -> String? {
     guard card.isMirrored else { return nil }
     let title =
@@ -440,99 +338,75 @@ nonisolated public struct SubagentGroup: Hashable, Sendable {
     return ["Subagent", title].compactMap(\.self).joined(separator: " \u{00B7} ")
   }
 }
-
 nonisolated extension DecisionCard {
-  /// The card was mirrored from another (child) session.
+  /// Whether this card was mirrored from a child session.
   public var isMirrored: Bool {
-    !self.carryingSessionId.isEmpty && !self.targetSessionId.isEmpty
-      && self.targetSessionId != self.carryingSessionId
+    !core.carryingSessionId.isEmpty && !core.targetSessionId.isEmpty
+      && core.targetSessionId != core.carryingSessionId
   }
 }
 
 // MARK: - AdvisorViewState
-
-/// Omni Advisor in Settings, as the web's `ProactiveAgentSettingControl` and
-/// `ProactiveAgentAdminControls`: the caller's switch, and for admins the workspace switch, the
-/// prompt every user's runs follow, and Run now.
+/// Omni Advisor settings view state.
 nonisolated public struct AdvisorViewState: Hashable, Sendable {
-  /// Where the settings stand.
+  /// Load state of advisor settings.
   public enum Settings: Hashable, Sendable {
-    /// Being read.
     case loading
-    /// The first read failed.
     case failed
-    /// Read.
     case ready(AdvisorSettingsRecord)
   }
-
-  /// Where the prompt stands (admins).
+  /// Load state of the admin prompt.
   public enum Prompt: Hashable, Sendable {
-    /// Being read.
     case loading
-    /// The read failed, with why.
     case failed(String)
-    /// Read: the prompt in use and whether an admin replaced the built-in one.
     case ready(AdvisorPromptRecord)
   }
-
-  /// The settings.
+  /// Advisor settings load state.
   public var settings: Settings
-  /// A switch change is in flight.
+  /// Whether a switch mutation is in flight.
   public var isSavingSwitch: Bool
-  /// The last switch change the server refused, in its words.
+  /// Last switch error message.
   public var switchError: String?
-  /// The prompt; `nil` for a caller who can't manage it.
+  /// Admin prompt load state; `nil` when caller cannot manage it.
   public var prompt: Prompt?
-  /// A prompt save is in flight.
+  /// Whether a prompt save is in flight.
   public var isSavingPrompt: Bool
-  /// The last prompt save the server refused.
+  /// Last prompt save error message.
   public var promptError: String?
-  /// Run now is in flight.
+  /// Whether Run now is in flight.
   public var isRunning: Bool
-  /// What the last Run now did, as the web says it.
+  /// Summary from the last Run now.
   public var runSummary: String?
-  /// Why the last Run now failed.
+  /// Error from the last Run now.
   public var runError: String?
-
-  /// Creates the state.
+  /// Creates advisor settings view state.
   public init(
     settings: Settings, isSavingSwitch: Bool = false, switchError: String? = nil,
     prompt: Prompt? = nil, isSavingPrompt: Bool = false, promptError: String? = nil,
     isRunning: Bool = false, runSummary: String? = nil, runError: String? = nil
   ) {
-    self.settings = settings
-    self.isSavingSwitch = isSavingSwitch
-    self.switchError = switchError
-    self.prompt = prompt
-    self.isSavingPrompt = isSavingPrompt
-    self.promptError = promptError
-    self.isRunning = isRunning
-    self.runSummary = runSummary
+    (self.settings, self.isSavingSwitch) = (settings, isSavingSwitch)
+    (self.switchError, self.prompt, self.isSavingPrompt) = (switchError, prompt, isSavingPrompt)
+    (self.promptError, self.isRunning, self.runSummary) = (promptError, isRunning, runSummary)
     self.runError = runError
   }
-
-  /// The admin's group shows unless the server says the caller can't manage the workspace;
-  /// while the settings load it shows, as on the web.
-  public var showsAdminControls: Bool {
+  var showsAdminControls: Bool {
     if case .ready(let record) = settings { return record.canManageWorkspace }
     return true
   }
 }
-
-/// What Omni Advisor's controls do.
+/// Actions for Omni Advisor controls.
 public struct AdvisorActions {
-  /// Flip a switch.
+  /// Toggle an advisor scope switch.
   public var setEnabled: (@MainActor (AdvisorScopeRecord, Bool) -> Void)?
-  /// Read the settings again after a failure.
+  /// Retry loading advisor settings.
   public var retry: (@MainActor () -> Void)?
-  /// Read the prompt again after a failure.
+  /// Retry loading the admin prompt.
   public var retryPrompt: (@MainActor () -> Void)?
-  /// Save the prompt for every user (`nil` restores the built-in one); returns the prompt now
-  /// in use, or `nil` when the save failed.
+  /// Save or reset (`nil`) the workspace prompt, returning the active prompt on success.
   public var savePrompt: (@MainActor (String?) async -> String?)?
-  /// Start runs now for the users typed (commas or spaces; `*` is everyone).
+  /// Trigger runs now for the specified users.
   public var run: (@MainActor (String) -> Void)?
-
-  /// Creates actions; every one is optional.
+  /// Creates empty advisor actions.
   public init() {}
 }

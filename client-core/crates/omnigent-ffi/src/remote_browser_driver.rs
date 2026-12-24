@@ -1,7 +1,4 @@
-//! [`RemoteBrowserDriver`]: the core's attach machine run over the host's WebSocket and timers.
-
 use std::collections::HashMap;
-use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -13,29 +10,28 @@ use omnigent_core::remote_browser as core;
 use omnigent_protocol::remote_browser as wire;
 
 use super::{
-    ImeInput, KeyInput, KeyframeReason, MouseInput, MouseKind, NavOp, RemoteBrowserCapabilities,
-    RemoteBrowserCursor, RemoteBrowserListener, RemoteBrowserNotice, RemoteBrowserSettingsUpdate,
-    RemoteBrowserSnapshot, RemoteEditOp, RemoteViewport, RemoteViewportRequest,
-    RemoteViewportScope, StillImage, StillKind, TouchInput, invalid_input, mode_of,
+    ChromeBrowserAction, ChromeBrowserFrame, ImeInput, KeyInput, KeyframeReason, MouseInput,
+    MouseKind, NavOp, RemoteBrowserCapabilities, RemoteBrowserCursor, RemoteBrowserListener,
+    RemoteBrowserNotice, RemoteBrowserSettingsUpdate, RemoteBrowserSnapshot, RemoteEditOp,
+    RemoteViewport, RemoteViewportRequest, RemoteViewportScope, SandboxChromeTransport, StillImage,
+    StillKind, TouchInput, invalid_input, mode_of,
 };
 use crate::engine::lock;
 use crate::errors::CoreError;
 use crate::host::{MessageSink, SocketEvent, WebSocketHandle, WebSocketTransport};
+use crate::macros::debug_name;
 use crate::runtime::{Host, Sessions, post};
 
-/// Frames the video queue holds before it skips to the next keyframe.
 const VIDEO_QUEUE_FRAMES: usize = 4;
 
-/// The tab an attach targets.
-pub(super) struct Target {
+pub(crate) struct Target {
     pub(super) session_id: String,
-    /// Absent for a session-scoped Chrome viewer.
     pub(super) tab_id: Option<String>,
-    pub(super) sandbox: Option<Arc<dyn super::SandboxChromeTransport>>,
-    pub(super) options: core::AttachOptions,
+    pub(super) sandbox: Option<Arc<dyn SandboxChromeTransport>>,
+    pub(crate) options: core::AttachOptions,
 }
 
-enum Msg {
+pub(crate) enum Msg {
     Input(core::AttachInput),
     Shutdown,
 }
@@ -45,7 +41,6 @@ struct Socket {
     outbox: UnboundedSender<SocketMessage>,
 }
 
-/// The latest-wins hand-off from the attach loop to the video task.
 struct VideoPipe {
     queue: Mutex<core::VideoQueue>,
     armed: AtomicBool,
@@ -53,7 +48,6 @@ struct VideoPipe {
 }
 
 impl VideoPipe {
-    /// Queues a frame; returns whether the queue overflowed and a keyframe is needed.
     fn push(&self, frame: core::VideoFrame) -> bool {
         let outcome = lock(&self.queue).push(frame);
         if !self.armed.swap(true, Ordering::AcqRel) {
@@ -71,22 +65,22 @@ impl VideoPipe {
     }
 }
 
-struct Loop {
+pub(crate) struct Loop {
     machine: core::RemoteBrowserAttach<SplitMix64>,
     sessions: Arc<Sessions>,
     host: Host,
     transport: Option<Arc<dyn WebSocketTransport>>,
     listener: Arc<dyn RemoteBrowserListener>,
-    target: Target,
-    tx: UnboundedSender<Msg>,
+    pub(crate) target: Target,
+    pub(crate) tx: UnboundedSender<Msg>,
     sockets: HashMap<AttemptId, Socket>,
-    timers: HashMap<u64, AbortHandle>,
+    pub(crate) timers: HashMap<u64, AbortHandle>,
     video: Arc<VideoPipe>,
     state_dirty: bool,
 }
 
 impl Loop {
-    async fn run(mut self, mut rx: UnboundedReceiver<Msg>) {
+    pub(crate) async fn run(mut self, mut rx: UnboundedReceiver<Msg>) {
         while let Some(message) = rx.next().await {
             match message {
                 Msg::Input(input) => self.handle(input),
@@ -102,7 +96,6 @@ impl Loop {
     }
 
     fn handle(&mut self, input: core::AttachInput) {
-        // An ended socket and a fired timer have nothing left to close or cancel.
         match &input {
             core::AttachInput::Ended { attempt, .. } => {
                 self.sockets.remove(attempt);
@@ -112,14 +105,12 @@ impl Loop {
             }
             _ => {}
         }
-        let outputs = self.machine.handle(self.host.now_ms(), input);
-        for output in outputs {
+        for output in self.machine.handle(self.host.now_ms(), input) {
             self.output(output);
         }
         self.flush_state();
     }
 
-    /// Sends the snapshot if the state changed since the last one.
     fn flush_state(&mut self) {
         if !std::mem::take(&mut self.state_dirty) {
             return;
@@ -134,7 +125,11 @@ impl Loop {
         }
     }
 
-    fn output(&mut self, output: core::AttachOutput) {
+    #[allow(
+        clippy::too_many_lines,
+        reason = "flat dispatch table for remote browser attach outputs"
+    )]
+    pub(crate) fn output(&mut self, output: core::AttachOutput) {
         use core::AttachOutput as O;
         match output {
             O::Connect { attempt, options } => self.connect(attempt, &options),
@@ -179,7 +174,7 @@ impl Loop {
                 jpeg,
             } => {
                 self.flush_state();
-                self.listener.on_chrome_frame(super::ChromeBrowserFrame {
+                self.listener.on_chrome_frame(ChromeBrowserFrame {
                     width,
                     height,
                     jpeg,
@@ -288,7 +283,6 @@ impl Loop {
     }
 }
 
-/// The listener snapshot of `machine`, and why a custom cursor could not be decoded.
 fn snapshot(
     machine: &core::RemoteBrowserAttach<SplitMix64>,
 ) -> (RemoteBrowserSnapshot, Option<String>) {
@@ -357,7 +351,6 @@ const fn input_name(input: core::InputKind) -> &'static str {
     }
 }
 
-/// The plain-language text of a notice the user can act on; `None` for diagnostics.
 fn user_message(notice: &core::Notice) -> Option<String> {
     use core::Notice as N;
     match notice {
@@ -384,7 +377,6 @@ fn user_message(notice: &core::Notice) -> Option<String> {
     }
 }
 
-/// `text` with a capital first letter and a final period.
 fn sentence(text: &str) -> String {
     let mut chars = text.chars();
     let mut out: String = chars
@@ -397,8 +389,7 @@ fn sentence(text: &str) -> String {
     out
 }
 
-/// A notice as display or log text.
-fn describe(notice: &core::Notice) -> RemoteBrowserNotice {
+pub(crate) fn describe(notice: &core::Notice) -> RemoteBrowserNotice {
     use core::Notice as N;
     if let Some(message) = user_message(notice) {
         return RemoteBrowserNotice {
@@ -426,7 +417,6 @@ fn describe(notice: &core::Notice) -> RemoteBrowserNotice {
             format!("dropped an unreadable video frame: {error}")
         }
         N::HostError(error) => format!("browser host error {}: {}", error.code, error.message),
-        // `user_message` words every other reason.
         N::InputDropped { input, .. } => {
             format!(
                 "{} not sent: the browser is not connected",
@@ -441,21 +431,13 @@ fn describe(notice: &core::Notice) -> RemoteBrowserNotice {
     }
 }
 
-/// One remote browser attach.
-///
-/// The core's `RemoteBrowserAttach` machine, run over the host's WebSocket and timers, with
-/// requests carrying the connection's current bearer and org header. Output goes to its
-/// [`RemoteBrowserListener`]. Dropping it detaches.
+/// Active remote browser attach driver.
 #[derive(uniffi::Object)]
 pub struct RemoteBrowserDriver {
     tx: UnboundedSender<Msg>,
 }
 
-impl fmt::Debug for RemoteBrowserDriver {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("RemoteBrowserDriver")
-    }
-}
+debug_name!(RemoteBrowserDriver);
 
 impl Drop for RemoteBrowserDriver {
     fn drop(&mut self) {
@@ -482,13 +464,13 @@ impl RemoteBrowserDriver {
 
 #[uniffi::export]
 impl RemoteBrowserDriver {
-    /// Attaches (or reattaches after closing, stopping or failing) with a fresh reconnect budget.
+    /// Starts or restarts attaching with a fresh reconnect budget.
     pub fn start(&self) {
         self.send(core::AttachInput::Start);
     }
 
-    /// Operates on the session's pages while attached for control.
-    pub fn chrome_tab(&self, action: super::ChromeBrowserAction) {
+    /// Sends a Chrome page action while attached for control.
+    pub fn chrome_tab(&self, action: ChromeBrowserAction) {
         self.send(core::AttachInput::ChromeTab(action));
     }
 
@@ -497,36 +479,33 @@ impl RemoteBrowserDriver {
         self.send(core::AttachInput::Stop);
     }
 
-    /// The app or window became visible: a pending reconnect dials now, and an exhausted budget
-    /// starts over.
+    /// Signals foreground visibility to redial immediately or reset reconnect budget.
     pub fn foreground(&self) {
         self.send(core::AttachInput::Foreground);
     }
 
-    /// The local tab was shown or hidden; hidden tabs get no video.
+    /// Sets local tab visibility so hidden tabs pause video.
     pub fn set_visible(&self, visible: bool) {
         self.send(core::AttachInput::SetVisible { visible });
     }
 
-    /// Asks for an IDR, for example after a decoder failure or flush.
+    /// Requests an IDR keyframe for `reason`.
     pub fn request_keyframe(&self, reason: KeyframeReason) {
         self.send(core::AttachInput::RequestKeyframe {
             reason: reason.into(),
         });
     }
 
-    /// Asks for one JPEG, delivered through `on_still`.
+    /// Requests a JPEG still or thumbnail delivered via `on_still`.
     pub fn request_still(&self, kind: StillKind) {
         self.send(core::AttachInput::RequestStill { kind: kind.into() });
     }
 
-    /// Mouse input. Moves and wheel ticks are coalesced; nothing is sent unless this attach
-    /// holds control.
+    /// Sends mouse input while holding control.
     ///
     /// # Errors
     ///
-    /// [`CoreError::RemoteBrowser`] (`InvalidInput`) for a non-finite coordinate, a `Down` or
-    /// `Up` without a button or click count, or undefined modifier bits.
+    /// Returns [`CoreError::RemoteBrowser`] for invalid input.
     pub fn mouse(&self, input: MouseInput) -> Result<(), CoreError> {
         let discrete = matches!(input.kind, MouseKind::Down | MouseKind::Up);
         let wheel = input.kind == MouseKind::Wheel;
@@ -543,12 +522,11 @@ impl RemoteBrowserDriver {
         self.send_validated(event, core::input::validate_mouse, core::AttachInput::Mouse)
     }
 
-    /// Key input, resolved to DOM `code` and `key` here.
+    /// Resolves and sends keyboard input.
     ///
     /// # Errors
     ///
-    /// [`CoreError::RemoteBrowser`] (`InvalidInput`) for a `Char` without text or undefined
-    /// modifier bits.
+    /// Returns [`CoreError::RemoteBrowser`] for invalid input.
     pub fn key(&self, input: KeyInput) -> Result<(), CoreError> {
         let (code, key) = core::keymap::resolve(
             input.code.as_deref(),
@@ -567,11 +545,11 @@ impl RemoteBrowserDriver {
         self.send_validated(event, core::input::validate_key, core::AttachInput::Key)
     }
 
-    /// IME composition and commit.
+    /// Sends IME composition or commit input.
     ///
     /// # Errors
     ///
-    /// [`CoreError::RemoteBrowser`] (`InvalidInput`) for a backwards range or missing text.
+    /// Returns [`CoreError::RemoteBrowser`] for invalid input.
     pub fn ime(&self, input: ImeInput) -> Result<(), CoreError> {
         let event = wire::ImeEvent {
             op: input.op.into(),
@@ -582,22 +560,24 @@ impl RemoteBrowserDriver {
         self.send_validated(event, core::input::validate_ime, core::AttachInput::Ime)
     }
 
-    /// Navigation (needs control).
+    /// Sends a navigation command while holding control.
     ///
     /// # Errors
     ///
-    /// [`CoreError::RemoteBrowser`] (`InvalidInput`) for `Navigate` without an http(s) or
-    /// `about:` URL.
+    /// Returns [`CoreError::RemoteBrowser`] for invalid input.
     pub fn nav(&self, op: NavOp, url: Option<String>) -> Result<(), CoreError> {
-        let command = wire::NavCommand { op: op.into(), url };
-        self.send_validated(command, core::input::validate_nav, core::AttachInput::Nav)
+        self.send_validated(
+            wire::NavCommand { op: op.into(), url },
+            core::input::validate_nav,
+            core::AttachInput::Nav,
+        )
     }
 
-    /// "Fit to window" (needs control). Attaching never resizes.
+    /// Resizes the remote tab viewport while holding control.
     ///
     /// # Errors
     ///
-    /// [`CoreError::RemoteBrowser`] (`InvalidInput`) outside 200–3840 px or DPR 1–3.
+    /// Returns [`CoreError::RemoteBrowser`] for out-of-range dimensions.
     pub fn resize(&self, viewport: RemoteViewport) -> Result<(), CoreError> {
         self.send_validated(
             viewport,
@@ -606,13 +586,11 @@ impl RemoteBrowserDriver {
         )
     }
 
-    /// The viewport this client wants while it holds control (protocol v1.1), or `None` for
-    /// the agent's. Applied whenever this attach holds control, and re-applied after a
-    /// reconnect; a v1 host gets a plain resize that is undone before hand-back.
+    /// Sets or clears the desired control-scoped viewport.
     ///
     /// # Errors
     ///
-    /// [`CoreError::RemoteBrowser`] (`InvalidInput`) outside 200–3840 px or DPR 1–3.
+    /// Returns [`CoreError::RemoteBrowser`] for out-of-range dimensions.
     pub fn set_viewport(&self, request: Option<RemoteViewportRequest>) -> Result<(), CoreError> {
         let request = request.map(|request| core::ViewportRequest {
             viewport: request.viewport,
@@ -626,26 +604,27 @@ impl RemoteBrowserDriver {
         Ok(())
     }
 
-    /// An edit command (needs control and a v1.1 host). Copy and cut answer through
-    /// `on_clipboard`; the remote machine's clipboard is never used.
+    /// Sends a clipboard or editing command on protocol v1.1 hosts.
     ///
     /// # Errors
     ///
-    /// [`CoreError::RemoteBrowser`] (`InvalidInput`) for a paste without text or over 512 KiB.
+    /// Returns [`CoreError::RemoteBrowser`] for invalid paste payload.
     pub fn edit(&self, op: RemoteEditOp, text: Option<String>) -> Result<(), CoreError> {
-        let command = wire::EditCommand {
-            op: op.into(),
-            text,
-        };
-        self.send_validated(command, core::input::validate_edit, core::AttachInput::Edit)
+        self.send_validated(
+            wire::EditCommand {
+                op: op.into(),
+                text,
+            },
+            core::input::validate_edit,
+            core::AttachInput::Edit,
+        )
     }
 
-    /// One touch point (needs control and a v1.1 host).
+    /// Sends one touch point on protocol v1.1 hosts.
     ///
     /// # Errors
     ///
-    /// [`CoreError::RemoteBrowser`] (`InvalidInput`) for a non-finite point, pressure outside
-    /// 0–1, a negative radius or undefined modifier bits.
+    /// Returns [`CoreError::RemoteBrowser`] for invalid touch parameters.
     pub fn touch(&self, input: TouchInput) -> Result<(), CoreError> {
         let event = wire::TouchEvent {
             kind: input.kind.into(),
@@ -659,17 +638,17 @@ impl RemoteBrowserDriver {
         self.send_validated(event, core::input::validate_touch, core::AttachInput::Touch)
     }
 
-    /// Takes control (control mode only); kept across reconnects until released.
+    /// Requests user control over the remote tab.
     pub fn take_control(&self) {
         self.send(core::AttachInput::TakeControl);
     }
 
-    /// Hands control back to the agent.
+    /// Releases user control back to the agent.
     pub fn release_control(&self) {
         self.send(core::AttachInput::ReleaseControl);
     }
 
-    /// Answers a JS dialog.
+    /// Replies to an open JavaScript dialog.
     pub fn reply_dialog(&self, id: String, accept: bool, text: Option<String>) {
         self.send(core::AttachInput::DialogReply(wire::DialogReply {
             id,
@@ -678,13 +657,12 @@ impl RemoteBrowserDriver {
         }));
     }
 
-    /// Changes stream settings; fps, quality, scale and codec need control mode.
+    /// Updates remote stream encoding settings.
     pub fn update_settings(&self, update: RemoteBrowserSettingsUpdate) {
         self.send(core::AttachInput::UpdateSettings(update.into()));
     }
 }
 
-/// Starts the loop and the video task, and returns the driver.
 pub(super) fn spawn(
     host: Host,
     sessions: Arc<Sessions>,
@@ -710,15 +688,11 @@ pub(super) fn spawn(
     } else {
         core::RemoteBrowserAttach::new_chrome(config, target.options.clone(), jitter)
     };
-    // Weak: the pipe holds the wake sender, so a strong one would keep this task, and with it the
-    // listener, alive after the attach ends.
     let pipe = Arc::downgrade(&video);
     let video_listener = Arc::clone(&listener);
     host.spawn(async move {
         while woken.next().await.is_some() {
-            let Some(pipe) = pipe.upgrade() else {
-                return;
-            };
+            let Some(pipe) = pipe.upgrade() else { return };
             pipe.armed.store(false, Ordering::Release);
             while let Some(frame) = pipe.pop() {
                 video_listener.on_video(frame);
@@ -743,5 +717,43 @@ pub(super) fn spawn(
 }
 
 #[cfg(test)]
-#[path = "remote_browser_driver_tests.rs"]
-mod tests;
+pub(crate) fn idle_loop(
+    host: Host,
+    sessions: Arc<Sessions>,
+    transport: Option<Arc<dyn WebSocketTransport>>,
+    listener: Arc<dyn RemoteBrowserListener>,
+) -> (Loop, UnboundedReceiver<Msg>) {
+    let (tx, rx) = mpsc::unbounded();
+    let (wake, _woken) = mpsc::unbounded::<()>();
+    let target = Target {
+        sandbox: None,
+        session_id: "conv_a".into(),
+        tab_id: Some("btab_7f3a9c2e".into()),
+        options: core::AttachOptions {
+            mode: wire::AttachMode::Control,
+            slice_key: None,
+        },
+    };
+    let attach = Loop {
+        machine: core::RemoteBrowserAttach::new(
+            core::AttachConfig::default(),
+            target.options.clone(),
+            SplitMix64::new(1),
+        ),
+        sessions,
+        host,
+        transport,
+        listener,
+        target,
+        tx,
+        sockets: HashMap::new(),
+        timers: HashMap::new(),
+        video: Arc::new(VideoPipe {
+            queue: Mutex::new(core::VideoQueue::new(VIDEO_QUEUE_FRAMES)),
+            armed: AtomicBool::new(false),
+            wake,
+        }),
+        state_dirty: false,
+    };
+    (attach, rx)
+}

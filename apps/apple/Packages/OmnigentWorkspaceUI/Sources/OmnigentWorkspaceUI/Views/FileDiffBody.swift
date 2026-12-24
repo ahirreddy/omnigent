@@ -7,12 +7,6 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-// MARK: - Shared Line & Pair Views
-
-typealias PatchPair = PatchPairView
-typealias MacPatchLineView = PatchLineView
-typealias MobilePatchLineView = PatchLineView
-
 final class PatchPairView: NativeLayoutView {
   let left = PatchLineView(frame: .zero)
   let right = PatchLineView(frame: .zero)
@@ -51,7 +45,6 @@ final class PatchPairView: NativeLayoutView {
   }
 }
 
-/// A patch line draws its gutter beside selectable text and an optional review target.
 final class PatchLineView: NativeLayoutView {
   private var line: PatchLineFace?
   private var highlight: Range<Int>?
@@ -63,21 +56,6 @@ final class PatchLineView: NativeLayoutView {
   private var background = NativeColor.clear
   private var gutterBackground = NativeColor.clear
 
-  #if os(macOS)
-    let code: NSTextField = PatchSourceField(labelWithString: "")
-    private var endMark: NativeIcon?
-    private var reviewButton: PatchReviewButton?
-    private var review: PatchLineReview? { reviewButton?.review }
-  #else
-    weak var selection: MobilePatchSelection?
-    private(set) var editor: UITextView?
-    private var source = NSAttributedString(string: "")
-    private var review: PatchLineReview?
-    private var reviewButton: UIButton?
-    private lazy var sourceElement = SourceElement(accessibilityContainer: self)
-    private static let endMark = NativeImage.symbol("return", pointSize: 10, tint: .systemRed)
-  #endif
-
   var measuredSourceWidth: CGFloat {
     max(0, codeWidth - 4) + (line?.missingNewline == true ? 16 : 0)
   }
@@ -86,56 +64,11 @@ final class PatchLineView: NativeLayoutView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    #if os(macOS)
-      code.isSelectable = true
-      code.maximumNumberOfLines = 1
-      code.lineBreakMode = .byTruncatingTail
-      addSubview(code)
-    #else
-      isOpaque = false
-      isAccessibilityElement = false
-      contentMode = .redraw
-    #endif
-  }
-
-  func updateReview(_ next: PatchLineReview?) {
-    #if os(macOS)
-      let old = review
-      if let next {
-        let button =
-          reviewButton ?? PatchReviewButton(title: "", target: self, action: #selector(chooseLine))
-        if reviewButton == nil {
-          button.isTransparent = true
-          button.isBordered = false
-          button.toolTip = "Comment on this line; Shift-click to choose a range"
-          addSubview(button)
-          reviewButton = button
-        }
-        button.review = next
-        button.setAccessibilityLabel(next.label)
-      } else {
-        reviewButton?.removeFromSuperview()
-        reviewButton = nil
-      }
-      if old?.gutter != next?.gutter { requestLayout() }
-      if old?.selected != next?.selected || old?.gutter != next?.gutter { setNeedsRedraw() }
-    #else
-      review = next
-      if let next {
-        let button = reviewButton ?? makeReviewButton()
-        button.accessibilityLabel = next.label
-        button.accessibilityHint = "Comment on this line"
-        button.backgroundColor = next.selected ? tintColor.withAlphaComponent(0.18) : .clear
-      } else if let button = reviewButton {
-        button.removeFromSuperview()
-        reviewButton = nil
-      }
-      requestLayout()
-    #endif
+    setupPlatform()
   }
 
   private var reviewRect: CGRect {
-    let width = review?.gutter ?? 0
+    let width = currentReview?.gutter ?? 0
     return CGRect(
       x: rightToLeft ? bounds.width - width : 0, y: 0, width: width, height: bounds.height)
   }
@@ -157,9 +90,7 @@ final class PatchLineView: NativeLayoutView {
       self.line != line || self.highlight != highlight || self.scheme != scheme
         || self.rightToLeft != rightToLeft || bodyFont != codeFont || gutterFont != gutter
     else { return }
-    #if os(iOS)
-      if self.line != line { endSelection() }
-    #endif
+    let lineChanged = self.line != line
     self.line = line
     self.scheme = scheme
     self.highlight = highlight
@@ -170,13 +101,126 @@ final class PatchLineView: NativeLayoutView {
     background = WorkspaceTheme.lineBackground(line.kind, scheme)
     let attributed = line.attributedSource(highlight: highlight, font: codeFont, scheme: scheme)
     codeWidth = ceil(attributed.size().width) + 4
-    #if os(macOS)
-      code.font = codeFont
+    applySource(attributed, font: codeFont, line: line, lineChanged: lineChanged)
+    requestLayout()
+    setNeedsRedraw()
+  }
+
+  #if os(macOS)
+    let code: NSTextField = PatchSourceField(labelWithString: "")
+    private var endMark: NativeIcon?
+    private var reviewButton: PatchReviewButton?
+    private var currentReview: PatchLineReview? { reviewButton?.review }
+
+    private func setupPlatform() {
+      hitTestBehavior = .passThroughBackground
+      code.isSelectable = true
+      code.maximumNumberOfLines = 1
+      code.lineBreakMode = .byTruncatingTail
+      addSubview(code)
+    }
+
+    func updateReview(_ next: PatchLineReview?) {
+      let old = currentReview
+      if let next {
+        let button =
+          reviewButton ?? PatchReviewButton(title: "", target: self, action: #selector(chooseLine))
+        if reviewButton == nil {
+          button.isTransparent = true
+          button.isBordered = false
+          button.toolTip = "Comment on this line; Shift-click to choose a range"
+          addSubview(button)
+          reviewButton = button
+        }
+        button.review = next
+        button.setAccessibilityLabel(next.label)
+      } else {
+        reviewButton?.removeFromSuperview()
+        reviewButton = nil
+      }
+      if old?.gutter != next?.gutter { requestLayout() }
+      if old?.selected != next?.selected || old?.gutter != next?.gutter { setNeedsRedraw() }
+    }
+
+    private func applySource(
+      _ attributed: NSAttributedString, font: NativeFont, line: PatchLineFace, lineChanged: Bool
+    ) {
+      code.font = font
       code.attributedStringValue = attributed
       code.setAccessibilityElement(line.kind != nil)
       code.alignment = rightToLeft ? .right : .left
-      updateEndMark(visible: line.missingNewline)
-    #else
+      if line.missingNewline, endMark == nil {
+        let mark = NativeIcon(symbol: "return", tintColor: .systemRed)
+        mark.setToolTip("No newline at end of file")
+        addSubview(mark)
+        endMark = mark
+      }
+      endMark?.isHidden = !line.missingNewline
+    }
+
+    override func arrange(in rect: CGRect) {
+      reviewButton?.place(in: reviewRect)
+      guard let line, bodyFont != nil else { return }
+      code.place(in: codeFrame)
+      if line.missingNewline {
+        let start = line.codeOffset + codeWidth + 4
+        endMark?.place(
+          x: rightToLeft ? rect.width - start - 10 : start, y: floor(rect.midY - 5), width: 10,
+          height: 10)
+      }
+    }
+
+    @objc private func chooseLine() {
+      currentReview?.choose(extend: NSApp.currentEvent?.modifierFlags.contains(.shift) ?? false)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+      guard let line else { return }
+      background.setFill()
+      dirtyRect.fill()
+      gutterBackground.setFill()
+      line.gutterRect(in: bounds, rightToLeft: rightToLeft).fill()
+      if let bodyFont {
+        line.drawGutter(in: bounds, rightToLeft: rightToLeft, body: bodyFont, gutter: gutterFont)
+        if currentReview?.selected == true {
+          NativeColor.controlAccent.withAlphaComponent(0.18).setFill()
+          reviewRect.fill()
+        }
+      }
+    }
+  #else
+    weak var selection: MobilePatchSelection?
+    private(set) var editor: UITextView?
+    private var source = NSAttributedString(string: "")
+    private var currentReview: PatchLineReview?
+    private var reviewButton: UIButton?
+    private lazy var sourceElement = SourceElement(accessibilityContainer: self)
+    private static let endMark = NativeImage.symbol("return", pointSize: 10, tint: .systemRed)
+
+    private func setupPlatform() {
+      isOpaque = false
+      isAccessibilityElement = false
+      contentMode = .redraw
+    }
+
+    func updateReview(_ next: PatchLineReview?) {
+      currentReview = next
+      if let next {
+        let button = reviewButton ?? makeReviewButton()
+        button.accessibilityLabel = next.label
+        button.accessibilityHint = "Comment on this line"
+        button.backgroundColor = next.selected ? tintColor.withAlphaComponent(0.18) : .clear
+      } else if let button = reviewButton {
+        button.removeFromSuperview()
+        reviewButton = nil
+      }
+      requestLayout()
+    }
+
+    private func applySource(
+      _ attributed: NSAttributedString, font: NativeFont, line: PatchLineFace, lineChanged: Bool
+    ) {
+      if lineChanged { endSelection() }
       backgroundColor = background
       let styled = NSMutableAttributedString(attributedString: attributed)
       let paragraph = NSMutableParagraphStyle()
@@ -192,23 +236,10 @@ final class PatchLineView: NativeLayoutView {
       }
       sourceElement.accessibilityLabel = source.string
       sourceElement.accessibilityValue = line.missingNewline ? "No newline at end of file" : nil
-    #endif
-    requestLayout()
-    setNeedsRedraw()
-  }
+    }
 
-  override func arrange(in rect: CGRect) {
-    reviewButton?.place(in: reviewRect)
-    #if os(macOS)
-      guard let line, bodyFont != nil else { return }
-      code.place(in: codeFrame)
-      if line.missingNewline {
-        let start = line.codeOffset + codeWidth + 4
-        endMark?.place(
-          x: rightToLeft ? rect.width - start - 10 : start, y: floor(rect.midY - 5), width: 10,
-          height: 10)
-      }
-    #else
+    override func arrange(in rect: CGRect) {
+      reviewButton?.place(in: reviewRect)
       editor?.place(in: codeFrame)
       sourceElement.accessibilityFrameInContainerSpace = codeFrame
       var elements: [NSObject] = []
@@ -219,48 +250,12 @@ final class PatchLineView: NativeLayoutView {
         elements.append(sourceElement)
       }
       accessibilityElements = elements
-    #endif
-  }
-
-  #if os(macOS)
-    override func hitTest(_ point: NSPoint) -> NSView? {
-      let hit = super.hitTest(point)
-      return hit === self ? nil : hit
     }
 
-    @objc private func chooseLine() {
-      review?.choose(extend: NSApp.currentEvent?.modifierFlags.contains(.shift) ?? false)
-    }
-
-    private func updateEndMark(visible: Bool) {
-      if visible, endMark == nil {
-        let mark = NativeIcon(symbol: "return", tintColor: .systemRed)
-        mark.setToolTip("No newline at end of file")
-        addSubview(mark)
-        endMark = mark
-      }
-      endMark?.isHidden = !visible
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-      guard let line else { return }
-      background.setFill()
-      dirtyRect.fill()
-      gutterBackground.setFill()
-      line.gutterRect(in: bounds, rightToLeft: rightToLeft).fill()
-      if let bodyFont {
-        line.drawGutter(in: bounds, rightToLeft: rightToLeft, body: bodyFont, gutter: gutterFont)
-        if review?.selected == true {
-          NativeColor.controlAccent.withAlphaComponent(0.18).setFill()
-          reviewRect.fill()
-        }
-      }
-    }
-  #else
     private func makeReviewButton() -> UIButton {
       let button = UIButton(type: .custom)
       button.addAction(
-        UIAction { [weak self] _ in self?.review?.choose() }, for: .primaryActionTriggered)
+        UIAction { [weak self] _ in self?.currentReview?.choose() }, for: .primaryActionTriggered)
       addSubview(button)
       reviewButton = button
       return button
@@ -326,7 +321,6 @@ final class PatchLineView: NativeLayoutView {
   #endif
 }
 
-/// Shared state and projection updates for both single-file diff containers.
 private struct PatchBodyState {
   struct Update {
     let layoutChanged: Bool
@@ -391,7 +385,57 @@ private struct PatchBodyState {
 }
 
 #if os(macOS)
-  // MARK: - macOS Body
+  extension NSScrollView {
+    func configureDiffTable(
+      _ table: NSTableView, column: NSTableColumn, automaticHeights: Bool,
+      dataSource: any NSTableViewDataSource, delegate: any NSTableViewDelegate
+    ) {
+      drawsBackground = false
+      hasVerticalScroller = true
+      autohidesScrollers = true
+      table.headerView = nil
+      table.style = .plain
+      table.backgroundColor = .clear
+      table.intercellSpacing = .zero
+      table.usesAutomaticRowHeights = automaticHeights
+      table.selectionHighlightStyle = .none
+      table.rowSizeStyle = .custom
+      table.columnAutoresizingStyle = .noColumnAutoresizing
+      column.minWidth = 0
+      column.maxWidth = .greatestFiniteMagnitude
+      column.resizingMask = []
+      table.addTableColumn(column)
+      table.dataSource = dataSource
+      table.delegate = delegate
+      table.setAccessibilityLabel("File changes")
+      documentView = table
+    }
+
+    func diffViewportWidth(for width: CGFloat) -> CGFloat {
+      max(1, width - (scrollerStyle == .legacy ? verticalScroller?.frame.width ?? 0 : 0))
+    }
+
+    func updateDiffColumn(_ column: NSTableColumn, table: NSTableView, width: CGFloat) {
+      guard column.width != width else { return }
+      column.width = width
+      table.setFrameSize(CGSize(width: width, height: table.frame.height))
+    }
+
+    func scrollDiff(toY targetY: CGFloat, resetX: Bool, animated: Bool) {
+      let clip = contentView.bounds
+      let point = CGPoint(x: resetX ? 0 : clip.minX, y: targetY)
+      let origin = contentView.constrainBoundsRect(CGRect(origin: point, size: clip.size)).origin
+      if animated && origin != clip.origin {
+        NSAnimationContext.runAnimationGroup { context in
+          context.duration = 0.15
+          contentView.animator().setBoundsOrigin(origin)
+        }
+      } else {
+        contentView.scroll(to: origin)
+      }
+      reflectScrolledClipView(contentView)
+    }
+  }
 
   final class MacFileDiffScroll: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
     private let table = PatchTable()
@@ -403,36 +447,21 @@ private struct PatchBodyState {
 
     override init(frame: NSRect) {
       super.init(frame: frame)
-      drawsBackground = false
-      hasVerticalScroller = true
-      autohidesScrollers = true
-      table.headerView = nil
-      table.style = .plain
-      table.backgroundColor = .clear
-      table.intercellSpacing = .zero
-      table.usesAutomaticRowHeights = false
-      table.selectionHighlightStyle = .none
-      table.rowSizeStyle = .custom
-      table.columnAutoresizingStyle = .noColumnAutoresizing
-      column.minWidth = 0
-      column.maxWidth = .greatestFiniteMagnitude
-      column.resizingMask = []
-      table.addTableColumn(column)
-      table.dataSource = self
-      table.delegate = self
-      table.setAccessibilityLabel("File changes")
-      documentView = table
+      configureDiffTable(
+        table, column: column, automaticHeights: false, dataSource: self, delegate: self)
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
     func show(
-      _ body: FileDiffBody, scheme: InterfaceScheme, rightToLeft: Bool, animateNavigation: Bool
+      _ body: FileDiffBody, scheme: InterfaceScheme, rightToLeft: Bool, animated: Bool
     ) {
       let top = state.diff == body.diff && state.split != body.split ? currentAnchor() : nil
       let update = state.update(body, scheme: scheme, rightToLeft: rightToLeft)
-      sizeDocument(viewport: body.width)
+      hasHorizontalScroller = !state.split
+      updateDiffColumn(
+        column, table: table,
+        width: state.documentWidth(viewport: diffViewportWidth(for: body.width)))
       if update.layoutChanged || update.styleChanged {
         table.rowHeight = WorkspaceTheme.lineHeight
         table.reloadData()
@@ -446,20 +475,10 @@ private struct PatchBodyState {
         }
       }
       if update.navigated, let current = state.current, let row = state.headers[current] {
-        scrollToRow(row, offset: 0, animated: animateNavigation)
+        scrollDiff(toY: table.rect(ofRow: row).minY, resetX: state.split, animated: animated)
       } else if let top, let row = state.rows.firstIndex(where: { $0.contains(top.anchor) }) {
-        scrollToRow(row, offset: top.offset, animated: false)
-      }
-    }
-
-    private func sizeDocument(viewport width: CGFloat) {
-      hasHorizontalScroller = !state.split
-      let viewport = max(
-        1, width - (scrollerStyle == .legacy ? verticalScroller?.frame.width ?? 0 : 0))
-      let documentWidth = state.documentWidth(viewport: viewport)
-      if column.width != documentWidth {
-        column.width = documentWidth
-        table.setFrameSize(CGSize(width: documentWidth, height: table.frame.height))
+        scrollDiff(
+          toY: table.rect(ofRow: row).minY + top.offset, resetX: state.split, animated: false)
       }
     }
 
@@ -469,21 +488,6 @@ private struct PatchBodyState {
         let anchor = state.rows[visible.location].anchor
       else { return nil }
       return (anchor, documentVisibleRect.minY - table.rect(ofRow: visible.location).minY)
-    }
-
-    private func scrollToRow(_ row: Int, offset: CGFloat, animated: Bool) {
-      let bounds = contentView.bounds
-      let point = CGPoint(x: state.split ? 0 : bounds.minX, y: table.rect(ofRow: row).minY + offset)
-      let origin = contentView.constrainBoundsRect(CGRect(origin: point, size: bounds.size)).origin
-      if animated && origin != bounds.origin {
-        NSAnimationContext.runAnimationGroup { context in
-          context.duration = 0.15
-          contentView.animator().setBoundsOrigin(origin)
-        }
-      } else {
-        contentView.scroll(to: origin)
-      }
-      reflectScrolledClipView(contentView)
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { state.rows.count }
@@ -547,7 +551,6 @@ private struct PatchBodyState {
     }
   }
 
-  /// A review click can outlive the row under the pointer while the table scrolls or updates.
   private final class PatchReviewButton: NSButton {
     var review: PatchLineReview?
     private var pressedAnchor: DiffLineAnchor?
@@ -565,7 +568,6 @@ private struct PatchBodyState {
     }
   }
 
-  /// A plain click navigates the diff. A drag or word selection keeps the field editor for copying.
   private final class PatchSourceField: NSTextField {
     override func mouseDown(with event: NSEvent) {
       super.mouseDown(with: event)
@@ -575,11 +577,7 @@ private struct PatchBodyState {
       unsafe window?.makeFirstResponder(scroll.documentView)
     }
   }
-#endif
-
-#if os(iOS)
-  // MARK: - iOS Body
-
+#else
   final class MobilePatchSelection {
     weak var active: PatchLineView?
 
@@ -610,10 +608,10 @@ private struct PatchBodyState {
     }
     required init?(coder: NSCoder) { nil }
 
-    func show(_ body: FileDiffBody, scheme: InterfaceScheme, rtl: Bool, animated: Bool) {
+    func show(_ body: FileDiffBody, scheme: InterfaceScheme, rightToLeft: Bool, animated: Bool) {
       guard body.width > 0 else { return }
       let anchor = state.diff == body.diff && state.split != body.split ? topAnchor() : nil
-      let update = state.update(body, scheme: scheme, rightToLeft: rtl)
+      let update = state.update(body, scheme: scheme, rightToLeft: rightToLeft)
       if update.layoutChanged || update.fontChanged { updateHeights() }
       let idealWidth = state.documentWidth(viewport: body.width)
       if geometry.documentWidth != idealWidth || update.layoutChanged {
@@ -750,12 +748,14 @@ private struct PatchBodyState {
       leftReview: PatchLineReview? = nil, rightReview: PatchLineReview? = nil
     ) {
       leading.isHidden = true
-      let host = pair ?? {
-        let created = PatchPairView(frame: .zero)
-        contentView.addSubview(created)
-        pair = created
-        return created
-      }()
+      let host =
+        pair
+        ?? {
+          let created = PatchPairView(frame: .zero)
+          contentView.addSubview(created)
+          pair = created
+          return created
+        }()
       host.isHidden = false
       host.left.selection = selection
       host.right.selection = selection

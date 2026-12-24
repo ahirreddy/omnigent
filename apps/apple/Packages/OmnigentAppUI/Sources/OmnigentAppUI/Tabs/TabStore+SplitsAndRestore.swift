@@ -7,9 +7,7 @@ public import OmnigentUIComponents
 extension TabStore {
   // MARK: Split view
 
-  /// Shows a tab in a pane and focuses it, splitting the window when it is not. A pane's only
-  /// tab trades places with the tab the other pane shows, so moving it never closes the split;
-  /// a split with a single tab gets a new-tab page in the other pane.
+  /// Shows a tab in a pane and focuses it, splitting the window when it is not.
   public func show(_ id: String, in target: TabPane) {
     guard tab(id) != nil else { return }
     if let layout {
@@ -65,16 +63,14 @@ extension TabStore {
     if pane == .trailing { split?.trailing.insert(id) } else { split?.trailing.remove(id) }
   }
 
-  /// Splits the window, the selected tab staying on the left and the tab after it (else
-  /// before it, else a new-tab page) on the right; or goes back to one pane.
+  /// Splits the window, the selected tab staying on the left and the tab after it on the right.
   public func toggleSplit() {
     if split != nil || layout != nil {
       closeSplit()
       return
     }
     guard let selectedID else { return }
-    let others = tabs.map(\.id).filter { $0 != selectedID }
-    if let partner = neighbour(of: selectedID, among: others) {
+    if let partner = neighbour(of: selectedID, among: tabs.map(\.id).filter { $0 != selectedID }) {
       show(partner, in: .trailing)
       focus(.leading)
     } else {
@@ -91,7 +87,6 @@ extension TabStore {
     changed()
   }
 
-  /// Merge the two strips into one pinned group and one ordinary group.
   func joinTabGroups() {
     guard split != nil else { return }
     split = nil
@@ -122,15 +117,10 @@ extension TabStore {
     split?.focused == pane ? selectedID : split?.otherSelectedID
   }
 
-  func ids(in pane: TabPane) -> [String] {
-    tabs.filter { self.pane(of: $0.id) == pane }.map(\.id)
-  }
+  func ids(in pane: TabPane) -> [String] { tabs.filter { self.pane(of: $0.id) == pane }.map(\.id) }
 
-  func firstID(in pane: TabPane) -> String? {
-    tabs.first { self.pane(of: $0.id) == pane }?.id
-  }
+  func firstID(in pane: TabPane) -> String? { tabs.first { self.pane(of: $0.id) == pane }?.id }
 
-  /// The tab after `id` in `candidates`' strip order, else the one before it.
   func neighbour(of id: String, among candidates: [String]) -> String? {
     let order = tabs.map(\.id)
     guard let position = order.firstIndex(of: id) else { return candidates.first }
@@ -139,25 +129,20 @@ extension TabStore {
       ?? order[..<position].last(where: wanted.contains)
   }
 
-  /// The strip groups a tab sorts into: left pane then right, pinned first in each.
   func rank(_ tab: AppTab) -> Int {
     (pane(of: tab.id) == .trailing ? 2 : 0) + (tab.isPinned ? 0 : 1)
   }
 
-  /// The indices of `tab`'s group in `others`, where it may be placed.
   func segment(of tab: AppTab, in others: [AppTab]) -> ClosedRange<Int> {
     let own = rank(tab)
     let lower = others.count { rank($0) < own }
     return lower...(lower + others.count { rank($0) == own })
   }
 
-  /// `tabs` in strip order: grouped by pane and pinning, keeping their order, with each primary
-  /// chat ahead of its session's other tabs in its group.
   func arranged(_ tabs: [AppTab]) -> [AppTab] {
     (0..<4).flatMap { group in Self.leadingChats(tabs.filter { rank($0) == group }) }
   }
 
-  /// Moves a session's tabs that come before its primary chat to right after it.
   static func leadingChats(_ tabs: [AppTab]) -> [AppTab] {
     let chats = Set(tabs.filter(\.content.isPrimaryChat).compactMap(\.content.sessionID))
     var emitted = Set<String>()
@@ -181,8 +166,6 @@ extension TabStore {
     return result
   }
 
-  /// A tab left a split window: its pane shows its neighbour, or the split closes when the
-  /// pane is empty.
   func leaveSplit(_ id: String, at index: Int, split: Split) {
     let pane: TabPane = split.trailing.contains(id) ? .trailing : .leading
     self.split?.trailing.remove(id)
@@ -233,8 +216,7 @@ nonisolated public struct TabSplitSnapshot: Hashable, Sendable, Codable {
 }
 
 extension AppTabContent {
-  /// A session's primary chat: one per session in a window, closed only with its session. It
-  /// is also the only tab that offers the session's terminal view.
+  /// A session's primary chat: one per session in a window, closed only with its session.
   nonisolated public var isPrimaryChat: Bool {
     if case .chat = self { return true }
     return false
@@ -250,12 +232,10 @@ extension TabStore {
     // A primary chat is never reopened: it leaves only with its session.
     dismissedSideChats = snapshot.dismissedSideChats
     closed = Array(snapshot.closed.filter { !$0.content.isPrimaryChat }.suffix(Self.closedLimit))
-    #if os(iOS)
-      if let previews {
-        let restored = Dictionary(uniqueKeysWithValues: unique.map { ($0.id, $0.content) })
-        for old in tabs where restored[old.id] != old.content { previews.forget(old.id) }
-      }
-    #endif
+    if let previews {
+      let restored = Dictionary(uniqueKeysWithValues: unique.map { ($0.id, $0.content) })
+      for old in tabs where restored[old.id] != old.content { previews.forget(old.id) }
+    }
     tabs = unique
     materialized = []
     let previousMode =
@@ -329,7 +309,6 @@ extension TabStore {
   }
 }
 
-/// A mode's focused tab and pane assignments, stored independently of tab membership.
 nonisolated struct SavedTabPanes: Codable, Hashable, Sendable {
   var tiling: Bool
   var selectedID: String?
@@ -343,7 +322,6 @@ nonisolated struct SavedTabPanes: Codable, Hashable, Sendable {
     layout = snapshot.layout
   }
 
-  /// On the first switch, use the two branches of a tiled layout as left and right tab groups.
   func forMode(_ enabled: Bool) -> Self {
     var next = self
     next.tiling = enabled
@@ -363,27 +341,16 @@ nonisolated struct SavedTabPanes: Codable, Hashable, Sendable {
 // MARK: - Keep Alive
 
 extension TabStore {
-  /// How many conversations stay built at most, shown ones included: a chat for each session
-  /// kept open (``SessionTabGroups/liveLimit``) and two side chats on a Mac. A hidden one costs
-  /// nothing until it shows again; the cap bounds their memory (a long one holds tens of MB).
-  public static let keptAliveLimit: Int = {
-    #if os(macOS)
-      return 8
-    #else
-      return 3
-    #endif
-  }()
+  /// How many conversations stay built at most, shown ones included.
+  public static let keptAliveLimit = AppPlatform.isMac ? 8 : 3
 
-  /// The tabs on screen: the selected tab, and the other pane's tab of a split.
   var shownTabs: [AppTab] {
     guard let selected else { return [] }
     if let layout { return [selected] + layout.keys.filter { $0 != selected.id }.compactMap(tab) }
     return [selected] + (split?.otherSelectedID.flatMap(tab).map { [$0] } ?? [])
   }
 
-  /// The tabs whose content stays built: the shown tabs (one, or a split's two) and the most
-  /// recently selected chats and side chats, `limit` conversations at most, in strip order. A
-  /// shown tab of another kind takes no conversation's place.
+  /// The tabs whose content stays built.
   public func keptAlive(limit: Int = keptAliveLimit) -> [AppTab] {
     let shown = shownTabs
     var places = KeptPlaces(conversations: limit)
@@ -395,7 +362,6 @@ extension TabStore {
     return tabs.filter { kept.contains($0.id) }
   }
 
-  /// Puts `id` first in ``recentIDs``.
   func noteShown(_ id: String) {
     recentIDs.removeAll { $0 == id }
     recentIDs.insert(id, at: 0)
@@ -409,20 +375,13 @@ extension TabStore {
   private static let recentLimit = 16
 }
 
-/// The places left for tabs that stay built while hidden. Conversations are the kind worth
-/// keeping: building a long one again is slow, and the other kinds keep their live content
-/// (pages, terminals) in their own stores.
 struct KeptPlaces {
   private var conversations: Int
 
-  init(conversations: Int) {
-    self.conversations = conversations
-  }
+  init(conversations: Int) { self.conversations = conversations }
 
-  /// No hidden tab can take a place any more.
   var isFull: Bool { conversations <= 0 }
 
-  /// Takes a place for a tab showing `content`.
   @discardableResult
   mutating func take(_ content: AppTabContent) -> Bool {
     switch content {
@@ -430,10 +389,7 @@ struct KeptPlaces {
       guard conversations > 0 else { return false }
       conversations -= 1
       return true
-    case .newTab, .newSession, .nestedSession, .inbox, .canvas, .automations, .workflows, .usage,
-      .extensionPage, .project, .grid, .terminal, .harness, .browser, .agentBrowser, .remoteBrowser,
-      .pullRequest:
-      return false
+    default: return false
     }
   }
 }

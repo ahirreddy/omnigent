@@ -729,25 +729,20 @@ mod tests {
     }
 
     fn upload_ok(
-        store: &mut AttachmentDraftStore,
+        s: &mut AttachmentDraftStore,
         k: &DraftKey,
         id: DraftItemId,
     ) -> Result<(), DraftError> {
-        let attempt = store.begin_upload(k, id)?;
-        let name = store
-            .draft(k)
-            .item(id)
-            .unwrap()
-            .file()
-            .filename()
-            .to_owned();
-        store.finish_upload(&attempt, Ok(uploaded(&k.session_id, "f1", &name)))
+        let attempt = s.begin_upload(k, id)?;
+        let name = s.draft(k).item(id).unwrap().file().filename().to_owned();
+        s.finish_upload(&attempt, Ok(uploaded(&k.session_id, "f1", &name)))
     }
 
     #[test]
     fn limits_and_empty_submission() {
         use DraftError as E;
         use SubmissionOutcome as O;
+
         let (mut s, k) = (AttachmentDraftStore::new(), key("session_a"));
         let b = s.begin_submission(&k).unwrap();
         assert_eq!(b.attachments(), []);
@@ -775,6 +770,7 @@ mod tests {
     #[test]
     fn upload_attempts_progress_cancellation_and_retry() {
         use DraftError as E;
+
         let (mut s, k) = (AttachmentDraftStore::default(), key("session_a"));
         let id = s.add(file("a.txt"), &k).unwrap();
         let att = s.begin_upload(&k, id).unwrap();
@@ -799,10 +795,8 @@ mod tests {
         assert_eq!(s.begin_submission(&k), Err(E::NotReady));
         s.remove(&k, id).unwrap();
 
-        let (ready, failed) = (
-            s.add(file("r.txt"), &k).unwrap(),
-            s.add(file("f.txt"), &k).unwrap(),
-        );
+        let ready = s.add(file("r.txt"), &k).unwrap();
+        let failed = s.add(file("f.txt"), &k).unwrap();
         upload_ok(&mut s, &k, ready).unwrap();
         let fa = s.begin_upload(&k, failed).unwrap();
         s.finish_upload(&fa, Err(UploadError::Rejected { status: 413 }))
@@ -814,8 +808,9 @@ mod tests {
         let ma = s.begin_upload(&k, mis).unwrap();
         s.finish_upload(&ma, Ok(uploaded("b", "f", "m.txt")))
             .unwrap();
+        let st = s.draft(&k).items()[2].state();
         assert!(matches!(
-            s.draft(&k).items()[2].state(),
+            st,
             UploadState::Uncertain(UploadUncertainty::SessionMismatch { .. })
         ));
         assert_eq!(s.remove(&k, DraftItemId(999)), Err(E::UnknownItem));
@@ -824,6 +819,7 @@ mod tests {
     #[test]
     fn submission_reuse_snapshot_scoping_and_uncertainty() {
         use SubmissionOutcome as O;
+
         let (mut s, k) = (AttachmentDraftStore::new(), key("session_a"));
         let id = s.add(file("n.txt"), &k).unwrap();
         upload_ok(&mut s, &k, id).unwrap();

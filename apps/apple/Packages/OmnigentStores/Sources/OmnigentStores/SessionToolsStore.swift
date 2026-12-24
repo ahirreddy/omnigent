@@ -1,9 +1,7 @@
 public import Observation
 public import OmnigentCoreFFI
 
-/// One conversation's Add (+) menu tools through the core: side chats, Codex plan mode and the
-/// session goal. Failures are kept in ``lastError`` until dismissed. Also the Agents panel's
-/// spawn tree.
+/// One conversation's Add menu tools through the core.
 @Observable
 public final class SessionToolsStore {
   /// The session.
@@ -65,12 +63,9 @@ public final class SessionToolsStore {
   }
 
   /// Reads the goal.
-  public func loadGoal() async {
-    await refreshGoal(quietly: false)
-  }
+  public func loadGoal() async { await refreshGoal(quietly: false) }
 
-  /// Reads the live Codex goal without taking the mutation lock. A failed background read
-  /// retains the most recent status and lets the presenter back off without showing an alert.
+  /// Reads the live Codex goal without taking the mutation lock.
   @discardableResult
   public func refreshGoal(quietly: Bool) async -> Bool {
     guard !isBusy else { return false }
@@ -92,8 +87,7 @@ public final class SessionToolsStore {
     }
   }
 
-  /// Sets the goal's objective and token cap (`nil` clears it). `activate` starts it running;
-  /// otherwise it keeps its status.
+  /// Sets the goal's objective and token cap (`nil` clears it).
   @discardableResult
   public func saveGoal(objective: String, tokenBudget: UInt64?, activate: Bool) async -> Bool {
     await changeGoal { core in
@@ -123,10 +117,7 @@ public final class SessionToolsStore {
     await run { core in _ = try await core.setPlanMode(sessionId: sessionID, on: enabled) }
   }
 
-  /// Sends a new side chat's first message the way this session's `harness` takes it: the
-  /// server forks the side chat, or the session's own agent is asked to and reports it as a
-  /// child. Each side chat being started keeps its own failure, so this neither marks the store
-  /// busy nor sets ``lastError``.
+  /// Sends a new side chat's first message the way this session's `harness` takes it.
   public func startSideChat(
     text: String, harness: String?, model: String? = nil, effort: String? = nil
   ) async throws(CoreError) -> StartedSideChat {
@@ -152,9 +143,7 @@ public final class SessionToolsStore {
   }
 
   /// Clears ``lastError`` after the user has seen it.
-  public func dismissError() {
-    if lastError != nil { lastError = nil }
-  }
+  public func dismissError() { if lastError != nil { lastError = nil } }
 
   @discardableResult
   private func changeGoal(_ write: (ClientCore) async throws -> SessionGoal?) async -> Bool {
@@ -176,19 +165,10 @@ public final class SessionToolsStore {
         source: lastGoalObservation?.source ?? goalScope.source))
   }
 
-  /// Runs one request, keeping its failure. Returns whether it succeeded.
   @discardableResult
   private func run(_ body: (ClientCore) async throws -> Void) async -> Bool {
-    guard !isBusy else { return false }
-    isBusy = true
-    defer { isBusy = false }
-    do {
+    await performSaving(on: self, busy: \.isBusy, error: \.lastError, rejectIfBusy: true) {
       try await body(core)
-      dismissError()
-      return true
-    } catch {
-      lastError = coreError(error)
-      return false
-    }
+    } != nil
   }
 }

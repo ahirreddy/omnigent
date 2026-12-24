@@ -7,9 +7,6 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-/// Edits a text file: a highlighted code editor with the save status and Save (Command-S), a
-/// banner for a change made elsewhere under unsaved edits, review actions for the selection,
-/// and for Markdown the web's formatting toolbar.
 struct FileEditorView: WorkspaceScreen {
   let editor: FileEditor
   let language: SyntaxLanguage?
@@ -19,19 +16,13 @@ struct FileEditorView: WorkspaceScreen {
   var focusedComment: FileCommentLine?
   let comment: (FileTextSpan) -> Void
 
-  func makeView() -> NativeView {
-    let pane = FileEditorPane(frame: .zero)
-    update(pane)
-    return pane
-  }
+  func makeView() -> NativeView { makeBoundView(FileEditorPane(frame: .zero)) }
 
   func update(_ view: NativeView, context: NativeViewContext?) {
-    guard let pane = view as? FileEditorPane else { return }
-    pane.bind(context) { [weak pane] in pane?.show(self) }
+    updateBoundView(view, as: FileEditorPane.self, context: context) { $0.show(self) }
   }
 }
 
-/// The editor switches presentation in place. Saving, undoing and selecting never replace the field.
 final class FileEditorPane: WorkspaceSurface {
   private let saveBar = EditorBar(frame: .zero)
   private let conflict = EditorBar(frame: .zero)
@@ -57,11 +48,8 @@ final class FileEditorPane: WorkspaceSurface {
     selectionBar.identify("workspace.editor.selection")
     save.setHelp("Save (Command-S)")
     revert.setHelp("Discard unsaved changes")
-    #if os(macOS)
-      save.keyEquivalent = "s"
-      save.keyEquivalentModifierMask = .command
-      for button in [save, revert, toggle] { button.isBordered = false }
-    #endif
+    save.setMacKey("s", command: true)
+    for button in [save, revert, toggle] { button.setBorderless() }
     toggle.invoke = { [weak self] in
       guard let self else { return }
       source.toggle()
@@ -73,9 +61,6 @@ final class FileEditorPane: WorkspaceSurface {
     revert.invoke = { [weak self] in self?.model?.editor.revert() }
     load.invoke = { [weak self] in self?.model?.editor.loadLatest() }
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   private func saveFile(force: Bool = false) {
     guard let editor = model?.editor, force || save.isEnabled else { return }
@@ -185,9 +170,7 @@ final class FileEditorPane: WorkspaceSurface {
       button.invoke = item.perform
       let help = String(localized: item.help, locale: context.locale)
       button.setHelp(help)
-      #if os(macOS)
-        button.isBordered = false
-      #endif
+      button.setBorderless()
       return button
     }
     selectionBar.show(span.linesTitle.capitalized, controls: buttons, context: context)
@@ -220,21 +203,18 @@ final class FileEditorPane: WorkspaceSurface {
     row(saveBar)
     if markdown { row(toolbar) }
     if selecting {
-      #if os(macOS)
+      if platformValue(mac: true, touch: false) {
         let height = selectionBar.preferredSize(in: .init(width: width)).height
         bottom -= height
         selectionBar.place(x: 0, y: bottom, width: width, height: height)
-      #else
+      } else {
         row(selectionBar)
-      #endif
+      }
     }
     content?.place(x: 0, y: top, width: width, height: bottom - top)
   }
 }
 
-// MARK: - Editor Bar
-
-/// Status on the leading edge, actions on the trailing edge or below at compact widths.
 private final class EditorBar: WorkspaceSurface {
   private let label = WorkspaceLabel(style: .caption)
   private let commands = WorkspaceControlRow(frame: .zero)
@@ -248,9 +228,6 @@ private final class EditorBar: WorkspaceSurface {
     addSubview(label)
     addSubview(commands)
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   func showStatus(
     _ status: FileEditor.Status, controls: [WorkspaceButton], context: NativeViewContext
@@ -327,17 +304,10 @@ private final class EditorBar: WorkspaceSurface {
   }
 }
 
-// MARK: - Code Editor Pane
-
-/// The editor retains the text storage, delegate, undo stack, and selection across model updates.
 final class CodeEditorPane: WorkspaceSurface {
   private var coordinator: CodeEditorTextView.Coordinator?
   private var language: SyntaxLanguage?
-  #if os(macOS)
-    private var document: NSScrollView?
-  #else
-    private var document: UITextView?
-  #endif
+  private var document: NativeView?
 
   func show(_ next: CodeEditorTextView) {
     if coordinator?.editor !== next.editor || coordinator?.markdownBlock !== next.markdownBlock
@@ -359,76 +329,76 @@ final class CodeEditorPane: WorkspaceSurface {
   override func placeContents() { document?.place(in: bounds) }
 }
 
-// MARK: - Code Editor Text View
-
 #if os(macOS)
   typealias PlatformTextView = NSTextView
+  typealias TextEditActions = NSTextStorageEditActions
+
+  extension PlatformTextView {
+    var plainText: String { string }
+    var currentSelection: NSRange { selectedRange() }
+    func setCurrentSelection(_ range: NSRange) { setSelectedRange(range) }
+    var editorStorage: NSTextStorage? { unsafe textStorage }
+    var isFocusedTextView: Bool { unsafe window?.firstResponder === self }
+
+    func applyUndoableReplacement(_ replacement: TextReplacement) {
+      guard shouldChangeText(in: replacement.range, replacementString: replacement.text) else {
+        return
+      }
+      unsafe textStorage?.replaceCharacters(in: replacement.range, with: replacement.text)
+      didChangeText()
+      setSelectedRange(replacement.selection)
+      focusKeyboard()
+    }
+  }
 #else
   typealias PlatformTextView = UITextView
+  typealias TextEditActions = NSTextStorage.EditActions
+
+  extension PlatformTextView {
+    var plainText: String { text ?? "" }
+    var currentSelection: NSRange { selectedRange }
+    func setCurrentSelection(_ range: NSRange) { selectedRange = range }
+    var editorStorage: NSTextStorage? { textStorage }
+    var isFocusedTextView: Bool { isFirstResponder }
+
+    func applyUndoableReplacement(_ replacement: TextReplacement) {
+      guard
+        let start = position(from: beginningOfDocument, offset: replacement.range.location),
+        let end = position(from: start, offset: replacement.range.length),
+        let range = textRange(from: start, to: end)
+      else { return }
+      replace(range, withText: replacement.text)
+      delegate?.textViewDidChange?(self)
+      selectedRange = replacement.selection
+      focusKeyboard()
+    }
+  }
 #endif
 
-/// Drives the editor's text view from outside it: the Markdown toolbar's formats, as undoable
-/// edits.
 @MainActor
 final class CodeEditorController {
   weak var textView: PlatformTextView?
 
-  /// Applies `format` to the selection.
   func apply(_ format: MarkdownFormat) {
     replace { MarkdownFormatting.apply(format, to: $0, selection: $1) }
   }
 
-  var hasKeyboardFocus: Bool {
-    guard let textView else { return false }
-    #if os(macOS)
-      return unsafe textView.window?.firstResponder === textView
-    #else
-      return textView.isFirstResponder
-    #endif
-  }
+  var hasKeyboardFocus: Bool { textView?.isFocusedTextView ?? false }
 
-  var selectedRange: NSRange? {
-    #if os(macOS)
-      textView?.selectedRange()
-    #else
-      textView?.selectedRange
-    #endif
-  }
+  var selectedRange: NSRange? { textView?.currentSelection }
 
   func insertTable(rows: Int, columns: Int) {
     replace { MarkdownTableSource.insertion(rows: rows, columns: columns, into: $0, at: $1) }
   }
 
   private func replace(_ action: (String, NSRange) -> TextReplacement?) {
-    guard let textView, let selectedRange else { return }
-    #if os(macOS)
-      guard let replacement = action(textView.string, selectedRange) else { return }
-      guard textView.shouldChangeText(in: replacement.range, replacementString: replacement.text)
-      else { return }
-      unsafe textView.textStorage?.replaceCharacters(in: replacement.range, with: replacement.text)
-      textView.didChangeText()
-      textView.setSelectedRange(replacement.selection)
-      unsafe textView.window?.makeFirstResponder(textView)
-    #else
-      guard let replacement = action(textView.text, selectedRange) else { return }
-      guard
-        let start = textView.position(
-          from: textView.beginningOfDocument, offset: replacement.range.location),
-        let end = textView.position(from: start, offset: replacement.range.length),
-        let range = textView.textRange(from: start, to: end)
-      else { return }
-      textView.replace(range, withText: replacement.text)
-      // The editor ignores a repeated report when UIKit already sent one.
-      textView.delegate?.textViewDidChange?(textView)
-      textView.selectedRange = replacement.selection
-      textView.becomeFirstResponder()
-    #endif
+    guard let textView, let selectedRange,
+      let replacement = action(textView.plainText, selectedRange)
+    else { return }
+    textView.applyUndoableReplacement(replacement)
   }
 }
 
-/// The editor's text view (AppKit or UIKit, for undo, find and fast typing in long files) over
-/// a ``FileEditor``: typing writes ``FileEditor/text``, and the text view reloads only when the
-/// editor's text is replaced (``FileEditor/textRevision``).
 struct CodeEditorTextView: WorkspaceScreen {
   let editor: FileEditor
   let language: SyntaxLanguage?
@@ -441,10 +411,8 @@ struct CodeEditorTextView: WorkspaceScreen {
   var findRanges: [NSRange] = []
   var activeFindRange: NSRange?
   var citedLine: UInt64?
-  /// Reports a selection of at least one character, or `nil`.
   let onSelection: (NSRange?) -> Void
 
-  /// Keeps the text view and the editor in step.
   final class Coordinator: NSObject {
     let highlighter: EditorHighlighter
     let markdownDocument: MarkdownEditingDocument?
@@ -454,7 +422,6 @@ struct CodeEditorTextView: WorkspaceScreen {
     var onSelection: (NSRange?) -> Void
     private var lastSelection: NSRange?
     #if os(macOS)
-      /// The text view whose Undo and Redo this hears.
       weak var undoTextView: NSTextView?
     #endif
 
@@ -472,7 +439,6 @@ struct CodeEditorTextView: WorkspaceScreen {
       self.onSelection = onSelection
     }
 
-    /// Colors `storage` as it changes and fills it with the editor's text.
     func load(_ storage: NSTextStorage?) {
       guard let storage else { return }
       storage.delegate = highlighter
@@ -481,7 +447,6 @@ struct CodeEditorTextView: WorkspaceScreen {
       )
     }
 
-    /// Typing: the editor reads `storage` (kept alive here) only when it needs the text.
     func textChanged(_ storage: NSTextStorage?) {
       guard let storage else { return }
       if let block = markdownBlock, let document = markdownDocument {
@@ -513,18 +478,10 @@ struct CodeEditorTextView: WorkspaceScreen {
       guard appliedLine != line else { return }
       appliedLine = line
       guard let line else { return }
-      #if os(macOS)
-        let text = textView.string
-      #else
-        let text = textView.text ?? ""
-      #endif
+      let text = textView.plainText
       guard let slice = FileTextSpan.range(ofLine: line, in: text) else { return }
       let range = NSRange(slice, in: text)
-      #if os(macOS)
-        textView.setSelectedRange(range)
-      #else
-        textView.selectedRange = range
-      #endif
+      textView.setCurrentSelection(range)
       textView.scrollRangeToVisible(range)
     }
 
@@ -535,16 +492,10 @@ struct CodeEditorTextView: WorkspaceScreen {
       guard let request, request.block == markdownBlock?.id,
         NSMaxRange(request.range) <= (markdownBlock?.source.utf16.count ?? 0)
       else { return }
-      #if os(macOS)
-        textView.setSelectedRange(request.range)
-      #else
-        textView.selectedRange = request.range
-      #endif
+      textView.setCurrentSelection(request.range)
       textView.scrollRangeToVisible(request.range)
     }
 
-    /// Loads the editor's text into `storage` when it was replaced, or recolors after a theme
-    /// change.
     func sync(_ storage: NSTextStorage?, editor: FileEditor, scheme: InterfaceScheme) {
       guard let storage else { return }
       if editor !== self.editor || editor.textRevision != revision {
@@ -560,15 +511,21 @@ struct CodeEditorTextView: WorkspaceScreen {
     }
   }
 
-  func makeView() -> NativeView {
-    let pane = CodeEditorPane(frame: .zero)
-    update(pane)
-    return pane
-  }
+  func makeView() -> NativeView { makeBoundView(CodeEditorPane(frame: .zero)) }
 
   func update(_ view: NativeView, context: NativeViewContext?) {
-    guard let pane = view as? CodeEditorPane else { return }
-    pane.bind(context) { [weak pane] in pane?.show(self) }
+    updateBoundView(view, as: CodeEditorPane.self, context: context) { $0.show(self) }
+  }
+
+  func syncTextView(_ textView: PlatformTextView, coordinator: Coordinator, scheme: InterfaceScheme)
+  {
+    coordinator.onSelection = onSelection
+    controller.textView = textView
+    let storage = textView.editorStorage
+    coordinator.sync(storage, editor: editor, scheme: scheme)
+    coordinator.highlighter.find(findRanges, active: activeFindRange, in: storage)
+    coordinator.select(requestedSelection, in: textView)
+    coordinator.revealLine(citedLine, in: textView)
   }
 
   func makeCoordinator(scheme: InterfaceScheme) -> Coordinator {
@@ -580,7 +537,7 @@ struct CodeEditorTextView: WorkspaceScreen {
 
 #if os(macOS)
   extension CodeEditorTextView {
-    func makeEditor(_ coordinator: Coordinator) -> NSScrollView {
+    func makeEditor(_ coordinator: Coordinator) -> NativeView {
       let scrollView = MarkdownCopyTextView.scrollableTextView()
       guard let textView = scrollView.documentView as? NSTextView else { return scrollView }
       (textView as? MarkdownCopyTextView)?.copiesMarkdown = copiesMarkdown
@@ -607,15 +564,9 @@ struct CodeEditorTextView: WorkspaceScreen {
       return scrollView
     }
 
-    func sync(_ scrollView: NSScrollView, coordinator: Coordinator, scheme: InterfaceScheme) {
-      coordinator.onSelection = onSelection
-      guard let textView = scrollView.documentView as? NSTextView else { return }
-      controller.textView = textView
-      unsafe coordinator.sync(textView.textStorage, editor: editor, scheme: scheme)
-      unsafe coordinator.highlighter.find(
-        findRanges, active: activeFindRange, in: textView.textStorage)
-      coordinator.select(requestedSelection, in: textView)
-      coordinator.revealLine(citedLine, in: textView)
+    func sync(_ view: NativeView, coordinator: Coordinator, scheme: InterfaceScheme) {
+      guard let textView = (view as? NSScrollView)?.documentView as? NSTextView else { return }
+      syncTextView(textView, coordinator: coordinator, scheme: scheme)
     }
   }
 
@@ -630,8 +581,6 @@ struct CodeEditorTextView: WorkspaceScreen {
       selectionChanged(textView.selectedRange())
     }
 
-    /// Hears the text view's Undo and Redo: AppKit changes the text for them without sending
-    /// `textDidChange`, and the editor would go on holding the text from before.
     func followUndo(of textView: NSTextView) {
       undoTextView = textView
       let center = NotificationCenter.default
@@ -653,7 +602,7 @@ struct CodeEditorTextView: WorkspaceScreen {
   }
 #else
   extension CodeEditorTextView {
-    func makeEditor(_ coordinator: Coordinator) -> UITextView {
+    func makeEditor(_ coordinator: Coordinator) -> NativeView {
       let textView = MarkdownCopyTextView()
       textView.copiesMarkdown = copiesMarkdown
       textView.focusWhenAttached =
@@ -675,21 +624,14 @@ struct CodeEditorTextView: WorkspaceScreen {
       return textView
     }
 
-    func sync(_ textView: UITextView, coordinator: Coordinator, scheme: InterfaceScheme) {
-      coordinator.onSelection = onSelection
-      controller.textView = textView
-      coordinator.sync(textView.textStorage, editor: editor, scheme: scheme)
-      coordinator.highlighter.find(
-        findRanges, active: activeFindRange, in: textView.textStorage)
-      coordinator.select(requestedSelection, in: textView)
-      coordinator.revealLine(citedLine, in: textView)
+    func sync(_ view: NativeView, coordinator: Coordinator, scheme: InterfaceScheme) {
+      guard let textView = view as? UITextView else { return }
+      syncTextView(textView, coordinator: coordinator, scheme: scheme)
     }
   }
 
   extension CodeEditorTextView.Coordinator: UITextViewDelegate {
-    func textViewDidChange(_ textView: UITextView) {
-      textChanged(textView.textStorage)
-    }
+    func textViewDidChange(_ textView: UITextView) { textChanged(textView.textStorage) }
 
     func textViewDidChangeSelection(_ textView: UITextView) {
       selectionChanged(textView.selectedRange)
@@ -697,26 +639,12 @@ struct CodeEditorTextView: WorkspaceScreen {
   }
 #endif
 
-// MARK: - Editor Highlighter
-
-#if os(macOS)
-  typealias TextEditActions = NSTextStorageEditActions
-#else
-  typealias TextEditActions = NSTextStorage.EditActions
-#endif
-
-/// Colors the editor's text as the source view does (``SyntaxHighlighter/spans(in:)`` per
-/// line). After a typed edit only the edited lines are colored again, so a keystroke costs one
-/// line however long the file is; a whole file (loading, a paste, a theme change) is scanned off
-/// the main actor and colored when the scan is done.
 final class EditorHighlighter: NSObject, NSTextStorageDelegate {
-  /// One colored range of the text.
   nonisolated struct Colored: Sendable {
     var range: NSRange
     var token: SyntaxToken
   }
 
-  /// Edits longer than this (UTF-16 units) are colored in the background.
   static let backgroundThreshold = 4_000
 
   private let markdownEditing: Bool
@@ -724,13 +652,11 @@ final class EditorHighlighter: NSObject, NSTextStorageDelegate {
   private var font: NativeFont
   private var colors: [SyntaxToken: NativeColor] = [:]
   private(set) var scheme: InterfaceScheme
-  /// Counts character edits, so a background scan of an older text is not applied.
   private var findRanges: [NSRange] = []
   private var activeFind: NSRange?
   private var generation = 0
   private var background: Task<Void, Never>?
 
-  /// A highlighter for `language` (plain text when `nil`).
   init(language: SyntaxLanguage?, scheme: InterfaceScheme, markdownEditing: Bool = false) {
     self.markdownEditing = markdownEditing
     highlighter = language.map { SyntaxHighlighter(language: $0) }
@@ -742,17 +668,12 @@ final class EditorHighlighter: NSObject, NSTextStorageDelegate {
     colors = Self.colors(scheme)
   }
 
-  /// The editor's font: the code typography at the source view's size.
-  static var codeFont: NativeFont {
-    CodeTypography.shared.nativeFont(size: 12)
-  }
+  static var codeFont: NativeFont { CodeTypography.shared.nativeFont(size: 12) }
 
-  /// The attributes of uncolored text.
   var baseAttributes: [NSAttributedString.Key: Any] {
     [.font: font, .foregroundColor: NativeColor.primaryLabel]
   }
 
-  /// Switches to `scheme`'s colors; the caller colors the whole text again.
   func update(scheme: InterfaceScheme) -> Bool {
     guard scheme != self.scheme else { return false }
     self.scheme = scheme
@@ -760,8 +681,6 @@ final class EditorHighlighter: NSObject, NSTextStorageDelegate {
     return true
   }
 
-  /// Scans all of `storage` off the main actor and colors it when done; an edit made meanwhile
-  /// starts the scan again.
   func highlightInBackground(_ storage: NSTextStorage) {
     background?.cancel()
     guard let highlighter else { return }
@@ -795,7 +714,6 @@ final class EditorHighlighter: NSObject, NSTextStorageDelegate {
     }
   }
 
-  /// Waits for a background scan, for tests.
   func backgroundScanned() async { await background?.value }
 
   func textStorage(
@@ -846,7 +764,6 @@ final class EditorHighlighter: NSObject, NSTextStorageDelegate {
     storage.endEditing()
   }
 
-  /// The colored ranges of `text`, line by line, in UTF-16 offsets.
   @concurrent
   nonisolated
     private static func scan(_ text: String, _ highlighter: SyntaxHighlighter) async -> [Colored]

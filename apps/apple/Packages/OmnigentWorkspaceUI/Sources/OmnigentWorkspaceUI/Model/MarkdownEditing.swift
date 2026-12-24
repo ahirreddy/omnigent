@@ -3,8 +3,6 @@ import Observation
 import OmnigentCoreFFI
 import cmark_gfm
 
-// MARK: - Formatting
-
 // Text views count in UTF-16 offsets, as `NSString` does.
 // swiftlint:disable legacy_objc_type
 
@@ -78,7 +76,6 @@ nonisolated public enum MarkdownFormat: String, CaseIterable, Identifiable, Send
     }
   }
 
-  /// The marker that wraps a selection, for inline formats.
   var wrapper: String? {
     switch self {
     case .bold: "**"
@@ -89,7 +86,6 @@ nonisolated public enum MarkdownFormat: String, CaseIterable, Identifiable, Send
     }
   }
 
-  /// The marker that starts each line, for block formats (`nil` for Normal and inline ones).
   var linePrefix: String? {
     switch self {
     case .heading1: "# "
@@ -114,12 +110,9 @@ nonisolated public struct TextReplacement: Hashable, Sendable {
   public var selection: NSRange
 }
 
-/// Applies Markdown formats to the source text: inline formats wrap or unwrap the selection,
-/// block formats toggle a marker on each selected line.
+/// Applies inline wrap/unwrap or per-line block Markdown formatting to source text.
 nonisolated public enum MarkdownFormatting {
   // swiftlint:disable large_tuple
-  /// Matches a line's block marker after its indentation: a heading, quote, task, bullet or
-  /// number.
   private static var blockMarker: Regex<(Substring, Substring, Substring)> {
     /^(\s*)(#{1,6}\s+|>\s?|[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|\d+[.)]\s+)/
   }
@@ -165,7 +158,6 @@ nonisolated public enum MarkdownFormatting {
       selection: NSRange(location: selection.location + width, length: selection.length))
   }
 
-  /// A paragraph's inline marks end at its boundary. Keep heading/list prefixes and blank lines.
   private static func wrapLines(_ text: NSString, _ selection: NSRange, _ marker: String)
     -> TextReplacement
   {
@@ -262,7 +254,6 @@ nonisolated public enum MarkdownFormatting {
       selection: NSRange(location: block.location, length: newLength))
   }
 
-  /// A line's indentation and its text without a block marker.
   private static func strip(_ line: String) -> (String, String) {
     guard let match = line.prefixMatch(of: blockMarker) else {
       let indent = line.prefix { $0 == " " || $0 == "\t" }
@@ -271,16 +262,13 @@ nonisolated public enum MarkdownFormatting {
     return (String(match.output.1), String(line[match.range.upperBound...]))
   }
 
-  /// Whether `line` already carries `format`'s marker.
   private static func has(_ format: MarkdownFormat, _ line: String) -> Bool {
     let body = line.drop { $0 == " " || $0 == "\t" }
     switch format {
-    case .numberedList:
-      return body.prefixMatch(of: /\d+[.)]\s+/) != nil
+    case .numberedList: return body.prefixMatch(of: /\d+[.)]\s+/) != nil
     case .bulletList:
       return body.prefixMatch(of: /[-*+]\s+/) != nil && body.prefixMatch(of: /[-*+]\s+\[/) == nil
-    case .taskList:
-      return body.prefixMatch(of: /[-*+]\s+\[[ xX]\]\s+/) != nil
+    case .taskList: return body.prefixMatch(of: /[-*+]\s+\[[ xX]\]\s+/) != nil
     default:
       guard let prefix = format.linePrefix else { return false }
       return body.hasPrefix(prefix) && !body.dropFirst(prefix.count).hasPrefix("#")
@@ -289,9 +277,6 @@ nonisolated public enum MarkdownFormatting {
 }
 // swiftlint:enable legacy_objc_type
 
-// MARK: - Rich Editing Document & File Routing
-
-/// Editable source for a prose section, code block or table, including its original separator.
 @Observable
 final class MarkdownEditingBlock: Identifiable {
   let id: Int
@@ -319,14 +304,11 @@ final class MarkdownEditingBlock: Identifiable {
   }
 }
 
-/// A selection in one native text view, identified independently of the current caret.
 struct MarkdownBlockSelection: Equatable {
   var block: Int
   var range: NSRange
 }
 
-/// The document keeps the exact source as its blocks are edited. A fresh parse happens on
-/// leaving a block, so typing a new heading or list never replaces the active text view.
 @Observable
 final class MarkdownEditingDocument {
   private(set) var blocks: [MarkdownEditingBlock]
@@ -340,7 +322,6 @@ final class MarkdownEditingDocument {
     return NSRange(location: before + range.location, length: range.length)
   }
 
-  /// Literal and rendered matches share a selection when they point to the same source text.
   func matches(_ query: String) -> MarkdownFindResults {
     let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
     var result = MarkdownFindResults(query: needle)
@@ -391,7 +372,6 @@ final class MarkdownEditingDocument {
     return nil
   }
 
-  /// Insert at the active prose caret. A selected table or code block keeps its contents intact.
   func insertTable(
     rows: Int, columns: Int, editing: MarkdownEditingBlock?, selection: NSRange?,
     selectedSource: NSRange?
@@ -412,7 +392,6 @@ final class MarkdownEditingDocument {
     return block(containing: change.selection.location)
   }
 
-  /// Makes a finished cell or structural edit part of the window's undo history.
   func rememberTableChange(from previous: String, editor: FileEditor, undo: UndoManager?) {
     let expected = source
     guard previous != expected, let undo else { return }
@@ -492,7 +471,6 @@ final class MarkdownEditingDocument {
   }
 }
 
-/// Markdown surface selection agrees with the browser's UTF-8 size limits.
 struct WorkspaceMarkdownFileRouting {
   static let richLimit = 256 * 1024
   static let previewLimit = 1024 * 1024
@@ -526,8 +504,6 @@ struct WorkspaceMarkdownFileRouting {
   }
 }
 
-// MARK: - Find Projection
-
 struct MarkdownFindResults {
   var query = ""
   var ordered: [MarkdownBlockSelection] = []
@@ -536,7 +512,6 @@ struct MarkdownFindResults {
   var sourceBlocks: Set<Int> = []
 }
 
-/// Maps each rendered UTF-16 unit back to its original source span, grouped by Markdown text block.
 struct MarkdownFindProjection {
   private struct Paragraph {
     var text = ""
@@ -658,9 +633,6 @@ struct MarkdownFindProjection {
   }
 }
 
-// MARK: - Table Source
-
-/// The row keeps the original outer pipes, padding and inline Markdown.
 nonisolated struct MarkdownTableRow: Equatable {
   var prefix = ""
   var cells: [String]
@@ -713,14 +685,12 @@ nonisolated struct MarkdownTableRow: Equatable {
     encloseEmptyEdges()
   }
 
-  /// An empty edge cell needs an outer pipe or the Markdown parser shifts the remaining cells.
   mutating func encloseEmptyEdges() {
     if prefix.isEmpty && (cells.count == 1 || text(0).isEmpty) { prefix = "|" }
     if suffix.isEmpty && (cells.count == 1 || text(cells.count - 1).isEmpty) { suffix = "|" }
   }
 }
 
-/// Editable GFM rows and their original delimiter line. cmark determines which lines belong to the table.
 struct MarkdownTableSource: Equatable {
   struct Cell: Hashable {
     let row: Int
@@ -731,7 +701,6 @@ struct MarkdownTableSource: Equatable {
   enum ColumnAlignment: String, CaseIterable { case left, center, right }
   static let sizes = 1...6
 
-  /// Insert a block at the caret, keeping blank lines between it and neighboring paragraphs.
   static func insertion(rows: Int, columns: Int, into source: String, at selection: NSRange)
     -> TextReplacement?
   {
@@ -781,7 +750,6 @@ struct MarkdownTableSource: Equatable {
 
   func text(at cell: Cell) -> String { rows[cell.row].text(cell.column) }
 
-  /// The exact source selection used by file comments and Copy Markdown.
   func range(of cell: Cell) -> NSRange {
     let row = rows[cell.row]
     let preceding =

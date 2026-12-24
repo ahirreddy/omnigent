@@ -1,21 +1,12 @@
 public import Foundation
 
-/// Messages the user queued to send after the running turn, in send order: the composer's queue
-/// state machine. A message is queued, then sending, then gone (sent) or failed. The queue drains
-/// one message at a time, oldest first, only while nothing runs or sends; a failed message holds
-/// its place until it is retried or removed, so order is never lost. A message the server refused
-/// because the session's host is offline waits for the host ahead of the rest. A message keeps
-/// the files and `@` paths it was queued with (the files are held in the core until it is sent).
+/// Messages the user queued to send after the running turn, in send order.
 public struct MessageQueue: Equatable, Sendable {
   /// Where a queued message stands.
   public enum State: Equatable, Sendable {
-    /// Waiting for the turn to end.
     case queued
-    /// Being sent.
     case sending
-    /// Refused while the session's host was offline; sent once it is back.
     case waitingForHost
-    /// Not delivered; the reason. Retried only by the user.
     case failed(String)
   }
 
@@ -67,11 +58,8 @@ public struct MessageQueue: Equatable, Sendable {
 
   /// Why a queue operation was refused.
   public enum Refusal: Error, Equatable, Sendable {
-    /// The text is blank and nothing else goes with it.
     case empty
-    /// No message has that id.
     case missing
-    /// The message is being sent.
     case sending
   }
 
@@ -80,9 +68,7 @@ public struct MessageQueue: Equatable, Sendable {
   private var lastID = 0
 
   /// Creates an empty queue.
-  public init() {
-    // Empty.
-  }
+  public init() {}
 
   /// Whether nothing is queued.
   public var isEmpty: Bool { items.isEmpty }
@@ -93,7 +79,7 @@ public struct MessageQueue: Equatable, Sendable {
   /// Appends `text` with `extras`.
   @discardableResult
   public mutating func enqueue(_ text: String, extras: Extras = Extras()) throws(Refusal) -> Item {
-    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmed = text.trimmed
     guard !trimmed.isEmpty || !extras.isEmpty else { throw .empty }
     let item = make(trimmed, extras: extras, state: .queued)
     items.append(item)
@@ -107,7 +93,7 @@ public struct MessageQueue: Equatable, Sendable {
 
   /// Replaces a message's text. A failed message becomes queued again.
   public mutating func edit(_ id: Int, text: String) throws(Refusal) {
-    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmed = text.trimmed
     let index = try index(of: id)
     guard !trimmed.isEmpty || !items[index].extras.isEmpty else { throw .empty }
     guard items[index].state != .sending else { throw .sending }
@@ -117,15 +103,10 @@ public struct MessageQueue: Equatable, Sendable {
 
   /// Removes a message.
   public mutating func remove(_ id: Int) throws(Refusal) {
-    let index = try index(of: id)
-    guard items[index].state != .sending else { throw .sending }
-    items.remove(at: index)
+    items.remove(at: try mutableIndex(of: id))
   }
 
-  /// Removes the newest message, which the caller found is not being sent.
-  mutating func removeNewest() {
-    _ = items.popLast()
-  }
+  mutating func removeNewest() { _ = items.popLast() }
 
   /// Moves messages, as `List.onMove` reports it.
   public mutating func move(fromOffsets offsets: IndexSet, toOffset destination: Int) {
@@ -135,8 +116,7 @@ public struct MessageQueue: Equatable, Sendable {
     items.insert(contentsOf: moving, at: min(max(destination - before, 0), items.count))
   }
 
-  /// The message to send next, or `nil`: the oldest one, when it is queued, nothing runs and
-  /// nothing else is sending.
+  /// The message to send next, or `nil`.
   public func next(isRunning: Bool, isBlocked: Bool) -> Item? {
     guard !isRunning, !isBlocked, !isSending, let first = items.first, first.state == .queued
     else { return nil }
@@ -147,11 +127,8 @@ public struct MessageQueue: Equatable, Sendable {
   public var isHoldingForHost: Bool { items.contains { $0.state == .waitingForHost } }
 
   /// Holds `text`, refused while the host was offline, ahead of the messages queued after it.
-  /// The server was asked to take it, so it has something to send.
   public mutating func hold(_ text: String, extras: Extras = Extras()) {
-    let item = make(
-      text.trimmingCharacters(in: .whitespacesAndNewlines), extras: extras,
-      state: .waitingForHost)
+    let item = make(text.trimmed, extras: extras, state: .waitingForHost)
     let index = items.firstIndex { $0.state != .waitingForHost } ?? items.endIndex
     items.insert(item, at: index)
   }
@@ -171,8 +148,7 @@ public struct MessageQueue: Equatable, Sendable {
 
   /// Marks a message as sending (drain, Send now, or Retry).
   public mutating func begin(_ id: Int) throws(Refusal) -> Item {
-    let index = try index(of: id)
-    guard items[index].state != .sending else { throw .sending }
+    let index = try mutableIndex(of: id)
     items[index].state = .sending
     return items[index]
   }
@@ -180,11 +156,13 @@ public struct MessageQueue: Equatable, Sendable {
   /// Ends a send: a delivered message leaves the queue, a failed one keeps its place.
   public mutating func finish(_ id: Int, failure: String?) {
     guard let index = items.firstIndex(where: { $0.id == id }) else { return }
-    if let failure {
-      items[index].state = .failed(failure)
-    } else {
-      items.remove(at: index)
-    }
+    if let failure { items[index].state = .failed(failure) } else { items.remove(at: index) }
+  }
+
+  private func mutableIndex(of id: Int) throws(Refusal) -> Int {
+    let index = try index(of: id)
+    guard items[index].state != .sending else { throw .sending }
+    return index
   }
 
   private func index(of id: Int) throws(Refusal) -> Int {

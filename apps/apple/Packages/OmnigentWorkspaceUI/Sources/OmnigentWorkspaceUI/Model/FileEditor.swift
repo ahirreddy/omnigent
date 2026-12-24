@@ -2,14 +2,7 @@ import Foundation
 public import Observation
 public import OmnigentCoreFFI
 
-/// An edit of one text file, as the web's file editor: edits save on their own after a short
-/// pause (or at once with Save), a save first checks that nobody else changed the file, and a
-/// change made elsewhere under unsaved edits raises a conflict to resolve (keep mine or load
-/// the latest). The text is edited with `\n` line breaks; a CRLF file is saved with CRLF again.
-///
-/// Typing only marks the edit (``textEdited(_:)``): the text is read from the text view when
-/// needed (a save, a selection), so a keystroke in a long file never copies or compares it, and
-/// the observable state views draw (``isDirty``, ``status``) is written only when it changes.
+/// Manages edits, autosave, and conflict resolution for a single workspace text file.
 @Observable
 public final class FileEditor {
   /// Where the edit stands, for the toolbar's status.
@@ -34,10 +27,8 @@ public final class FileEditor {
 
   /// The file.
   public let path: String
-  /// Surface selection for this visit remains stable when an autosave changes the length.
   let initialByteCount: Int
-  /// The text being edited. Text views read it once and again only when ``textRevision``
-  /// changes, so typing never observes it.
+  /// The text being edited.
   public var text: String {
     get {
       if let typed = typedText {
@@ -54,10 +45,8 @@ public final class FileEditor {
     }
   }
   @ObservationIgnored private var storedText: String
-  /// Reads the text view's text after typing, until ``text`` reads it.
   @ObservationIgnored private var typedText: (() -> String)?
-  /// Bumped when ``text`` is replaced other than by typing (revert, load latest, a clean edit
-  /// following the file), so a text view showing it reloads.
+  /// Incremented when ``text`` is replaced externally so attached text views reload.
   public private(set) var textRevision = 0
   /// The saved text this edit started from.
   public private(set) var base: String
@@ -69,14 +58,11 @@ public final class FileEditor {
   public private(set) var conflict: Conflict?
   /// The pause after the last keystroke before saving; `nil` saves only on request.
   @ObservationIgnored public var autosaveDelay: Duration? = .milliseconds(1_500)
-  /// How long ``Status/saved`` shows before the status reads clean again.
   @ObservationIgnored var savedNoticeDuration: Duration = .seconds(2)
 
   private let crlf: Bool
   private let write: (String, String?) async throws(WorkspaceFailure) -> FileSaveResult
-  /// The file's text on the server as last read or written, with its own line breaks.
   @ObservationIgnored private var serverText: String
-  /// The server text behind `conflict`.
   @ObservationIgnored private var conflictServerText: String?
   @ObservationIgnored private var pendingSave: Task<Void, Never>?
   @ObservationIgnored private var clearSaved: Task<Void, Never>?
@@ -100,16 +86,13 @@ public final class FileEditor {
   /// The file has CRLF line breaks, which the editor shows as `\n`.
   public var usesCRLF: Bool { crlf }
 
-  /// The text view changed the text: the edit counts as unsaved and autosave restarts, without
-  /// reading the text, which `current` returns when it is needed.
-  /// - Parameter current: The text view's text now.
+  /// Marks the editor unsaved and restarts autosave without eagerly reading text.
   public func textEdited(_ current: @escaping () -> String) {
     typedText = current
     edited(dirty: true)
   }
 
-  /// Saves now. `force` overwrites a change made elsewhere ("Keep mine").
-  /// - Parameter force: Skip the check for changes made elsewhere.
+  /// Saves now.
   public func save(force: Bool = false) async {
     pendingSave?.cancel()
     pendingSave = nil
@@ -147,8 +130,7 @@ public final class FileEditor {
     }
   }
 
-  /// Resolves a conflict by taking the file's text now and discarding the edits. When the file
-  /// is gone the edits are discarded for the last saved text.
+  /// Resolves a conflict by taking the file's text now and discarding the edits.
   public func loadLatest() {
     pendingSave?.cancel()
     if let raw = conflictServerText {
@@ -172,9 +154,7 @@ public final class FileEditor {
     setStatus(.clean)
   }
 
-  /// The file was read again (for example after the agent changed it): clean edits take the new
-  /// text, unsaved ones raise a conflict.
-  /// - Parameter raw: The text as read.
+  /// Reconciles refreshed file text: clean edits adopt it; unsaved edits raise a conflict.
   public func serverChanged(_ raw: String) {
     guard raw != serverText else { return }
     if isDirty {
@@ -186,8 +166,6 @@ public final class FileEditor {
       replaceText(base)
     }
   }
-
-  // MARK: Private
 
   private func replaceText(_ new: String) {
     text = new
@@ -248,10 +226,7 @@ public final class FileEditor {
   }
 }
 
-// MARK: - Unsaved File Edits
-
-/// Every live workspace browser's unsaved file edits, for the questions asked before the app
-/// quits: which files would lose edits, save them all, or discard them.
+/// Tracks unsaved file edits across live workspace browsers for app-quit prompts.
 public enum UnsavedFileEdits {
   private final class WeakModel {
     weak var model: WorkspaceBrowserModel?
@@ -260,7 +235,6 @@ public enum UnsavedFileEdits {
 
   private static var models: [WeakModel] = []
 
-  /// Tracks `model` while it lives.
   static func register(_ model: WorkspaceBrowserModel) {
     models.removeAll { $0.model == nil }
     models.append(WeakModel(model))
@@ -284,7 +258,6 @@ public enum UnsavedFileEdits {
   }
 
   /// The question for `paths`: "Save changes to “a.rs”?" for one file, else how many.
-  /// - Parameter paths: The unsaved files.
   public static func title(for paths: [String]) -> String {
     if paths.count == 1, let path = paths.first {
       return "Save changes to \u{201C}\(WorkspacePaths.name(of: path))\u{201D}?"

@@ -6,7 +6,6 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-/// The editable, horizontally scrolling grid of a rendered table block.
 struct WorkspaceMarkdownTable: WorkspaceScreen {
   let document: MarkdownEditingDocument
   let block: MarkdownEditingBlock
@@ -16,15 +15,10 @@ struct WorkspaceMarkdownTable: WorkspaceScreen {
   let onSelection: (NSRange?) -> Void
   let onRemove: () -> Void
 
-  func makeView() -> NativeView {
-    let view = MarkdownGrid(frame: .zero)
-    update(view)
-    return view
-  }
+  func makeView() -> NativeView { makeBoundView(MarkdownGrid(frame: .zero)) }
 
   func update(_ view: NativeView, context: NativeViewContext?) {
-    guard let grid = view as? MarkdownGrid else { return }
-    grid.bind(context) { [weak grid] in grid?.show(self) }
+    updateBoundView(view, as: MarkdownGrid.self, context: context) { $0.show(self) }
   }
 }
 
@@ -47,9 +41,6 @@ final class MarkdownGrid: WorkspaceSurface {
     canvas.move = { [weak self] in self?.move($0, from: $1, to: $2) }
     canvas.commands = { [weak self] axis, index in self?.commands(axis, index) ?? [] }
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   func show(_ next: WorkspaceMarkdownTable) {
     let reset =
@@ -235,9 +226,6 @@ final class MarkdownGrid: WorkspaceSurface {
   }
 }
 
-// MARK: - Grid Canvas
-
-/// Only visible rows and columns have controls. Keep the active cell mounted while scrolling.
 final class MarkdownGridCanvas: WorkspaceSurface {
   typealias Cell = MarkdownTableSource.Cell
   typealias Axis = MarkdownTableSource.Axis
@@ -267,18 +255,13 @@ final class MarkdownGridCanvas: WorkspaceSurface {
     strip.scrolled = { [weak self] _ in self?.requestLayout() }
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
   func show(_ table: MarkdownTableSource, query: String?, context: NativeViewContext) {
     use(context)
     strip.use(context)
     self.table = table
     self.query = query
     if widths.count != table.width { widths = Array(repeating: 155, count: table.width) }
-    if heights.count != table.rows.count {
-      heights = Array(repeating: 31, count: table.rows.count)
-    }
+    if heights.count != table.rows.count { heights = Array(repeating: 31, count: table.rows.count) }
     needsRefresh = true
     updateEdges()
     requestLayout()
@@ -321,13 +304,8 @@ final class MarkdownGridCanvas: WorkspaceSurface {
   }
 
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    #if os(macOS)
-      let extra: CGFloat =
-        strip.scrollView.scrollerStyle == .legacy
-          && stripWidth + 24 > (limit.width ?? bounds.width) ? 16 : 0
-    #else
-      let extra: CGFloat = 0
-    #endif
+    let extra = strip.legacyHorizontalScrollerHeight(
+      overflows: stripWidth + 24 > (limit.width ?? bounds.width))
     return CGSize(width: limit.width ?? bounds.width, height: (vertical.last ?? 0) + extra)
   }
 
@@ -467,9 +445,6 @@ final class MarkdownGridCanvas: WorkspaceSurface {
   }
 }
 
-// MARK: - Cell Field
-
-/// A cell's Markdown stays styled until its native text field takes keyboard focus.
 final class MarkdownTableCell: WorkspaceSurface {
   private let label = WorkspaceLabel()
   private let button = WorkspaceButton("", iconOnly: true)
@@ -482,16 +457,11 @@ final class MarkdownTableCell: WorkspaceSurface {
     super.init(frame: frame)
     setSurface(border: .separator, borderWidth: 0.5)
     label.configureAccessibility(isElement: false)
-    #if os(macOS)
-      button.isTransparent = true
-    #endif
+    button.makeTransparent()
     addSubview(label)
     addSubview(button)
     button.invoke = { [weak self] in self?.activate?() }
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   func show(
     _ cell: MarkdownTableSource.Cell, table: MarkdownTableSource,
@@ -520,14 +490,8 @@ final class MarkdownTableCell: WorkspaceSurface {
   }
 
   func begin(value: String) -> WorkspaceInput {
-    let input = WorkspaceInput("", label: buttonLabel)
-    #if os(macOS)
-      input.textField.isBordered = false
-      input.textField.drawsBackground = false
-      input.textField.focusRingType = .none
-    #else
-      input.textField.borderStyle = .none
-    #endif
+    let input = WorkspaceInput("", label: button.currentAccessibilityLabel())
+    input.setBorderless()
     input.value = value
     label.isHidden = true
     button.isHidden = true
@@ -535,14 +499,6 @@ final class MarkdownTableCell: WorkspaceSurface {
     addSubview(input)
     requestLayout()
     return input
-  }
-
-  private var buttonLabel: String {
-    #if os(macOS)
-      button.accessibilityLabel() ?? ""
-    #else
-      button.accessibilityLabel ?? ""
-    #endif
   }
 
   func end() {
@@ -567,15 +523,14 @@ final class MarkdownTableCell: WorkspaceSurface {
   }
 }
 
-// MARK: - Drag & Width Handles
-
 #if os(macOS)
   private typealias TablePan = NSPanGestureRecognizer
+  private func configureSingleDrag(_ pan: TablePan) { pan.delaysPrimaryMouseButtonEvents = true }
 #else
   private typealias TablePan = UIPanGestureRecognizer
+  private func configureSingleDrag(_ pan: TablePan) { pan.maximumNumberOfTouches = 1 }
 #endif
 
-/// A click opens the actions. A drag reorders within this table and axis only.
 final class MarkdownTableHandle: WorkspaceSurface {
   let menuButton = WorkspaceMenuButton()
   let row: Bool
@@ -589,25 +544,16 @@ final class MarkdownTableHandle: WorkspaceSurface {
       symbol: row ? "ellipsis.vertical" : "ellipsis", iconOnly: true)
     addSubview(menuButton)
     let pan = TablePan(target: self, action: #selector(dragged(_:)))
-    #if os(macOS)
-      pan.delaysPrimaryMouseButtonEvents = true
-    #else
-      pan.maximumNumberOfTouches = 1
-    #endif
+    configureSingleDrag(pan)
     addGestureRecognizer(pan)
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+  @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
   override func placeContents() { menuButton.place(in: bounds) }
 
   @objc private func dragged(_ gesture: TablePan) {
-    #if os(macOS)
-      guard let document = unsafe superview else { return }
-    #else
-      guard let document = superview else { return }
-    #endif
+    guard let document = parentView else { return }
     let location = gesture.location(in: document)
     let translation = gesture.translation(in: document)
     switch gesture.state {
@@ -634,19 +580,10 @@ final class ColumnWidthHandle: WorkspaceSurface {
     super.init(frame: frame)
     identify(nil, label: "Column width")
     rule.setSurface(background: .tertiaryLabel)
-    #if os(macOS)
-      setAccessibilityElement(true)
-      setAccessibilityRole(.slider)
-    #else
-      isAccessibilityElement = true
-      accessibilityTraits = .adjustable
-    #endif
+    configureAccessibilityRole()
     addSubview(rule)
     addGestureRecognizer(TablePan(target: self, action: #selector(dragged(_:))))
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   func show(width: CGFloat, context: NativeViewContext, resize: @escaping (CGFloat) -> Void) {
     if self.width != width || rtl != context.isRightToLeft
@@ -654,11 +591,7 @@ final class ColumnWidthHandle: WorkspaceSurface {
     {
       use(context)
       self.width = width
-      #if os(macOS)
-        setAccessibilityValue(width)
-      #else
-        accessibilityValue = "\(Int(width))"
-      #endif
+      updateAccessibilityWidth(width)
     }
     self.resize = resize
   }
@@ -679,6 +612,11 @@ final class ColumnWidthHandle: WorkspaceSurface {
   }
 
   #if os(macOS)
+    private func configureAccessibilityRole() {
+      setAccessibilityElement(true)
+      setAccessibilityRole(.slider)
+    }
+    private func updateAccessibilityWidth(_ width: CGFloat) { setAccessibilityValue(width) }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeLeftRight) }
     override func accessibilityPerformIncrement() -> Bool {
       change(width + 16)
@@ -689,6 +627,11 @@ final class ColumnWidthHandle: WorkspaceSurface {
       return true
     }
   #else
+    private func configureAccessibilityRole() {
+      isAccessibilityElement = true
+      accessibilityTraits = .adjustable
+    }
+    private func updateAccessibilityWidth(_ width: CGFloat) { accessibilityValue = "\(Int(width))" }
     override func accessibilityIncrement() { change(width + 16) }
     override func accessibilityDecrement() { change(width - 16) }
   #endif
@@ -698,9 +641,6 @@ final class ColumnWidthHandle: WorkspaceSurface {
   }
 }
 
-// MARK: - Size Picker
-
-/// Chooses one to six rows and columns. The highlighted rectangle previews the insertion.
 final class MarkdownTablePicker: WorkspaceSurface {
   private let label = WorkspaceLabel("Insert Table", style: .caption)
   private var buttons: [WorkspaceButton] = []
@@ -708,64 +648,31 @@ final class MarkdownTablePicker: WorkspaceSurface {
   private var hovered: Int?
   var insert: ((Int, Int) -> Void)?
 
-  private var step: CGFloat {
-    #if os(macOS)
-      25
-    #else
-      42
-    #endif
-  }
+  private var step: CGFloat { platformValue(mac: 25, touch: 42) }
 
-  var size: CGSize {
-    CGSize(width: CGFloat(count) * step + 20, height: CGFloat(count) * step + 48)
-  }
+  var size: CGSize { CGSize(width: CGFloat(count) * step + 20, height: CGFloat(count) * step + 48) }
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubview(label)
     for rows in MarkdownTableSource.sizes {
       for columns in MarkdownTableSource.sizes {
+        let index = buttons.count
         let button = WorkspaceButton(
           "Insert \(rows) by \(columns) table", iconOnly: true
         ) { [weak self] in
           self?.insert?(rows, columns)
         }
         button.setSurface(border: .secondaryLabel, borderWidth: 1, cornerRadius: 3)
+        button.onHover { [weak self] inside in
+          if inside, self?.hovered != index { self?.highlight(index) }
+        }
         buttons.append(button)
         addSubview(button)
       }
     }
-    #if os(macOS)
-      addTrackingArea(
-        NSTrackingArea(
-          rect: .zero,
-          options: [
-            .activeInKeyWindow, .mouseMoved,
-            .mouseEnteredAndExited, .inVisibleRect,
-          ], owner: self))
-    #else
-      addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover(_:))))
-    #endif
+    onHover { [weak self] inside in if !inside { self?.highlight(nil) } }
     highlight(nil)
-  }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
-  #if os(macOS)
-    override func mouseMoved(with event: NSEvent) {
-      hoveredAt(convert(event.locationInWindow, from: nil))
-    }
-    override func mouseExited(with event: NSEvent) { highlight(nil) }
-  #else
-    @objc private func hover(_ sender: UIHoverGestureRecognizer) {
-      if sender.state == .ended { highlight(nil) } else { hoveredAt(sender.location(in: self)) }
-    }
-  #endif
-
-  private func hoveredAt(_ point: CGPoint) {
-    let index = buttons.firstIndex { $0.frame.insetBy(dx: -1, dy: -1).contains(point) }
-    if index != hovered { highlight(index) }
   }
 
   private func highlight(_ index: Int?) {

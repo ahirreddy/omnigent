@@ -5,719 +5,433 @@ use omnigent_protocol::{ConversationItem, FromWire, SessionListItem, SessionSnap
 use serde_json::{Value, json};
 
 use super::*;
-use crate::reducer::tests::{assistant, fixture, fixture_lines, sse_data, swift_snapshot, user};
-use crate::reducer::{ConversationSnapshot, ReportedValue, SessionHeader};
+use crate::reducer::tests::{
+    assistant, decode_items, fixture, fixture_lines, parse_json, sse_data, swift_snapshot, user,
+};
+use crate::reducer::{ChangeSet, ConversationSnapshot, ReportedValue, Row, SessionHeader};
 use crate::sandbox_state::LaunchStage;
 
 const SESSION: &str = "conv_a";
 const CONFIG: &str = "sessions/SessionConfiguration--";
+const HYD: &str = "LocalServerHydrationStreaming--";
 
-fn response(path: &str) -> Value {
+fn resp(path: &str) -> Value {
     fixture(path)["response"].clone()
 }
-
-fn session(value: Value) -> SessionSnapshot {
-    SessionSnapshot::from_value(value).expect("session decodes")
+fn snap(value: Value) -> SessionSnapshot {
+    SessionSnapshot::from_value(value).unwrap()
 }
-
-fn minimal_session(extra: &Value) -> SessionSnapshot {
-    let mut base = json!({"id": SESSION, "status": "idle", "created_at": 1});
-    for (key, value) in extra.as_object().unwrap() {
-        base[key] = value.clone();
+fn cfg_snap(suffix: &str) -> SessionSnapshot {
+    snap(resp(&format!("{CONFIG}{suffix}")))
+}
+fn list_item(raw: &str) -> SessionListItem {
+    serde_json::from_str(raw).unwrap()
+}
+fn min_snap(extra: &str) -> SessionSnapshot {
+    let mut base = parse_json(r#"{"id":"conv_a","status":"idle","created_at":1}"#);
+    if let Value::Object(map) = parse_json(extra) {
+        base.as_object_mut().unwrap().extend(map);
     }
-    session(base)
+    snap(base)
 }
-
+fn hdr_of(extra: &str, prev: Option<&SessionHeader>) -> SessionHeader {
+    header_from_snapshot(&min_snap(extra), prev).unwrap()
+}
 fn history(path: &str) -> Vec<ConversationItem> {
-    let mut items: Vec<ConversationItem> = response(path)["data"]
-        .as_array()
-        .expect("items")
-        .iter()
-        .map(|item| ConversationItem::from_value(item.clone()).expect("item decodes"))
-        .collect();
+    let mut items = decode_items(resp(path)["data"].as_array().unwrap());
     items.reverse();
     items
 }
-
-fn rows_of(message: &Value) -> Vec<SessionListItem> {
-    message["items"]
-        .as_array()
-        .or_else(|| message["data"].as_array())
-        .expect("rows")
-        .iter()
-        .map(|row| SessionListItem::from_value(row.clone()).expect("row decodes"))
-        .collect()
-}
-
-fn frames(path: &str) -> Vec<Value> {
-    fixture_lines(path)
-        .into_iter()
-        .map(|line| line["message"].clone())
-        .collect()
-}
-
-fn with_low_effort(mut message: Value) -> Value {
-    for key in ["items", "data"] {
-        if let Some(rows) = message[key].as_array_mut() {
-            for row in rows {
-                row["reasoning_effort"] = json!("low");
-            }
-        }
-    }
-    message
-}
-
-fn effort(header: Option<&SessionHeader>) -> ReportedValue {
-    header
-        .and_then(|header| header.settings.as_ref())
-        .map(|settings| settings.reasoning_effort.clone())
-        .unwrap_or_default()
-}
-
-fn low() -> ReportedValue {
-    ReportedValue::Value {
-        value: "low".to_owned(),
-    }
-}
-
-fn reducer_header(sync: &ConversationSync) -> Option<&SessionHeader> {
-    sync.reducer().map(|reducer| &reducer.snapshot().header)
-}
-
-fn texts(sync: &ConversationSync) -> Vec<String> {
-    sync.published()
-        .map(|snapshot| snapshot.rows.iter().map(|row| row.text.clone()).collect())
-        .unwrap_or_default()
-}
-
-fn ids(sync: &ConversationSync) -> Vec<String> {
-    sync.published()
-        .map(|snapshot| snapshot.rows.iter().map(|row| row.id.clone()).collect())
-        .unwrap_or_default()
-}
-
-fn writable_session() -> SessionSnapshot {
-    session(response(
-        "sessions/LocalServerSessionClient--_shared--writable-session.json",
-    ))
-}
-
-fn seeded_sync() -> ConversationSync {
-    let header = header_from_snapshot(&writable_session(), None).expect("header");
-    let mut snapshot = ConversationSnapshot::new(header);
-    snapshot.rows = vec![user("question", "Question")];
-    let mut sync = ConversationSync::new(SESSION);
-    sync.adopt(snapshot);
-    sync
-}
-
-fn send(sync: &mut ConversationSync, events: &[Value]) {
-    for event in events {
-        sync.handle_event(event.clone()).expect("event applies");
-    }
-}
-
-fn hydration_case(name: &str) -> (Vec<Value>, Vec<Value>, Vec<Value>, Vec<ConversationItem>) {
-    let base = format!("LocalServerHydrationStreaming--{name}");
-    let optional = |label: &str| {
-        let path = format!(
-            "{}/../../fixtures/sse/{base}--{label}.jsonl",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        if std::path::Path::new(&path).exists() {
-            sse_data(&format!("{base}--{label}.jsonl"))
-        } else {
-            Vec::new()
-        }
+fn rows_of(msg: &Value) -> Vec<SessionListItem> {
+    let key = if msg["items"].is_array() {
+        "items"
+    } else {
+        "data"
     };
-    (
-        optional("before"),
-        optional("during"),
-        optional("after"),
-        history(&format!("items/{base}--history.json")),
-    )
+    let one = |r: &Value| SessionListItem::from_value(r.clone()).unwrap();
+    msg[key].as_array().unwrap().iter().map(one).collect()
+}
+fn ws_rows(suffix: &str, idx: usize, low: bool) -> Vec<SessionListItem> {
+    let mut msg = fixture_lines(&format!("{CONFIG}{suffix}"))[idx]["message"].clone();
+    let key = if msg.get("items").is_some() {
+        "items"
+    } else {
+        "data"
+    };
+    if low && let Some(rs) = msg[key].as_array_mut() {
+        for r in rs {
+            r["reasoning_effort"] = json!("low");
+        }
+    }
+    rows_of(&msg)
+}
+fn effort_of(header: Option<&SessionHeader>) -> Option<&str> {
+    header?.settings.as_ref()?.reasoning_effort.value()
+}
+fn writable() -> SessionSnapshot {
+    let p = "sessions/LocalServerSessionClient--_shared--writable-session.json";
+    snap(resp(p))
+}
+fn h_sse(base: &str, label: &str) -> Vec<Value> {
+    let rel = format!("{base}--{label}.jsonl");
+    let full = format!("{}/../../fixtures/sse/{rel}", env!("CARGO_MANIFEST_DIR"));
+    if std::path::Path::new(&full).exists() {
+        sse_data(&rel)
+    } else {
+        Vec::new()
+    }
 }
 
-fn idle_sync(harness: &str) -> ConversationSync {
-    let mut sync = ConversationSync::new(SESSION);
-    let first = sync.open_stream();
-    sync.finish_hydration(&first, &minimal_session(&json!({"harness": harness})), &[])
-        .expect("first read");
-    sync
-}
+struct Sync(ConversationSync);
 
-fn session_status(status: &str) -> Value {
-    json!({"type": "session.status", "conversation_id": SESSION, "status": status})
+impl Sync {
+    fn new() -> Self {
+        Self(ConversationSync::new(SESSION))
+    }
+    fn seeded() -> Self {
+        let hdr = header_from_snapshot(&writable(), None).unwrap();
+        let mut s = ConversationSnapshot::new(hdr);
+        s.rows = vec![user("question", "Question")];
+        let mut out = Self::new();
+        out.0.adopt(s);
+        out
+    }
+    fn idle(harness: &str) -> Self {
+        let mut s = Self::new();
+        let r = s.0.open_stream();
+        s.done_min(&r, &format!(r#"{{"harness":"{harness}"}}"#));
+        s
+    }
+    fn send(&mut self, events: &[Value]) {
+        for ev in events {
+            self.0.handle_event(ev.clone()).unwrap();
+        }
+    }
+    fn ev(&mut self, raw: &str) -> SyncUpdate {
+        self.0.handle_event(parse_json(raw)).unwrap()
+    }
+    fn done(
+        &mut self,
+        r: &HydrationRequest,
+        s: &SessionSnapshot,
+        xs: &[ConversationItem],
+    ) -> SyncUpdate {
+        self.0.finish_hydration(r, s, xs).unwrap()
+    }
+    fn done_min(&mut self, r: &HydrationRequest, extra: &str) -> SyncUpdate {
+        self.done(r, &min_snap(extra), &[])
+    }
+    fn hdr(&self) -> &SessionHeader {
+        &self.0.published().unwrap().header
+    }
+    fn effort(&self) -> Option<&str> {
+        effort_of(Some(self.hdr()))
+    }
+    fn rows(&self, f: fn(&Row) -> &str) -> Vec<&str> {
+        self.0.published().unwrap().rows.iter().map(f).collect()
+    }
+    fn push_low_ws(&mut self, suffix: &str) {
+        self.0.handle_list_rows(&ws_rows(suffix, 0, true)).unwrap();
+    }
 }
 
 #[test]
 fn conversation_state_enforces_session_identity_and_monotonic_revisions() {
     let initial = swift_snapshot(&fixture("sessions/DemoFixtures--demo-design.json"));
     let mut state = ConversationState::new(initial.clone());
-    let mut incoming = initial.clone();
-    incoming.revision += 1;
-    incoming.decisions[0].answered = true;
-    incoming.header.status = TurnStatus::Idle;
-    incoming.rows.push(assistant("next", "Ready."));
-    assert!(state.apply(incoming.clone()));
-    assert_eq!(state.snapshot().pending_decisions().count(), 0);
+    let mut next = initial.clone();
+    next.revision += 1;
+    next.decisions[0].answered = true;
+    next.header.status = TurnStatus::Idle;
+    next.rows.push(assistant("next", "Ready."));
+    assert!(state.apply(next.clone()) && state.snapshot().pending_decisions().count() == 0);
     assert!(!state.apply(initial.clone()));
     let mut equal = initial;
-    equal.revision = incoming.revision;
-    assert!(!state.apply(equal));
-
+    equal.revision = next.revision;
     let mut other = swift_snapshot(&fixture("sessions/DemoFixtures--demo-question.json"));
     other.revision = 100;
-    assert!(!state.apply(other));
-    assert_eq!(*state.snapshot(), incoming);
+    assert!(!state.apply(equal) && !state.apply(other) && *state.snapshot() == next);
 }
 
 #[test]
 fn hydration_preserves_growing_previews_and_retires_committed_rows() {
-    for name in [
-        "RehydrationKeepsGrowingTextAndChunkIndicesWithoutReplayingDeltas",
-        "ShorterPersistedPrefixCannotReplaceTextThatGrewDuringHydration",
+    let ws = writable();
+    for (seeded, name, want) in [
+        (
+            true,
+            "RehydrationKeepsGrowingTextAndChunkIndicesWithoutReplayingDeltas",
+            "Hello world!",
+        ),
+        (
+            true,
+            "ShorterPersistedPrefixCannotReplaceTextThatGrewDuringHydration",
+            "Hello world!",
+        ),
+        (
+            false,
+            "HydratedCommitReplacesLivePreviewWithoutDuplicatingText",
+            "saved",
+        ),
     ] {
-        let (before, during, after, items) = hydration_case(name);
-        let mut sync = seeded_sync();
-        send(&mut sync, &before);
-        let req = sync.request_hydration().expect("hydration starts");
-        send(&mut sync, &during);
-        sync.finish_hydration(&req, &writable_session(), &items)
-            .unwrap();
-        send(&mut sync, &after);
-        assert_eq!(texts(&sync), ["Question", "Hello world!"], "{name}");
+        let base = format!("{HYD}{name}");
+        let items = history(&format!("items/{base}--history.json"));
+        let mut s = if seeded { Sync::seeded() } else { Sync::new() };
+        if seeded {
+            s.send(&h_sse(&base, "before"));
+        }
+        let req = s.0.request_hydration().unwrap();
+        s.send(&h_sse(&base, if seeded { "during" } else { "before" }));
+        s.done(&req, &ws, &items);
+        s.send(&h_sse(&base, "after"));
+        let got = s.rows(if seeded { |r| &r.text } else { |r| &r.id });
+        let first = if seeded { "Question" } else { "question" };
+        assert_eq!(got, [first, want], "{name}");
     }
-
-    let (before, _, after, items) =
-        hydration_case("HydratedCommitReplacesLivePreviewWithoutDuplicatingText");
-    let mut sync = ConversationSync::new(SESSION);
-    let req = sync.request_hydration().expect("hydration starts");
-    send(&mut sync, &before);
-    sync.finish_hydration(&req, &writable_session(), &items)
-        .unwrap();
-    send(&mut sync, &after);
-    assert_eq!(ids(&sync), ["question", "saved"]);
 }
 
 #[test]
 fn consumed_input_reconnect_and_stopped_sync_boundaries() {
-    let base = "LocalServerHydrationStreaming--ConsumedInputIsPublishedImmediatelyAndItsEffectIsNotRepeatedOnHydration";
-    let items = history(&format!("items/{base}--history.json"));
-    let mut sync = seeded_sync();
-    let req = sync.request_hydration().unwrap();
-    let update = sync
-        .handle_event(sse_data(&format!("{base}--live.jsonl"))[0].clone())
-        .unwrap();
-    assert_eq!(
-        (
-            update.effects.consumed_item_id.as_deref(),
-            update.effects.consumed_pending_id.as_deref()
-        ),
-        (Some("next"), Some("pending"))
-    );
-    let finished = sync
-        .finish_hydration(&req, &writable_session(), &items)
-        .unwrap();
-    assert_eq!(
-        (finished.effects.consumed_item_id, ids(&sync)),
-        (None, vec!["question".into(), "next".into()])
-    );
-
-    let mut reconnecting = seeded_sync();
-    send(
-        &mut reconnecting,
-        &[
-            json!({"type":"response.output_text.delta","message_id":"native1","index":4,"delta":"stale"}),
-        ],
-    );
-    let req = reconnecting.open_stream();
-    send(
-        &mut reconnecting,
-        &[
-            json!({"type":"response.output_text.delta","message_id":"native1","index":4,"delta":"fresh"}),
-            json!({"type":"response.output_text.delta","message_id":"native1","index":5,"delta":" tail"}),
-        ],
-    );
-    reconnecting
-        .finish_hydration(&req, &writable_session(), &[])
-        .unwrap();
-    assert_eq!(texts(&reconnecting), ["Question", "fresh tail"]);
-
-    reconnecting.stop();
-    let stale_req = reconnecting.request_hydration();
-    assert_eq!(stale_req, None);
-    assert!(
-        reconnecting
-            .handle_event(json!({"type": "response.output_text.delta", "delta": "late"}))
-            .unwrap()
-            .changes
-            .is_empty()
-    );
+    let b = format!("{HYD}ConsumedInputIsPublishedImmediatelyAndItsEffectIsNotRepeatedOnHydration");
+    let items = history(&format!("items/{b}--history.json"));
+    let mut s = Sync::seeded();
+    let req = s.0.request_hydration().unwrap();
+    let upd =
+        s.0.handle_event(sse_data(&format!("{b}--live.jsonl"))[0].clone())
+            .unwrap();
+    assert_eq!(upd.effects.consumed_item_id.as_deref(), Some("next"));
+    assert_eq!(upd.effects.consumed_pending_id.as_deref(), Some("pending"));
+    let done = s.done(&req, &writable(), &items);
+    assert!(done.effects.consumed_item_id.is_none() && s.rows(|r| &r.id) == ["question", "next"]);
+    let mut rec = Sync::seeded();
+    let d = |i: u8, t: &str| {
+        format!(
+            r#"{{"type":"response.output_text.delta","message_id":"native1","index":{i},"delta":"{t}"}}"#
+        )
+    };
+    rec.ev(&d(4, "stale"));
+    let req = rec.0.open_stream();
+    rec.ev(&d(4, "fresh"));
+    rec.ev(&d(5, " tail"));
+    rec.done(&req, &writable(), &[]);
+    assert_eq!(rec.rows(|r| &r.text), ["Question", "fresh tail"]);
+    rec.0.stop();
+    let late = rec.ev(r#"{"type":"response.output_text.delta","delta":"late"}"#);
+    assert!(rec.0.request_hydration().is_none() && late.changes == ChangeSet::default());
 }
 
 #[test]
 fn native_goal_and_model_reports_survive_stale_hydration_and_harness_switch() {
-    let active = json!({"source":"codex-native","reported_at":10,"goal":{"objective":"Finish","status":"active"}});
-    let previous = json!({"id":SESSION,"status":"idle","created_at":1,"native_goal":active,
-        "harness":"codex-native","labels":{"omnigent.wrapper":"codex-native-ui"},
-        "reported_reasoning_effort":{"value":"low"},"reasoning_effort":"low",
-        "reported_model":"before","llm_model":"before","model_override":"requested"});
-    let stale = session(previous.clone());
-    let mut sync = ConversationSync::new(SESSION);
-    sync.adopt(ConversationSnapshot::new(
+    let raw = r#"{"id":"conv_a","status":"idle","created_at":1,"harness":"codex-native","native_goal":{"source":"codex-native","reported_at":10,"goal":{"objective":"Finish","status":"active"}},"labels":{"omnigent.wrapper":"codex-native-ui"},"reported_reasoning_effort":{"value":"low"},"reasoning_effort":"low","reported_model":"before","llm_model":"before","model_override":"requested"}"#;
+    let stale: SessionSnapshot = serde_json::from_str(raw).unwrap();
+    let mut s = Sync::new();
+    s.0.adopt(ConversationSnapshot::new(
         header_from_snapshot(&stale, None).unwrap(),
     ));
-    let req = sync.request_hydration().unwrap();
-    send(
-        &mut sync,
-        &[
-            json!({"type":"session.goal.updated","conversation_id":SESSION,"source":"codex-native","reported_at":11,"goal":null}),
-            json!({"type":"session.model","conversation_id":SESSION,"model":"after"}),
-            json!({"type":"session.native_reasoning_effort","conversation_id":SESSION,"reported_reasoning_effort":{"value":"high"}}),
-        ],
-    );
-    sync.finish_hydration(&req, &stale, &[]).unwrap();
-    let settings = sync.published().unwrap().header.settings.as_ref().unwrap();
+    let req = s.0.request_hydration().unwrap();
+    s.ev(r#"{"type":"session.goal.updated","conversation_id":"conv_a","source":"codex-native","reported_at":11,"goal":null}"#);
+    s.ev(r#"{"type":"session.model","conversation_id":"conv_a","model":"after"}"#);
+    s.ev(r#"{"type":"session.native_reasoning_effort","conversation_id":"conv_a","reported_reasoning_effort":{"value":"high"}}"#);
+    s.done(&req, &stale, &[]);
+    let cfg = s.hdr().settings.as_ref().unwrap();
+    let rep = cfg.reported_reasoning_effort.as_ref();
+    assert_eq!(cfg.base_model.as_deref(), Some("after"));
+    assert_eq!(cfg.model_override.value(), Some("requested"));
+    assert_eq!(rep.and_then(ReportedValue::value), Some("high"));
+    s.0.handle_list_rows(&[list_item(raw)]).unwrap();
+    assert!(s.hdr().goal_observation.as_ref().unwrap().goal.is_none());
+    let orig_raw = r#"{"harness":"claude-native","native_goal":{"source":"claude-native","reported_at":100,"goal":null}}"#;
+    let sw_raw = r#"{"harness":"codex-native","native_goal":{"source":"codex-native","reported_at":10,"goal":null}}"#;
+    let mut sw = Sync::new();
+    sw.0.adopt(ConversationSnapshot::new(hdr_of(
+        sw_raw,
+        Some(&hdr_of(orig_raw, None)),
+    )));
+    sw.ev(r#"{"type":"session.goal.updated","conversation_id":"conv_a","source":"claude-native","reported_at":150,"goal":null}"#);
     assert_eq!(
-        (
-            settings.base_model.as_deref(),
-            settings.model_override.value()
-        ),
-        (Some("after"), Some("requested"))
-    );
-    assert_eq!(
-        settings
-            .reported_reasoning_effort
-            .as_ref()
-            .and_then(ReportedValue::value),
-        Some("high")
-    );
-    sync.handle_list_rows(&[SessionListItem::from_value(previous).unwrap()])
-        .unwrap();
-    assert!(
-        sync.published()
-            .unwrap()
-            .header
-            .goal_observation
-            .as_ref()
-            .unwrap()
-            .goal
-            .is_none()
-    );
-
-    // Replaced harness ignores old harness goal reports.
-    let orig = header_from_snapshot(&minimal_session(&json!({
-        "harness":"claude-native","native_goal":{"source":"claude-native","reported_at":100,"goal":null}
-    })), None).unwrap();
-    let switched = header_from_snapshot(&minimal_session(&json!({
-        "harness":"codex-native","native_goal":{"source":"codex-native","reported_at":10,"goal":null}
-    })), Some(&orig)).unwrap();
-    let mut sw = ConversationSync::new(SESSION);
-    sw.adopt(ConversationSnapshot::new(switched));
-    send(
-        &mut sw,
-        &[
-            json!({"type":"session.goal.updated","conversation_id":SESSION,"source":"claude-native","reported_at":150,"goal":null}),
-        ],
-    );
-    assert_eq!(
-        sw.published()
-            .unwrap()
-            .header
-            .goal_observation
-            .as_ref()
-            .unwrap()
-            .source,
+        sw.hdr().goal_observation.as_ref().unwrap().source,
         "codex-native"
     );
 }
 
 #[test]
 fn crossed_events_reject_stale_configuration_reads_and_preserve_buffers() {
-    let config_snap = session(response(&format!(
-        "{CONFIG}StreamEventCrossingSnapshotReadRejectsStaleConfiguration--snapshot.json"
-    )));
-    let mut stream_cross = ConversationSync::new(SESSION);
-    let read = stream_cross.begin_configuration_read(SESSION);
-    send(
-        &mut stream_cross,
-        &sse_data(
-            "SessionConfiguration--StreamEventCrossingSnapshotReadRejectsStaleConfiguration--event.jsonl",
-        ),
-    );
-    assert_eq!(
-        stream_cross
-            .finish_configuration_read(&read, &config_snap)
-            .map(|(h, _)| h),
-        Err(ConfigurationReadError::ChangedElsewhere)
-    );
-
-    let list_snap = session(response(&format!(
-        "{CONFIG}ListEventCrossingSnapshotReadRejectsStaleConfiguration--snapshot.json"
-    )));
-    let mut list_cross = ConversationSync::new(SESSION);
-    let read = list_cross.begin_configuration_read(SESSION);
-    let frame = with_low_effort(
-        frames(&format!(
-            "{CONFIG}ListEventCrossingSnapshotReadRejectsStaleConfiguration--ws.jsonl"
-        ))[0]
-            .clone(),
-    );
-    list_cross.handle_list_rows(&rows_of(&frame)).unwrap();
-    assert_eq!(
-        list_cross
-            .finish_configuration_read(&read, &list_snap)
-            .map(|(h, _)| h),
-        Err(ConfigurationReadError::ChangedElsewhere)
-    );
-    assert_eq!(effort(list_cross.ledger().header(SESSION)), low());
-
-    // Stable configuration read supersedes buffered settings for this session only, keeping text.
-    let mut buf = ConversationSync::new(SESSION);
-    buf.request_hydration().unwrap();
-    send(
-        &mut buf,
-        &sse_data(
-            "SessionConfiguration--StableConfigurationReadSupersedesBufferedSettingsButKeepsText--buffered.jsonl",
-        ),
-    );
-    let other_read = buf.begin_configuration_read("other");
-    buf.finish_configuration_read(
-        &other_read,
-        &session(json!({"id":"other","status":"idle","created_at":1})),
-    )
-    .unwrap();
-    assert_eq!(
-        buf.buffered_event_types(),
-        ["session.model", "response.output_text.delta"]
-    );
-    let read = buf.begin_configuration_read(SESSION);
-    let stable = session(response(&format!(
-        "{CONFIG}StableConfigurationReadSupersedesBufferedSettingsButKeepsText.json"
-    )));
-    buf.finish_configuration_read(&read, &stable).unwrap();
-    assert_eq!(buf.buffered_event_types(), ["response.output_text.delta"]);
+    let sse = |s: &str| sse_data(&format!("SessionConfiguration--{s}"));
+    let chk = |s: &mut Sync, r: &ConfigurationRead, f: &str| {
+        s.0.finish_configuration_read(r, &cfg_snap(f))
+            .map(|(h, _)| h)
+    };
+    let stale_err = Err(ConfigurationReadError::ChangedElsewhere);
+    let n = "StreamEventCrossingSnapshotReadRejectsStaleConfiguration";
+    let mut sc = Sync::new();
+    let r = sc.0.begin_configuration_read(SESSION);
+    sc.send(&sse(&format!("{n}--event.jsonl")));
+    assert_eq!(chk(&mut sc, &r, &format!("{n}--snapshot.json")), stale_err);
+    let n = "ListEventCrossingSnapshotReadRejectsStaleConfiguration";
+    let mut lc = Sync::new();
+    let r = lc.0.begin_configuration_read(SESSION);
+    lc.push_low_ws(&format!("{n}--ws.jsonl"));
+    assert_eq!(chk(&mut lc, &r, &format!("{n}--snapshot.json")), stale_err);
+    assert_eq!(effort_of(lc.0.ledger().header(SESSION)), Some("low"));
+    let n = "StableConfigurationReadSupersedesBufferedSettingsButKeepsText";
+    let mut buf = Sync::new();
+    buf.0.request_hydration().unwrap();
+    buf.send(&sse(&format!("{n}--buffered.jsonl")));
+    let or = buf.0.begin_configuration_read("other");
+    let os_raw = r#"{"id":"other","status":"idle","created_at":1}"#;
+    let os: SessionSnapshot = serde_json::from_str(os_raw).unwrap();
+    buf.0.finish_configuration_read(&or, &os).unwrap();
+    let before = buf.0.buffered_event_types();
+    assert_eq!(before, ["session.model", "response.output_text.delta"]);
+    let r = buf.0.begin_configuration_read(SESSION);
+    chk(&mut buf, &r, &format!("{n}.json")).unwrap();
+    assert_eq!(buf.0.buffered_event_types(), ["response.output_text.delta"]);
 }
 
 #[test]
 fn slow_history_list_and_sparse_reads_never_rollback_newer_metadata() {
-    let mut slow_hist = ConversationSync::new(SESSION);
-    let original = session(response(&format!(
-        "{CONFIG}SlowHistoryCannotRollbackNewerMetadata--session.json"
-    )));
-    let items =
-        history("items/SessionConfiguration--SlowHistoryCannotRollbackNewerMetadata--items.json");
-    let req = slow_hist.open_stream();
-    let frame = with_low_effort(
-        frames(&format!(
-            "{CONFIG}SlowHistoryCannotRollbackNewerMetadata--ws.jsonl"
-        ))[0]
-            .clone(),
-    );
-    slow_hist.handle_list_rows(&rows_of(&frame)).unwrap();
-    let update = slow_hist.finish_hydration(&req, &original, &items).unwrap();
-    assert_eq!(effort(reducer_header(&slow_hist)), low());
-    assert!(update.hydrate.is_some());
-
-    let mut list_sync = ConversationSync::new(SESSION);
-    let page = rows_of(&response(&format!(
-        "{CONFIG}SlowListAndInventoryCannotRollbackNewerMetadata--list.json"
-    )));
-    let read = list_sync.begin_list_read();
-    let ws = with_low_effort(
-        frames(&format!(
-            "{CONFIG}SlowListAndInventoryCannotRollbackNewerMetadata--ws.jsonl"
-        ))[0]
-            .clone(),
-    );
-    list_sync.handle_list_rows(&rows_of(&ws)).unwrap();
-    assert_eq!(
-        effort(
-            list_sync
-                .finish_list_read(&read, &page)
-                .unwrap()
-                .headers
-                .first()
-        ),
-        low()
-    );
-
-    let mut sparse = ConversationSync::new(SESSION);
-    let sp_orig = session(response(&format!(
-        "{CONFIG}SparseChangeHydrationCannotOverwriteLaterCompleteMetadata--session.json"
-    )));
-    let sp_ws = frames(&format!(
-        "{CONFIG}SparseChangeHydrationCannotOverwriteLaterCompleteMetadata--ws.jsonl"
-    ));
-    let init = sparse.open_stream();
-    sparse.finish_hydration(&init, &sp_orig, &[]).unwrap();
-    let req = sparse
-        .handle_list_rows(&rows_of(&sp_ws[1]))
-        .unwrap()
-        .hydrate
-        .expect("re-reads");
-    sparse
-        .handle_list_rows(&rows_of(&with_low_effort(sp_ws[0].clone())))
-        .unwrap();
-    sparse.finish_hydration(&req, &sp_orig, &[]).unwrap();
-    assert_eq!(effort(reducer_header(&sparse)), low());
+    let n = "SlowHistoryCannotRollbackNewerMetadata";
+    let mut slow = Sync::new();
+    let items = history(&format!("items/SessionConfiguration--{n}--items.json"));
+    let req = slow.0.open_stream();
+    slow.push_low_ws(&format!("{n}--ws.jsonl"));
+    let upd = slow.done(&req, &cfg_snap(&format!("{n}--session.json")), &items);
+    assert!(slow.effort() == Some("low") && upd.hydrate.is_some());
+    let n = "SlowListAndInventoryCannotRollbackNewerMetadata";
+    let mut list = Sync::new();
+    let page = rows_of(&resp(&format!("{CONFIG}{n}--list.json")));
+    let r = list.0.begin_list_read();
+    list.push_low_ws(&format!("{n}--ws.jsonl"));
+    let headers = list.0.finish_list_read(&r, &page).unwrap().headers;
+    assert_eq!(effort_of(headers.first()), Some("low"));
+    let n = "SparseChangeHydrationCannotOverwriteLaterCompleteMetadata";
+    let mut sp = Sync::new();
+    let orig = cfg_snap(&format!("{n}--session.json"));
+    let init = sp.0.open_stream();
+    sp.done(&init, &orig, &[]);
+    let ws1 = ws_rows(&format!("{n}--ws.jsonl"), 1, false);
+    let req = sp.0.handle_list_rows(&ws1).unwrap().hydrate.unwrap();
+    sp.push_low_ws(&format!("{n}--ws.jsonl"));
+    sp.done(&req, &orig, &[]);
+    assert_eq!(sp.effort(), Some("low"));
 }
 
 #[test]
 fn browser_and_devtools_actions_deduplicate_with_bounded_memory() {
-    let mut sync = ConversationSync::new(SESSION);
-    let first = sync.open_stream();
-    let nav = json!({"type": "browser.action_request", "action_id": "b1", "action": "navigate", "args": {"url": "https://example.com"}});
-    assert_eq!(
-        sync.handle_event(nav.clone())
-            .unwrap()
-            .effects
-            .browser_action
-            .unwrap()
-            .action,
-        "navigate"
-    );
-    assert!(
-        sync.finish_hydration(&first, &minimal_session(&json!({"status": "running"})), &[])
-            .unwrap()
-            .effects
-            .browser_action
-            .is_none()
-    );
-    sync.open_stream();
-    assert!(
-        sync.handle_event(nav)
-            .unwrap()
-            .effects
-            .browser_action
-            .is_none()
-    );
-
-    let devtools = json!({"type": "browser.devtools_request", "action_id": "d1", "action": "tabs.list", "args": {}});
-    assert_eq!(
-        sync.handle_event(devtools.clone())
-            .unwrap()
-            .effects
-            .browser_action
-            .unwrap()
-            .action,
-        "devtools.tabs.list"
-    );
-    assert!(
-        sync.handle_event(devtools)
-            .unwrap()
-            .effects
-            .browser_action
-            .is_none()
-    );
-
-    let mut cap = seeded_sync();
-    let action = |i: usize| json!({"type": "browser.action_request", "action_id": format!("a{i}"), "action": "open"});
-    assert!(
-        cap.handle_event(action(0))
-            .unwrap()
-            .effects
-            .browser_action
-            .is_some()
-    );
+    let act = |s: &mut Sync, raw: &str| s.ev(raw).effects.browser_action.map(|a| a.action);
+    let mut s = Sync::new();
+    let first = s.0.open_stream();
+    let nav = r#"{"type":"browser.action_request","action_id":"b1","action":"navigate","args":{"url":"https://example.com"}}"#;
+    assert_eq!(act(&mut s, nav).as_deref(), Some("navigate"));
+    let hyd = s.done_min(&first, r#"{"status":"running"}"#);
+    assert!(hyd.effects.browser_action.is_none());
+    s.0.open_stream();
+    assert_eq!(act(&mut s, nav), None);
+    let dt =
+        r#"{"type":"browser.devtools_request","action_id":"d1","action":"tabs.list","args":{}}"#;
+    assert!(act(&mut s, dt).as_deref() == Some("devtools.tabs.list") && act(&mut s, dt).is_none());
+    let mut cap = Sync::seeded();
+    let ev = |i: usize| {
+        format!(r#"{{"type":"browser.action_request","action_id":"a{i}","action":"open"}}"#)
+    };
+    assert!(act(&mut cap, &ev(0)).is_some());
     for i in 1..=MAX_REMEMBERED_BROWSER_ACTIONS {
-        cap.handle_event(action(i)).unwrap();
+        cap.ev(&ev(i));
     }
-    assert!(
-        cap.handle_event(action(0))
-            .unwrap()
-            .effects
-            .browser_action
-            .is_some()
-    );
+    assert!(act(&mut cap, &ev(0)).is_some());
 }
 
 #[test]
 fn workspace_file_access_and_side_chat_label_projection() {
-    for (level, shared, allowed) in [
-        (json!(null), false, true),
-        (json!(2), false, true),
-        (json!(1), false, false),
-        (json!(1), true, true),
-    ] {
-        let access = header_from_snapshot(
-            &minimal_session(&json!({"permission_level": level, "share_workspace_files": shared})),
-            None,
-        )
-        .unwrap()
-        .workspace_file_access
-        .unwrap();
-        assert_eq!(access.editor || access.shared, allowed);
+    for spec in "null:false:true 2:false:true 1:false:false 1:true:true".split(' ') {
+        let p: Vec<&str> = spec.split(':').collect();
+        let extra = format!(
+            r#"{{"permission_level":{},"share_workspace_files":{}}}"#,
+            p[0], p[1]
+        );
+        let acc = hdr_of(&extra, None).workspace_file_access.unwrap();
+        assert_eq!(acc.editor || acc.shared, p[2] == "true");
     }
-    let mut cross = ConversationSync::new(SESSION);
-    let opening = cross.open_stream();
-    let row = SessionListItem::from_value(
-        json!({"id": SESSION, "status": "idle", "created_at": 1, "permission_level": 1}),
-    )
-    .unwrap();
-    cross.handle_list_rows(&[row]).unwrap();
-    cross
-        .finish_hydration(
-            &opening,
-            &minimal_session(&json!({"permission_level": 2, "share_workspace_files": false})),
-            &[],
-        )
-        .unwrap();
-    let access = cross
-        .published()
-        .unwrap()
-        .header
-        .workspace_file_access
-        .unwrap();
-    assert!(!access.editor && !access.shared);
-
-    // Side chat closed/resumable rules.
-    let is_closed = |labels: Value| {
-        header_from_snapshot(&minimal_session(&json!({"labels": labels})), None)
-            .unwrap()
-            .settings
-            .unwrap()
-            .closed
-    };
-    assert!(!is_closed(json!({
-        "omnigent.closed": "true", "omnigent.wrapper": "codex-native-ui-subagent",
-        "omnigent.codex_native.agent_nickname": "Side chat", "omnigent.codex_native.side_chat_resume": "true"
-    })));
-    assert!(is_closed(json!({
-        "omnigent.closed": "true", "omnigent.wrapper": "codex-native-ui-subagent",
-        "omnigent.codex_native.agent_nickname": "Side chat", "omnigent.codex_native.side_chat_resume": "false"
-    })));
-    assert!(is_closed(
-        json!({"omnigent.closed": "true", "omnigent.codex_native.side_chat_resume": "true"})
-    ));
+    let mut cross = Sync::new();
+    let open = cross.0.open_stream();
+    let row = list_item(r#"{"id":"conv_a","status":"idle","created_at":1,"permission_level":1}"#);
+    cross.0.handle_list_rows(&[row]).unwrap();
+    cross.done_min(
+        &open,
+        r#"{"permission_level":2,"share_workspace_files":false}"#,
+    );
+    let acc = cross.hdr().workspace_file_access.unwrap();
+    assert!(!acc.editor && !acc.shared);
+    let tag = r#""omnigent.wrapper":"codex-native-ui-subagent","omnigent.codex_native.agent_nickname":"Side chat","#;
+    for spec in "1:true:false 1:false:true 0:true:true".split(' ') {
+        let p: Vec<&str> = spec.split(':').collect();
+        let w = if p[0] == "1" { tag } else { "" };
+        let ex = format!(
+            r#"{{"labels":{{"omnigent.closed":"true",{w}"omnigent.codex_native.side_chat_resume":"{}"}}}}"#,
+            p[1]
+        );
+        assert_eq!(hdr_of(&ex, None).settings.unwrap().closed, p[2] == "true");
+    }
 }
 
 #[test]
 fn header_defaults_dedup_history_removal_and_buffer_overflow_guards() {
-    assert!(matches!(
-        header_from_snapshot(&minimal_session(&json!({"status": "odd"})), None),
-        Err(ProjectionError::UnknownStatus { .. })
-    ));
-    let named = header_from_snapshot(
-        &minimal_session(&json!({"title": "Named", "permission_level": 4, "archived": true})),
-        None,
-    )
-    .unwrap();
-    let cleared = header_from_snapshot(
-        &minimal_session(&json!({"title": null, "permission_level": null, "archived": null})),
-        Some(&named),
-    )
-    .unwrap();
-    assert_eq!(
-        (cleared.title.as_str(), cleared.read_only, cleared.archived),
-        (UNTITLED_SESSION, true, false)
-    );
-
-    let failed_row: SessionListItem =
-        serde_json::from_value(json!({"id": SESSION, "status": "failed", "created_at": 1}))
-            .unwrap();
-    assert_eq!(
-        header_from_list_item(&failed_row, None)
-            .unwrap()
-            .failure_message
-            .as_deref(),
-        Some(DEFAULT_FAILURE_MESSAGE)
-    );
-
-    let items: Vec<ConversationItem> = serde_json::from_value(json!([
-        {"id": "a", "type": "message", "role": "user", "content": "first"},
-        {"id": "b", "type": "message", "role": "assistant", "content": "second"},
-        {"id": "a", "type": "message", "role": "user", "content": "edited"},
-    ]))
-    .unwrap();
+    let odd = header_from_snapshot(&min_snap(r#"{"status":"odd"}"#), None);
+    assert!(matches!(odd, Err(ProjectionError::UnknownStatus { .. })));
+    let named_raw = r#"{"title":"Named","permission_level":4,"archived":true}"#;
+    let clear_raw = r#"{"title":null,"permission_level":null,"archived":null}"#;
+    let cleared = hdr_of(clear_raw, Some(&hdr_of(named_raw, None)));
+    assert!(cleared.title == UNTITLED_SESSION && cleared.read_only && !cleared.archived);
+    let row = list_item(r#"{"id":"conv_a","status":"failed","created_at":1}"#);
+    let msg = header_from_list_item(&row, None).unwrap().failure_message;
+    assert_eq!(msg.as_deref(), Some(DEFAULT_FAILURE_MESSAGE));
+    let raw_items = r#"[{"id":"a","type":"message","role":"user","content":"first"},{"id":"b","type":"message","role":"assistant","content":"second"},{"id":"a","type":"message","role":"user","content":"edited"}]"#;
+    let items: Vec<ConversationItem> = serde_json::from_str(raw_items).unwrap();
     let rows = history_rows(&items).unwrap();
-    assert_eq!(
-        (rows[0].text.as_str(), rows[1].text.as_str()),
-        ("edited", "second")
-    );
-
-    let mut sync = seeded_sync();
-    let _req = sync.open_stream();
+    assert!(rows[0].text == "edited" && rows[1].text == "second");
+    let mut s = Sync::seeded();
+    s.0.open_stream();
     for _ in 0..MAX_BUFFERED_EVENTS {
-        sync.handle_event(json!({"type": "session.title", "title": "x"}))
-            .unwrap();
+        s.ev(r#"{"type":"session.title","title":"x"}"#);
     }
-    assert_eq!(
-        sync.handle_event(json!({"type": "session.title", "title": "y"})),
-        Err(SyncError::BufferOverflow {
-            limit: MAX_BUFFERED_EVENTS
-        })
+    let over =
+        s.0.handle_event(parse_json(r#"{"type":"session.title","title":"y"}"#));
+    assert!(
+        matches!(over, Err(SyncError::BufferOverflow { limit }) if limit == MAX_BUFFERED_EVENTS)
     );
-    assert!(sync.handle_removed(&[SESSION.to_owned()]));
-    assert_eq!(sync.request_hydration(), None);
+    assert!(s.0.handle_removed(&[SESSION.into()]) && s.0.request_hydration().is_none());
 }
 
 #[test]
 fn sandbox_launch_hydration_and_turn_status_expectation_lifecycle() {
-    let mut sb = ConversationSync::new(SESSION);
-    let req = sb.request_hydration().unwrap();
-    sb.finish_hydration(
-        &req,
-        &minimal_session(&json!({"sandbox_status": {"stage": "cloning"}})),
-        &[],
-    )
-    .unwrap();
-    let stage = |s: &ConversationSync| {
-        reducer_header(s)
-            .and_then(|h| h.sandbox_launch.as_ref())
-            .map(|l| l.stage)
-    };
+    let stage = |s: &Sync| s.hdr().sandbox_launch.as_ref().map(|l| l.stage);
+    let mut sb = Sync::new();
+    let req = sb.0.request_hydration().unwrap();
+    sb.done_min(&req, r#"{"sandbox_status":{"stage":"cloning"}}"#);
     assert_eq!(stage(&sb), Some(LaunchStage::Cloning));
-    let upd = sb.handle_event(json!({"type": "session.sandbox_status", "conversation_id": SESSION, "stage": "connecting"})).unwrap();
-    sb.finish_hydration(
-        &upd.hydrate.unwrap(),
-        &minimal_session(&json!({"sandbox_status": null})),
-        &[],
-    )
-    .unwrap();
+    let raw =
+        r#"{"type":"session.sandbox_status","conversation_id":"conv_a","stage":"connecting"}"#;
+    let upd = sb.ev(raw);
+    sb.done_min(&upd.hydrate.unwrap(), r#"{"sandbox_status":null}"#);
     assert_eq!(stage(&sb), Some(LaunchStage::Ready));
-
-    // Turn starting during a read stays running even if the read returns idle.
-    let mut turn = idle_sync("codex-native");
-    let req = turn.request_hydration().unwrap();
-    send(
-        &mut turn,
-        &[
-            session_status("running"),
-            json!({"type": "response.in_progress", "response": {"id": "resp_wrapper"}}),
-            json!({"type": "response.completed", "response": {"id": "resp_wrapper"}}),
-            json!({"type": "session.status", "conversation_id": SESSION, "status": "running", "response_id": "codex_turn"}),
-        ],
-    );
-    turn.finish_hydration(&req, &minimal_session(&json!({"status": "idle"})), &[])
-        .unwrap();
-    assert_eq!(
-        reducer_header(&turn).map(|h| h.status),
-        Some(TurnStatus::Running)
-    );
-
-    // Optimistic turn expectation shows running until server reports turn or refusal/timeout.
-    let mut opt = idle_sync("codex-native");
-    assert_eq!(
-        opt.expect_turn(1).changes.header.unwrap().status,
-        TurnStatus::Running
-    );
-    opt.expect_turn(2);
-    assert!(opt.end_turn_expectation(1).changes.is_empty());
-    assert_eq!(
-        opt.end_turn_expectation(2).changes.header.unwrap().status,
-        TurnStatus::Idle
-    );
-    opt.expect_turn(3);
-    send(&mut opt, &[session_status("running")]);
-    assert_eq!(
-        opt.handle_event(session_status("idle"))
-            .unwrap()
-            .changes
-            .header
-            .unwrap()
-            .status,
-        TurnStatus::Idle
-    );
+    let st_ev = |st: &str| {
+        format!(r#"{{"type":"session.status","conversation_id":"conv_a","status":"{st}"}}"#)
+    };
+    let mut turn = Sync::idle("codex-native");
+    let req = turn.0.request_hydration().unwrap();
+    let run = st_ev("running");
+    turn.ev(&run);
+    turn.ev(r#"{"type":"response.in_progress","response":{"id":"resp_wrapper"}}"#);
+    turn.ev(r#"{"type":"response.completed","response":{"id":"resp_wrapper"}}"#);
+    turn.ev(r#"{"type":"session.status","conversation_id":"conv_a","status":"running","response_id":"codex_turn"}"#);
+    turn.done_min(&req, r#"{"status":"idle"}"#);
+    assert_eq!(turn.hdr().status, TurnStatus::Running);
+    let st = |u: SyncUpdate| u.changes.header.unwrap().status;
+    let mut opt = Sync::idle("codex-native");
+    assert_eq!(st(opt.0.expect_turn(1)), TurnStatus::Running);
+    opt.0.expect_turn(2);
+    assert_eq!(opt.0.end_turn_expectation(1).changes, ChangeSet::default());
+    assert_eq!(st(opt.0.end_turn_expectation(2)), TurnStatus::Idle);
+    opt.0.expect_turn(3);
+    opt.ev(&run);
+    assert_eq!(st(opt.ev(&st_ev("idle"))), TurnStatus::Idle);
 }

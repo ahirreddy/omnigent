@@ -2,19 +2,13 @@ public import Foundation
 public import Observation
 public import OmnigentCoreFFI
 
-/// Runs one agent browser action. Matches `AgentBrowserActing.perform(_:)` in OmnigentBrowser,
-/// so this package does not depend on it: an adapter builds `AgentBrowserActionRequest` with
-/// `init(eventJSON: request.eventJSON(), conversationID: request.sessionId)` and returns
-/// `result.jsonData()`.
+/// Runs one agent browser action.
 public protocol BrowserActionPerforming: AnyObject {
-  /// Runs a claimed action and returns its `result` object (`{ok, error?, data?, data_url?}`)
-  /// as JSON. Called only after this client won the claim.
   func perform(_ request: BrowserActionRequest) async throws -> Data
 }
 
 extension BrowserActionRequest {
-  /// The raw event object `{"type": "browser.action_request", "action_id", "action", "args"}`,
-  /// for `AgentBrowserActionRequest(eventJSON:conversationID:)`.
+  /// The raw event object `{"type": "browser.action_request", "action_id", "action", "args"}`.
   public func eventJSON() throws -> Data {
     let args = try JSONSerialization.jsonObject(with: Data(argsJson.utf8))
     let event: [String: Any] = [
@@ -24,7 +18,6 @@ extension BrowserActionRequest {
   }
 }
 
-/// The `result` object posted when the performer produced none.
 private struct FailureResult: Encodable {
   var ok = false
   let error: String
@@ -32,19 +25,12 @@ private struct FailureResult: Encodable {
 
 /// Where one agent browser action stands.
 public enum BrowserActionPhase: Equatable, Sendable {
-  /// No performer is installed, so it was left for another client and not claimed.
   case unhandled
-  /// Claiming (the server waits 2 s).
   case claiming
-  /// Another client won the claim (or the action expired); it was not run.
   case notClaimed
-  /// Claimed; the performer is running it.
   case performing
-  /// Posting the result (the server waits 30 s).
   case posting
-  /// The result was delivered, or the server had already given up (`expired`).
   case delivered(BrowserActionDelivery)
-  /// The claim or the post failed. The action never ran when the claim failed.
   case failed(CoreError)
 }
 
@@ -61,21 +47,16 @@ public struct BrowserActionRecord: Identifiable, Equatable, Sendable {
   public var id: String { request.actionId }
 }
 
-/// Executes the server's `browser.action_request` events: claims each one for the session
-/// whose stream delivered it, runs it with the injected ``performer`` only when the claim was
-/// granted, and posts the result with the claim token. Nothing is retried; failures are state.
+/// Executes the server's `browser.action_request` events.
 @Observable
 public final class BrowserActionStore {
   /// Recent actions, oldest first (at most 50).
   public private(set) var actions: [BrowserActionRecord] = []
   /// The last failure, until ``dismissError()``.
   public private(set) var lastError: CoreError?
-  /// Runs claimed actions. Without one, requests are recorded as ``BrowserActionPhase/unhandled``
-  /// and never claimed, so another client can take them.
+  /// Runs claimed actions.
   @ObservationIgnored public var performer: (any BrowserActionPerforming)?
-  /// Answers the agent DevTools proxy's directory requests (actions named `devtools.<op>`) about
-  /// this app's browser. Without one they are left for another client. They are not recorded
-  /// in ``actions``: the proxy polls the directory while an agent is connected.
+  /// Answers the agent DevTools proxy's directory requests (`devtools.<op>`) about this browser.
   @ObservationIgnored public var devToolsPerformer: (any BrowserActionPerforming)?
 
   /// The action prefix of a DevTools directory request.
@@ -86,48 +67,30 @@ public final class BrowserActionStore {
 
   private let core: ClientCore
 
-  init(core: ClientCore) {
-    self.core = core
-  }
+  init(core: ClientCore) { self.core = core }
 
   /// Clears ``lastError`` after the user has seen it.
-  public func dismissError() {
-    lastError = nil
-  }
+  public func dismissError() { lastError = nil }
 
   /// Handles one request: claim, perform, post. Returns when it is finished.
   public func handle(_ request: BrowserActionRequest) async {
     let isDevTools = request.action.hasPrefix(Self.devToolsActionPrefix)
-    guard let performer = isDevTools ? self.devToolsPerformer : self.performer else {
+    guard let performer = isDevTools ? devToolsPerformer : self.performer else {
       if !isDevTools { record(request, .unhandled) }
       return
     }
     if !isDevTools { record(request, .claiming) }
-    let token: String
     do {
-      switch try await core.claimBrowserAction(
-        sessionId: request.sessionId, actionId: request.actionId)
-      {
-      case .claimed(let claimToken): token = claimToken
-      case .notClaimed:
+      guard
+        case .claimed(let token) = try await core.claimBrowserAction(
+          sessionId: request.sessionId, actionId: request.actionId)
+      else {
         update(request.actionId) { $0.phase = .notClaimed }
         return
       }
-    } catch {
-      fail(request.actionId, coreError(error))
-      return
-    }
-    update(request.actionId) { $0.phase = .performing }
-    let resultJSON: String
-    switch await performedJSON(of: request, performer: performer) {
-    case .success(let json):
-      resultJSON = json
-    case .failure(let error):
-      fail(request.actionId, error)
-      return
-    }
-    update(request.actionId) { $0.phase = .posting }
-    do {
+      update(request.actionId) { $0.phase = .performing }
+      let resultJSON = try await performedJSON(of: request, performer: performer).get()
+      update(request.actionId) { $0.phase = .posting }
       let delivery = try await core.postBrowserActionResult(
         sessionId: request.sessionId, actionId: request.actionId, claimToken: token,
         resultJson: resultJSON)
@@ -137,7 +100,6 @@ public final class BrowserActionStore {
     }
   }
 
-  /// Runs `request`: the performer's answer, or `{ok: false}` when it produced none.
   private func performedJSON(
     of request: BrowserActionRequest, performer: any BrowserActionPerforming
   ) async -> Result<String, CoreError> {
@@ -163,7 +125,6 @@ public final class BrowserActionStore {
     return .success(resultJSON)
   }
 
-  /// The JSON of a failure to post in place of a result.
   static func failureJSON(_ failure: some Encodable) -> Result<String, CoreError> {
     do {
       // JSONEncoder always writes UTF-8.

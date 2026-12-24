@@ -149,42 +149,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn blank_lines_and_comments_inside_the_host_block_are_skipped() {
+    fn config_host_id_environment_and_sandbox_labels() {
         let id = "ab12cd34ef56ab12cd34ef56ab12cd34";
-        let block = format!("# top\n\nhost:\n\n  # the id\n  host_id: {id}\n");
-        assert_eq!(host_id_from_config(&block).as_deref(), Some(id));
-    }
-
-    #[test]
-    fn reads_the_cli_host_id_from_config_yaml() {
-        let id = "ab12cd34ef56ab12cd34ef56ab12cd34";
-        let block = format!("server: x\nhost:\n  name: my-mac\n  host_id: {id}\nother: 1\n");
-        assert_eq!(host_id_from_config(&block).as_deref(), Some(id));
-        let legacy = "host:\n  host_id: 'host_AB12CD34-EF56-AB12-CD34-EF56AB12CD34' # old\n";
-        assert_eq!(host_id_from_config(legacy).as_deref(), Some(id));
-        let flow = format!("host: {{name: box, host_id: \"{id}\"}}\n");
-        assert_eq!(host_id_from_config(&flow).as_deref(), Some(id));
-        assert_eq!(host_id_from_config("host:\n  name: my-mac\n"), None);
-        assert_eq!(host_id_from_config("other:\n  host_id: abc\n"), None);
-        assert_eq!(host_id_from_config("host:\n  host_id: not-a-uuid\n"), None);
-        let nested = format!("x:\n  host:\n    host_id: {id}\n");
-        assert_eq!(host_id_from_config(&nested), None);
-        let deeper = format!("host:\n  name: a\n  extra:\n    host_id: {id}\n");
-        assert_eq!(host_id_from_config(&deeper), None);
-    }
-
-    fn host(id: &str, status: &str, sandbox: Option<&str>) -> CreationHost {
-        CreationHost {
-            host_id: id.to_owned(),
-            name: id.to_owned(),
-            status: status.to_owned(),
-            sandbox_provider: sandbox.map(str::to_owned),
-            configured_harnesses: None,
+        for yaml in [
+            format!("# top\n\nhost:\n\n  # the id\n  host_id: {id}\n"),
+            format!("server: x\nhost:\n  name: my-mac\n  host_id: {id}\nother: 1\n"),
+            "host:\n  host_id: 'host_AB12CD34-EF56-AB12-CD34-EF56AB12CD34' # old\n".into(),
+            format!("host: {{name: box, host_id: \"{id}\"}}\n"),
+        ] {
+            assert_eq!(host_id_from_config(&yaml).as_deref(), Some(id));
         }
-    }
+        for bad in [
+            "host:\n  name: my-mac\n".into(),
+            "other:\n  host_id: abc\n".into(),
+            "host:\n  host_id: not-a-uuid\n".into(),
+            format!("x:\n  host:\n    host_id: {id}\n"),
+            format!("host:\n  name: a\n  extra:\n    host_id: {id}\n"),
+        ] {
+            assert_eq!(host_id_from_config(&bad), None);
+        }
 
-    #[test]
-    fn names_local_this_machine_remote_and_sandboxes() {
+        let host = |hid: &str, st: &str, sb: Option<&str>| CreationHost {
+            host_id: hid.into(),
+            name: hid.into(),
+            status: st.into(),
+            sandbox_provider: sb.map(str::to_owned),
+            configured_harnesses: None,
+        };
         let hosts = [
             host("mac", "online", None),
             host("other", "offline", None),
@@ -192,45 +183,29 @@ mod tests {
         ];
         let this = this_machine_host_id(None, true, &hosts);
         assert_eq!(this, Some("mac"));
-        assert_eq!(
-            session_environment(None, &hosts, this),
-            SessionEnvironment::LocalMachine
-        );
-        assert_eq!(
-            session_environment(Some("mac"), &hosts, this),
-            SessionEnvironment::ThisMachine
-        );
-        assert_eq!(
-            session_environment(Some("other"), &hosts, this),
-            SessionEnvironment::Remote
-        );
-        assert_eq!(
-            session_environment(Some("unknown"), &hosts, this),
-            SessionEnvironment::Remote
-        );
-        assert_eq!(
-            session_environment(Some("box"), &hosts, this),
-            SessionEnvironment::Sandbox {
-                label: "Modal Sandbox".into()
-            }
-        );
-    }
+        let modal = SessionEnvironment::Sandbox {
+            label: "Modal Sandbox".into(),
+        };
+        for (hid, want) in [
+            (None, SessionEnvironment::LocalMachine),
+            (Some("mac"), SessionEnvironment::ThisMachine),
+            (Some("other"), SessionEnvironment::Remote),
+            (Some("unknown"), SessionEnvironment::Remote),
+            (Some("box"), modal),
+        ] {
+            assert_eq!(session_environment(hid, &hosts, this), want);
+        }
 
-    #[test]
-    fn this_machine_is_a_known_id_or_the_single_online_host_of_a_local_server() {
         let one = [host("mac", "online", None), host("old", "offline", None)];
         let two = [host("a", "online", None), host("b", "online", None)];
         assert_eq!(this_machine_host_id(None, false, &one), None);
         assert_eq!(this_machine_host_id(None, true, &two), None);
         assert_eq!(this_machine_host_id(Some("b"), false, &two), Some("b"));
-        assert!(server_is_local("http://127.0.0.1:6767"));
-        assert!(server_is_local("http://localhost:6767/omni"));
-        assert!(!server_is_local("https://omni.example.com"));
-        assert!(!server_is_local("not a url"));
-    }
-
-    #[test]
-    fn sandbox_labels_follow_the_web() {
+        assert!(
+            server_is_local("http://127.0.0.1:6767")
+                && server_is_local("http://localhost:6767/omni")
+        );
+        assert!(!server_is_local("https://omni.example.com") && !server_is_local("not a url"));
         assert_eq!(sandbox_label(Some("e2b")), "E2B Sandbox");
         assert_eq!(sandbox_label(Some("acme")), "Acme Sandbox");
         assert_eq!(sandbox_label(None), "New Sandbox");

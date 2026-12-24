@@ -11,8 +11,6 @@ The Electron app and the web-based iOS shell live separately under `web/`.
   `todo.md` for the working list. Start with **Active work and remaining verification**,
   **Open**, **Needs you** and **Done, waiting for your check**. The dated entries are history.
   Those files and `HANDOFF-local.md` stay local.
-- [Native follow-ups](follow-ups.md) is the tracked backlog. It separates app work, browser
-  work, server dependencies, product decisions and completed items.
 - The [feature map](../../../feature-map/README.md) and the sources in `web/` document
   upstream behavior. Check the current implementation before relying on an old status note.
 
@@ -55,7 +53,7 @@ are relative to `OmnigentUI/Sources/OmnigentUIComponents`.
 | Chat | `Transcript/Table/` contains the Mac table and mobile collection views. See `Markdown/`, `Composer/` and `Decisions/` for text, queued messages and requests awaiting input. |
 | Right sidebar | `Inspector/InspectorChrome.swift` keeps the conversation mounted. `InspectorColumnRelay.swift` connects the column to the shell. `Adaptive/SidebarSlide.swift` handles Mac transitions. `OmnigentWorkspaceUI` owns the file tree and its controls. |
 | Terminal | `OmnigentTerminalStores` handles session I/O. `OmnigentTerminalUI` owns appearance, input and Ghostty surfaces. [fetch-ghostty.sh](../scripts/fetch-ghostty.sh) applies the ordered [patches](../scripts/ghostty-patches) to pinned source. Vendor output is generated. |
-| Browsers | `OmnigentBrowser` owns local tabs and profiles. The Developer ID Mac build runs CEF in a separate [OWL web host](../Packages/OmnigentWebLayer/DESIGN.md). The App Store build uses WebKit. `OmnigentRemoteBrowser` handles streamed frames and input for a [remote browser](remote-browser-design.md). The [agent-side host](../../../browser-host) is separate from the Mac web host. |
+| Browsers | `OmnigentBrowser` owns local tabs and profiles. The Developer ID Mac build runs CEF in a separate [OWL web host](../Packages/OmnigentWebLayer/DESIGN.md). The App Store build uses WebKit. `OmnigentRemoteBrowser` handles streamed frames and input for a remote browser. The [agent-side host](../../../browser-host) is separate from the Mac web host. |
 
 ## Testing and builds
 

@@ -1,10 +1,6 @@
 public import Foundation
 
-/// Frame pacing over a run of display refreshes, from the time between frames the main thread
-/// delivered: frame rate, long frames, hitch time and the worst frame.
-///
-/// A frame is a hitch when it arrives more than half a refresh late; its hitch time is how much
-/// longer than one refresh it took. The hitch-time ratio is hitch milliseconds per second.
+/// Frame pacing over a run of display refreshes.
 nonisolated public struct FrameStats: Sendable, Equatable {
   /// Frames delivered.
   public private(set) var frames = 0
@@ -25,16 +21,12 @@ nonisolated public struct FrameStats: Sendable, Equatable {
   /// The shortest refresh interval the display asked for, in seconds; 0 before the first frame.
   public private(set) var refresh: TimeInterval = 0
 
-  /// Jitter allowed above each threshold, so a frame on time is not counted as long.
   static let tolerance: TimeInterval = 0.001
 
   /// Creates empty stats.
   public init() {}
 
   /// Adds one frame.
-  /// - Parameters:
-  ///   - interval: Seconds since the previous frame.
-  ///   - expected: The refresh interval the display expected for it.
   public mutating func record(interval: TimeInterval, expected: TimeInterval) {
     guard interval > 0, expected > 0 else { return }
     frames += 1

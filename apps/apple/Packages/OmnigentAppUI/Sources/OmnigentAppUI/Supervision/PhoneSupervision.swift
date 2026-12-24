@@ -12,21 +12,12 @@
   public import UIKit
   public import UserNotifications
 
-  /// Phone supervision without server push: actionable notifications for what needs the user,
-  /// from the core's events while the app runs or was just backgrounded, and from a
-  /// `BGAppRefreshTask` poll of attention after that.
-  ///
-  /// Approve, Deny and Reply re-check the request through the core before answering it
-  /// (``SupervisionActionRouter``). Install it from the app delegate's
-  /// `application(_:didFinishLaunchingWithOptions:)`, so actions and refresh tasks that launch
-  /// the app in the background reach it.
+  /// Phone supervision without server push.
   @Observable
   public final class PhoneSupervision: NSObject {
     /// The `BGTaskSchedulerPermittedIdentifiers` entry.
     public static let refreshTaskIdentifier = "ai.omnigent.attention-refresh"
-    /// How long after backgrounding the app keeps its streams to notify from live events.
     static let backgroundGrace: Duration = .seconds(25)
-    /// The earliest next background poll.
     static let refreshInterval: TimeInterval = 15 * 60
     static let ledgerKey = "omnigent.supervision.ledger"
 
@@ -44,7 +35,6 @@
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let connections: SupervisionConnections
     @ObservationIgnored private var ledger: SupervisionLedger
-    /// Connections opened for background work when no scene had one.
     @ObservationIgnored private var headless: [String: ServerSession] = [:]
     @ObservationIgnored private let logger = Logger(
       subsystem: "ai.omnigent.ios", category: "supervision")
@@ -85,8 +75,7 @@
       logger.notice("Notification permission: \(self.authorization.rawValue, privacy: .public)")
     }
 
-    /// A scene signed in: actions may use its connection, the core may notify, and permission
-    /// is asked for the first time.
+    /// A scene signed in.
     public func didSignIn(_ connection: ConnectionStore) async {
       connections.register(connection)
       logger.notice("Supervising a signed-in connection")
@@ -115,14 +104,12 @@
 
     /// Whether notifications may be shown.
     public var isAllowed: Bool {
-      authorization == .authorized || authorization == .provisional
-        || authorization == .ephemeral
+      authorization == .authorized || authorization == .provisional || authorization == .ephemeral
     }
 
     // MARK: - Delivery
 
-    /// Posts what the core decided to notify for `connection`: each request a session now
-    /// waits on (re-read through the core), and turn ends.
+    /// Posts what the core decided to notify for `connection`.
     public func deliverPending(from connection: ConnectionStore) async {
       guard let notifications = connection.notifications, isAllowed,
         let server = connection.supervisedServerURL
@@ -130,8 +117,7 @@
       for notification in notifications.take() {
         switch notification.kind {
         case .approval:
-          await notifyDecisions(
-            in: [notification.sessionId], connection: connection)
+          await notifyDecisions(in: [notification.sessionId], connection: connection)
         case .completed, .failed:
           let kind: SupervisionKind = notification.kind == .failed ? .failed : .completed
           guard preferences.isEnabled(kind) else { continue }
@@ -144,8 +130,7 @@
       }
     }
 
-    /// Notifies every request the connection's sessions wait on and that was not notified yet:
-    /// the poll, run on backgrounding and from the refresh task.
+    /// Notifies every request the connection's sessions wait on and that was not notified yet.
     public func sweep(_ connection: ConnectionStore) async {
       guard isAllowed else { return }
       let list = connection.sessionList
@@ -161,18 +146,16 @@
 
     private func notifyDecisions(in sessionIDs: [String], connection: ConnectionStore) async {
       for sessionID in sessionIDs {
-        let contents: [SupervisionContent]
         do {
-          contents = try await SupervisionNotifier.decisions(
+          let contents = try await SupervisionNotifier.decisions(
             in: sessionID, openSessionID: sessionID,
             sessionTitle: connection.sessionList.session(sessionID)?.title, source: connection,
             isEnabled: preferences.isEnabled)
+          for content in contents where ledger.admit(content) {
+            if !(await post(content)) { ledger.forget(content) }
+          }
         } catch {
           report("Could not read the requests of a session: \(error.message)")
-          continue
-        }
-        for content in contents where ledger.admit(content) {
-          if !(await post(content)) { ledger.forget(content) }
         }
       }
       defaults.set(ledger.entries, forKey: Self.ledgerKey)
@@ -203,17 +186,14 @@
 
     /// Mirrors the attention badge on the app icon.
     public func setBadge(_ count: Int) async {
-      do {
-        try await UNUserNotificationCenter.current().setBadgeCount(count)
-      } catch {
+      do { try await UNUserNotificationCenter.current().setBadgeCount(count) } catch {
         report("The app badge could not be set: \(error.localizedDescription)")
       }
     }
 
     // MARK: - Background
 
-    /// The scene went to the background: notify what is pending now, keep the streams for a
-    /// short grace period so new requests still notify from live events, and schedule the poll.
+    /// The scene went to the background.
     public func didEnterBackground(_ connection: ConnectionStore) {
       scheduleRefresh()
       let application = UIApplication.shared
@@ -221,16 +201,10 @@
       let work = Task { [weak self] in
         guard let self else { return }
         await sweep(connection)
-        do {
-          try await Task.sleep(for: Self.backgroundGrace)
-        } catch {
-          return
-        }
+        guard (try? await Task.sleep(for: Self.backgroundGrace)) != nil else { return }
         await deliverPending(from: connection)
       }
-      taskID = application.beginBackgroundTask(withName: "Omnigent attention") {
-        work.cancel()
-      }
+      taskID = application.beginBackgroundTask(withName: "Omnigent attention") { work.cancel() }
       Task {
         await work.value
         application.endBackgroundTask(taskID)
@@ -241,27 +215,18 @@
     public func scheduleRefresh() {
       let request = BGAppRefreshTaskRequest(identifier: Self.refreshTaskIdentifier)
       request.earliestBeginDate = Date(timeIntervalSinceNow: Self.refreshInterval)
-      do {
-        try BGTaskScheduler.shared.submit(request)
-      } catch {
+      do { try BGTaskScheduler.shared.submit(request) } catch {
         report("The background refresh could not be scheduled: \(error.localizedDescription)")
       }
     }
 
     private func run(_ task: BGTask) {
       scheduleRefresh()
-      let work = Task { [weak self] () -> Bool in
-        guard let self else { return false }
-        return await poll()
-      }
+      let work = Task { [weak self] in await self?.poll() ?? false }
       task.expirationHandler = { work.cancel() }
-      Task {
-        let success = await work.value
-        task.setTaskCompleted(success: success)
-      }
+      Task { task.setTaskCompleted(success: await work.value) }
     }
 
-    /// One background poll: refresh the session list through the core, then sweep it.
     func poll() async -> Bool {
       guard let server = lastServerURL(), let connection = await connection(for: server) else {
         return false
@@ -269,11 +234,7 @@
       let applied = connection.eventsApplied
       connection.core?.refreshSessions()
       for _ in 0..<40 where connection.eventsApplied == applied {
-        do {
-          try await Task.sleep(for: .milliseconds(250))
-        } catch {
-          return false
-        }
+        guard (try? await Task.sleep(for: .milliseconds(250))) != nil else { return false }
       }
       await sweep(connection)
       return true
@@ -281,7 +242,6 @@
 
     // MARK: - Actions
 
-    /// A signed-in connection to `serverURL`: a scene's, or one opened with the saved sign-in.
     func connection(for serverURL: String) async -> ConnectionStore? {
       if let connection = connections.connection(for: serverURL) { return connection }
       let key = SupervisionConnections.key(serverURL)
@@ -314,6 +274,22 @@
       }
     }
 
+    func handle(
+      identifier: String, text: String?, payload read: Result<SupervisionPayload, SupervisionError>
+    ) async {
+      let payload: SupervisionPayload
+      do { payload = try read.get() } catch {
+        report("Ignored a notification: \(error.message)")
+        return
+      }
+      if identifier == UNNotificationDefaultActionIdentifier {
+        pendingOpen = payload
+        return
+      }
+      guard let action = SupervisionAction(rawValue: identifier) else { return }
+      await perform(action, text: text, payload: payload)
+    }
+
     func report(_ message: String) {
       lastError = message
       logger.error("\(message, privacy: .public)")
@@ -325,14 +301,12 @@
     nonisolated public func userNotificationCenter(
       _ center: UNUserNotificationCenter, willPresent notification: UNNotification,
       withCompletionHandler completionHandler:
-        @escaping (UNNotificationPresentationOptions) ->
-        Void
+        @escaping (UNNotificationPresentationOptions) -> Void
     ) {
       completionHandler([.banner, .list, .sound])
     }
 
-    /// Opens the session on a tap, or runs Approve, Deny or Reply. The completion handler is
-    /// called on the main thread: UIKit snapshots the app from it.
+    /// Opens the session on a tap, or runs Approve, Deny or Reply.
     nonisolated public func userNotificationCenter(
       _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
       withCompletionHandler completionHandler: @escaping @Sendable () -> Void
@@ -346,26 +320,6 @@
         await handle(identifier: identifier, text: text, payload: payload)
         completionHandler()
       }
-    }
-  }
-
-  extension PhoneSupervision {
-    func handle(
-      identifier: String, text: String?, payload read: Result<SupervisionPayload, SupervisionError>
-    ) async {
-      let payload: SupervisionPayload
-      do {
-        payload = try read.get()
-      } catch {
-        report("Ignored a notification: \(error.message)")
-        return
-      }
-      if identifier == UNNotificationDefaultActionIdentifier {
-        pendingOpen = payload
-        return
-      }
-      guard let action = SupervisionAction(rawValue: identifier) else { return }
-      await perform(action, text: text, payload: payload)
     }
   }
 
@@ -431,8 +385,7 @@
       session.flatMap { $0.isSignedIn ? $0.connection : nil }
     }
 
-    /// Publishes settings and pairing commands. A disconnected paired workspace can temporarily
-    /// replace the sign-in screen with a prompt to scan a new code.
+    /// Publishes settings and pairing commands.
     public func update(_ context: inout NativeViewContext, session: ServerSession?) -> UIView? {
       self.session = session
       context.pairingSource = { [weak self] in
@@ -535,17 +488,18 @@
     private func reconnectPrompt() -> NativeView {
       let column = NativeStack(spacing: 14, insets: .init(24), alignment: .center)
       column.appendSpace()
-      column.append(contentIcon("laptopcomputer", size: 42))
-      column.append(context.formHeading("Reconnect to your Mac"))
-      column.append(context.formDetail("Scan the sharing code in Omnigent on your signed-in Mac."))
       let scan = ContentAction("Scan Pairing Code", in: context) { [weak self] in self?.scan() }
       scan.configuration = .filled()
       scan.configuration?.title = "Scan Pairing Code"
-      column.append(scan.named("scan-pairing-code"))
-      column.append(
+      for view in [
+        contentIcon("laptopcomputer", size: 42),
+        context.formHeading("Reconnect to your Mac"),
+        context.formDetail("Scan the sharing code in Omnigent on your signed-in Mac."),
+        scan.named("scan-pairing-code"),
         ContentAction("Use another connection", in: context) { [weak self] in
           self?.choosePairedWorkspace(false)
-        }.named("choose-connection"))
+        }.named("choose-connection"),
+      ] { column.append(view) }
       column.appendSpace()
       return column
     }
@@ -561,77 +515,62 @@
 
     /// Validates a Camera link and waits for explicit confirmation before connecting.
     public func openPairingCode(_ url: URL) {
-      let code: PairingCode
+      let confirmation: PairingConfirmation
       do {
-        code = try PairingCode(parsing: url.absoluteString)
+        confirmation = try PairingCode(parsing: url.absoluteString).confirmation(validator: .app)
       } catch .notAPairingCode {
         return
       } catch {
         showPairingError(error.message, url: url)
         return
       }
-      do {
-        let confirmation = try code.confirmation(validator: .app)
-        guard session != nil else {
-          pendingPairing = url
-          return
-        }
-        let sheet = context.presentSheet("Pairing code", showsDone: false) { [weak self] sheet in
-          PairingConfirmationView(
-            confirmation: confirmation,
-            connect: {
-              self?.session?.signIn.connect(confirmation.serverURL)
-              sheet.dismiss()
-            }, cancel: sheet.dismiss
-          ).makeView(options: sheet.phoneAuthOptions)
-        }
-        pendingPairing = sheet == nil ? url : nil
-      } catch {
-        showPairingError(error.message, url: url)
-      }
-    }
-
-    private func showPairingError(_ message: String, url: URL) {
-      guard let anchor = context.presentationAnchor, anchor.window != nil else {
+      guard session != nil else {
         pendingPairing = url
         return
       }
-      pendingPairing = nil
-      let alert = UIAlertController(title: "Pairing code", message: message, preferredStyle: .alert)
-      alert.addAction(UIAlertAction(title: "OK", style: .cancel))
-      anchor.presentFromFront(alert)
+      let sheet = context.presentSheet("Pairing code", showsDone: false) { [weak self] sheet in
+        PairingConfirmationView(
+          confirmation: confirmation,
+          connect: {
+            self?.session?.signIn.connect(confirmation.serverURL)
+            sheet.dismiss()
+          }, cancel: sheet.dismiss
+        ).makeView(options: sheet.phoneAuthOptions)
+      }
+      pendingPairing = sheet == nil ? url : nil
+    }
+
+    private func showPairingError(_ message: String, url: URL) {
+      pendingPairing = context.acknowledge("Pairing code", message: message) ? nil : url
     }
   }
 
-  /// Notification permission, delivery controls and any failure reported by the app's coordinator.
   struct PhoneNotificationSettingsView {
     let supervision: PhoneSupervision
 
     func makeView(in context: NativeViewContext) -> NativeView {
       let form = NativeStack(spacing: 18, insets: .init(16))
       form.append(ObservedContent { permissionSection(in: context) })
-      let notify = context.formSection("Notify when")
-      notify.append(toggle("Approval requests", .approval, in: context))
-      notify.append(toggle("Questions", .question, in: context))
-      notify.append(toggle("Finished turns", .completed, in: context))
-      notify.append(toggle("Failed turns", .failed, in: context))
-      notify.append(
-        context.formDetail(
-          """
-          Approve needs Face ID, Touch ID or your passcode. Omnigent checks that a request \
-          is still waiting before it answers. Notifications arrive while Omnigent is open or \
-          recently used, and from periodic background checks. Instant alerts while it is \
-          closed need server push.
-          """))
+      let kinds: [(String, SupervisionKind)] = [
+        ("Approval requests", .approval), ("Questions", .question),
+        ("Finished turns", .completed), ("Failed turns", .failed),
+      ]
+      let notify = context.formSection(
+        "Notify when",
+        views: kinds.map { toggle($0.0, $0.1, in: context) } + [
+          context.formDetail(
+            "Approve needs Face ID, Touch ID or your passcode. Omnigent checks that a request "
+              + "is still waiting before it answers. Notifications arrive while Omnigent is open "
+              + "or recently used, and from periodic background checks. Instant alerts while it "
+              + "is closed need server push.")
+        ])
       form.append(notify)
       form.append(
         ObservedContent {
-          guard let error = supervision.lastError else { return nil }
-          return context.formSection(
-            "Last problem",
-            views: [
-              context.formDetail(error).named("notifications.last-error")
-            ])
+          supervision.lastError.map {
+            context.formSection(
+              "Last problem", views: [context.formDetail($0).named("notifications.last-error")])
+          }
         })
       form.attachmentDidChange = { visible in
         if visible { Task { await supervision.refreshAuthorization() } }
@@ -641,10 +580,7 @@
 
     private func permissionSection(in context: NativeViewContext) -> NativeView {
       let section = context.formSection(
-        "Permission",
-        views: [
-          contentLabel(permission, font: context.font(.body))
-        ])
+        "Permission", views: [contentLabel(permission, font: context.font(.body))])
       switch supervision.authorization {
       case .notDetermined:
         section.append(
@@ -666,11 +602,12 @@
     private func toggle(
       _ title: String, _ kind: SupervisionKind, in context: NativeViewContext
     ) -> NativeView {
-      let enabled = NativeValue(
-        get: { supervision.preferences.isEnabled(kind) },
-        set: { supervision.preferences.set(kind, enabled: $0) })
-      return ContentToggle(
-        title, isOn: enabled, identifier: "notifications.\(kind.rawValue)", in: context)
+      ContentToggle(
+        title,
+        isOn: NativeValue(
+          get: { supervision.preferences.isEnabled(kind) },
+          set: { supervision.preferences.set(kind, enabled: $0) }),
+        identifier: "notifications.\(kind.rawValue)", in: context)
     }
 
     private var permission: String {
@@ -749,9 +686,7 @@
             openWorkspace(link)
           }
         },
-        disconnect: { [self] origin in
-          disconnect(origin)
-        },
+        disconnect: disconnect,
         forget: { [self] origin in
           guard let url = URL(string: origin) else { return }
           disconnect(origin)
@@ -813,10 +748,11 @@
       let connection = ConnectionStore(services: .pairedWorkspace(link), config: config)
       let session = ServerSession(
         connection: connection, pairedSandbox: PairedSandboxChrome(link: link))
+      let isCurrentPairing: @MainActor () -> Bool = {
+        PhoneRelayPairingController.shared.pairing(for: link.serverURL)?.id == pairing.id
+      }
       session.signIn.pairedConnect = { [weak connection, weak session] url in
-        guard url == link.serverURL.absoluteString,
-          PhoneRelayPairingController.shared.pairing(for: link.serverURL)?.id == pairing.id,
-          let core = connection?.core
+        guard url == link.serverURL.absoluteString, isCurrentPairing(), let core = connection?.core
         else { throw CoreError.InvalidState(message: "Scan the current sharing code on your Mac.") }
         let reply: PairedWorkspaceReply
         do {
@@ -843,10 +779,9 @@
         return try await core.connectPairedWorkspace(server: identity.connectedServer)
       }
       session.signIn.pairedDisconnect = {
-        guard let origin = PhoneRelayLink.origin(for: link.serverURL),
-          PhoneRelayPairingController.shared.pairing(for: link.serverURL)?.id == pairing.id
-        else { return }
-        PhoneRelayPairingController.shared.disconnect(origin)
+        if isCurrentPairing(), let origin = PhoneRelayLink.origin(for: link.serverURL) {
+          PhoneRelayPairingController.shared.disconnect(origin)
+        }
       }
       return session
     }

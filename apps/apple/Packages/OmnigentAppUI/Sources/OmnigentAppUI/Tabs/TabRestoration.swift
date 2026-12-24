@@ -8,15 +8,12 @@ import OmnigentTerminalStores
 import OmnigentTerminalUI
 public import OmnigentUIComponents
 
-/// Persistence and cleanup shared by standalone pages and window-owned tab restoration.
 enum TabRestoration {
-  /// Saves each window's view, refreshing cached titles and browser states for edited groups.
   static func state(
     _ tabs: SessionTabGroups, session: ServerSession, browser: (any BrowserTabHosting)?
   ) throws -> TabWindowState {
-    var groups: [String: TabGroupState] = [:]
-    for (sessionID, group) in tabs.groups {
-      groups[sessionID] = TabGroupState(
+    let groups = try tabs.groups.mapValues { group in
+      TabGroupState(
         snapshot: group.changedAt == nil
           ? group.snapshot : try snapshot(group, session: session, browser: browser),
         changedAt: group.changedAt)
@@ -24,8 +21,6 @@ enum TabRestoration {
     return TabWindowState(page: tabs.page, groups: groups)
   }
 
-  /// One session's tabs for another window that shows the session for the first time. A page
-  /// whose state does not encode keeps its last saved state.
   static func groupState(
     _ sessionID: String, of tabs: SessionTabGroups, session: ServerSession,
     browser: (any BrowserTabHosting)?
@@ -42,7 +37,6 @@ enum TabRestoration {
     }
   }
 
-  /// A group's tabs to save, with fresh titles and browser states.
   static func snapshot(
     _ tabs: TabStore, session: ServerSession, browser: (any BrowserTabHosting)?
   ) throws -> TabWindowSnapshot {
@@ -59,8 +53,7 @@ enum TabRestoration {
       }
       if case .browser(let id) = tab.content, let state = try browser?.snapshot(of: id) {
         tab.browserState = state
-      }
-      if case .remoteBrowser(let sessionID, let tabID) = tab.content,
+      } else if case .remoteBrowser(let sessionID, let tabID) = tab.content,
         let store = session.remoteBrowsers?.existingStore(sessionID: sessionID, tabID: tabID)
       {
         tab.browserState = try RemoteBrowserTabRecord(
@@ -72,8 +65,6 @@ enum TabRestoration {
     return snapshot
   }
 
-  /// Closes the remote tab behind a closing remote browser tab, keeping its last URL so Reopen
-  /// Closed Tab can offer to open it again.
   static func closeRemoteTab(
     _ tab: AppTab, in remoteBrowsers: RemoteBrowserTabs?, persistence: TabPersistence?,
     encode: (RemoteBrowserTabRecord) throws -> Data = { try $0.encoded() }
@@ -95,16 +86,13 @@ enum TabRestoration {
       }
     }
     Task {
-      do {
-        try await remoteBrowsers.close(sessionID: sessionID, tabID: tabID)
-      } catch {
+      do { try await remoteBrowsers.close(sessionID: sessionID, tabID: tabID) } catch {
         persistence?.reportIssue("The remote browser tab could not be closed: \(error)")
       }
     }
     return tab
   }
 
-  /// Closes a closing browser tab's page and keeps its final state for Reopen Closed Tab.
   static func closePage(
     of tab: AppTab, in browser: (any BrowserTabHosting)?, persistence: TabPersistence?
   ) -> AppTab {
@@ -113,7 +101,6 @@ enum TabRestoration {
     do {
       if let state = try browser.close(id) { tab.browserState = state }
     } catch {
-      // The page is closed either way; Reopen Closed Tab falls back to the last saved state.
       persistence?.reportIssue("A closed page's history could not be kept: \(error)")
     }
     return tab
@@ -122,7 +109,6 @@ enum TabRestoration {
 
 // MARK: - Restoration Binding
 
-/// Restores one window's tabs when its authenticated account changes.
 struct TabRestorationBinding {
   let session: ServerSession
   let context: TabWindowContext
@@ -134,7 +120,6 @@ struct TabRestorationBinding {
     var confirmedSingleUser: Bool
   }
 
-  /// The connected server, or the one whose saved sessions show offline.
   var scope: Scope? { Self.scope(for: session) }
 
   static func scope(for session: ServerSession) -> Scope? {
@@ -150,7 +135,6 @@ struct TabRestorationBinding {
     return Scope(server: server, viewerID: viewer, confirmedSingleUser: false)
   }
 
-  /// The lifetime of the workspace, independent of selection, layout and view replacement.
   func observe(navigation: WindowPageSelection? = nil) async {
     guard !Task.isCancelled else { return }
     async let activity: Void = observeActivity()
@@ -176,7 +160,6 @@ struct TabRestorationBinding {
         lifecycle.suspendMissing(missing)
         previousMissing = missing
       }
-      // Reopen restored streams in this turn, before the next server event can arrive.
       let wanted = session.tabs.liveSessionIDs
       if live != wanted {
         live = wanted
@@ -186,12 +169,9 @@ struct TabRestorationBinding {
     await activity
   }
 
-  /// Keep status updates independent of the tab strip's visibility and rendering.
   private func observeActivity() async {
     let changes = Observations {
-      session.tabs.current.map { store in
-        (store, store.busyIDs(session: session, browser: context.browser))
-      }
+      session.tabs.current.map { ($0, $0.busyIDs(session: session, browser: context.browser)) }
     }
     for await change in changes {
       guard !Task.isCancelled else { return }
@@ -209,13 +189,10 @@ struct TabRestorationBinding {
       return
     }
     guard scope != bound else { return }
-    let server = scope.server
-    let viewer = scope.viewerID
-    let tabs = session.tabs
-    let browser = context.browser
-    let window = context.window
-    let persistence = context.persistence
-    let remoteBrowsers = session.remoteBrowsers
+    let (server, viewer) = (scope.server, scope.viewerID)
+    let (tabs, browser, window, persistence, remoteBrowsers) = (
+      session.tabs, context.browser, context.window, context.persistence, session.remoteBrowsers
+    )
     let adopted = persistence?.adoptSingleUserHistory(
       server: server, viewerID: viewer, confirmed: scope.confirmedSingleUser)
     if let old = bound, old.server == server, old.viewerID == viewer {
@@ -223,16 +200,14 @@ struct TabRestorationBinding {
       bound = scope
       return
     }
-    if let old = tabs.savedTabAccount, old.server != server || old.viewer != viewer {
-      unbind()
-    }
+    if let old = tabs.savedTabAccount, old.server != server || old.viewer != viewer { unbind() }
     tabs.savedTabAccount = (server, viewer)
     tabs.willClose = { tab in
       TabRestoration.closeRemoteTab(
         TabRestoration.closePage(of: tab, in: browser, persistence: persistence),
         in: remoteBrowsers, persistence: persistence)
     }
-    tabs.pageInUse = { [weak browser] id in browser?.isPageShown(id, outside: window) ?? false }
+    tabs.pageInUse = { [weak browser] in browser?.isPageShown($0, outside: window) ?? false }
     browser?.attach(window: window, tabs: tabs)
     browser?.attachDesignRequests(window: window, outbox: session.designOutbox)
     bound = scope
@@ -255,21 +230,17 @@ struct TabRestorationBinding {
   }
 
   private func register(_ persistence: TabPersistence, for scope: Scope) -> SidebarDestination? {
-    let server = scope.server
-    let viewer = scope.viewerID
-    let tabs = session.tabs
-    let browser = context.browser
-    let window = context.window
-    let remoteBrowsers = session.remoteBrowsers
+    let (server, viewer) = (scope.server, scope.viewerID)
+    let (tabs, browser, window, remoteBrowsers, connection) = (
+      session.tabs, context.browser, context.window, session.remoteBrowsers, session.connection
+    )
     let saved = persistence.claim(window: window, server: server, viewerID: viewer)
-    let connection = session.connection
     if let connected = connection.connectedServer, connected.baseUrl == server,
-      connected.userId == viewer,
-      connection.sessionList.isLoaded, !connection.isShowingSavedList, !connection.isOffline
+      connected.userId == viewer, connection.sessionList.isLoaded, !connection.isShowingSavedList,
+      !connection.isOffline
     {
       persistence.reconcileUnavailable(
-        connection.sessionList.archivedByID, server: server,
-        viewerID: viewer)
+        connection.sessionList.archivedByID, server: server, viewerID: viewer)
     }
     tabs.loadSaved = {
       persistence.savedTabs(session: $0, server: server, for: window, viewerID: viewer)
@@ -283,22 +254,18 @@ struct TabRestorationBinding {
     persistence.register(
       window: window, server: server, viewerID: viewer,
       snapshot: { try TabRestoration.state(tabs, session: session, browser: browser) },
-      group: { sessionID in
-        TabRestoration.groupState(sessionID, of: tabs, session: session, browser: browser)
-      })
-    let release: @MainActor (AppTab) -> Void = { [weak persistence] tab in
+      group: { TabRestoration.groupState($0, of: tabs, session: session, browser: browser) })
+    persistence.connectTabs(tabs, window: window, server: server, viewerID: viewer) {
+      [weak persistence] tab in
       if case .remoteBrowser(let sessionID, let tabID) = tab.content {
         remoteBrowsers?.detach(sessionID: sessionID, tabID: tabID)
       } else {
         _ = TabRestoration.closePage(of: tab, in: browser, persistence: persistence)
       }
     }
-    persistence.connectTabs(
-      tabs, window: window, server: server, viewerID: viewer, release: release)
     tabs.restoreUntouchedGroups()
     return saved
   }
-
 }
 
 extension ServerSession {
@@ -313,11 +280,7 @@ extension ServerSession {
 
 // MARK: - Tab Adapter
 
-/// Builds the strip's state from the window's tabs and the stores behind them: session titles
-/// and attention from the session list, terminal names and activity from the terminal stores,
-/// page titles and loading from the browser host.
 enum TabAdapter {
-  /// The strip's state.
   static func state(
     _ tabs: TabStore, session: ServerSession, browser: (any BrowserTabHosting)?, issue: String?
   ) -> TabsState {
@@ -337,7 +300,6 @@ enum TabAdapter {
       issue: issue, split: tabs.splitState, paneLayout: layout)
   }
 
-  /// One tab.
   static func item(
     _ tab: AppTab, session: ServerSession, browser: (any BrowserTabHosting)?,
     sideChats: SideChatNumbers? = nil
@@ -362,11 +324,21 @@ enum TabAdapter {
       item.title =
         store?.controllers[terminalID]?.title ?? row?.terminal.displayLabel ?? tab.title
         ?? "Terminal"
-      item.subtitle = session.connection.sessionList.sessionWithoutActivity(sessionID)?.title
+      item.subtitle = session.connection.sessionList.title(of: sessionID)
       item.status = row.map(terminalStatus) ?? .none
       item.canDuplicate = false
-    case .pullRequest, .remoteBrowser:
-      resourceItem(&item, tab: tab, session: session)
+    case .pullRequest(let sessionID, let url, let commit):
+      if let url, let address = URL(string: url) {
+        let title = "PR #" + address.lastPathComponent
+        item.title = tab.title ?? (commit.map { title + " · " + $0.prefix(7) } ?? title)
+        item.link = address
+      } else {
+        item.title = TabKind.pullRequest.label
+      }
+      item.subtitle = session.connection.sessionList.title(of: sessionID)
+      item.canDuplicate = false
+    case .remoteBrowser(let sessionID, let tabID):
+      remoteItem(&item, tab: tab, session: session, sessionID: sessionID, tabID: tabID)
     case .browser(let browserID):
       if let status = browser?.status(of: browserID) {
         item.title = pageTitle(status.title, url: status.url)
@@ -380,7 +352,6 @@ enum TabAdapter {
         item.title = tab.title ?? "Browser"
       }
     }
-    // A session's tabs follow its primary chat, which only leaves with the session.
     item.groupID = tab.content.sessionID
     item.leadsGroup = tab.content.isPrimaryChat
     if hasBrowserHandoff(tab, session: session) { item.agentControl = .needsYou }
@@ -390,9 +361,6 @@ enum TabAdapter {
     return item
   }
 
-  /// A remote browser tab: its page title and loading state from its live store.
-  /// The badge of a remote tab: the user's control first, else what the agent's DevTools proxy
-  /// reports through the host's control state.
   static func remoteAgentControl(_ control: RemoteBrowserControl?) -> TabAgentControl? {
     guard let control else { return nil }
     if control.handoff != nil { return .needsYou }
@@ -408,7 +376,7 @@ enum TabAdapter {
     _ item: inout TabItemState, tab: AppTab, session: ServerSession, sessionID: String,
     tabID: String
   ) {
-    item.subtitle = session.connection.sessionList.sessionWithoutActivity(sessionID)?.title
+    item.subtitle = session.connection.sessionList.title(of: sessionID)
     item.canDuplicate = false
     guard let store = session.remoteBrowsers?.existingStore(sessionID: sessionID, tabID: tabID)
     else {
@@ -434,8 +402,6 @@ enum TabAdapter {
     }
   }
 
-  /// Chat or Terminal for a session's chat tab, where the window's tabs carry that switch and
-  /// the session's agent has a terminal; `nil` shows no switch.
   private static func viewMode(of sessionID: String, in session: ServerSession) -> SessionViewMode?
   {
     guard SessionChromeState.isWindowHosted,
@@ -445,10 +411,8 @@ enum TabAdapter {
     return session.tabs.viewMode(sessionID)
   }
 
-  /// Chat, agent terminal, agent browser and side chat tabs: titled from their session.
   private static func sessionItem(_ item: inout TabItemState, tab: AppTab, session: ServerSession) {
-    let connection = session.connection
-    let list = connection.sessionList
+    let (connection, list) = (session.connection, session.connection.sessionList)
     guard let id = tab.content.sessionID else { return }
     let summary = list.sessionWithoutActivity(id)
     let attention = status(list.attention(of: id).state, known: summary != nil)
@@ -478,14 +442,12 @@ enum TabAdapter {
       item.canDuplicate = false
       let child = childID.flatMap(connection.openConversation)
       if child?.header?.settings?.closed == true {
-        // A side chat that has ended reads as ended, not live.
         item.status = .exited
         item.isReadOnly = true
       } else if child?.isRunning == true {
         item.status = .running
       }
     case .subagent(_, let childID):
-      // The name it was opened under (the agent list's), else its own session's title.
       item.title = subagentTitle(tab.title, childID: childID, connection: connection)
       item.subtitle = summary?.title
       item.canDuplicate = false
@@ -498,72 +460,57 @@ enum TabAdapter {
     }
   }
 
-  /// A sub-agent tab's title, never the parent chat's: what it was opened as, else its session's
-  /// title, else "Sub-agent" (the web's fallback).
   private static func subagentTitle(
     _ opened: String?, childID: String, connection: ConnectionStore
   ) -> String {
-    let titles = [
-      opened, connection.sessionList.sessionWithoutActivity(childID)?.title,
+    [
+      opened, connection.sessionList.title(of: childID),
       connection.openConversation(childID)?.header?.title,
-    ]
-    return titles.lazy.compactMap(\.self).first { !$0.isEmpty } ?? "Sub-agent"
+    ].lazy.compactMap(\.self).first { !$0.isEmpty } ?? "Sub-agent"
   }
 
-  /// Reads a chat tab's status line for its tooltip, in the tab's own body: the shell building
-  /// the strip's state then does not redraw for the session's header, decisions and sections.
   static func statusDetails(_ session: ServerSession) -> TabStatusDetails {
     TabStatusDetails(owner: session) { tabID in
       guard case .chat(let id) = session.tabs.tab(tabID)?.tab.content,
         let conversation = session.connection.openConversation(id)
       else { return nil }
-      let summary = session.connection.sessionList.sessionWithoutActivity(id)
-      return ConversationAdapter.statusLine(conversation, summary: summary).text
+      return ConversationAdapter.statusLine(
+        conversation, summary: session.connection.sessionList.sessionWithoutActivity(id)
+      ).text
     }
   }
 
-  /// The title worth saving for a tab, so a restored strip shows it before content loads.
   static func cachedTitle(
     _ tab: AppTab, session: ServerSession, browser: (any BrowserTabHosting)?
   ) -> String? {
     switch tab.content {
     case .grid: tab.title
-    case .newTab, .newSession, .nestedSession, .inbox, .canvas, .automations, .workflows, .usage,
-      .project,
-      .agentBrowser:
-      nil
     case .chat, .terminal, .harness, .sideChat, .sideChatSession, .subagent, .browser,
       .remoteBrowser, .pullRequest, .extensionPage:
       item(tab, session: session, browser: browser).title
+    default: nil
     }
   }
 
-  /// A page's title, else its host (without `www.`), else "Browser"; never blank.
   static func pageTitle(_ title: String, url: URL?) -> String {
-    let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmed = title.trimmedText
     if !trimmed.isEmpty { return trimmed }
     guard var host = url?.host(percentEncoded: false), !host.isEmpty else { return "Browser" }
     if host.hasPrefix("www.") { host.removeFirst(4) }
     return host
   }
 
-  /// A session tab's context line: the agent's display name and the project folder, for
-  /// example `Claude Code · omnigent`; never the raw agent id.
   static func context(_ summary: OmnigentCoreFFI.SessionSummary) -> String? {
-    // The workspace belongs to the session's host. Building its label must not resolve a local URL.
     let folder = String(summary.workspace.split(separator: "/").last ?? "")
     let shown = [agentDisplayName(summary.agentName), folder].filter { !$0.isEmpty && $0 != "/" }
     return shown.isEmpty ? nil : shown.joined(separator: " \u{00B7} ")
   }
 
-  /// A readable agent name: a known harness's label ("codex-native" is "Codex"), else the name
-  /// with its separators as spaces ("tabs_fixture_agent" is "Tabs fixture agent").
   static func agentDisplayName(_ raw: String) -> String {
-    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmed = raw.trimmedText
     guard !trimmed.isEmpty else { return "" }
     let harness = HarnessAppearance(harness: trimmed)
     if harness.identifier != "fallback" { return harness.label }
-    // A name that already reads as words keeps its own capitals.
     guard trimmed.contains(where: { $0 == "_" || $0 == "-" }), !trimmed.contains(" ") else {
       return trimmed
     }
@@ -571,7 +518,6 @@ enum TabAdapter {
     return words.prefix(1).uppercased() + words.dropFirst()
   }
 
-  /// A tab's status with the window's unread mark: it shows when nothing more urgent does.
   static func status(_ status: TabStatus, isUnread: Bool) -> TabStatus {
     guard isUnread else { return status }
     return switch status {
@@ -598,47 +544,21 @@ enum TabAdapter {
     case .idle, .unknown: .none
     }
   }
-}
 
-extension TabAdapter {
-  /// Whether this exact session tab has a pending human task.
   static func hasBrowserHandoff(_ tab: AppTab, session: ServerSession) -> Bool {
-    let tabID: String
-    let remote: Bool
-    switch tab.content {
-    case .browser: (tabID, remote) = (tab.id, false)
-    case .remoteBrowser(_, let id): (tabID, remote) = (id, true)
-    default: return false
-    }
-    guard let sessionID = session.tabs.tab(tab.id)?.sessionID else { return false }
+    let (tabID, remote): (String, Bool) =
+      switch tab.content {
+      case .browser: (tab.id, false)
+      case .remoteBrowser(_, let id): (id, true)
+      default: ("", false)
+      }
+    guard !tabID.isEmpty, let sessionID = session.tabs.tab(tab.id)?.sessionID else { return false }
     return session.connection.openConversation(sessionID)?.decisions.browserHandoff(
       remote: remote, tabID: tabID) != nil
   }
 }
 
-extension TabAdapter {
-  private static func resourceItem(_ item: inout TabItemState, tab: AppTab, session: ServerSession)
-  {
-    switch tab.content {
-    case .pullRequest(let sessionID, let url, let commit):
-      if let url, let address = URL(string: url) {
-        let title = "PR #" + address.lastPathComponent
-        item.title = tab.title ?? (commit.map { title + " · " + $0.prefix(7) } ?? title)
-        item.link = address
-      } else {
-        item.title = TabKind.pullRequest.label
-      }
-      item.subtitle = session.connection.sessionList.sessionWithoutActivity(sessionID)?.title
-      item.canDuplicate = false
-    case .remoteBrowser(let sessionID, let tabID):
-      remoteItem(&item, tab: tab, session: session, sessionID: sessionID, tabID: tabID)
-    default: break
-    }
-  }
-}
-
 extension TabStore {
-  /// Tracks work without observing pane focus or building the whole strip.
   func busyIDs(session: ServerSession, browser: (any BrowserTabHosting)?) -> Set<String> {
     Set(
       tabs.lazy.filter {

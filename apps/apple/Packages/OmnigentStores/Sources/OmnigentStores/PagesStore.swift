@@ -5,36 +5,25 @@ import os
 
 /// Where an Inbox reply stands.
 public enum ReplyState: Equatable, Sendable {
-  /// The reply is in flight.
   case sending
-  /// The server took it; `since` is the session's last activity when it was sent, so the
-  /// agent's answer can be told apart.
   case sent(since: Int64)
-  /// It was not sent; the draft stays.
   case failed(CoreError)
 }
 
-/// How a read of the offered pages ended.
 enum OfferedPagesRead: Equatable {
-  /// The pages were read.
   case read
-  /// The read failed; the pages last read stay.
   case failed(CoreError)
-  /// A newer read started, or the connection moved to another server or account, before it
-  /// landed; it changed nothing.
   case superseded
 }
 
-/// The top-level pages beside the sessions: which ones the server offers, Automations, Usage,
-/// and the Inbox's file comments and replies. Each failure stays with what it failed to load.
+/// The top-level pages beside the sessions.
 @Observable
 public final class PagesStore {
   private(set) var advertisedPages: ServerPages?
   private let deviceFeatures: DeviceUIFeaturePreferences
   /// Why the last read of ``offered`` failed; `nil` once one succeeds.
   public private(set) var offeredError: CoreError?
-  /// Why no pages show: the read failed and none were read before. Automations, Usage and
-  /// Canvas are then missing because of the failure, not because the server turned them off.
+  /// Why no pages show: the read failed and none were read before.
   public var offeredReadFailure: CoreError? { offered == nil ? offeredError : nil }
   /// The caller's automations.
   public private(set) var automations: CreationLoad<[Automation]> = .idle
@@ -105,15 +94,10 @@ public final class PagesStore {
   let core: ClientCore
   private let defaults: UserDefaults
   private var seenKey: String?
-  /// The comment count each session's list was read at.
   private var commentCounts: [String: UInt64] = [:]
-  /// The activity each session's latest output was read at.
   private var outputStamps: [String: Int64] = [:]
-  /// The server and account ``offered`` belongs to.
   private(set) var offeredOwner: String?
-  /// Reads of ``offered`` started so far; only the latest one lands.
   private var offeredReads = 0
-  /// The server, account and zone last recorded for agent-created automations.
   private var reportedTimezone: String?
 
   init(core: ClientCore, defaults: UserDefaults = .standard) {
@@ -124,8 +108,6 @@ public final class PagesStore {
     feeds = InboxFeedsStore(core: core, defaults: defaults)
   }
 
-  /// Reads which pages the server offers. A failure keeps the pages last read, and a read that
-  /// a newer one replaced changes nothing.
   func readOffered() async -> OfferedPagesRead {
     offeredReads += 1
     let read = offeredReads
@@ -145,8 +127,6 @@ public final class PagesStore {
     }
   }
 
-  /// Ties the offered pages to `owner`, one server and account. Another one's pages are
-  /// forgotten, and a read still in flight for them is dropped.
   func offeredBelong(to owner: String) {
     guard owner != offeredOwner else { return }
     offeredOwner = owner
@@ -202,23 +182,19 @@ public final class PagesStore {
   /// Pauses or resumes `id`.
   @discardableResult
   public func setAutomationPaused(_ id: String, _ paused: Bool) async -> Bool {
-    await writeAutomation(id) { core in
-      _ = try await core.setAutomationPaused(id: id, paused: paused)
-    }
+    await writeAutomation(id) { _ = try await $0.setAutomationPaused(id: id, paused: paused) }
   }
 
   /// Starts a run of `id` now.
   @discardableResult
   public func runAutomation(_ id: String) async -> Bool {
-    await writeAutomation(id) { core in
-      startedRuns[id] = try await core.startAutomationRun(id: id)
-    }
+    await writeAutomation(id) { startedRuns[id] = try await $0.startAutomationRun(id: id) }
   }
 
   /// Deletes `id`; its sessions stay.
   @discardableResult
   public func deleteAutomation(_ id: String) async -> Bool {
-    await writeAutomation(id) { core in try await core.deleteAutomation(id: id) }
+    await writeAutomation(id) { try await $0.deleteAutomation(id: id) }
   }
 
   /// Reads the agents and hosts an automation can use, unless they are loaded.
@@ -231,19 +207,24 @@ public final class PagesStore {
   private func writeAutomation(_ id: String?, _ operation: (ClientCore) async throws -> Void)
     async -> Bool
   {
-    if let id {
-      guard busyAutomationIDs.insert(id).inserted else { return false }
-    }
+    await writeAutomationValue(id, operation) != nil
+  }
+
+  private func writeAutomationValue<Value>(
+    _ id: String?, _ operation: (ClientCore) async throws -> Value
+  ) async -> Value? {
+    if let id { guard busyAutomationIDs.insert(id).inserted else { return nil } }
     defer { if let id { busyAutomationIDs.remove(id) } }
+    let result: Value
     do {
-      try await operation(core)
+      result = try await operation(core)
       automationError = nil
     } catch {
       automationError = coreError(error)
-      return false
+      return nil
     }
     await loadAutomations()
-    return true
+    return result
   }
 
   // MARK: Usage
@@ -255,24 +236,20 @@ public final class PagesStore {
 
   // MARK: Inbox
 
-  /// Reads the comments of every listed session whose comment count changed since its last
-  /// read, and forgets sessions that no longer have any.
+  /// Reads the comments of every listed session whose comment count changed since its last read.
   public func refreshComments(_ sessions: [SessionSummary]) async {
-    let counts = Dictionary(
-      sessions.filter { !$0.isArchived && $0.commentsCount > 0 }.map { ($0.id, $0.commentsCount) },
-      uniquingKeysWith: { first, _ in first })
+    let counts = sessions.filter { !$0.isArchived && $0.commentsCount > 0 }
+      .keyedFirst { ($0.id, $0.commentsCount) }
     await refreshInboxEntries(
       wanted: counts, values: \.comments, errors: \.commentErrors, stamps: \.commentCounts
     ) { try await core.sessionComments(sessionId: $0) }
   }
 
-  /// Reads the latest output of each of `sessions` whose activity changed since its last read,
-  /// and forgets the others.
+  /// Reads the latest output of each of `sessions` whose activity changed since its last read.
   public func refreshLatestOutputs(_ sessions: [SessionSummary]) async {
-    let wanted = Dictionary(
-      sessions.map { ($0.id, $0.updatedAt) }, uniquingKeysWith: { first, _ in first })
     await refreshInboxEntries(
-      wanted: wanted, values: \.latestOutputs, errors: \.outputErrors, stamps: \.outputStamps
+      wanted: sessions.keyedFirst { ($0.id, $0.updatedAt) }, values: \.latestOutputs,
+      errors: \.outputErrors, stamps: \.outputStamps
     ) { try await core.latestOutput(sessionId: $0) }
   }
 
@@ -338,8 +315,7 @@ public final class PagesStore {
     }
   }
 
-  /// Forgets `sessionID`'s reply state: the user edited the draft, marked it read, or the
-  /// agent answered.
+  /// Forgets `sessionID`'s reply state.
   public func clearReply(_ sessionID: String) {
     if replies[sessionID] != nil { replies[sessionID] = nil }
   }
@@ -388,71 +364,48 @@ public struct AutomationSource: Hashable, Sendable {
 }
 
 extension PagesStore {
-  /// Asks the Automations page to open a new automation from `source`.
-  public func requestAutomation(from source: AutomationSource) {
-    pendingAutomationSource = source
+  private var sharedAutomationsSlot: PagedSlot<PagesStore, Automation> {
+    PagedSlot(
+      items: \.sharedAutomations, cursor: \.sharedAutomationsCursor,
+      loading: \.isLoadingMoreSharedAutomations, error: \.automationError)
   }
+
+  /// Asks the Automations page to open a new automation from `source`.
+  public func requestAutomation(from source: AutomationSource) { pendingAutomationSource = source }
 
   /// The session the page should make an automation from, once; `nil` when none was asked.
   public func takePendingAutomationSource() -> AutomationSource? {
     defer { pendingAutomationSource = nil }
     return pendingAutomationSource
   }
-}
 
-/// The Automations reads beyond the caller's own list: Shared with me, each run's PRs, an
-/// automation's grants, the MCP services runs can start with, and which hosts take long
-/// trigger messages.
-extension PagesStore {
   /// Reads the first page of automations shared with the caller; a reload keeps the list.
   public func loadSharedAutomations() async {
-    if sharedAutomations.value == nil { sharedAutomations = .loading }
-    do {
+    await loadFirstPage(on: self, sharedAutomationsSlot) {
       let page = try await core.sharedAutomations(after: nil)
-      sharedAutomations = .loaded(page.automations)
-      sharedAutomationsCursor = page.nextCursor
-    } catch {
-      sharedAutomations = .failed(coreError(error))
+      return (page.automations, page.nextCursor)
     }
   }
 
   /// Reads the next page of shared automations, if any; a failure keeps the rows read.
   public func loadMoreSharedAutomations() async {
-    guard let cursor = sharedAutomationsCursor, !isLoadingMoreSharedAutomations else { return }
-    isLoadingMoreSharedAutomations = true
-    defer { isLoadingMoreSharedAutomations = false }
-    do {
-      let page = try await core.sharedAutomations(after: cursor)
-      let known = sharedAutomations.value ?? []
-      let ids = Set(known.map(\.id))
-      sharedAutomations = .loaded(known + page.automations.filter { !ids.contains($0.id) })
-      sharedAutomationsCursor = page.nextCursor == cursor ? nil : page.nextCursor
-    } catch {
-      automationError = coreError(error)
+    await loadNextPage(on: self, sharedAutomationsSlot, id: \.id) {
+      let page = try await core.sharedAutomations(after: $0)
+      return (page.automations, page.nextCursor)
     }
   }
 
   /// Reads the PRs `id`'s newest runs created or worked on; a failure keeps the PRs known.
   public func loadAutomationRunPullRequests(_ id: String) async {
-    do {
-      let runs = try await core.automationRunPullRequests(id: id)
-      automationRunPullRequests[id] = Dictionary(
-        runs.map { ($0.runId, $0) }, uniquingKeysWith: { first, _ in first })
-    } catch {
-      // The run rows stay without PR summaries until a later read lands.
-      return
+    if let runs = try? await core.automationRunPullRequests(id: id) {
+      automationRunPullRequests[id] = runs.keyedFirst { ($0.runId, $0) }
     }
   }
 
   /// Reads the plans `id`'s newest runs follow; a failure keeps the plans known.
   public func loadAutomationRunSteps(_ id: String) async {
-    do {
-      let runs = try await core.automationRunSteps(id: id)
-      automationRunSteps[id] = Dictionary(
-        runs.map { ($0.runId, $0) }, uniquingKeysWith: { first, _ in first })
-    } catch {
-      // The run rows stay without their tasks until a later read lands.
-      return
+    if let runs = try? await core.automationRunSteps(id: id) {
+      automationRunSteps[id] = runs.keyedFirst { ($0.runId, $0) }
     }
   }
 
@@ -474,20 +427,13 @@ extension PagesStore {
   }
 
   /// Clears the last share failure, as the sheet closes.
-  public func dismissAutomationGrantError() {
-    automationGrantError = nil
-  }
+  public func dismissAutomationGrantError() { automationGrantError = nil }
 
   private func changeGrant(_ id: String, _ write: (ClientCore) async throws -> Void) async {
-    isSavingAutomationGrant = true
-    automationGrantError = nil
-    do {
+    await performSaving(on: self, busy: \.isSavingAutomationGrant, error: \.automationGrantError) {
       try await write(core)
-    } catch {
-      automationGrantError = coreError(error)
+      await loadAutomationGrants(id)
     }
-    isSavingAutomationGrant = false
-    await loadAutomationGrants(id)
   }
 
   /// Reads the MCP services runs can start with, unless they are loaded.
@@ -497,30 +443,23 @@ extension PagesStore {
     }
   }
 
-  /// Reads which hosts deliver long session messages, unless known. A failure leaves them
-  /// unknown, so triggers keep the shorter budget.
+  /// Reads which hosts deliver long session messages, unless known.
   public func loadLongMessageHosts() async {
     if longMessageHosts.value != nil { return }
     longMessageHosts = await .fetch { Set(try await core.longMessageHosts()) }
   }
 
   /// Clears ``automationError`` after the user has seen it.
-  public func dismissAutomationError() {
-    automationError = nil
-  }
+  public func dismissAutomationError() { automationError = nil }
 
   /// Copies `automation` under a new id, then reloads the list.
   public func cloneAutomation(_ automation: Automation) async -> Automation? {
-    var copy: Automation?
-    let cloned = await writeAutomation(automation.id) { core in
-      copy = try await core.cloneAutomation(automation: automation)
+    await writeAutomationValue(automation.id) {
+      try await $0.cloneAutomation(automation: automation)
     }
-    return cloned ? copy : nil
   }
 
-  /// Records this device's time zone for the caller's agent-created automations, where the
-  /// server takes it, once per server, account and zone. A failure is logged and the next read
-  /// of the pages records it again.
+  /// Records this device's time zone for the caller's agent-created automations.
   public func reportAutomationTimezone(_ timezone: String) async {
     guard offered?.automationDefaultTimezone == true else { return }
     let key = "\(offeredOwner ?? "")\n\(timezone)"
@@ -534,14 +473,9 @@ extension PagesStore {
         "Recording the automation time zone failed: \(coreError(error).message, privacy: .public)")
     }
   }
-}
 
-private let automationTimezoneLogger = Logger(subsystem: "ai.omnigent", category: "automations")
-
-extension PagesStore {
   // MARK: - Automation Models
 
-  // The models an automation's harness can pick: a host's, or a new sandbox's preview.
   /// The ``automationModels`` key of an agent on a host.
   public static func modelsKey(agentID: String, hostID: String) -> String {
     "\(agentID)\n\(hostID)"
@@ -554,49 +488,99 @@ extension PagesStore {
 
   /// Reads the models `hostID` offers `agentID`, unless they are loaded or loading.
   public func loadAutomationModels(agentID: String, hostID: String) async {
-    let key = Self.modelsKey(agentID: agentID, hostID: hostID)
-    await loadEntry(on: self, \.automationModels, for: key, options: .once) {
-      try await core.creationModels(agentId: agentID, hostId: hostID)
-    }
+    await loadEntry(
+      on: self, \.automationModels, for: Self.modelsKey(agentID: agentID, hostID: hostID),
+      options: .once
+    ) { try await core.creationModels(agentId: agentID, hostId: hostID) }
   }
 
-  /// Reads what a new sandbox of `provider` offers `agentID`'s `harness`, unless it is loaded
-  /// or loading.
+  /// Reads what a new sandbox of `provider` offers `agentID`'s `harness`.
   public func loadAutomationSandboxModels(agentID: String, harness: String, provider: String)
     async
   {
-    let key = Self.sandboxModelsKey(agentID: agentID, provider: provider)
-    await loadEntry(on: self, \.automationSandboxModels, for: key, options: .once) {
-      try await core.sandboxModelPreview(provider: provider, harness: harness, agentId: agentID)
+    await loadEntry(
+      on: self, \.automationSandboxModels,
+      for: Self.sandboxModelsKey(agentID: agentID, provider: provider), options: .once
+    ) { try await core.sandboxModelPreview(provider: provider, harness: harness, agentId: agentID) }
+  }
+
+  /// Reads which pages the server offers.
+  @discardableResult
+  public func loadOffered() async -> CoreError? {
+    if case .failed(let error) = await readOffered() { return error }
+    return nil
+  }
+
+  /// Server pages after applying the current device's presentation choices.
+  public var offered: ServerPages? {
+    guard var pages = advertisedPages else { return nil }
+    if quickPickEnabled {
+      for flag in pages.uiFeatureDefaults {
+        guard let feature = LocalUIFeature(rawValue: flag.name) else { continue }
+        feature.apply(override(for: feature).resolved(flag.enabled), to: &pages)
+      }
     }
+    return pages
+  }
+
+  private var featureServer: String? { offeredOwner?.components(separatedBy: "\n").first }
+
+  /// The advertised feature and default, if this server supports it.
+  public func featureDefault(_ feature: LocalUIFeature) -> UiFeatureDefault? {
+    advertisedPages?.uiFeatureDefaults.first { $0.name == feature.rawValue }
+  }
+
+  /// Returns the local device override for `feature`.
+  public func override(for feature: LocalUIFeature) -> DeviceFeatureChoice {
+    guard let featureServer, let value = deviceFeatures.values[featureServer]?[feature.rawValue]
+    else { return .automatic }
+    return value ? .enabled : .disabled
+  }
+
+  /// Whether the server and this device enable QuickPick.
+  public var quickPickEnabled: Bool {
+    featureDefault(.quickPick).map { self.override(for: .quickPick).resolved($0.enabled) } ?? false
+  }
+
+  /// Whether the sidebar exposes grouping controls.
+  public var sidebarGroupingEnabled: Bool {
+    guard let flag = featureDefault(.sidebarGrouping) else { return true }
+    return quickPickEnabled
+      ? self.override(for: .sidebarGrouping).resolved(flag.enabled) : flag.enabled
+  }
+
+  /// Saves a device choice for an advertised feature.
+  public func setOverride(_ choice: DeviceFeatureChoice, for feature: LocalUIFeature) {
+    guard let featureServer, featureDefault(feature) != nil,
+      feature == .quickPick || quickPickEnabled
+    else { return }
+    var choices = deviceFeatures.values[featureServer] ?? [:]
+    choices[feature.rawValue] = choice == .automatic ? nil : (choice == .enabled)
+    deviceFeatures.save(choices, for: featureServer)
+  }
+
+  /// Restores this server's default presentation choices on this device.
+  public func clearUIFeatureOverrides() {
+    if let featureServer { deviceFeatures.save([:], for: featureServer) }
   }
 }
+
+private let automationTimezoneLogger = Logger(subsystem: "ai.omnigent", category: "automations")
 
 // MARK: - DeviceUIFeaturePreferences
 
 /// Device-local presentation choices for features the connected server advertises.
 nonisolated public enum LocalUIFeature: String, CaseIterable, Identifiable, Sendable {
-  /// Fuzzy command and session search.
   case quickPick = "quick_pick_palette"
-  /// Use the previous stack member as the automatic PR diff base.
   case stackDiff = "pull-request-stacks"
-  /// Grouping controls for the session list.
   case sidebarGrouping = "sidebar_grouping_ui"
-  /// Named grids of live sessions.
   case grids = "grid_sessions_display_ui"
-  /// Multiple shell panes in a terminal.
   case terminalSplit = "splittable_terminal_view_ui"
-  /// Canvas navigation.
   case canvas
-  /// Session cost and usage in the sidebar.
   case overview = "session_overview"
-  /// Project status board.
   case projectBoard = "project_kanban"
-  /// Create projects from repositories.
   case projectRepository = "project_repository_creation"
-  /// Desktop floating new-agent panel.
   case floatingComposer = "floating_composer"
-  /// Automatic review when a host connects.
   case importReview = "import_review"
 
   /// Stable identity for settings lists.
@@ -645,8 +629,9 @@ final class DeviceUIFeaturePreferences {
   private func key(_ server: String) -> String { "omnigent:ui-feature-overrides:v1:" + server }
 
   func load(_ server: String) {
-    guard values[server] == nil else { return }
-    values[server] = defaults.dictionary(forKey: key(server)) as? [String: Bool] ?? [:]
+    if values[server] == nil {
+      values[server] = defaults.dictionary(forKey: key(server)) as? [String: Bool] ?? [:]
+    }
   }
 
   func save(_ choices: [String: Bool], for server: String) {
@@ -661,83 +646,9 @@ final class DeviceUIFeaturePreferences {
 
 /// How a device uses an advertised UI feature.
 nonisolated public enum DeviceFeatureChoice: String, CaseIterable, Hashable, Sendable {
-  /// Follow the server default.
   case automatic
-  /// Turn this feature on.
   case enabled
-  /// Turn this feature off.
   case disabled
 
-  func resolved(_ server: Bool) -> Bool {
-    self == .automatic ? server : self == .enabled
-  }
-}
-
-extension PagesStore {
-  /// Reads which pages the server offers. A failure keeps the pages last read; with none, they
-  /// stay unoffered.
-  @discardableResult
-  public func loadOffered() async -> CoreError? {
-    if case .failed(let error) = await readOffered() { return error }
-    return nil
-  }
-
-  /// Server pages after applying the current device's presentation choices.
-  public var offered: ServerPages? {
-    guard var pages = advertisedPages else { return nil }
-    if quickPickEnabled {
-      for flag in pages.uiFeatureDefaults {
-        guard let feature = LocalUIFeature(rawValue: flag.name) else { continue }
-        feature.apply(override(for: feature).resolved(flag.enabled), to: &pages)
-      }
-    }
-    return pages
-  }
-
-  private var featureServer: String? { offeredOwner?.components(separatedBy: "\n").first }
-
-  /// The advertised feature and default, if this server supports it.
-  public func featureDefault(_ feature: LocalUIFeature) -> UiFeatureDefault? {
-    advertisedPages?.uiFeatureDefaults.first { $0.name == feature.rawValue }
-  }
-
-  /// The saved device choice for a presentation feature.
-  public func override(for feature: LocalUIFeature) -> DeviceFeatureChoice {
-    guard let featureServer, let value = deviceFeatures.values[featureServer]?[feature.rawValue]
-    else { return .automatic }
-    return value ? .enabled : .disabled
-  }
-
-  /// Whether the server and this device enable QuickPick.
-  public var quickPickEnabled: Bool {
-    guard let flag = featureDefault(.quickPick) else { return false }
-    return self.override(for: .quickPick).resolved(flag.enabled)
-  }
-
-  /// Whether the sidebar exposes grouping controls.
-  public var sidebarGroupingEnabled: Bool {
-    guard let flag = featureDefault(.sidebarGrouping) else { return true }
-    return quickPickEnabled
-      ? self.override(for: .sidebarGrouping).resolved(flag.enabled) : flag.enabled
-  }
-
-  /// Saves a device choice for an advertised feature.
-  public func setOverride(_ choice: DeviceFeatureChoice, for feature: LocalUIFeature) {
-    guard let featureServer, featureDefault(feature) != nil,
-      feature == .quickPick || quickPickEnabled
-    else { return }
-    var choices = deviceFeatures.values[featureServer] ?? [:]
-    if choice == .automatic {
-      choices.removeValue(forKey: feature.rawValue)
-    } else {
-      choices[feature.rawValue] = choice == .enabled
-    }
-    deviceFeatures.save(choices, for: featureServer)
-  }
-
-  /// Restores this server's default presentation choices on this device.
-  public func clearUIFeatureOverrides() {
-    guard let featureServer else { return }
-    deviceFeatures.save([:], for: featureServer)
-  }
+  func resolved(_ server: Bool) -> Bool { self == .automatic ? server : self == .enabled }
 }

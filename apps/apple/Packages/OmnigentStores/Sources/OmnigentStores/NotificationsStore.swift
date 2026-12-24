@@ -7,7 +7,6 @@ public final class NotificationsStore {
   /// Notifications not yet taken by the presenter, oldest first.
   public private(set) var pending: [AttentionNotification] = []
   /// Sessions the core's notification tracker counts: waiting for input and not being viewed.
-  /// The badge number is ``badgeCount``, from the shared attention model.
   public private(set) var badgeSessionIDs: [String] = []
   /// Whether the app may show notifications.
   public private(set) var isAllowed = false
@@ -15,11 +14,8 @@ public final class NotificationsStore {
   public let offlineHosts = OfflineHosts()
 
   private let core: ClientCore
-  /// The session list whose attention totals are the badge.
   private let list: SessionListStore
-  /// Sub-agent notifications fold into their parent's.
   private var rollup = ChildNotificationRollup()
-  /// Indexes in ``pending`` of sessions' own finished turns, whose body can be the reply.
   @ObservationIgnored private var ownTurnEnds: Set<Int> = []
 
   init(core: ClientCore, list: SessionListStore) {
@@ -27,8 +23,7 @@ public final class NotificationsStore {
     self.list = list
   }
 
-  /// The badge count (Dock, app icon, menu bar): sessions that need the user, the same number as
-  /// the sidebar's Inbox and Needs you counts (`AttentionTotals.sessionsNeedingYou`).
+  /// The badge count.
   public var badgeCount: Int { Int(list.attentionTotals.sessionsNeedingYou) }
 
   /// Hands the pending notifications to the presenter.
@@ -41,9 +36,7 @@ public final class NotificationsStore {
     return pending
   }
 
-  /// Hands the pending notifications to the presenter, as the web does: a session's own finished
-  /// turn carries the agent's reply preview as its body. Without a reply, or when it cannot be
-  /// read, the core's default body stays.
+  /// Hands the pending notifications to the presenter, as the web does.
   public func takeWithReplyPreviews() async -> (
     notifications: [AttentionNotification], failures: [CoreError]
   ) {
@@ -80,17 +73,12 @@ public final class NotificationsStore {
       childTitle: list.session(notification.sessionId)?.title)
   }
 
-  func badge(_ ids: [String]) {
-    badgeSessionIDs = ids
-  }
+  func badge(_ ids: [String]) { badgeSessionIDs = ids }
 }
 
 // MARK: - ChildNotificationRollup
 
-/// Rolls sub-agent notifications into their parent, as Warp and the roadmap describe: a child's
-/// notification opens the parent (where its requests are answerable), and several from the same
-/// parent and kind fold into one ("2 subagents finished"). A child's request still notifies, so
-/// blocked child work stays discoverable; it is only routed and grouped.
+/// Rolls sub-agent notifications into their parent, as Warp and the roadmap describe.
 public struct ChildNotificationRollup: Sendable {
   /// A child's parent, as the session list knows it.
   public struct Parent: Hashable, Sendable {
@@ -111,7 +99,6 @@ public struct ChildNotificationRollup: Sendable {
     let kind: NotificationKind
   }
 
-  /// Children folded into each pending parent notification.
   private var children: [Key: [String]] = [:]
 
   /// Creates an empty rollup.
@@ -149,21 +136,16 @@ public struct ChildNotificationRollup: Sendable {
   }
 
   /// The presenter took everything pending; the next child notification starts a new group.
-  public mutating func reset() {
-    children = [:]
-  }
+  public mutating func reset() { children = [:] }
 
   static func body(kind: NotificationKind, names: [String]) -> String {
     let subject =
       names.count == 1 ? "Subagent \u{201C}\(names[0])\u{201D}" : "\(names.count) subagents"
     switch kind {
     case .approval:
-      return names.count == 1
-        ? "\(subject) is asking for your input." : "\(subject) are asking for your input."
-    case .completed:
-      return "\(subject) finished."
-    case .failed:
-      return "\(subject) failed."
+      return "\(subject) \(names.count == 1 ? "is" : "are") asking for your input."
+    case .completed: return "\(subject) finished."
+    case .failed: return "\(subject) failed."
     }
   }
 }
@@ -184,14 +166,9 @@ public struct HostWentOffline: Hashable, Sendable {
   }
 }
 
-/// Notices hosts going offline between host-list reads (the server pushes `hosts_changed` when
-/// a host connects or disconnects). A host seen for the first time never counts, and managed
-/// sandboxes are left out: they sleep when idle and wake on the next message.
 struct HostOfflineWatch: Equatable {
   private var online: [String: Bool] = [:]
 
-  /// Records `hosts` and returns those that were online at the previous read and are not now.
-  /// An empty read (a failed one, or no hosts) keeps the previous state.
   mutating func observe(_ hosts: [CreationHost]) -> [HostWentOffline] {
     guard !hosts.isEmpty else { return [] }
     var wentOffline: [HostWentOffline] = []
@@ -217,7 +194,6 @@ public final class OfflineHosts {
 
   init() {}
 
-  /// Feeds a host-list read to the watch and queues the hosts that went offline.
   func observe(_ hosts: [CreationHost]) {
     let offline = watch.observe(hosts)
     if !offline.isEmpty { pending.append(contentsOf: offline) }

@@ -30,7 +30,6 @@ struct SearchResultFonts: Equatable {
   var rowHeight: CGFloat { ceil(max(body.lineHeight, gutter.lineHeight)) + 6 }
 }
 
-/// Cross-platform grouped content-search results backed by ``NativeListView``.
 final class SearchResultsTable: NativeLayoutView {
   private static let headerHeight: CGFloat = 24
 
@@ -60,13 +59,7 @@ final class SearchResultsTable: NativeLayoutView {
     list.reuseID = { _ in "search-line" }
     list.rowHeight = .fixed(fonts.rowHeight)
     list.tableView.configureAccessibility(id: "workspace.search.results", label: "Search results")
-    #if os(iOS)
-      list.tableView.sectionHeaderHeight = Self.headerHeight
-      list.tableView.estimatedSectionHeaderHeight = 0
-      list.tableView.sectionFooterHeight = 0
-      list.tableView.estimatedSectionFooterHeight = 0
-      list.tableView.estimatedRowHeight = 0
-    #endif
+    configureTouchTable()
     list.sectionContextMenu = { [weak self] section in
       guard let self, let content, files.indices.contains(section) else { return [] }
       return PathMenu(path: files[section].path, source: content.source, actions: content.actions)
@@ -82,9 +75,7 @@ final class SearchResultsTable: NativeLayoutView {
       guard let self, let header = view as? SearchFileHeaderView, files.indices.contains(section)
       else { return }
       header.show(files[section])
-      #if os(iOS)
-        header.pathMenu = { [weak self] path in self?.pathMenu(for: path) }
-      #endif
+      header.pathMenu = { [weak self] path in self?.pathMenu(for: path) }
     }
     list.makeRow = { _ in SearchMatchRowView(frame: .zero) }
     list.configureRow = { [weak self] view, id, _ in
@@ -92,9 +83,7 @@ final class SearchResultsTable: NativeLayoutView {
         return
       }
       cell.open = { [weak self] in self?.open($0) }
-      #if os(iOS)
-        cell.pathMenu = { [weak self] path in self?.pathMenu(for: path) }
-      #endif
+      cell.pathMenu = { [weak self] path in self?.pathMenu(for: path) }
       cell.show(match, fonts: fonts, scheme: scheme)
     }
     list.onSelectionChanged = { [weak self] selected in
@@ -119,7 +108,8 @@ final class SearchResultsTable: NativeLayoutView {
         content?.model.moveSelection(by: 1)
         return true
       case .activate:
-        guard let id = content?.model.selection, let row = locations[id], let match = match(for: row)
+        guard let id = content?.model.selection, let row = locations[id],
+          let match = match(for: row)
         else { return false }
         open(match)
         return true
@@ -170,10 +160,7 @@ final class SearchResultsTable: NativeLayoutView {
     list.apply(sections: sections)
     if resized { list.invalidateRowHeights() }
     if styleChanged && !reshaped { list.reconfigureVisible() }
-
-    #if os(iOS)
-      if filesChanged || styleChanged { refreshVisibleTouchHeaders() }
-    #endif
+    if filesChanged || styleChanged { refreshVisibleTouchHeaders() }
 
     let target = next.model.selection.flatMap { locations[$0] }
     list.setSelection(target.map { [$0] } ?? [])
@@ -194,10 +181,18 @@ final class SearchResultsTable: NativeLayoutView {
     content?.onOpen(match)
   }
 
+  private func pathMenu(for path: String) -> PathMenu? {
+    guard let content else { return nil }
+    return PathMenu(path: path, source: content.source, actions: content.actions)
+  }
+
   #if os(iOS)
-    private func pathMenu(for path: String) -> PathMenu? {
-      guard let content else { return nil }
-      return PathMenu(path: path, source: content.source, actions: content.actions)
+    private func configureTouchTable() {
+      list.tableView.sectionHeaderHeight = Self.headerHeight
+      list.tableView.estimatedSectionHeaderHeight = 0
+      list.tableView.sectionFooterHeight = 0
+      list.tableView.estimatedSectionFooterHeight = 0
+      list.tableView.estimatedRowHeight = 0
     }
 
     private func refreshVisibleTouchHeaders() {
@@ -211,21 +206,20 @@ final class SearchResultsTable: NativeLayoutView {
         header.show(files[section])
       }
     }
+  #else
+    private func configureTouchTable() {}
+    private func refreshVisibleTouchHeaders() {}
   #endif
 }
 
-// MARK: - Cells
-
-final class SearchMatchRowView: NativeLayoutView {
+final class SearchMatchRowView: WorkspaceInteractiveRow {
   private let number = WorkspaceLabel(lines: 1)
   private let previewLabel = WorkspaceLabel(lines: 1)
   private(set) var match: ContentMatch?
   private var fonts: SearchResultFonts?
   private var scheme: InterfaceScheme?
   var open: ((ContentMatch) -> Void)?
-  #if os(iOS)
-    var pathMenu: ((String) -> PathMenu?)?
-  #endif
+  var pathMenu: ((String) -> PathMenu?)?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -236,12 +230,10 @@ final class SearchMatchRowView: NativeLayoutView {
       addSubview(child)
     }
     configureAccessibility(role: .button, isElement: true)
-    #if os(iOS)
-      accessibilityCustomActionsBlock = { [weak self] in
-        guard let self, let path = match?.path else { return [] }
-        return pathMenu?(path)?.mobileAccessibilityActions ?? []
-      }
-    #endif
+    setMobileAccessibilityActions { [weak self] in
+      guard let self, let path = match?.path else { return [] }
+      return pathMenu?(path)?.menuItems ?? []
+    }
   }
 
   func show(_ match: ContentMatch, fonts: SearchResultFonts, scheme: InterfaceScheme) {
@@ -268,19 +260,11 @@ final class SearchMatchRowView: NativeLayoutView {
     requestLayout()
   }
 
-  #if os(macOS)
-    override func accessibilityPerformPress() -> Bool {
-      guard let match, let open else { return false }
-      open(match)
-      return true
-    }
-  #else
-    override func accessibilityActivate() -> Bool {
-      guard let match, let open else { return false }
-      open(match)
-      return true
-    }
-  #endif
+  override func performAccessibilityActivate() -> Bool {
+    guard let match, let open else { return false }
+    open(match)
+    return true
+  }
 
   override func arrange(in rect: CGRect) {
     let rtl = isLayoutRightToLeft
@@ -306,28 +290,25 @@ final class SearchFileHeaderView: NativeLayoutView {
   private(set) var path: String?
   private var matchCount = 0
   private var symbol: String?
-  #if os(iOS)
-    var pathMenu: ((String) -> PathMenu?)?
-  #endif
+  var pathMenu: ((String) -> PathMenu?)?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    #if os(iOS)
-      setSurface(background: .surfaceFill)
-      accessibilityCustomActionsBlock = { [weak self] in
-        guard let self, let path else { return [] }
-        return pathMenu?(path)?.mobileAccessibilityActions ?? []
-      }
-    #endif
+    applyTouchSurfaceFill()
+    setMobileAccessibilityActions { [weak self] in
+      guard let self, let path else { return [] }
+      return pathMenu?(path)?.menuItems ?? []
+    }
     name.font = .systemFont(ofSize: 12, weight: .semibold)
     folder.font = .systemFont(ofSize: 11)
     folder.lineBreakMode = .byTruncatingHead
     count.font = .systemFont(ofSize: 10, weight: .semibold)
     count.align(.center)
     count.setSurface(background: .quaternaryFill, cornerRadius: 7)
-    #if os(iOS)
-      count.clipsToBounds = true
-    #endif
+    count.enableClipping()
+    onAppearanceChange { [weak self] in
+      self?.count.setSurface(background: .quaternaryFill, cornerRadius: 7)
+    }
     for child in [icon, name, folder, count] as [NativeView] {
       child.configureAccessibility(isElement: false)
       addSubview(child)
@@ -350,13 +331,6 @@ final class SearchFileHeaderView: NativeLayoutView {
     configureAccessibility(label: file.path, value: count.value)
     requestLayout()
   }
-
-  #if os(macOS)
-    override func viewDidChangeEffectiveAppearance() {
-      super.viewDidChangeEffectiveAppearance()
-      count.setSurface(background: .quaternaryFill, cornerRadius: 7)
-    }
-  #endif
 
   override func arrange(in rect: CGRect) {
     let rtl = isLayoutRightToLeft

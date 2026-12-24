@@ -27,17 +27,13 @@ public final class SSHHostConnection {
         of: #"^[A-Za-z0-9_][A-Za-z0-9._-]{0,252}(@[A-Za-z0-9_][A-Za-z0-9._-]{0,252})?$"#,
         options: .regularExpression) != nil,
       name.utf8.count <= 253
-    else {
-      throw Failure(message: "Enter an SSH config alias, hostname or user@host.")
-    }
+    else { throw Failure(message: "Enter an SSH config alias, hostname or user@host.") }
     let origin = try ServerOrigin(url: server)
     guard !origin.isLoopback, !origin.host.hasPrefix("127."), !origin.host.hasSuffix(".localhost"),
       server.user == nil, server.password == nil, server.fragment == nil,
       server.absoluteString.range(of: #"^[A-Za-z0-9._~:/?=&%\-]+$"#, options: .regularExpression)
         != nil
-    else {
-      throw Failure(message: "Choose a server URL this remote machine can reach.")
-    }
+    else { throw Failure(message: "Choose a server URL this remote machine can reach.") }
     self.destination = name
     self.server = server
     self.installer = installer
@@ -60,10 +56,11 @@ public final class SSHHostConnection {
       ])
   }
 
-  /// Approves a sign-in link before opening it locally, forwarding only its allowed callback if needed.
+  /// Approves a sign-in link before opening it locally.
   public func prepareSignIn(_ url: URL) async throws {
-    guard let port = try Self.callbackPort(for: url, server: server) else { return }
-    guard forwarding != port else { return }
+    guard let port = try Self.callbackPort(for: url, server: server), forwarding != port else {
+      return
+    }
     guard forwarding == nil else {
       throw Failure(message: "The sign-in callback changed. Reconnect to start again.")
     }
@@ -91,10 +88,7 @@ public final class SSHHostConnection {
       origin.scheme == .https && (url.port == nil || url.port == 443)
       && workspaceDomains.contains { origin.host.hasSuffix("." + $0) }
     guard origin == expected || workspace else { throw failure }
-    let redirect = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first {
-      $0.name == "redirect_uri"
-    }?.value
-    guard let redirect, let callback = URL(string: redirect),
+    guard let redirect = queryItem("redirect_uri", in: url), let callback = URL(string: redirect),
       ["127.0.0.1", "localhost"].contains(callback.host), callback.scheme == "http",
       callback.user == nil, callback.password == nil, let port = callback.port,
       (8020...8040).contains(port)
@@ -111,6 +105,10 @@ public final class SSHHostConnection {
     return Self.confirmedHost(in: data, server: server)
   }
 
+  static func isValidHostID(_ id: String) -> Bool {
+    id.range(of: #"^[0-9a-fA-F]{32}$"#, options: .regularExpression) != nil
+  }
+
   static func confirmedHost(in data: Data, server: URL) -> String? {
     struct Daemon: Decodable {
       let mode: String
@@ -122,22 +120,17 @@ public final class SSHHostConnection {
       let serverUrl: String?
       let sameWorkspaceAs: String?
     }
-    struct Status: Decodable {
-      let daemons: [Daemon]
-    }
-    let decoder = JSONDecoder()
-    decoder.keyDecodingStrategy = .convertFromSnakeCase
+    struct Status: Decodable { let daemons: [Daemon] }
     guard let start = data.firstIndex(of: UInt8(ascii: "{")),
-      let status = try? decoder.decode(Status.self, from: data[start...]),
-      status.daemons.count == 1,
-      let daemon = status.daemons.first, daemon.mode == "server", daemon.process == "online",
-      daemon.hostStatus == "online", daemon.error == nil,
-      daemon.hostId.range(of: #"^[0-9a-fA-F]{32}$"#, options: .regularExpression) != nil,
+      let status = try? JSONDecoder.snakeCase.decode(Status.self, from: data[start...]),
+      status.daemons.count == 1, let daemon = status.daemons.first,
+      daemon.mode == "server", daemon.process == "online", daemon.hostStatus == "online",
+      daemon.error == nil, isValidHostID(daemon.hostId),
       let expected = normalized(server, includeQuery: false)
     else { return nil }
     let target = daemon.target.flatMap(URL.init(string:))
-    let requestedWorkspace = workspaceSelector(server)
-    let remoteWorkspace = target.flatMap(workspaceSelector)
+    let requestedWorkspace = queryItem("o", in: server)
+    let remoteWorkspace = target.flatMap { queryItem("o", in: $0) }
     let selectorMatches =
       requestedWorkspace == nil || remoteWorkspace == nil || requestedWorkspace == remoteWorkspace
     let targetMatches =
@@ -148,9 +141,9 @@ public final class SSHHostConnection {
     return daemon.hostId.lowercased()
   }
 
-  private static func workspaceSelector(_ url: URL) -> String? {
-    URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "o" }?
-      .value
+  private static func queryItem(_ name: String, in url: URL) -> String? {
+    URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+      .first { $0.name == name }?.value
   }
 
   static func normalized(_ url: URL, includeQuery: Bool = true) -> String? {
@@ -226,10 +219,9 @@ nonisolated public struct SSHHostRecord: Codable, Hashable, Identifiable, Sendab
     return records.filter { $0.server == target }
   }
 
-  /// Records a successful server-specific identity check. Changing the SSH alias expires the original grant.
+  /// Records a successful server-specific identity check.
   public func record(server: URL, hostID: String, destination: String) {
-    guard let target = SSHHostConnection.normalized(server),
-      hostID.range(of: #"^[0-9a-fA-F]{32}$"#, options: .regularExpression) != nil
+    guard let target = SSHHostConnection.normalized(server), SSHHostConnection.isValidHostID(hostID)
     else { return }
     let row = SSHHostRecord(
       server: target, hostID: hostID.lowercased(), destination: destination, trusted: false)
@@ -244,31 +236,28 @@ nonisolated public struct SSHHostRecord: Codable, Hashable, Identifiable, Sendab
 
   /// Grants or revokes trust for this particular destination.
   public func setTrusted(_ trusted: Bool, for record: SSHHostRecord) {
-    guard
-      let index = records.firstIndex(where: {
-        $0.id == record.id && $0.destination == record.destination
-      })
-    else { return }
+    guard let index = records.firstIndex(where: matches(record)) else { return }
     records[index].trusted = trusted
     persist()
   }
 
   /// Removes the saved destination and its trust grant.
   public func forget(_ record: SSHHostRecord) {
-    records.removeAll { $0.id == record.id && $0.destination == record.destination }
+    records.removeAll(where: matches(record))
     persist()
   }
 
   /// Checks a human-selected, already forwarded local preview against the current grant.
   public func permits(_ url: URL, for record: SSHHostRecord) -> Bool {
-    guard
-      records.contains(where: {
-        $0.id == record.id && $0.destination == record.destination && $0.trusted
-      }),
+    guard records.contains(where: { matches(record)($0) && $0.trusted }),
       let origin = try? ServerOrigin(url: url), origin.isLoopback,
       url.user == nil, url.password == nil
     else { return false }
     return true
+  }
+
+  private func matches(_ record: SSHHostRecord) -> (SSHHostRecord) -> Bool {
+    { $0.id == record.id && $0.destination == record.destination }
   }
 
   private func persist() {

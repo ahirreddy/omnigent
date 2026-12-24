@@ -97,69 +97,59 @@ mod tests {
 
     #[allow(clippy::unnecessary_wraps, reason = "matches ScriptedTransport::push")]
     fn head(status: u16, headers: &[(&str, &str)]) -> Result<HttpResponse, TransportError> {
+        let headers = headers
+            .iter()
+            .map(|(n, v)| HttpHeader::new(*n, *v))
+            .collect();
         Ok(HttpResponse {
             status,
-            headers: headers
-                .iter()
-                .map(|(n, v)| HttpHeader::new(*n, *v))
-                .collect(),
+            headers,
             body: Vec::new(),
         })
     }
 
-    fn expand(transport: &ScriptedTransport, raw: &str) -> String {
-        block_on(expand_if_needed(transport, &Url::parse(raw).unwrap()))
-            .unwrap()
-            .to_string()
-    }
-
     #[test]
-    fn probe_expands_databricks_roots_and_skips_paths_and_apps() {
+    fn probe_expansion_skips_redirects_and_timeouts() {
+        let exp = |t: &ScriptedTransport, u: &str| {
+            block_on(expand_if_needed(t, &Url::parse(u).unwrap()))
+                .unwrap()
+                .to_string()
+        };
         let t = ScriptedTransport::new();
         t.push(head(200, &[("server", "databricks")]));
         assert_eq!(
-            expand(&t, "https://workspace.example.com"),
+            exp(&t, "https://workspace.example.com"),
             "https://workspace.example.com/omnigent"
         );
         let req = t.take().remove(0);
-        assert!(req.method == "HEAD" && req.headers.is_empty());
+        assert_eq!((req.method.as_str(), req.headers), ("HEAD", vec![]));
 
         t.push(head(200, &[("server", "nginx")]));
         assert_eq!(
-            expand(&t, "https://app.example.com"),
+            exp(&t, "https://app.example.com"),
             "https://app.example.com/"
         );
 
-        // Skips existing paths and Databricks Apps hosts; probes lookalikes.
         let skipped = ScriptedTransport::new();
-        assert_eq!(
-            expand(&skipped, "https://workspace.example.com/omnigent"),
-            "https://workspace.example.com/omnigent"
-        );
+        let mounted = "https://workspace.example.com/omnigent";
+        assert_eq!(exp(&skipped, mounted), mounted);
         let app = format!("https://my-app.aws.{APPS_DOMAIN}");
-        assert_eq!(expand(&skipped, &app), format!("{app}/"));
+        assert_eq!(exp(&skipped, &app), format!("{app}/"));
         assert_eq!(skipped.take(), []);
         t.push(head(200, &[("server", "databricks")]));
-        assert_eq!(
-            expand(&t, "https://databricksapps.com.example.org"),
-            "https://databricksapps.com.example.org/omnigent"
-        );
-    }
+        let fake = "https://databricksapps.com.example.org";
+        assert_eq!(exp(&t, fake), format!("{fake}/omnigent"));
+        t.take();
 
-    #[test]
-    fn probe_follows_same_origin_redirects_blocks_cross_origin_and_bounds_loops() {
-        let t = ScriptedTransport::new();
         t.push(head(302, &[("location", "https://localhost:9999/")]));
         assert_eq!(
-            expand(&t, "https://localhost:8443"),
-            "https://localhost:8443/"
+            (exp(&t, "https://localhost:8443"), t.take().len()),
+            ("https://localhost:8443/".into(), 1)
         );
-        assert_eq!(t.take().len(), 1);
-
         t.push(head(302, &[("location", "/elsewhere")]));
         t.push(head(200, &[("server", "databricks")]));
         assert_eq!(
-            expand(&t, "https://localhost:8443"),
+            exp(&t, "https://localhost:8443"),
             "https://localhost:8443/omnigent"
         );
         assert_eq!(t.take()[1].url, "https://localhost:8443/elsewhere");
@@ -167,21 +157,12 @@ mod tests {
         for _ in 0..=MAX_PROBE_REDIRECTS {
             t.push(head(302, &[("location", "/loop")]));
         }
-        assert_eq!(
-            expand(&t, "https://h.example.com"),
-            "https://h.example.com/"
-        );
-        t.fail(TransportError::Timeout {
+        assert_eq!(exp(&t, "https://h.example.com"), "https://h.example.com/");
+        let to = TransportError::Timeout {
             message: "8s".into(),
-        });
-        assert_eq!(
-            block_on(expand_if_needed(
-                &t,
-                &Url::parse("https://h.example.com").unwrap()
-            )),
-            Err(TransportError::Timeout {
-                message: "8s".into()
-            })
-        );
+        };
+        t.fail(to.clone());
+        let u = Url::parse("https://h.example.com").unwrap();
+        assert_eq!(block_on(expand_if_needed(&t, &u)), Err(to));
     }
 }

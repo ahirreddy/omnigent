@@ -1,7 +1,8 @@
 #if os(iOS)
   public import UIKit
 
-  /// UIKit cell host wrapping a platform-agnostic ``NativeView`` with direct measurement forwarding.
+  /// UIKit cell host wrapping a platform-agnostic ``NativeView`` with direct measurement
+  /// forwarding.
   @MainActor
   public final class NativeListHostCell: UITableViewCell {
     /// Hosted content view filling `contentView`.
@@ -77,7 +78,7 @@
     ) -> UIContextMenuConfiguration? {
       guard let actions = menuProvider?(), !actions.isEmpty else { return nil }
       return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
-        buildUIMenu(from: actions)
+        NativeMenu.makeUIMenu(actions.map(\.menuItem))
       }
     }
   }
@@ -348,7 +349,7 @@
       guard isEnabled, let id = rowID(at: path), let actions = contextMenu?(id), !actions.isEmpty
       else { return nil }
       return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
-        buildUIMenu(from: actions)
+        NativeMenu.makeUIMenu(actions.map(\.menuItem))
       }
     }
 
@@ -437,29 +438,6 @@
         return .character(chars)
       }
     }
-  }
-
-  @MainActor
-  private func buildUIMenu(from actions: [NativeListAction]) -> UIMenu {
-    var groups: [[NativeListAction]] = [[]]
-    for action in actions {
-      if action.separatorBefore && !groups[groups.count - 1].isEmpty { groups.append([]) }
-      groups[groups.count - 1].append(action)
-    }
-    func uiActions(_ list: [NativeListAction]) -> [UIAction] {
-      list.map { action in
-        var attributes: UIMenuElement.Attributes = []
-        if !action.isEnabled { attributes.insert(.disabled) }
-        if action.isDestructive { attributes.insert(.destructive) }
-        return UIAction(
-          title: action.title, image: action.symbol.flatMap(UIImage.init(systemName:)),
-          attributes: attributes
-        ) { _ in action.perform() }
-      }
-    }
-    if groups.count <= 1 { return UIMenu(children: uiActions(actions)) }
-    return UIMenu(
-      children: groups.map { UIMenu(options: .displayInline, children: uiActions($0)) })
   }
 
   @MainActor

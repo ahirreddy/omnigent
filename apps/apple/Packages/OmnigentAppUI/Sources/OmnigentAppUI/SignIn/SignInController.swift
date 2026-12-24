@@ -5,12 +5,7 @@ public import OmnigentCoreFFI
 import OmnigentServices
 public import OmnigentStores
 
-/// Drives the sign-in UI for one ``ConnectionStore``: it builds ``AuthViewState`` from the
-/// core's phase and runs the platform half of each sign-in (the loopback listener and system
-/// browser on macOS, the sign-in sheet for a registered scheme, the browser-ticket page).
-///
-/// Every failure is shown: the core reports most through the phase; failures outside it (the
-/// listener, the sheet, a refused start) become the sign-in screen's banner.
+/// Drives the sign-in UI for one ``ConnectionStore``.
 @Observable
 public final class SignInController {
   private var pendingConnection: (id: UUID, server: String)?
@@ -36,18 +31,14 @@ public final class SignInController {
   /// This Mac's local server for "Get started locally"; `nil` where it cannot run.
   @ObservationIgnored public var localSetup: (any LocalSetupSource)?
 
-  #if os(iOS)
-    @ObservationIgnored var pairedConnect: (@MainActor (String) async throws -> ConnectedServer)?
-    @ObservationIgnored var pairedDisconnect: (@MainActor () -> Void)?
-  #endif
+  @ObservationIgnored var pairedConnect: (@MainActor (String) async throws -> ConnectedServer)?
+  @ObservationIgnored var pairedDisconnect: (@MainActor () -> Void)?
 
   /// Removes a server from the recents.
   @ObservationIgnored public var forgetServer: @MainActor (String) -> Void = { _ in }
-  /// Called after a connect resolved the canonical server, and when the user leaves a server
-  /// for the picker (`nil`).
+  /// Called after a connect resolved the canonical server.
   @ObservationIgnored public var onServerChange: @MainActor (URL?) -> Void = { _ in }
-  /// Called once a connect, restore or sign-in reaches a signed-in server, from that call's own
-  /// result rather than ``ConnectionStore/phase``, which the core's event can update later.
+  /// Called once a connect, restore or sign-in reaches a signed-in server.
   @ObservationIgnored public var onSignedIn: @MainActor (ConnectedServer) -> Void = { _ in }
 
   @ObservationIgnored let opener: ExternalURLOpener
@@ -55,18 +46,12 @@ public final class SignInController {
   @ObservationIgnored var browserTask: Task<Void, Never>?
   @ObservationIgnored var challenge: OidcChallenge?
   @ObservationIgnored var listener: LoopbackRedirectListener?
-  /// Makes the listener each loopback sign-in waits on.
   @ObservationIgnored var makeListener: @MainActor () -> LoopbackRedirectListener = {
-    #if os(macOS)
-      LoopbackRedirectListener()
-    #else
-      LoopbackRedirectListener(successMessage: "Signed in. You can return to Omnigent.")
-    #endif
+    AppPlatform.isMac
+      ? LoopbackRedirectListener()
+      : LoopbackRedirectListener(successMessage: "Signed in. You can return to Omnigent.")
   }
-  /// Where a Databricks loopback sign-in shows its page: the system browser on macOS; on iOS the
-  /// sign-in sheet, which keeps the app (and its listener) in the foreground.
   @ObservationIgnored var databricksLoopbackPage = LoopbackPage.platformDefault
-  /// Shows the sign-in sheet, which waits for the page to come back to `callback`.
   @ObservationIgnored var authenticateInSheet: AuthenticateInSheet = SignInController.systemSheet()
 
   /// Creates a controller.
@@ -140,8 +125,7 @@ public final class SignInController {
     localSetup.actions(connect: { [weak self] in self?.connect($0) }).start()
   }
 
-  /// Connects to `serverURL` as typed. The core normalizes it, discovers the server, restores a
-  /// saved sign-in when there is one, and reports progress through the phase.
+  /// Connects to `serverURL` as typed.
   public func connect(_ serverURL: String) {
     var trimmed = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
     inviteLink = nil
@@ -172,15 +156,13 @@ public final class SignInController {
     SidebarLoadSignposts.mark("connect")
     flowError = nil
     do {
-      #if os(iOS)
-        if let pairedConnect {
-          let server = try await pairedConnect(serverURL)
-          guard pendingConnection?.id == attempt, !Task.isCancelled else { return }
-          signedInHere(server)
-          await store.eventsSentSoFarApplied()
-          return
-        }
-      #endif
+      if let pairedConnect {
+        let server = try await pairedConnect(serverURL)
+        guard pendingConnection?.id == attempt, !Task.isCancelled else { return }
+        signedInHere(server)
+        await store.eventsSentSoFarApplied()
+        return
+      }
       let phase = try await core.connect(
         serverUrl: serverURL, expectedUserId: accounts.user(for: serverURL))
       guard pendingConnection?.id == attempt else { return }
@@ -194,13 +176,11 @@ public final class SignInController {
       if case .InvalidState = failure, store.phase != .disconnected { return }
       // The core moves the phase to `failed` with this error; keep it visible if it did not.
       if case .failed = store.phase { return }
-      #if os(iOS)
-        // The local handshake can fail before the Mac makes any server request.
-        if pairedConnect != nil, case .Transport(_, let message) = failure {
-          flowError = SignInError(category: .transport, message: message)
-          return
-        }
-      #endif
+      // The local handshake can fail before the Mac makes any server request.
+      if pairedConnect != nil, case .Transport(_, let message) = failure {
+        flowError = SignInError(category: .transport, message: message)
+        return
+      }
       flowError = SignInError(failure)
     }
   }
@@ -226,24 +206,26 @@ public final class SignInController {
   }
 
   private func submit(_ credentials: AccountCredentials) {
+    runPasswordAuth {
+      await self.store.signIn(username: credentials.username, password: credentials.password)
+    }
+  }
+
+  func runPasswordAuth(_ authenticate: @escaping @MainActor () async -> ConnectedServer?) {
     flowError = nil
     notice = nil
     method = .password
     Task {
-      let before = store.issues.count
-      let server = await store.signIn(
-        username: credentials.username, password: credentials.password)
+      await finishSignIn(authenticate)
       method = nil
-      signedIn(server, issuesBefore: before)
     }
   }
 
-  /// Finishes a sign-in: remembers the account so the next launch restores it, or shows the
-  /// failure the store recorded.
-  ///
-  /// The server comes from the sign-in's own result, not ``ConnectionStore/phase``: the core's
-  /// `connected` event can land after the call returns, and reading the phase then skipped
-  /// remembering the account, so the next launch asked for the password again.
+  func finishSignIn(_ authenticate: @MainActor () async -> ConnectedServer?) async {
+    let before = store.issues.count
+    signedIn(await authenticate(), issuesBefore: before)
+  }
+
   func signedIn(_ server: ConnectedServer?, issuesBefore: Int) {
     if let server {
       accounts.remember(server)
@@ -254,17 +236,12 @@ public final class SignInController {
   }
 
   private func retry() {
-    guard let lastServerUrl else { return }
-    connect(lastServerUrl)
+    if let lastServerUrl { connect(lastServerUrl) }
   }
 
-  /// Connects again to the last server tried, as Retry on the failure screen does; the offline
-  /// view's Retry and Reconnect use it.
-  public func reconnect() {
-    retry()
-  }
+  /// Connects again to the last server tried, as Retry on the failure screen does.
+  public func reconnect() { retry() }
 
-  /// Switches this scene to the Mac and removes the direct connection from launch restoration.
   func leaveForPairedWorkspace() {
     pendingConnection = nil
     stopBrowserSignIn()
@@ -276,12 +253,10 @@ public final class SignInController {
   }
 
   private func signOut() {
-    #if os(iOS)
-      if let pairedDisconnect {
-        pairedDisconnect()
-        return
-      }
-    #endif
+    if let pairedDisconnect {
+      pairedDisconnect()
+      return
+    }
     let host = store.connectedServer.map { ServerIdentity.hostLabel($0.baseUrl) }
     if let server = store.connectedServer { accounts.forget(server.baseUrl) }
     Task {
@@ -295,7 +270,6 @@ public final class SignInController {
     }
   }
 
-  /// Stops the work in flight, or leaves a sign-in form for the server picker.
   private func cancel() {
     pendingConnection = nil
     let wasSigningIn = browserTask != nil
@@ -303,49 +277,23 @@ public final class SignInController {
     flowError = nil
     method = nil
     switch store.phase {
-    case .signingIn where wasSigningIn:
-      notice = "Sign-in was cancelled."
-    case .connected:
-      return
+    case .signingIn where wasSigningIn: notice = "Sign-in was cancelled."
+    case .connected: return
     default:
       store.disconnect()
       onServerChange(nil)
     }
   }
-}
 
-// MARK: - Accounts
+  // MARK: Accounts
 
-/// This Mac's local server, as "Get started locally" uses it. The Mac app supplies one
-/// (``LocalServerSetup``); other platforms leave ``SignInController/localSetup`` `nil`.
-public protocol LocalSetupSource: AnyObject {
-  /// The CLI and server, for the local setup screens.
-  var state: LocalSetupState { get }
-  /// The screens' actions; `connect` connects the window once the server is ready.
-  func actions(connect: @escaping @MainActor (String) -> Void) -> LocalSetupActions
-  /// The window signed in to `baseUrl`: start hosting there if the user asked to.
-  func didSignIn(to baseUrl: String)
-}
-
-/// Account creation, server probes and the local setup hand-off.
-extension SignInController {
-  /// Creates the account `request` describes and signs in with it, or shows why not.
   func createAccount(_ request: AccountCreationRequest) {
-    flowError = nil
-    notice = nil
-    method = .password
     let invite: String? =
-      switch request.kind {
-      case .firstAdmin: nil
-      case .invited(let token): token
-      }
-    Task {
-      let before = store.issues.count
-      let server = await store.createAccount(
+      if case .invited(let token) = request.kind { token } else { nil }
+    runPasswordAuth {
+      await self.store.createAccount(
         invite: invite, username: request.credentials.username,
         password: request.credentials.password)
-      method = nil
-      signedIn(server, issuesBefore: before)
     }
   }
 
@@ -356,8 +304,6 @@ extension SignInController {
     if store.connectedServer == nil { accountForm = .register }
   }
 
-  /// The server of an invite link (`https://host/mount/register?invite=<token>` →
-  /// `https://host/mount`), or `nil` when `text` is not one.
   nonisolated static func inviteServer(_ text: String) -> String? {
     guard inviteTokenFromLink(text: text) != nil, var components = URLComponents(string: text),
       components.scheme != nil, components.path.hasSuffix("/register")
@@ -368,14 +314,11 @@ extension SignInController {
     return components.string
   }
 
-  /// Switches the accounts screen between signing in and creating an account.
   func showAccountForm(_ form: AccountForm) {
     flowError = nil
     accountForm = form
   }
 
-  /// Whether `serverURL` answers as an Omnigent server, for the server list. Reading the
-  /// manifest is unauthenticated and leaves the connection alone.
   func checkServer(_ serverURL: String) async -> ServerReachability {
     guard let core = store.core else { return .unreachable }
     do {
@@ -391,12 +334,18 @@ extension SignInController {
     }
   }
 
-  /// A connect or sign-in in this window reached `server`.
   func signedInHere(_ server: ConnectedServer) {
     inviteLink = nil
     localSetup?.didSignIn(to: server.baseUrl)
     onSignedIn(server)
   }
+}
+
+/// This Mac's local server, as "Get started locally" uses it.
+public protocol LocalSetupSource: AnyObject {
+  var state: LocalSetupState { get }
+  func actions(connect: @escaping @MainActor (String) -> Void) -> LocalSetupActions
+  func didSignIn(to baseUrl: String)
 }
 
 // MARK: - Browser
@@ -406,31 +355,18 @@ extension SignInController {
 // a Databricks loopback redirect (iOS), and the browser-ticket page. The core runs the protocol;
 // failures become the screen's banner.
 extension SignInController {
-  /// Where a loopback sign-in's page opens.
   enum LoopbackPage {
-    /// The system browser, outside the app.
     case systemBrowser
-    /// The sign-in sheet, dismissed once the listener receives the redirect.
     case sheet
 
-    static var platformDefault: Self {
-      #if os(macOS)
-        .systemBrowser
-      #else
-        .sheet
-      #endif
-    }
+    static var platformDefault: Self { AppPlatform.isMac ? .systemBrowser : .sheet }
   }
 
-  /// A scheme no page redirects to: the sheet showing a loopback sign-in never intercepts a
-  /// callback itself, so the listener receives it.
   static let unmatchedCallbackScheme = "ai.omnigent.loopback-sign-in"
 
-  /// What shows a sign-in page in a sheet and returns the URL it came back to.
   typealias AuthenticateInSheet =
     @MainActor (URL, WebAuthenticationCallback) async throws(WebAuthenticationError) -> URL
 
-  /// The system's web authentication sheet.
   static func systemSheet() -> AuthenticateInSheet {
     let presenter = WebAuthenticationPresenter()
     return { url, callback throws(WebAuthenticationError) in
@@ -466,7 +402,6 @@ extension SignInController {
     }
   }
 
-  /// The page a challenge names, or why it can't be shown.
   static func signInPage(_ address: String, of owner: String) throws(WebAuthenticationError) -> URL
   {
     guard let url = URL(string: address) else {
@@ -488,8 +423,6 @@ extension SignInController {
     }
   }
 
-  /// Databricks workspace OAuth: a loopback listener when the core's method says so, else the
-  /// sign-in sheet intercepting the HTTPS callback it names.
   private func databricksSignIn() async {
     if databricksUsesLoopback {
       await databricksLoopbackSignIn()
@@ -500,18 +433,26 @@ extension SignInController {
       recordIssue(since: before)
       return
     }
+    await runSheetSignIn(
+      address: challenge.authorizeUrl, owner: "The workspace",
+      callback: .https(host: challenge.callbackHost, path: challenge.callbackPath),
+      cancel: { store.cancelDatabricksSignIn(challenge) },
+      complete: { await completeDatabricks(challenge, callbackURL: $0) })
+  }
+
+  private func runSheetSignIn(
+    address: String, owner: String, callback: WebAuthenticationCallback,
+    cancel: @MainActor () -> Void, complete: @MainActor (URL) async -> Void
+  ) async {
     do {
-      let url = try Self.signInPage(challenge.authorizeUrl, of: "The workspace")
-      let callback = try await authenticateInSheet(
-        url, .https(host: challenge.callbackHost, path: challenge.callbackPath))
-      await completeDatabricks(challenge, callbackURL: callback)
+      let url = try Self.signInPage(address, of: owner)
+      await complete(try await authenticateInSheet(url, callback))
     } catch {
-      store.cancelDatabricksSignIn(challenge)
+      cancel()
       handleSheetError(error)
     }
   }
 
-  /// Whether the core offers Databricks sign-in through the loopback redirect.
   private var databricksUsesLoopback: Bool {
     guard case .signInRequired(_, _, _, let methods, _) = store.phase else { return false }
     return methods.contains { method in
@@ -519,7 +460,6 @@ extension SignInController {
     }
   }
 
-  /// The challenge for the listener's port; without one, stops listening and says why.
   func beginDatabricks(
     port: UInt16, listener: LoopbackRedirectListener
   ) -> DatabricksChallenge? {
@@ -530,15 +470,12 @@ extension SignInController {
     return nil
   }
 
-  /// Databricks through the published client's `http://localhost` redirect, received on an
-  /// ephemeral loopback port (RFC 8252); the page opens where ``databricksLoopbackPage`` says.
   private func databricksLoopbackSignIn() async {
     let listener = makeListener()
     self.listener = listener
     let port: UInt16
     do {
-      port = try Self.loopbackPort(
-        of: try await listener.start(path: "/", host: "localhost"))
+      port = try Self.loopbackPort(of: try await listener.start(path: "/", host: "localhost"))
     } catch {
       listener.cancel()
       flowError = Self.listenerError(error)
@@ -547,31 +484,32 @@ extension SignInController {
     guard let challenge = beginDatabricks(port: port, listener: listener) else { return }
     switch databricksLoopbackPage {
     case .systemBrowser:
-      await databricksInBrowser(challenge, listener: listener)
+      await runLoopbackBrowserSignIn(
+        authorizeURL: challenge.authorizeUrl, listener: listener,
+        cancel: { store.cancelDatabricksSignIn(challenge) },
+        complete: { await completeDatabricks(challenge, callbackURL: $0) })
     case .sheet:
       await databricksInSheet(challenge, listener: listener)
     }
   }
 
-  private func databricksInBrowser(
-    _ challenge: DatabricksChallenge, listener: LoopbackRedirectListener
+  private func runLoopbackBrowserSignIn(
+    authorizeURL: String, listener: LoopbackRedirectListener,
+    cancel: @MainActor () -> Void, complete: @MainActor (URL) async -> Void
   ) async {
-    guard await openInBrowser(challenge.authorizeUrl) else {
-      store.cancelDatabricksSignIn(challenge)
+    guard await openInBrowser(authorizeURL) else {
+      cancel()
       listener.cancel()
       return
     }
     do {
-      let callback = try await listener.waitForCallback()
-      await completeDatabricks(challenge, callbackURL: callback)
+      await complete(try await listener.waitForCallback())
     } catch {
-      store.cancelDatabricksSignIn(challenge)
+      cancel()
       if error != .cancelled { flowError = Self.listenerError(error) }
     }
   }
 
-  /// The page in the sign-in sheet while the listener waits; whichever ends first decides, and
-  /// the other is stopped (a received redirect dismisses the sheet).
   private func databricksInSheet(
     _ challenge: DatabricksChallenge, listener: LoopbackRedirectListener
   ) async {
@@ -593,113 +531,81 @@ extension SignInController {
     }
     store.cancelDatabricksSignIn(challenge)
     switch outcome {
-    case .redirect, .listenerEnded(.cancelled):
-      return
-    case .listenerEnded(let error):
-      flowError = Self.listenerError(error)
-    case .sheetEnded(.cancelled):
-      if !Task.isCancelled { notice = "Sign-in was cancelled." }
-    case .sheetEnded(.failed(let message)):
-      flowError = SignInError(category: .oidc, message: message)
+    case .redirect, .listenerEnded(.cancelled): return
+    case .listenerEnded(let error): flowError = Self.listenerError(error)
+    case .sheetEnded(let error):
+      if error != .cancelled || !Task.isCancelled { handleSheetError(error) }
     case .sheetReturned(let url):
       flowError = SignInError(
         category: .oidc, message: "The sign-in sheet returned an unexpected page: \(url)")
     }
   }
 
-  /// How a loopback sign-in shown in the sheet ended.
   enum LoopbackSheetOutcome: Equatable {
-    /// The listener received the redirect.
     case redirect(URL)
-    /// The listener stopped first.
     case listenerEnded(LoopbackRedirectError)
-    /// The sheet closed first: the user dismissed it, or it failed.
     case sheetEnded(WebAuthenticationError)
-    /// The sheet intercepted a callback, which its unmatched scheme should never allow.
     case sheetReturned(URL)
   }
 
-  /// Runs the listener's wait and the sheet together, and stops the one still running once the
-  /// other ends.
   static func firstOf(
     listener: LoopbackRedirectListener, sheet: @escaping AuthenticateInSheet, page: URL,
     callback: WebAuthenticationCallback
   ) async -> LoopbackSheetOutcome {
     await withTaskGroup(of: LoopbackSheetOutcome.self) { group in
-      group.addTask { await redirectOutcome(listener) }
-      group.addTask { await sheetOutcome(sheet, page: page, callback: callback) }
+      group.addTask {
+        do throws(LoopbackRedirectError) {
+          return .redirect(try await listener.waitForCallback())
+        } catch {
+          return .listenerEnded(error)
+        }
+      }
+      group.addTask {
+        do throws(WebAuthenticationError) {
+          return .sheetReturned(try await sheet(page, callback))
+        } catch {
+          return .sheetEnded(error)
+        }
+      }
       let first = await group.next() ?? .listenerEnded(.cancelled)
       group.cancelAll()
       return first
     }
   }
 
-  private static func redirectOutcome(
-    _ listener: LoopbackRedirectListener
-  ) async -> LoopbackSheetOutcome {
-    do {
-      return .redirect(try await listener.waitForCallback())
-    } catch {
-      return .listenerEnded(error)
-    }
-  }
-
-  private static func sheetOutcome(
-    _ sheet: AuthenticateInSheet, page: URL, callback: WebAuthenticationCallback
-  ) async -> LoopbackSheetOutcome {
-    do {
-      return .sheetReturned(try await sheet(page, callback))
-    } catch {
-      return .sheetEnded(error)
-    }
-  }
-
   private func completeDatabricks(_ challenge: DatabricksChallenge, callbackURL: URL) async {
-    let before = store.issues.count
-    let server = await store.completeDatabricksSignIn(challenge, callbackURL: callbackURL)
-    signedIn(server, issuesBefore: before)
+    await finishSignIn { await store.completeDatabricksSignIn(challenge, callbackURL: callbackURL) }
   }
 
   private func loopbackSignIn(path: String) async {
-    #if os(macOS)
-      let listener = makeListener()
-      self.listener = listener
-      let redirect: URL
-      do {
-        redirect = try await listener.start(path: path)
-      } catch {
-        flowError = Self.listenerError(error)
-        return
-      }
-      guard let challenge = begin(redirectURI: redirect.absoluteString) else { return }
-      guard await openInBrowser(challenge.authorizeUrl) else {
-        store.cancelBrowserSignIn(challenge)
-        listener.cancel()
-        return
-      }
-      do {
-        let callback = try await listener.waitForCallback()
-        await complete(challenge, callbackURL: callback)
-      } catch {
-        store.cancelBrowserSignIn(challenge)
-        if error != .cancelled { flowError = Self.listenerError(error) }
-      }
-    #else
+    guard AppPlatform.isMac else {
       flowError = SignInError(
         category: .other, message: "Loopback sign-in is only available on macOS (path \(path)).")
-    #endif
+      return
+    }
+    let listener = makeListener()
+    self.listener = listener
+    let redirect: URL
+    do {
+      redirect = try await listener.start(path: path)
+    } catch {
+      flowError = Self.listenerError(error)
+      return
+    }
+    guard let challenge = begin(redirectURI: redirect.absoluteString) else { return }
+    await runLoopbackBrowserSignIn(
+      authorizeURL: challenge.authorizeUrl, listener: listener,
+      cancel: { store.cancelBrowserSignIn(challenge) },
+      complete: { await complete(challenge, callbackURL: $0) })
   }
 
   private func sheetSignIn(redirectUri: String) async {
     guard let challenge = begin(redirectURI: redirectUri) else { return }
-    do {
-      let url = try Self.signInPage(challenge.authorizeUrl, of: "The server's")
-      let callback = try await authenticateInSheet(url, .customScheme(challenge.callbackScheme))
-      await complete(challenge, callbackURL: callback)
-    } catch {
-      store.cancelBrowserSignIn(challenge)
-      handleSheetError(error)
-    }
+    await runSheetSignIn(
+      address: challenge.authorizeUrl, owner: "The server's",
+      callback: .customScheme(challenge.callbackScheme),
+      cancel: { store.cancelBrowserSignIn(challenge) },
+      complete: { await complete(challenge, callbackURL: $0) })
   }
 
   private func ticketSignIn() async {
@@ -711,18 +617,8 @@ extension SignInController {
     }
     guard await openInBrowser(login.loginUrl) else { return }
     method = nil
-    await finishTicketSignIn()
-  }
-
-  /// The core polls the ticket itself and reports only through the phase, so a sign-in finished
-  /// that way still has to be remembered and handed to the window.
-  private func finishTicketSignIn() async {
     while store.browserLogin != nil {
-      do {
-        try await Task.sleep(for: .milliseconds(100))
-      } catch {
-        return
-      }
+      guard (try? await Task.sleep(for: .milliseconds(100))) != nil else { return }
     }
     if case .connected(let server) = store.phase {
       signedIn(server, issuesBefore: store.issues.count)
@@ -740,10 +636,11 @@ extension SignInController {
   }
 
   private func complete(_ challenge: OidcChallenge, callbackURL: URL) async {
-    let before = store.issues.count
-    let server = await store.completeBrowserSignIn(challenge, callbackURL: callbackURL)
-    self.challenge = nil
-    signedIn(server, issuesBefore: before)
+    await finishSignIn {
+      let server = await store.completeBrowserSignIn(challenge, callbackURL: callbackURL)
+      self.challenge = nil
+      return server
+    }
   }
 
   private func openInBrowser(_ address: String) async -> Bool {
@@ -766,7 +663,6 @@ extension SignInController {
     }
   }
 
-  /// The port a listener's address names, or why it names none.
   static func loopbackPort(of redirect: URL) throws(LoopbackRedirectError) -> UInt16 {
     guard let port = redirect.port.flatMap({ UInt16(exactly: $0) }) else {
       throw .failed(message: "The sign-in listener has no port: \(redirect.absoluteString)")

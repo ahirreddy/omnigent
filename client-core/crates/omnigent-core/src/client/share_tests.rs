@@ -1,76 +1,39 @@
 //! Session permissions pagination and workspace sharing toggle.
 
-use futures::executor::block_on;
-use serde_json::json;
-
-use super::super::test_support::{Reply, RouteTransport, connected};
-use super::*;
+use super::super::test_support::{RouteTransport, connected, json_str, run};
 
 const SESSION: &str = "fedcba9876543210fedcba9876543210";
 
 #[test]
-fn permissions_paginate_and_report_managing_automation() {
-    let core = connected(RouteTransport::local());
-    let path = format!("/v1/sessions/{SESSION}/permissions");
-    core.transport().enqueue(
-        "GET",
-        &path,
-        vec![
-            Reply::json(200, r#"{"permissions":[{"user_id":"ada","level":4}],"managed_by_automation":{"id":"t1","name":"Nightly triage"},"next_cursor":"c1"}"#),
-            Reply::json(200, r#"{"permissions":[{"user_id":"bob","level":1}],"next_cursor":null}"#),
-            Reply::json(200, r#"{"permissions":[],"managed_by_automation":null}"#),
-        ],
-    );
-    let permissions = block_on(core.session_permissions(SESSION)).unwrap();
+fn permissions_pagination_and_workspace_sharing() {
+    let base = format!("/v1/sessions/{SESSION}");
+    let row = |x| {
+        format!(r#"{{"id":"{SESSION}","status":"idle","created_at":1,"workspace":"/work"{x}}}"#)
+    };
+    let t = RouteTransport::local();
+    let pages = [
+        r#"{"permissions":[{"user_id":"ada","level":4}],"managed_by_automation":{"id":"t1","name":"Nightly triage"},"next_cursor":"c1"}"#,
+        r#"{"permissions":[{"user_id":"bob","level":1}],"next_cursor":null}"#,
+        r#"{"permissions":[],"managed_by_automation":null}"#,
+    ];
+    t.queue_ok("GET", &format!("{base}/permissions"), pages);
+    t.on_ok("GET", &base, row(""));
+    t.on_ok("PATCH", &base, row(r#","share_workspace_files":true"#));
+    let c = connected(t);
+    let p = run(c.session_permissions(SESSION)).unwrap();
+    let users: Vec<_> = p.grants.iter().map(|g| g.user_id.as_str()).collect();
+    assert_eq!(users, ["ada", "bob"]);
+    let auto = p.managed_by.unwrap();
+    assert!(auto.id == "t1" && auto.name == "Nightly triage");
     assert_eq!(
-        permissions
-            .grants
-            .iter()
-            .map(|g| g.user_id.as_str())
-            .collect::<Vec<_>>(),
-        ["ada", "bob"]
-    );
-    assert_eq!(
-        permissions.managed_by,
-        Some(ManagingAutomation {
-            id: "t1".into(),
-            name: "Nightly triage".into()
-        })
-    );
-    assert_eq!(
-        block_on(core.session_permissions(SESSION))
-            .unwrap()
-            .managed_by,
+        run(c.session_permissions(SESSION)).unwrap().managed_by,
         None
     );
-}
-
-#[test]
-fn workspace_sharing_reads_and_patches_session() {
-    let core = connected(RouteTransport::local());
-    let path = format!("/v1/sessions/{SESSION}");
-    core.transport().enqueue(
-        "GET",
-        &path,
-        vec![Reply::json(
-            200,
-            format!(r#"{{"id":"{SESSION}","status":"idle","created_at":1,"workspace":"/work"}}"#),
-        )],
-    );
-    core.transport().enqueue(
-        "PATCH",
-        &path,
-        vec![Reply::json(200, format!(r#"{{"id":"{SESSION}","status":"idle","created_at":1,"workspace":"/work","share_workspace_files":true}}"#))],
-    );
-    let read = block_on(core.workspace_sharing(SESSION)).unwrap();
+    let read = run(c.workspace_sharing(SESSION)).unwrap();
     assert!(!read.enabled && read.workspace.as_deref() == Some("/work"));
-    assert!(
-        block_on(core.set_workspace_sharing(SESSION, true))
-            .unwrap()
-            .enabled
-    );
+    assert!(run(c.set_workspace_sharing(SESSION, true)).unwrap().enabled);
     assert_eq!(
-        core.transport().write_bodies().pop().unwrap(),
-        json!({"share_workspace_files": true})
+        c.transport().last_body(),
+        json_str(r#"{"share_workspace_files":true}"#)
     );
 }

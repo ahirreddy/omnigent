@@ -88,7 +88,6 @@ extension BrowserProfileAvatar {
   }
 }
 
-/// Avatar and name with a tinted capsule.
 final class BrowserProfileChip: NativeLayoutView {
   private let avatar = NativeIcon()
   private let name = NativeLabel.browser(style: .callout)
@@ -128,7 +127,6 @@ final class BrowserProfileChip: NativeLayoutView {
   }
 }
 
-/// The current profile is shown as a chip even where the browser has only one profile.
 final class BrowserProfileMenu: NativeLayoutView {
   private let model: BrowserTabModel
   private let environment: BrowserEnvironment
@@ -158,9 +156,7 @@ final class BrowserProfileMenu: NativeLayoutView {
       button.configureAccessibility(label: label)
       button.setToolTip(label)
       chip.configureAccessibility(isElement: false)
-      #if os(iOS)
-        chip.accessibilityElementsHidden = true
-      #endif
+      chip.hideAccessibilityElements()
       invalidateMeasurement()
     }
     attachmentDidChange = { [weak self] mounted in
@@ -221,15 +217,7 @@ final class BrowserProfileMenuContent: NativeLayoutView {
         let avatar = BrowserProfileAvatar.image(for: profile, size: 18)
         button.setTitle(label)
         button.identify("browser.profileMenu.\(profile.name)")
-        #if os(macOS)
-          button.image = avatar
-          button.imagePosition = .imageLeading
-          button.alignment = .natural
-        #else
-          button.configuration?.image = avatar
-          button.configuration?.imagePadding = 8
-          button.contentHorizontalAlignment = .leading
-        #endif
+        button.styleLeadingMenuRow(image: avatar)
         button.onPress = { pick(profile.id) }
       }
       invalidateMeasurement()
@@ -240,16 +228,9 @@ final class BrowserProfileMenuContent: NativeLayoutView {
     CGSize(width: 260, height: CGFloat(min(count, 8)) * 42 + 92)
   }
 
-  override func arrange(in rect: CGRect) {
-    #if os(macOS)
-      stack.place(in: rect)
-    #else
-      stack.place(in: rect.inset(by: safeAreaInsets))
-    #endif
-  }
+  override func arrange(in rect: CGRect) { stack.place(in: safeContentRect(in: rect)) }
 }
 
-/// Lists the profile store and keeps selection, deletion and storage errors in the same sheet.
 final class BrowserProfileManagerView: BrowserSheetPanel {
   private let store: BrowserProfileStore
   private let observation = NativeObservation()
@@ -379,7 +360,6 @@ private final class ProfileRow: NativeLayoutView {
   }
 }
 
-/// A local draft keeps edits out of the profile store until Add or Save.
 final class BrowserProfileEditor: BrowserSheetPanel {
   private var profile: BrowserUserProfile
   private let save: (BrowserUserProfile) -> Void
@@ -400,9 +380,7 @@ final class BrowserProfileEditor: BrowserSheetPanel {
     heading.isHidden = true
     done.identify("browser.profileEditor.save")
     done.onPress = { [weak self] in self?.commit() }
-    #if os(iOS)
-      scroll.scrollView.keyboardDismissMode = .onDrag
-    #endif
+    scroll.dismissKeyboardOnDrag()
     name.value = profile.name
     name.submitted = done.onPress
     name.changed = { [weak self] title in
@@ -428,9 +406,7 @@ final class BrowserProfileEditor: BrowserSheetPanel {
     for view in [
       header, NativeLabel.browser("Color", style: .headline), colorRow,
       NativeLabel.browser("Avatar", style: .headline), avatarRow, emojiRow,
-    ] as [NativeView] {
-      form.append(view)
-    }
+    ] as [NativeView] { form.append(view) }
     addSubview(scroll)
     updatePreview()
   }

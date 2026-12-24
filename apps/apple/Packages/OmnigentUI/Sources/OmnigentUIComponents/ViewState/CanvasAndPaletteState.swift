@@ -1,44 +1,35 @@
 public import Foundation
 public import OmnigentCoreFFI
 
-/// One board of the Canvas: Main or a project.
+/// One board of the Canvas (Main or a project).
 nonisolated public struct CanvasBoard: Hashable, Sendable, Identifiable {
-  /// The board id.
+  /// Board id.
   public var id: String
-  /// "Main" or the project's name.
+  /// Display name.
   public var name: String
-  /// The project's emoji icon, when set.
+  /// Optional emoji icon.
   public var icon: String?
-
-  /// Creates a board.
+  /// Creates a Canvas board.
   public init(id: String, name: String, icon: String? = nil) {
-    self.id = id
-    self.name = name
-    self.icon = icon
+    (self.id, self.name, self.icon) = (id, name, icon)
   }
 }
-
-/// The PR a card links to, as the web's card shows it.
+/// Pull request link displayed on a Canvas card.
 nonisolated public struct CanvasPullRequest: Hashable, Sendable {
-  /// "#212 Ship the upload retry".
+  /// Formatted PR chip text.
   public var text: String
-  /// Its page.
+  /// PR page URL.
   public var url: URL
-  /// "Ship the upload retry (merged, as of 2h ago)".
+  /// Hover tooltip describing title, status, and freshness.
   public var tooltip: String
-  /// "Open pull request #212".
+  /// Accessibility label for the link.
   public var accessibilityLabel: String
-
-  /// Creates a link.
+  /// Creates a Canvas PR link.
   public init(text: String, url: URL, tooltip: String, accessibilityLabel: String) {
-    self.text = text
-    self.url = url
-    self.tooltip = tooltip
+    (self.text, self.url, self.tooltip) = (text, url, tooltip)
     self.accessibilityLabel = accessibilityLabel
   }
-
-  /// The web's card tooltip: the title, then the stored state and, once past fresh, its age
-  /// ("Ship it (merged, as of 2h ago)").
+  /// Formats the card PR tooltip with stored status and age once past freshness.
   public static func tooltip(title: String, _ pullRequest: SessionRowPullRequest, now: Date)
     -> String
   {
@@ -52,23 +43,16 @@ nonisolated public struct CanvasPullRequest: Hashable, Sendable {
     return "\(title) (\(state))"
   }
 }
-
-/// One session's card, as the sidebar row shows it.
+/// One session card positioned on a Canvas board.
 nonisolated public struct CanvasCard: Hashable, Sendable, Identifiable {
-  /// The card's state badge.
+  /// Card status badge state.
   public enum State: Hashable, Sendable {
-    /// Waiting on the user.
     case needsYou
-    /// A turn is running.
     case running
-    /// New messages since the user last looked.
     case unread
-    /// The last turn failed.
     case failed
-    /// Nothing happening.
     case idle
-
-    /// The label under the title.
+    /// Display label shown under the title.
     public var label: String {
       switch self {
       case .needsYou: "Needs response"
@@ -78,8 +62,7 @@ nonisolated public struct CanvasCard: Hashable, Sendable, Identifiable {
       case .idle: "Idle"
       }
     }
-
-    /// The card state for a sidebar attention state.
+    /// Maps a sidebar attention state to a card badge state.
     public init(_ attention: SessionAttentionState) {
       switch attention {
       case .needsYou: self = .needsYou
@@ -90,321 +73,244 @@ nonisolated public struct CanvasCard: Hashable, Sendable, Identifiable {
       }
     }
   }
-
-  /// The session.
+  /// Session id.
   public var id: String
-  /// The session's title.
+  /// Session title.
   public var title: String
-  /// Its state.
+  /// Badge state.
   public var state: State
-  /// The working directory, or "No working directory".
+  /// Workspace directory label.
   public var workspace: String
-  /// The worktree branch, when it has one.
+  /// Optional git branch name.
   public var branch: String?
-  /// How many requests wait on the user.
+  /// Pending request count.
   public var requests = 1
-  /// The session's PR, when the server stores one.
+  /// Stored PR link, if any.
   public var pullRequest: CanvasPullRequest?
-  /// The card's left edge on the board, in points.
+  /// Card left edge in points.
   public var left: Int
-  /// The card's top edge on the board, in points.
+  /// Card top edge in points.
   public var top: Int
-
-  /// Creates a card.
+  /// Creates a Canvas card.
   public init(
     id: String, title: String, state: State, workspace: String, branch: String? = nil,
     left: Int, top: Int
   ) {
-    self.id = id
-    self.title = title
-    self.state = state
-    self.workspace = workspace
-    self.branch = branch
-    self.left = left
-    self.top = top
+    (self.id, self.title, self.state, self.workspace) = (id, title, state, workspace)
+    (self.branch, self.left, self.top) = (branch, left, top)
   }
 }
-
-/// The Canvas page.
+/// Canvas page view state.
 nonisolated public struct CanvasViewState: Hashable, Sendable {
-  /// Main first, then each project.
+  /// Available boards, Main first.
   public var boards: [CanvasBoard]
-  /// The board on screen.
+  /// Active board id.
   public var activeBoard: String
-  /// The cards on the active board.
+  /// Cards on the active board.
   public var cards: [CanvasCard]
-  /// The first load has not landed yet.
+  /// Whether the first load is in flight.
   public var isLoading = false
-  /// A reload is in flight with the cards on screen.
+  /// Whether a background refresh is in flight.
   public var isRefreshing = false
-  /// The first load failed; nothing is on screen.
+  /// Initial load failure message.
   public var loadError: String?
-  /// A reload failed; the earlier cards stay.
+  /// Refresh failure message while keeping existing cards.
   public var refreshError: String?
-  /// What the empty board says.
+  /// Placeholder heading when the active board is empty.
   public var emptyTitle = "No sessions"
-  /// The session open beside the board.
+  /// Session id open in quick view beside the board.
   public var quickViewID: String?
-
-  /// Creates the state.
+  /// Creates Canvas view state.
   public init(boards: [CanvasBoard], activeBoard: String, cards: [CanvasCard]) {
-    self.boards = boards
-    self.activeBoard = activeBoard
-    self.cards = cards
+    (self.boards, self.activeBoard, self.cards) = (boards, activeBoard, cards)
   }
 }
-
-/// What the Canvas can do.
+/// Actions for the Canvas page.
 public struct CanvasActions {
-  /// Open a session.
+  /// Open a session by id.
   public var open: (@MainActor (String) -> Void)?
-  /// Show a board.
+  /// Select a board by id.
   public var selectBoard: (@MainActor (String) -> Void)?
-  /// A card was dropped with its top-left corner at `(left, top)`.
+  /// Move a card to `(left, top)` coordinates.
   public var move: (@MainActor (String, Int, Int) -> Void)?
-  /// Lay the board's cards out afresh.
+  /// Reset the active board's layout.
   public var resetLayout: (@MainActor () -> Void)?
-  /// Start a session (in the board's project).
+  /// Start a new session in the active board's project.
   public var newSession: (@MainActor () -> Void)?
-  /// Load again after a failure.
+  /// Retry loading after failure.
   public var retry: (@MainActor () -> Void)?
-  /// Show a session beside the board, or close it (`nil`); without it a card opens its
-  /// session in place of the board.
+  /// Show or close a session in quick view beside the board.
   public var quickView: (@MainActor (String?) -> Void)?
-
-  /// Creates actions.
-  public init(open: (@MainActor (String) -> Void)? = nil) {
-    self.open = open
-  }
+  /// Creates Canvas actions.
+  public init(open: (@MainActor (String) -> Void)? = nil) { self.open = open }
 }
 
 // MARK: - PaletteState
-
-/// A destination or action offered by the command palette.
+/// Destination or command offered by the command palette.
 nonisolated public enum PaletteTarget: Hashable, Sendable {
-  /// Run an action captured from the focused conversation.
   case focusedCommand(String)
-  /// Run an action from the same mounted page or sidebar that offered it.
   case pageCommand(source: UUID, id: String)
-  /// The current session’s linked pull requests.
   case pullRequests
-  /// Open recent sessions, holding the given direction or choosing explicitly with a click or Return.
   case recentSessions(holdingDirection: Int?)
-  /// Choose a session for a named action.
   case pickSession(String)
-  /// Run an action on the session highlighted in search.
   case sessionCommand(source: UUID, session: String, id: String)
-  /// Finish or discard the pending review in the selected tab.
-  case finishReview, discardReview
-  /// Change the selected pull request’s stack comparison base.
+  case finishReview
+  case discardReview
   case pullRequestCommand(String)
-  /// Manage a saved sidebar view.
   case sidebarView(SidebarViewCommand)
-  /// Configure device-local UI features advertised by this server.
   case featureOverrides
-  /// Enable the advertised QuickPick palette on this device.
   case enableQuickPick
-  /// Search only sessions, by name.
   case findSession
-  /// Start a session.
   case newSession
-  /// Move to the next waiting session.
   case nextRequest
-  /// Show the selected session's Changes tab.
   case changes
-  /// Search configured servers.
   case switchServer
-  /// Focus the selected session's draft.
   case composer
-  /// Switch chat and terminal.
   case toggleTerminal
-  /// Open triage.
   case inbox
-  /// Open Automations.
   case automations
-  /// Open Workflows.
   case workflows
-  /// Open Usage.
   case usage
-  /// Open Settings.
   case settings
-  /// Open Settings with the keyboard in its search field.
   case searchSettings
-  /// Show or hide the sessions sidebar.
   case toggleSidebar
-  /// Show or hide the selected session's right panel.
   case toggleInspector
-  /// Open a particular session.
   case session(String)
-  /// Connect to a configured server.
   case server(String)
 }
-
-/// A palette action for this account’s saved views.
+/// Command palette action for managing saved sidebar views.
 nonisolated public enum SidebarViewCommand: Hashable, Sendable {
-  /// Name the current display settings.
   case save
-  /// Apply a saved view by identifier.
   case apply(String)
-  /// Delete a saved view by identifier.
   case delete(String)
 }
-
-/// One searchable palette result.
+/// One searchable entry in the command palette.
 nonisolated public struct PaletteEntry: Hashable, Sendable, Identifiable {
   /// Stable result identity.
   public var id: String
-  /// Visible action or session name.
+  /// Display title.
   public var title: String
-  /// Scope, execution context or status preview.
+  /// Secondary detail line.
   public var detail: String
-  /// SF Symbol for the result.
+  /// SF Symbol name.
   public var symbol: String
-  /// Keyboard equivalent, when one exists.
+  /// Formatted keyboard shortcut.
   public var shortcut: String
-  /// Whether the action is available in the current scope.
+  /// Whether the command is currently enabled.
   public var isEnabled: Bool
-  /// Other words that find it, unseen (an action's other names).
+  /// Hidden search keywords.
   public var keywords: [String]
-  /// Destination to execute.
+  /// Destination executed when chosen.
   public var target: PaletteTarget
-  /// The pull request linked to this session.
+  /// Linked PR metadata for session rows.
   public var pullRequest: PalettePullRequest?
-  /// The session is archived.
+  /// Whether the target session is archived.
   public var archivedSession = false
-  /// Where a nested session sits, shown under its title.
+  /// Ancestor breadcrumb for nested sessions.
   public var breadcrumb: PaletteBreadcrumb?
-
   /// Creates a palette entry.
   public init(
     id: String, title: String, detail: String = "", symbol: String,
     shortcut: String = "", isEnabled: Bool = true, keywords: [String] = [],
     target: PaletteTarget, breadcrumb: PaletteBreadcrumb? = nil
   ) {
-    self.id = id
-    self.title = title
-    self.detail = detail
-    self.symbol = symbol
-    self.shortcut = shortcut
-    self.isEnabled = isEnabled
-    self.keywords = keywords
-    self.target = target
-    self.breadcrumb = breadcrumb
+    (self.id, self.title, self.detail, self.symbol) = (id, title, detail, symbol)
+    (self.shortcut, self.isEnabled, self.keywords) = (shortcut, isEnabled, keywords)
+    (self.target, self.breadcrumb) = (target, breadcrumb)
   }
 }
-
-/// Server search matches for a palette query, in the web's two groups.
+/// Server-backed session search results for the command palette.
 nonisolated public struct PaletteSearchResults: Hashable, Sendable {
-  /// Sessions whose title matches.
+  /// Sessions matching by title.
   public var titles: [PaletteEntry]
-  /// Sessions whose messages match ("In messages"), with the matching snippet.
+  /// Sessions matching by message content.
   public var messages: [PaletteEntry]
-  /// Why the search failed; the palette offers Retry.
+  /// Search failure message.
   public var failure: String?
-  /// The server may have more matches than it returned; the palette offers Show more.
+  /// Whether more results exist on the server.
   public var hasMore = false
-
-  /// Creates results.
+  /// Creates palette search results.
   public init(titles: [PaletteEntry] = [], messages: [PaletteEntry] = [], failure: String? = nil) {
-    self.titles = titles
-    self.messages = messages
-    self.failure = failure
+    (self.titles, self.messages, self.failure) = (titles, messages, failure)
   }
 }
-
-/// The palette's window-local search data.
+/// Window-local data powering the command palette.
 nonisolated public struct PaletteViewState: Hashable, Sendable {
-  /// The effective QuickPick flag. A server without one keeps native search.
+  /// Whether QuickPick mode is active.
   public var quickPickAvailable = false
-  /// Use fuzzy matches for commands and session names.
+  /// Whether fuzzy matching is enabled.
   public var usesFuzzySearch = true
-  /// The session host serves the pull request page.
+  /// Whether the pull request page is available.
   public var showsPullRequests = false
-  /// Which pending-review actions the selected tab offers.
+  /// Whether Finish review is offered.
   public var canFinishReview = false
-  /// Changes of diff base offered by the active pull request.
+  /// Stack comparison base commands for the active PR.
   public var pullRequestCommands: [PaletteEntry] = []
-  /// The selected review has a known draft count and its host serves discarding.
+  /// Whether Discard review is offered.
   public var canDiscardReview = false
-  /// Current server's display name.
+  /// Active server display name.
   public var scope: String
-  /// Available sessions, newest first.
+  /// Loaded sessions, newest first.
   public var sessions: [PaletteEntry]
-  /// Saved view commands for this server account.
+  /// Saved view commands for this account.
   public var sidebarViewCommands: [PaletteEntry] = []
-  /// Configured servers, in preference order.
+  /// Configured servers in preference order.
   public var servers: [PaletteEntry]
-  /// Whether the shared attention model has a next request.
+  /// Whether a waiting request exists for Next Request.
   public var hasNextRequest: Bool
-  /// The server offers Automations, as the sidebar row is shown.
+  /// Whether Automations is offered.
   public var showsAutomations = false
-  /// The server offers Workflows.
+  /// Whether Workflows is offered.
   public var showsWorkflows = false
-  /// The server offers Usage, as the sidebar row is shown.
+  /// Whether Usage is offered.
   public var showsUsage = false
-  /// The server can add nested agents, so the shortcut guide lists Option-Command-A.
+  /// Whether Add nested agent is offered.
   public var offersNestedAgents = false
-  /// The server splits Terminal views, so the shortcut guide lists the split keys.
+  /// Whether Terminal split shortcuts are offered.
   public var offersTerminalSplit = false
-
-  /// Creates palette data without loading or searching over the network.
+  /// Creates palette view state.
   public init(
     scope: String, sessions: [PaletteEntry], servers: [PaletteEntry] = [],
     hasNextRequest: Bool = false
   ) {
-    self.scope = scope
-    self.sessions = sessions
-    self.servers = servers
+    (self.scope, self.sessions, self.servers) = (scope, sessions, servers)
     self.hasNextRequest = hasNextRequest
   }
 }
-
-/// Window-local navigation supplied by the app assembly.
+/// Navigation and search callbacks for the command palette.
 public struct PaletteActions {
-  /// Executes a destination after dismissing the palette.
+  /// Execute a chosen target after dismissing the palette.
   public var perform: @MainActor (PaletteTarget) -> Void
-  /// Searches the server for sessions beyond the loaded list: title matches and message
-  /// content matches ("In messages"), up to a number of each. `nil` searches only the loaded
-  /// sessions.
+  /// Search the server for matching sessions.
   public var search: (@MainActor (_ query: String, _ limit: Int) async -> PaletteSearchResults)?
-
-  /// Loads archive-inclusive recent sessions without changing the sidebar.
+  /// Load archive-inclusive recent sessions.
   public var recent: (@MainActor (_ limit: Int) async -> PaletteSearchResults?)?
-
-  /// Creates navigation actions.
+  /// Creates palette actions.
   public init(
     perform: @escaping @MainActor (PaletteTarget) -> Void,
     search: (@MainActor (_ query: String, _ limit: Int) async -> PaletteSearchResults)? = nil,
     recent: (@MainActor (Int) async -> PaletteSearchResults?)? = nil
-  ) {
-    self.perform = perform
-    self.search = search
-    self.recent = recent
-  }
+  ) { (self.perform, self.search, self.recent) = (perform, search, recent) }
 }
 
 // MARK: - ExtensionPageState
-
-/// A sidebar entry an extension contributes, between Canvas and Usage.
+/// Sidebar navigation entry contributed by an extension.
 nonisolated public struct SidebarExtensionEntry: Hashable, Sendable, Identifiable {
-  /// The entry's id.
+  /// Entry id.
   public var id: String
-  /// The row's label.
+  /// Display label.
   public var label: String
-  /// The SF Symbol.
+  /// SF Symbol name.
   public var systemImage: String
-  /// The page it opens.
+  /// Target destination.
   public var destination: SidebarDestination
-
-  /// Creates an entry.
+  /// Creates a sidebar extension entry.
   public init(id: String, label: String, icon: String?, extensionID: String, route: String) {
-    self.id = id
-    self.label = label
+    (self.id, self.label) = (id, label)
     systemImage = Self.systemImage(forIcon: icon)
     destination = .extensionPage(extensionID: extensionID, route: route)
   }
-
-  /// The SF Symbol for one of the web's extension icon names; any other is the puzzle piece.
+  /// Maps web extension icon names to SF Symbols.
   public static func systemImage(forIcon icon: String?) -> String {
     switch icon {
     case "dashboard": "rectangle.3.group"
@@ -414,60 +320,41 @@ nonisolated public struct SidebarExtensionEntry: Hashable, Sendable, Identifiabl
     }
   }
 }
-
-/// An extension page as it starts: its bundle loading, the page activating, running, or why it
-/// could not start.
+/// Lifecycle state of a mounted extension page.
 nonisolated public struct ExtensionPageState: Hashable, Sendable {
-  /// Where the page stands.
+  /// Startup phase of the extension page.
   public enum Phase: Hashable, Sendable {
-    /// Reading the extensions or the page's bundle.
     case loading
-    /// The page is loading in its frame and has not said it is ready.
     case activating
-    /// The page is running.
     case ready
-    /// It could not start, with why.
     case failed(String)
-    /// The server has no such extension page.
     case notFound
   }
-
-  /// The page's title.
+  /// Page display title.
   public var title: String
-  /// Where it stands.
+  /// Current startup phase.
   public var phase: Phase
-  /// The native page that frames the bundle, once its bundle is read.
+  /// Native host HTML framing the bundle once loaded.
   public var hostPage: String?
-  /// Changes with every mount, so a retry loads a new frame.
+  /// Mount token changing on each retry.
   public var mountID: String
-
-  /// Creates a state.
+  /// Creates extension page state.
   public init(title: String, phase: Phase, hostPage: String? = nil, mountID: String = "") {
-    self.title = title
-    self.phase = phase
-    self.hostPage = hostPage
-    self.mountID = mountID
+    (self.title, self.phase, self.hostPage, self.mountID) = (title, phase, hostPage, mountID)
   }
-
-  /// The error card's heading, as the web's.
+  /// Failure card heading.
   public var failureTitle: String { "\(title) could not start" }
 }
-
-/// What an extension page asks of its host.
+/// Host callbacks for an extension page.
 public struct ExtensionPageActions {
-  /// Loads the page again after a failure.
+  /// Retry loading after failure.
   public var retry: @MainActor () -> Void
-  /// The appearance changed: `true` for dark.
+  /// Notify the page when dark mode changes.
   public var themeChanged: @MainActor (Bool) -> Void
-
-  /// Creates actions.
+  /// Creates extension page actions.
   public init(
     retry: @escaping @MainActor () -> Void, themeChanged: @escaping @MainActor (Bool) -> Void
-  ) {
-    self.retry = retry
-    self.themeChanged = themeChanged
-  }
-
-  /// Actions that do nothing, for previews and renders.
+  ) { (self.retry, self.themeChanged) = (retry, themeChanged) }
+  /// No-op actions for previews and tests.
   public static let inert = Self(retry: {}, themeChanged: { _ in })
 }

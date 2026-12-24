@@ -3,8 +3,6 @@ public import Foundation
 public import Observation
 
 /// The web engines the embedded browser can host.
-///
-/// Raw values are persisted, so they must stay stable.
 nonisolated public enum BrowserEngineKind: String, CaseIterable, Codable, Hashable, Sendable,
   Identifiable
 {
@@ -24,12 +22,10 @@ nonisolated public enum BrowserEngineKind: String, CaseIterable, Codable, Hashab
     }
   }
 
-  /// Whether this platform can ever host the engine. App Store rules limit iOS and iPadOS to
-  /// WebKit, so Chromium is macOS-only.
+  /// Whether this platform can ever host the engine.
   public var isSupportedOnThisPlatform: Bool {
     switch self {
-    case .system:
-      return true
+    case .system: return true
     case .chromium:
       #if os(macOS)
         return true
@@ -40,9 +36,7 @@ nonisolated public enum BrowserEngineKind: String, CaseIterable, Codable, Hashab
   }
 
   /// Engines the user may choose on this platform, in display order.
-  public static var supportedOnThisPlatform: [Self] {
-    allCases.filter(\.isSupportedOnThisPlatform)
-  }
+  public static var supportedOnThisPlatform: [Self] { allCases.filter(\.isSupportedOnThisPlatform) }
 }
 
 /// Whether an engine can be used right now.
@@ -62,21 +56,17 @@ public protocol BrowserEngine: AnyObject {
   var kind: BrowserEngineKind { get }
   /// Creates a tab, optionally starting a load.
   func makeTab(profile: BrowserProfile, initialURL: URL?) throws(BrowserError) -> any BrowserTab
-  /// Removes cookies, cache or site data (`types` outside `BrowserDataTypes.engineData` are
-  /// ignored) for `profile`, changed since `since` (nil: all time). `origins` names sites for
-  /// engines that clear site storage per origin.
+  /// Clears `types` of engine data for `profile` modified since `since` (`nil`: all).
   func removeData(
     _ types: BrowserDataTypes, for profile: BrowserProfile, since: Date?, origins: [URL]
   ) async throws(BrowserError)
-  /// Deletes everything the engine stores for a profile that is being deleted. Its tabs should
-  /// be closed first.
+  /// Deletes everything the engine stores for a profile that is being deleted.
   func deleteProfileData(_ profile: BrowserProfile) async throws(BrowserError)
 }
 
 /// Resolves engine kinds to engines. Inject a fake in tests.
 public protocol BrowserEngineProvider: AnyObject {
-  /// Engines this build offers, in display order. Pickers list exactly these. A build that
-  /// does not include an engine (the Mac App Store edition has no Chromium) leaves it out.
+  /// Engines this build offers, in display order.
   var offeredEngines: [BrowserEngineKind] { get }
   /// Cheap check that never starts an engine.
   func availability(of kind: BrowserEngineKind) -> BrowserEngineAvailability
@@ -93,8 +83,7 @@ extension BrowserEngineProvider {
   /// The engine of `kind` if it has started; providers that track engines override this.
   public func runningEngine(for kind: BrowserEngineKind) -> (any BrowserEngine)? { nil }
 
-  /// Removes engine data of `types` for `profile` from every offered engine, starting engines
-  /// that are not running.
+  /// Clears `types` of engine data for `profile` across all offered engines.
   public func removeData(
     _ types: BrowserDataTypes, for profile: BrowserProfile, since: Date?, origins: [URL]
   ) async throws(BrowserError) {
@@ -111,23 +100,17 @@ extension BrowserEngineProvider {
   }
 }
 
-/// An engine that is not part of the core package, such as Chromium from
-/// `OmnigentBrowserChromium`. Apps that ship it register it with `DefaultBrowserEngineProvider`.
+/// An engine that is not part of the core package, such as Chromium from `OmnigentBrowserChromium`.
 public protocol BrowserEngineFactory: AnyObject {
   /// The engine kind this factory starts.
   var kind: BrowserEngineKind { get }
   /// Cheap check that never starts the engine.
   func availability() -> BrowserEngineAvailability
-  /// Starts the engine. Called at most once per successful start; failures are remembered by
-  /// the provider.
+  /// Starts the engine.
   func start() throws(BrowserError) -> any BrowserEngine
 }
 
 /// The production provider: the system engine, plus any engines the app registers.
-///
-/// The core package never links an engine that a build may not ship. The Developer ID Mac app
-/// registers Chromium (`ChromiumEngineFactory`); the Mac App Store and iOS builds register
-/// nothing, so they offer only the system engine.
 public final class DefaultBrowserEngineProvider: BrowserEngineProvider {
   private var systemEngine: SystemBrowserEngine?
   private let factories: [BrowserEngineKind: any BrowserEngineFactory]
@@ -135,8 +118,6 @@ public final class DefaultBrowserEngineProvider: BrowserEngineProvider {
   private var startErrors: [BrowserEngineKind: BrowserError] = [:]
 
   /// Creates a provider.
-  /// - Parameter additionalEngines: Engines beyond the system engine. Factories for kinds this
-  ///   platform cannot host are ignored and reported as unsupported.
   public init(additionalEngines: [any BrowserEngineFactory] = []) {
     var factories: [BrowserEngineKind: any BrowserEngineFactory] = [:]
     for factory in additionalEngines where factory.kind != .system {
@@ -145,8 +126,7 @@ public final class DefaultBrowserEngineProvider: BrowserEngineProvider {
     self.factories = factories
   }
 
-  /// The system engine and every registered engine the platform supports, in
-  /// `BrowserEngineKind.allCases` order.
+  /// Supported engines (system plus registered), ordered by `BrowserEngineKind`.
   public var offeredEngines: [BrowserEngineKind] {
     BrowserEngineKind.supportedOnThisPlatform.filter { $0 == .system || factories[$0] != nil }
   }
@@ -154,15 +134,9 @@ public final class DefaultBrowserEngineProvider: BrowserEngineProvider {
   /// See `BrowserEngineProvider.availability(of:)`.
   public func availability(of kind: BrowserEngineKind) -> BrowserEngineAvailability {
     guard kind.isSupportedOnThisPlatform else { return .unavailable(.engineUnsupported(kind)) }
-    if kind == .system {
-      return .available
-    }
-    guard let factory = factories[kind] else {
-      return .unavailable(Self.notOffered(kind))
-    }
-    if let startError = startErrors[kind] {
-      return .unavailable(startError)
-    }
+    if kind == .system { return .available }
+    guard let factory = factories[kind] else { return .unavailable(Self.notOffered(kind)) }
+    if let startError = startErrors[kind] { return .unavailable(startError) }
     return factory.availability()
   }
 
@@ -175,22 +149,14 @@ public final class DefaultBrowserEngineProvider: BrowserEngineProvider {
   public func engine(for kind: BrowserEngineKind) throws(BrowserError) -> any BrowserEngine {
     guard kind.isSupportedOnThisPlatform else { throw .engineUnsupported(kind) }
     if kind == .system {
-      if let systemEngine {
-        return systemEngine
-      }
+      if let systemEngine { return systemEngine }
       let engine = SystemBrowserEngine()
       systemEngine = engine
       return engine
     }
-    guard let factory = factories[kind] else {
-      throw Self.notOffered(kind)
-    }
-    if let engine = startedEngines[kind] {
-      return engine
-    }
-    if let startError = startErrors[kind] {
-      throw startError
-    }
+    guard let factory = factories[kind] else { throw Self.notOffered(kind) }
+    if let engine = startedEngines[kind] { return engine }
+    if let startError = startErrors[kind] { throw startError }
     do {
       let engine = try factory.start()
       startedEngines[kind] = engine
@@ -206,8 +172,7 @@ public final class DefaultBrowserEngineProvider: BrowserEngineProvider {
   }
 }
 
-/// Where an agent's DevTools proxy reaches an engine: `ws://127.0.0.1:<port><path>`. The path
-/// carries a secret for one session, so it is never logged.
+/// Where an agent's DevTools proxy reaches an engine: `ws://127.0.0.1:<port><path>`.
 nonisolated public struct BrowserAgentDevToolsEndpoint: Sendable, Equatable,
   CustomStringConvertible, CustomDebugStringConvertible
 {
@@ -228,12 +193,9 @@ nonisolated public struct BrowserAgentDevToolsEndpoint: Sendable, Equatable,
   }
 }
 
-/// An engine that lets agents' DevTools proxies drive it through an access-gated loopback
-/// endpoint (Chromium). Each scope, an Omnigent session, gets its own secret and sees only the
-/// targets it was given.
+/// Engine exposing an access-gated loopback Chrome DevTools endpoint (Chromium).
 public protocol BrowserAgentDevToolsGate: AnyObject {
   /// Opens the endpoint if needed, once the engine runs.
-  /// - Throws: When the engine does not start or no loopback port can be opened.
   func agentDevToolsEndpoint(scope: String) async throws(BrowserError)
     -> BrowserAgentDevToolsEndpoint
   /// Sets the DevTools targets `scope` may use: its tabs.
@@ -250,9 +212,7 @@ nonisolated public struct BrowserDataTypes: OptionSet, Sendable, Hashable, Codab
   public let rawValue: Int
 
   /// Creates a set from raw bits.
-  public init(rawValue: Int) {
-    self.rawValue = rawValue
-  }
+  public init(rawValue: Int) { self.rawValue = rawValue }
 
   /// Cookies (the engine's).
   public static let cookies = Self(rawValue: 1 << 0)
@@ -273,8 +233,7 @@ nonisolated public struct BrowserDataTypes: OptionSet, Sendable, Hashable, Codab
   public static let all: Self = [.cookies, .cache, .siteData, .history, .siteSettings, .downloads]
 }
 
-/// Storage identity for browser tabs. Tabs with equal profiles share cookies, local storage and
-/// cache; different profiles are fully isolated. Use one persistent profile per server.
+/// Storage identity for browser tabs.
 nonisolated public struct BrowserProfile: Hashable, Sendable {
   /// How long profile data lives.
   public enum Persistence: Hashable, Sendable {
@@ -305,17 +264,14 @@ nonisolated public struct BrowserProfile: Hashable, Sendable {
     Self(identifier: identifier, persistence: .ephemeral)
   }
 
-  private var digest: SHA256.Digest {
-    SHA256.hash(data: Data(identifier.utf8))
-  }
+  private var digest: SHA256.Digest { SHA256.hash(data: Data(identifier.utf8)) }
 
   /// Filesystem-safe directory name derived from the identifier.
   public var storageKey: String {
     digest.prefix(16).map { String(format: "%02x", $0) }.joined()
   }
 
-  /// Deterministic UUID for `WKWebsiteDataStore(forIdentifier:)`, with RFC 9562 version 8 and
-  /// variant bits set.
+  /// Deterministic RFC 9562 v8 UUID for `WKWebsiteDataStore(forIdentifier:)`.
   public var dataStoreIdentifier: UUID {
     var bytes = Array(digest.prefix(16))
     bytes[6] = (bytes[6] & 0x0F) | 0x80
@@ -329,11 +285,6 @@ nonisolated public struct BrowserProfile: Hashable, Sendable {
 }
 
 /// The user's engine choice, persisted in `UserDefaults`.
-///
-/// Until the user picks, the default is Chromium on macOS when the build offers it and it is
-/// available, and the system engine otherwise. A stored choice is honored even when that engine
-/// later fails to start; the UI then shows the failure and offers the system engine instead of
-/// switching on its own. A stored choice the build does not offer is ignored.
 @Observable
 public final class BrowserPreferences {
   /// `UserDefaults` key holding the chosen engine's raw value.
@@ -403,15 +354,12 @@ public final class BrowserPreferences {
     guard let raw = defaults.string(forKey: engineDefaultsKey),
       let kind = BrowserEngineKind(rawValue: raw), kind.isSupportedOnThisPlatform,
       allowed.contains(kind)
-    else {
-      return nil
-    }
+    else { return nil }
     return kind
   }
 }
 
-/// Every failure the embedded browser can report. Errors are surfaced to callers or shown in
-/// the UI, never dropped.
+/// Every failure the embedded browser can report.
 nonisolated public enum BrowserError: Error, Hashable, Sendable {
   /// The platform cannot host the engine (Chromium on iOS).
   case engineUnsupported(BrowserEngineKind)
@@ -487,68 +435,48 @@ extension BrowserError: LocalizedError {
   /// Human-readable description for alerts and inline banners.
   nonisolated public var errorDescription: String? {
     switch self {
-    case .engineUnsupported(let kind):
-      "\(kind.displayName) is not available on this platform."
+    case .engineUnsupported(let kind): "\(kind.displayName) is not available on this platform."
     case .engineNotBundled(let kind, let reason):
       "\(kind.displayName) is not included in this build. \(reason)"
     case .engineFailedToStart(let kind, let reason):
       "\(kind.displayName) failed to start. \(reason)"
     case .engineStopped(let kind, let reason):
       "\(kind.displayName) stopped. \(reason) Reload to restart it."
-    case .engineError(let kind, let message):
-      "\(kind.displayName) reported an error: \(message)"
-    case .invalidURL(let text):
-      "\"\(text)\" is not a valid URL."
+    case .engineError(let kind, let message): "\(kind.displayName) reported an error: \(message)"
+    case .invalidURL(let text): "\"\(text)\" is not a valid URL."
     case .navigationFailed(let url, let code, let message):
       "Could not load \(url?.absoluteString ?? "the page") (\(code)): \(message)"
     case .navigationCancelled(let url):
       "Loading \(url?.absoluteString ?? "the page") was cancelled."
     case .contentProcessTerminated(let reason):
       "The page's web content process stopped. \(reason) Reload to restart it."
-    case .scriptFailed(let message):
-      "Script failed: \(message)"
-    case .unsupportedScriptResult(let type):
-      "Script returned an unsupported value of type \(type)."
+    case .scriptFailed(let message): "Script failed: \(message)"
+    case .unsupportedScriptResult(let type): "Script returned an unsupported value of type \(type)."
     case .downloadsUnsupported(let url):
       "Downloads are not supported yet (\(url?.absoluteString ?? "unknown URL"))."
     case .featureUnsupported(let feature, let engine):
       "\(engine.displayName) does not support \(feature)."
-    case .devToolsFailed(let method, let message):
-      "DevTools call \(method) failed: \(message)"
-    case .tabNotReady:
-      "The browser tab is still starting."
-    case .tabClosed:
-      "The browser tab was closed."
-    case .snapshotFailed(let message):
-      "Could not capture the page: \(message)"
-    case .findFailed(let message):
-      "Find in page failed: \(message)"
+    case .devToolsFailed(let method, let message): "DevTools call \(method) failed: \(message)"
+    case .tabNotReady: "The browser tab is still starting."
+    case .tabClosed: "The browser tab was closed."
+    case .snapshotFailed(let message): "Could not capture the page: \(message)"
+    case .findFailed(let message): "Find in page failed: \(message)"
     case .navigationBlocked(let url, let reason):
       "Navigation to \(url?.absoluteString ?? "the page") was blocked: \(reason)"
     case .popupBlocked(let url, let reason):
       "A popup for \(url?.absoluteString ?? "a page") was blocked: \(reason)"
-    case .notAllowed(let message):
-      "Not allowed: \(message)"
-    case .downloadFailed(let message):
-      "Download failed: \(message)"
-    case .credentialStoreFailed(let message):
-      "Saving or reading the password failed: \(message)"
-    case .agentActionFailed(let message):
-      "The browser action failed: \(message)"
-    case .storageFailed(let message):
-      "Saving or reading browser data failed: \(message)"
+    case .notAllowed(let message): "Not allowed: \(message)"
+    case .downloadFailed(let message): "Download failed: \(message)"
+    case .credentialStoreFailed(let message): "Saving or reading the password failed: \(message)"
+    case .agentActionFailed(let message): "The browser action failed: \(message)"
+    case .storageFailed(let message): "Saving or reading browser data failed: \(message)"
     case .restoreStateUnsupported(let version):
       "The saved browser state (version \(version)) is from a newer version of the app."
-    case .profileNotFound(let id):
-      "No browser profile has the ID \(id.uuidString)."
-    case .profileInvalid(let message):
-      message
-    case .printFailed(let message):
-      "Printing failed: \(message)"
-    case .designToolFailed(let message):
-      message
-    case .extensionFailed(let message):
-      message
+    case .profileNotFound(let id): "No browser profile has the ID \(id.uuidString)."
+    case .profileInvalid(let message): message
+    case .printFailed(let message): "Printing failed: \(message)"
+    case .designToolFailed(let message): message
+    case .extensionFailed(let message): message
     }
   }
 }
@@ -571,7 +499,6 @@ nonisolated public enum BrowserScriptValue: Hashable, Sendable {
   case object([String: Self])
 
   /// Converts a Foundation object graph (WebKit and `JSONSerialization` results).
-  /// - Throws: `BrowserError.unsupportedScriptResult` for values with no JSON equivalent.
   public init(foundationObject: Any?) throws(BrowserError) {
     guard let object = foundationObject else {
       self = .undefined
@@ -583,21 +510,15 @@ nonisolated public enum BrowserScriptValue: Hashable, Sendable {
       return
     }
     switch object {
-    case is NSNull:
-      self = .null
-    case let string as String:
-      self = .string(string)
-    case let number as Double:
-      self = .number(number)
-    case let integer as Int:
-      self = .number(Double(integer))
+    case is NSNull: self = .null
+    case let string as String: self = .string(string)
+    case let number as Double: self = .number(number)
+    case let integer as Int: self = .number(Double(integer))
     case let array as [Any]:
       self = .array(
         try array.map { element throws(BrowserError) in try Self(foundationObject: element) })
-    case let dictionary as [String: Any]:
-      self = .object(try Self.convert(dictionary))
-    case let date as Date:
-      self = .number(date.timeIntervalSince1970 * 1000)
+    case let dictionary as [String: Any]: self = .object(try Self.convert(dictionary))
+    case let date as Date: self = .number(date.timeIntervalSince1970 * 1000)
     default:
       throw .unsupportedScriptResult(String(describing: type(of: object)))
     }
@@ -612,7 +533,6 @@ nonisolated public enum BrowserScriptValue: Hashable, Sendable {
   }
 
   /// Parses a JSON document.
-  /// - Throws: `BrowserError.scriptFailed` when the data is not valid JSON.
   public init(jsonData: Data) throws(BrowserError) {
     let object: Any
     do {

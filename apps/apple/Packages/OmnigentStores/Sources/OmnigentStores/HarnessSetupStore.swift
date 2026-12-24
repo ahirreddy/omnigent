@@ -2,9 +2,7 @@ import Foundation
 public import Observation
 public import OmnigentCoreFFI
 
-/// Harness setup on one server: the server's setup steps, the hosts' readiness, installing a
-/// harness and writing its credential. Writes are never retried; their failures are kept for
-/// the sheet. A successful write replaces the host's readiness with the server's answer.
+/// Harness setup on one server.
 @Observable
 public final class HarnessSetupStore {
   /// The setup features, steps and hosts.
@@ -44,8 +42,7 @@ public final class HarnessSetupStore {
     self.accountIsCurrent = accountIsCurrent
   }
 
-  /// Reads `harness`'s MCP servers, skills and plugins on `hostID`; a reread keeps the lists
-  /// showing until it lands.
+  /// Reads `harness`'s MCP servers, skills and plugins on `hostID`.
   public func loadCatalog(harness: String, hostID: String) async {
     let key = Self.key(hostID, harness)
     await loadEntry(on: self, \.catalogs, for: key, options: .keepExisting) {
@@ -116,9 +113,7 @@ public final class HarnessSetupStore {
   }
 
   /// Drives sign-in and readiness checks for a setup sheet on this connection.
-  public func authenticationFlow() -> HarnessFixStore {
-    HarnessFixStore(core: core, setup: self)
-  }
+  public func authenticationFlow() -> HarnessFixStore { HarnessFixStore(core: core, setup: self) }
 
   /// The Settings harness list for `hostID`.
   public func inventory(hostID: String) -> [HarnessInventoryRow] {
@@ -141,21 +136,15 @@ public final class HarnessSetupStore {
 
   /// Installs `harness` on `hostID`, then applies the host's refreshed readiness.
   public func install(harness: String, label: String, hostID: String) async {
-    let key = Self.key(hostID, harness)
-    guard !installing.contains(key) else { return }
-    installing.insert(key)
-    error = nil
-    notice = nil
-    defer { installing.remove(key) }
-    do {
+    await withBusyKey(on: self, \.installing, key: Self.key(hostID, harness), error: \.error) {
+      error = nil
+      notice = nil
       let readiness = try await core.installHarness(hostId: hostID, harness: harness)
-      apply(readiness, hostID: hostID)
-      notice =
-        isReady(harness, in: readiness)
-        ? "\(label) is ready on \(hostName(hostID))."
-        : "\(label) is installed on \(hostName(hostID)). One more step to finish setup."
-    } catch {
-      self.error = coreError(error)
+      let host = hostName(hostID)
+      _ = applyReadiness(
+        readiness, harness: harness, hostID: hostID,
+        readyNotice: "\(label) is ready on \(host).",
+        pendingNotice: "\(label) is installed on \(host). One more step to finish setup.")
     }
   }
 
@@ -164,33 +153,32 @@ public final class HarnessSetupStore {
   public func storeCredential(
     _ input: HarnessCredentialInput, harness: String, label: String, hostID: String
   ) async -> Bool {
-    guard !isSavingCredential else { return false }
-    isSavingCredential = true
-    error = nil
-    notice = nil
-    defer { isSavingCredential = false }
-    do {
+    await performSaving(on: self, busy: \.isSavingCredential, error: \.error, rejectIfBusy: true) {
+      notice = nil
       let readiness = try await core.storeHarnessCredential(
         hostId: hostID, harness: harness, input: input)
-      apply(readiness, hostID: hostID)
       detectionReads[hostID] = nil
       detected[hostID] = nil
-      let ready = isReady(harness, in: readiness)
-      notice =
-        ready
-        ? "\(label) is ready on \(hostName(hostID))."
-        : "Saved, but \(label) still needs setup on \(hostName(hostID)). Try another option."
-      return ready
-    } catch {
-      self.error = coreError(error)
-      return false
-    }
+      let host = hostName(hostID)
+      return applyReadiness(
+        readiness, harness: harness, hostID: hostID,
+        readyNotice: "\(label) is ready on \(host).",
+        pendingNotice: "Saved, but \(label) still needs setup on \(host). Try another option.")
+    } ?? false
+  }
+
+  private func applyReadiness(
+    _ readiness: [HarnessAvailabilityEntry], harness: String, hostID: String,
+    readyNotice: String, pendingNotice: String
+  ) -> Bool {
+    apply(readiness, hostID: hostID)
+    let ready = isReady(harness, in: readiness)
+    notice = ready ? readyNotice : pendingNotice
+    return ready
   }
 
   /// Reads non-secret credential descriptors. A fresh result can serve another setup sheet.
-  public func loadDetected(hostID: String) async {
-    await loadDetected(hostID: hostID, now: .now)
-  }
+  public func loadDetected(hostID: String) async { await loadDetected(hostID: hostID, now: .now) }
 
   func loadDetected(hostID: String, now: ContinuousClock.Instant) async {
     guard accountIsCurrent(), detected[hostID] != .loading else { return }
@@ -208,15 +196,12 @@ public final class HarnessSetupStore {
       }
     }
     detected[hostID] = .loading
-    do {
-      let result = try await core.detectedCredentials(hostId: hostID)
-      guard accountIsCurrent(), detectionReads[hostID] == read else { return }
-      detectionTimes[hostID] = now
-      detected[hostID] = .loaded(result)
-    } catch {
-      guard accountIsCurrent(), detectionReads[hostID] == read else { return }
-      detected[hostID] = .failed(coreError(error))
+    let result: CreationLoad<[DetectedCredential]> = await .fetch {
+      try await core.detectedCredentials(hostId: hostID)
     }
+    guard accountIsCurrent(), detectionReads[hostID] == read else { return }
+    if result.isLoaded { detectionTimes[hostID] = now }
+    detected[hostID] = result
   }
 
   /// Clears the last write's failure and notice (the sheet closed).
@@ -227,7 +212,6 @@ public final class HarnessSetupStore {
 
   /// Applies what a sign-in, sign-out, update or refresh reported for `hostID`.
   public func apply(_ snapshot: HarnessHostSnapshot, hostID: String) {
-    // A completed sign-in or sign-out supersedes an account read that began before it.
     accountProbes[hostID] = nil
     accountErrors[hostID] = nil
     guard let current = catalog.value else { return }
@@ -257,8 +241,47 @@ public final class HarnessSetupStore {
     catalog.value?.hosts.first { $0.hostId == hostID }?.name ?? "the host"
   }
 
-  private static func key(_ hostID: String, _ harness: String) -> String {
-    "\(hostID)/\(harness)"
+  private static func key(_ hostID: String, _ harness: String) -> String { "\(hostID)/\(harness)" }
+
+  // MARK: - MCP Tools
+
+  /// The key of a server's probe.
+  public static func mcpToolsKey(_ hostID: String, _ harness: String, _ serverID: String)
+    -> String
+  {
+    "\(hostID)/\(harness)/\(serverID)"
+  }
+
+  /// Probes `server`'s tools on `hostID` unless a probe answered or runs.
+  public func loadMcpTools(_ server: InventoryMcpServer, harness: String, hostID: String) async {
+    guard let family = harnessInventoryFamily(harness: harness) else { return }
+    let key = Self.mcpToolsKey(hostID, harness, server.id)
+    switch mcpTools[key] {
+    case .loading, .loaded(.probed), .loaded(.routeMissing), .loaded(.hostOutdated): return
+    default: break
+    }
+    await loadEntry(on: self, \.mcpTools, for: key) {
+      try await core.mcpServerTools(
+        hostId: hostID, harness: family, server: server.name, plugin: server.plugin,
+        sourceId: server.sourceId)
+    }
+  }
+
+  /// Turns `server` on or off for Omnigent sessions of `harness` on `hostID`.
+  public func setMcpServerEnabled(
+    _ server: InventoryMcpServer, enabled: Bool, harness: String, hostID: String
+  ) async {
+    let key = Self.mcpToolsKey(hostID, harness, server.id)
+    guard mcpSwitching[key] == nil else { return }
+    mcpSwitching[key] = enabled
+    mcpSwitchError = nil
+    defer { mcpSwitching[key] = nil }
+    do {
+      _ = try await core.setMcpServerEnabled(hostId: hostID, server: server, enabled: enabled)
+      await loadCatalog(harness: harness, hostID: hostID)
+    } catch {
+      mcpSwitchError = coreError(error)
+    }
   }
 }
 
@@ -270,53 +293,5 @@ extension ConnectionStore {
     return HarnessSetupStore(core: core) {
       accountID != nil && self.connectedServer?.accountId == accountID
     }
-  }
-}
-
-extension HarnessSetupStore {
-  // MARK: - MCP Tools
-
-  // The harness page's MCP tool probe: an opened row asks its host to connect to the server and
-  // list its tools, kept for the session as the web keeps its probe for five minutes.
-  /// The key of a server's probe.
-  public static func mcpToolsKey(_ hostID: String, _ harness: String, _ serverID: String)
-    -> String
-  {
-    "\(hostID)/\(harness)/\(serverID)"
-  }
-
-  /// Probes `server`'s tools on `hostID` unless a probe answered or runs; a failed or busy one
-  /// runs again, as the web retries a reopened row.
-  public func loadMcpTools(_ server: InventoryMcpServer, harness: String, hostID: String) async {
-    guard let family = harnessInventoryFamily(harness: harness) else { return }
-    let key = Self.mcpToolsKey(hostID, harness, server.id)
-    switch mcpTools[key] {
-    case .loading: return
-    case .loaded(.probed), .loaded(.routeMissing), .loaded(.hostOutdated): return
-    default: break
-    }
-    await loadEntry(on: self, \.mcpTools, for: key) {
-      try await core.mcpServerTools(
-        hostId: hostID, harness: family, server: server.name, plugin: server.plugin,
-        sourceId: server.sourceId)
-    }
-  }
-
-  /// Turns `server` on or off for Omnigent sessions of `harness` on `hostID`, then reads the
-  /// harness's lists again; the row shows the asked state until the host answers.
-  public func setMcpServerEnabled(
-    _ server: InventoryMcpServer, enabled: Bool, harness: String, hostID: String
-  ) async {
-    let key = Self.mcpToolsKey(hostID, harness, server.id)
-    guard mcpSwitching[key] == nil else { return }
-    mcpSwitching[key] = enabled
-    mcpSwitchError = nil
-    do {
-      _ = try await core.setMcpServerEnabled(hostId: hostID, server: server, enabled: enabled)
-      await loadCatalog(harness: harness, hostID: hostID)
-    } catch {
-      mcpSwitchError = coreError(error)
-    }
-    mcpSwitching[key] = nil
   }
 }

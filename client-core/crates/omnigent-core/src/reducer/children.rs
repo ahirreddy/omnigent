@@ -156,149 +156,132 @@ fn task_error(fields: &Map<String, Value>) -> Option<(String, String)> {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
     use crate::agent_tree::AgentActivity;
 
-    fn fields(value: Value) -> Map<String, Value> {
-        match value {
-            Value::Object(map) => map,
-            _ => Map::new(),
-        }
+    fn fields(raw: &str) -> Map<String, Value> {
+        serde_json::from_str(raw).unwrap()
     }
 
-    fn activity(value: Value) -> AgentActivity {
-        child_status("conv_c", &fields(value)).activity
-    }
-
-    fn detail<'a>(section: &'a EventSection, id: &str) -> Option<&'a str> {
-        section
-            .details
+    fn detail<'a>(s: &'a EventSection, id: &str) -> Option<&'a str> {
+        s.details
             .iter()
-            .find(|detail| detail.id == id)
-            .map(|detail| detail.text.as_str())
+            .find(|d| d.id == id)
+            .map(|d| d.text.as_str())
     }
 
     #[test]
-    fn a_failed_child_reports_it_from_a_text_error_and_ignores_other_shapes() {
-        let failed = child_status("conv_c", &fields(json!({"last_task_error": "boom"})));
-        assert_eq!(failed.activity, AgentActivity::Failed);
-        assert_eq!(failed.label, "Failed");
-        assert_eq!(failed.detail.as_deref(), Some("boom"));
-        assert_eq!(
-            error_message(&fields(json!({"last_task_error": "boom"}))),
-            Some("boom")
-        );
-        assert_eq!(error_message(&fields(json!({"last_task_error": 5}))), None);
-        assert_eq!(task_error(&fields(json!({"last_task_error": 5}))), None);
-        assert_eq!(
-            activity(json!({"last_task_error": {"code": "required_terminal_exited"}})),
-            AgentActivity::Failed
-        );
-    }
+    fn classification_errors_and_ordering() {
+        use AgentActivity as A;
 
-    #[test]
-    fn classification_follows_the_web() {
-        let blocked = json!({"busy": true, "pending_elicitations_count": 2});
-        assert_eq!(activity(blocked), AgentActivity::NeedsYou);
-        let launching = json!({"busy": false, "current_task_status": "launching"});
-        assert_eq!(activity(launching), AgentActivity::Launching);
-        assert_eq!(activity(json!({"busy": true})), AgentActivity::Working);
-        let completed = json!({"busy": false, "current_task_status": "completed"});
-        assert_eq!(activity(completed), AgentActivity::Done);
-        let failed = json!({"current_task_status": "failed"});
-        assert_eq!(activity(failed), AgentActivity::Failed);
-        // A failure from an earlier run does not hide a live retry.
-        let retry = json!({"busy": true, "last_task_error": {"message": "exit 1"}});
-        assert_eq!(activity(retry), AgentActivity::Working);
-        let gone = json!({"last_task_error": {"code": "runner_disconnected", "message": "gone"}});
-        assert_eq!(activity(gone), AgentActivity::Disconnected);
-        let cancelled = child_status("c", &fields(json!({"current_task_status": "cancelled"})));
+        let f = fields(r#"{"last_task_error":"boom"}"#);
+        let st = child_status("conv_c", &f);
+        assert_eq!((st.activity, st.label.as_str()), (A::Failed, "Failed"));
         assert_eq!(
-            (cancelled.activity, cancelled.label.as_str()),
-            (AgentActivity::Other, "cancelled")
+            (st.detail.as_deref(), error_message(&f)),
+            (Some("boom"), Some("boom"))
         );
-        // No task reported, or only announced: idle, never starting.
-        let settled = json!({"busy": false, "current_task_status": null});
-        assert_eq!(activity(settled), AgentActivity::Idle);
-        assert_eq!(
-            activity(json!({"agent_name": "Codex"})),
-            AgentActivity::Idle
-        );
-    }
+        let num = fields(r#"{"last_task_error":5}"#);
+        assert_eq!((error_message(&num), task_error(&num)), (None, None));
 
-    #[test]
-    fn sections_carry_goal_activity_and_pending_with_stable_ids() {
-        let child = fields(json!({
-            "title": "researcher:auth",
-            "task_summary": "Write the auth tests",
-            "tool": "researcher",
-            "busy": true,
-            "pending_elicitations_count": 1,
-            "last_message_preview": "Running cargo test",
-            "created_at": 1_700_000_000,
-        }));
-        let section = child_section("conv_c1", &child);
-        assert_eq!(section.id, "child-conv_c1");
-        assert_eq!(section.title, "researcher:auth");
-        assert_eq!(section.summary, "Needs you");
-        assert_eq!(section.session_id.as_deref(), Some("conv_c1"));
-        assert_eq!(detail(&section, "state"), Some("needs_you"));
-        assert_eq!(detail(&section, "goal"), Some("Write the auth tests"));
-        assert_eq!(detail(&section, "child-name"), Some("Write the auth tests"));
-        assert_eq!(detail(&section, "activity"), Some("Running cargo test"));
-        assert_eq!(detail(&section, "agent"), Some("researcher"));
-        assert_eq!(detail(&section, "pending"), Some("1"));
-        assert_eq!(detail(&section, "started"), Some("1700000000"));
-        assert_eq!(detail(&section, "id"), Some("conv_c1"));
-        assert_eq!(detail(&section, "error"), None);
+        for (raw, want) in [
+            (
+                r#"{"last_task_error":{"code":"required_terminal_exited"}}"#,
+                A::Failed,
+            ),
+            (
+                r#"{"busy":true,"pending_elicitations_count":2}"#,
+                A::NeedsYou,
+            ),
+            (
+                r#"{"busy":false,"current_task_status":"launching"}"#,
+                A::Launching,
+            ),
+            (r#"{"busy":true}"#, A::Working),
+            (
+                r#"{"busy":false,"current_task_status":"completed"}"#,
+                A::Done,
+            ),
+            (r#"{"current_task_status":"failed"}"#, A::Failed),
+            (
+                r#"{"busy":true,"last_task_error":{"message":"exit 1"}}"#,
+                A::Working,
+            ),
+            (
+                r#"{"last_task_error":{"code":"runner_disconnected","message":"gone"}}"#,
+                A::Disconnected,
+            ),
+            (r#"{"busy":false,"current_task_status":null}"#, A::Idle),
+            (r#"{"agent_name":"Codex"}"#, A::Idle),
+        ] {
+            assert_eq!(child_status("conv_c", &fields(raw)).activity, want);
+        }
+        let c = child_status("c", &fields(r#"{"current_task_status":"cancelled"}"#));
+        assert_eq!((c.activity, c.label.as_str()), (A::Other, "cancelled"));
 
-        let created = child_section("conv_c2", &fields(json!({"agent_name": "Codex"})));
-        assert_eq!(created.title, "Codex");
-        assert_eq!(detail(&created, "child-name"), Some("Codex"));
-        assert_eq!(created.summary, "Idle");
-        assert_eq!(detail(&created, "state"), Some("idle"));
-        assert_eq!(detail(&created, "goal"), None);
-        assert_eq!(detail(&section, "kind"), None, "a sub-agent has no kind");
-    }
-
-    #[test]
-    fn a_codex_side_chat_is_marked_by_its_labels() {
-        let side_chat = fields(json!({
-            "tool": "Side chat",
-            "labels": {
-                "omnigent.wrapper": "codex-native-ui-subagent",
-                "omnigent.codex_native.agent_nickname": "Side chat",
-            },
-        }));
-        assert_eq!(
-            detail(&child_section("conv_s", &side_chat), "child-name"),
-            Some("Side chat")
-        );
-        assert_eq!(
-            detail(&child_section("conv_s", &side_chat), "kind"),
-            Some(SIDE_CHAT_KIND)
-        );
-        let worker = fields(json!({
-            "labels": {"omnigent.codex_native.agent_nickname": "Euclid"},
-        }));
-        assert_eq!(detail(&child_section("conv_w", &worker), "kind"), None);
-        // Labels that are not an object say nothing.
-        let odd = fields(json!({"labels": ["Side chat"]}));
-        assert_eq!(detail(&child_section("conv_o", &odd), "kind"), None);
-    }
-
-    #[test]
-    fn children_order_by_start_then_id() {
-        let early = fields(json!({"created_at": 10}));
-        let late = fields(json!({"created_at": 20}));
-        let unknown = Map::new();
         let (a, b, c) = ("a".to_owned(), "b".to_owned(), "c".to_owned());
-        let order: Vec<&str> = ordered([(&a, &unknown), (&b, &late), (&c, &early)])
+        let (early, late, unk) = (
+            fields(r#"{"created_at":10}"#),
+            fields(r#"{"created_at":20}"#),
+            Map::new(),
+        );
+        let ord: Vec<_> = ordered([(&a, &unk), (&b, &late), (&c, &early)])
             .into_iter()
             .map(|(id, _)| id.as_str())
             .collect();
-        assert_eq!(order, ["c", "b", "a"]);
+        assert_eq!(ord, ["c", "b", "a"]);
+    }
+
+    #[test]
+    fn sections_details_and_side_chat_labels() {
+        let cs = |id, raw| child_section(id, &fields(raw));
+        let sec = cs(
+            "conv_c1",
+            r#"{"title":"researcher:auth","task_summary":"Write tests","tool":"researcher","busy":true,"pending_elicitations_count":1,"last_message_preview":"Running","created_at":1700000000}"#,
+        );
+        assert_eq!(
+            (sec.id.as_str(), sec.title.as_str()),
+            ("child-conv_c1", "researcher:auth")
+        );
+        assert_eq!(
+            (sec.summary.as_str(), sec.session_id.as_deref()),
+            ("Needs you", Some("conv_c1"))
+        );
+        for (k, want) in [
+            ("state", Some("needs_you")),
+            ("goal", Some("Write tests")),
+            ("child-name", Some("Write tests")),
+            ("activity", Some("Running")),
+            ("agent", Some("researcher")),
+            ("pending", Some("1")),
+            ("started", Some("1700000000")),
+            ("id", Some("conv_c1")),
+            ("error", None),
+            ("kind", None),
+        ] {
+            assert_eq!(detail(&sec, k), want, "{k}");
+        }
+
+        let created = cs("conv_c2", r#"{"agent_name":"Codex"}"#);
+        assert_eq!(
+            (created.title.as_str(), created.summary.as_str()),
+            ("Codex", "Idle")
+        );
+        assert_eq!(detail(&created, "child-name"), Some("Codex"));
+        assert_eq!(
+            (detail(&created, "state"), detail(&created, "goal")),
+            (Some("idle"), None)
+        );
+
+        let side_raw = r#"{"tool":"Side chat","labels":{"omnigent.wrapper":"codex-native-ui-subagent","omnigent.codex_native.agent_nickname":"Side chat"}}"#;
+        let side = cs("conv_s", side_raw);
+        assert_eq!(detail(&side, "child-name"), Some("Side chat"));
+        assert_eq!(detail(&side, "kind"), Some(SIDE_CHAT_KIND));
+        let w = cs(
+            "conv_w",
+            r#"{"labels":{"omnigent.codex_native.agent_nickname":"Euclid"}}"#,
+        );
+        let odd = cs("conv_o", r#"{"labels":["Side chat"]}"#);
+        assert_eq!((detail(&w, "kind"), detail(&odd, "kind")), (None, None));
     }
 }

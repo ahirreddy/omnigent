@@ -160,6 +160,12 @@ public struct NativeListAction {
     self.separatorBefore = separatorBefore
     self.perform = perform
   }
+
+  var menuItem: NativeMenuItem {
+    NativeMenuItem(
+      title: title, symbol: symbol, identifier: identifier, isEnabled: isEnabled,
+      isDestructive: isDestructive, separatorBefore: separatorBefore, perform: perform)
+  }
 }
 
 // MARK: - NativeListView
@@ -248,7 +254,8 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
   public var configureHeader: (@MainActor (NativeView, SectionID) -> Void)?
 
   #if os(iOS)
-    /// Optional iOS hook to construct a native `UITableViewCell` (e.g., `UIListContentConfiguration`).
+    /// Optional iOS hook to construct a native `UITableViewCell` (e.g.,
+    /// `UIListContentConfiguration`).
     public var makeUIKitCell: (@MainActor (UITableView, String) -> UITableViewCell)?
     /// Optional iOS hook to configure a native `UITableViewCell` directly.
     public var configureUIKitCell:
@@ -294,7 +301,6 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
 
   #if os(macOS)
     private var allowsFirstResponder = true
-    /// Controls whether the table view accepts first responder status.
     public override var acceptsFirstResponder: Bool {
       get { allowsFirstResponder }
       set {
@@ -619,18 +625,16 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
         return
       }
       guard let scrollView else { return }
-      let clip = scrollView.contentView
+      let height = scrollView.contentView.bounds.height
       let rowRect = tableView.rect(ofRow: index)
-      var target = clip.bounds
-      switch position {
-      case .nearest: break
-      case .top: target.origin.y = rowRect.minY
-      case .center: target.origin.y = rowRect.midY - target.height / 2
-      case .bottom: target.origin.y = rowRect.maxY - target.height
-      }
-      let constrained = clip.constrainBoundsRect(target).origin
-      clip.scroll(to: constrained)
-      scrollView.reflectScrolledClipView(clip)
+      let y: CGFloat =
+        switch position {
+        case .nearest: scrollView.contentView.bounds.minY
+        case .top: rowRect.minY
+        case .center: rowRect.midY - height / 2
+        case .bottom: rowRect.maxY - height
+        }
+      scrollMac(toY: y)
     #else
       guard let path = rowToIndexPath[id] else { return }
       guard tableView.bounds.height > 0 else {
@@ -649,7 +653,7 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
     #endif
   }
 
-  /// Moves selection by `delta` selectable rows, revealing the target and notifying ``onSelectionChanged``.
+  /// Moves selection by `delta` selectable rows.
   @discardableResult
   public func moveSelection(by delta: Int) -> RowID? {
     guard isEnabled else { return nil }
@@ -675,25 +679,16 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
   /// Requests keyboard focus for the list.
   public func requestFocus() {
     guard acceptsFirstResponder, isEnabled else { return }
-    #if os(macOS)
-      unsafe window?.makeFirstResponder(tableView)
-    #else
-      _ = tableView.becomeFirstResponder()
-    #endif
+    tableView.focusKeyboard()
   }
 
   /// Scrolls immediately to the top of the list.
   public func scrollToTop() {
     #if os(macOS)
-      guard let scrollView else { return }
-      let clip = scrollView.contentView
-      var target = clip.bounds
-      target.origin.y = -scrollView.contentInsets.top
-      clip.scroll(to: clip.constrainBoundsRect(target).origin)
-      scrollView.reflectScrolledClipView(clip)
+      if let scrollView { scrollMac(toY: -scrollView.contentInsets.top) }
     #else
-      let topOffset = CGPoint(x: 0, y: -tableView.adjustedContentInset.top)
-      tableView.setContentOffset(topOffset, animated: false)
+      tableView.setContentOffset(
+        CGPoint(x: 0, y: -tableView.adjustedContentInset.top), animated: false)
     #endif
   }
 
@@ -701,12 +696,10 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
   public func scrollToBottom() {
     #if os(macOS)
       guard let scrollView else { return }
-      let clip = scrollView.contentView
-      var target = clip.bounds
-      let maxY = tableView.bounds.height - target.height + scrollView.contentInsets.bottom
-      target.origin.y = max(0, maxY)
-      clip.scroll(to: clip.constrainBoundsRect(target).origin)
-      scrollView.reflectScrolledClipView(clip)
+      let maxY =
+        tableView.bounds.height - scrollView.contentView.bounds.height
+        + scrollView.contentInsets.bottom
+      scrollMac(toY: max(0, maxY))
     #else
       let contentBottom =
         tableView.contentSize.height - tableView.bounds.height
@@ -715,6 +708,17 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
       tableView.setContentOffset(CGPoint(x: 0, y: bottom), animated: false)
     #endif
   }
+
+  #if os(macOS)
+    private func scrollMac(toY y: CGFloat) {
+      guard let scrollView else { return }
+      let clip = scrollView.contentView
+      var target = clip.bounds
+      target.origin.y = y
+      clip.scroll(to: clip.constrainBoundsRect(target).origin)
+      scrollView.reflectScrolledClipView(clip)
+    }
+  #endif
 
   // MARK: Layout & Sizing
 
@@ -863,17 +867,17 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
 
   private func applyContentInsets() {
     let rtl = isLayoutRightToLeft
+    let left = rtl ? contentInsets.trailing : contentInsets.leading
+    let right = rtl ? contentInsets.leading : contentInsets.trailing
     #if os(macOS)
       if let scrollView {
         scrollView.automaticallyAdjustsContentInsets = false
         scrollView.contentInsets = NSEdgeInsets(
-          top: contentInsets.top, left: rtl ? contentInsets.trailing : contentInsets.leading,
-          bottom: contentInsets.bottom, right: rtl ? contentInsets.leading : contentInsets.trailing)
+          top: contentInsets.top, left: left, bottom: contentInsets.bottom, right: right)
       }
     #else
       tableView.contentInset = UIEdgeInsets(
-        top: contentInsets.top, left: rtl ? contentInsets.trailing : contentInsets.leading,
-        bottom: contentInsets.bottom, right: rtl ? contentInsets.leading : contentInsets.trailing)
+        top: contentInsets.top, left: left, bottom: contentInsets.bottom, right: right)
     #endif
   }
 

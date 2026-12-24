@@ -26,9 +26,7 @@ nonisolated public struct LocalServerManifest: Equatable, Sendable {
   /// Decodes a manifest body, ignoring unknown fields.
   public static func decode(_ data: Data) throws(ProbeProblem) -> Self {
     let object: Any
-    do {
-      object = try JSONSerialization.jsonObject(with: data)
-    } catch {
+    do { object = try JSONSerialization.jsonObject(with: data) } catch {
       throw ProbeProblem("the manifest is not JSON: \(error.localizedDescription)")
     }
     guard let fields = object as? [String: Any] else {
@@ -37,10 +35,10 @@ nonisolated public struct LocalServerManifest: Equatable, Sendable {
     guard let version = fields["manifest_version"] as? Int, version >= 1 else {
       throw ProbeProblem("the manifest has no positive integer manifest_version")
     }
-    let auth = fields["auth"] as? [String: Any]
     return Self(
       manifestVersion: version, serverVersion: fields["server_version"] as? String,
-      serverName: fields["server_name"] as? String, authMode: auth?["mode"] as? String)
+      serverName: fields["server_name"] as? String,
+      authMode: (fields["auth"] as? [String: Any])?["mode"] as? String)
   }
 }
 
@@ -50,32 +48,23 @@ nonisolated public struct ProbeProblem: Error, Equatable, Sendable {
   public var description: String
 
   /// Creates a problem.
-  public init(_ description: String) {
-    self.description = description
-  }
+  public init(_ description: String) { self.description = description }
 }
 
 /// The outcome of probing a loopback URL.
 nonisolated public enum LocalServerProbeResult: Equatable, Sendable {
-  /// `/health` answered `{"status":"ok"}` and the manifest was valid or absent (404).
   case ready(LocalServerManifest?)
-  /// Nothing useful answered yet (connection refused, timeout, 5xx). Keep waiting.
   case notReady(String)
-  /// Something answered that is not an Omnigent server. Do not use it.
   case rejected(String)
 }
 
 /// Probes a candidate server's `/health` and manifest.
 nonisolated public protocol LocalServerProbing: Sendable {
-  /// Probes `baseURL`.
   func probe(_ baseURL: URL) async -> LocalServerProbeResult
-
-  /// Whether the CLI's `bearer` is signed in to `serverURL`, before hosting for it.
   func signInProbe(_ serverURL: URL, bearer: String?) async -> CLISignInProbe
 }
 
-/// Probes with an ephemeral `URLSession` that ignores system proxies and refuses redirects, so
-/// a loopback probe can never be answered by anything but the local listener.
+/// Probes with an ephemeral `URLSession` that ignores system proxies and refuses redirects.
 nonisolated public struct URLSessionLocalServerProbe: LocalServerProbing {
   private let session: URLSession
 
@@ -92,43 +81,38 @@ nonisolated public struct URLSessionLocalServerProbe: LocalServerProbing {
   /// Probes `/health`, then `/.well-known/omnigent.json`.
   public func probe(_ baseURL: URL) async -> LocalServerProbeResult {
     let health: (Data, Int)
-    do {
-      health = try await get(baseURL.appending(path: "health"))
-    } catch {
+    do { health = try await fetch(URLRequest(url: baseURL.appending(path: "health"))) } catch {
       return .notReady(error.description)
     }
     guard health.1 == 200 else {
-      return health.1 >= 500
-        ? .notReady("/health returned HTTP \(health.1)")
-        : .rejected("/health returned HTTP \(health.1)")
+      return Self.httpFailure("/health", status: health.1)
     }
     if let problem = Self.healthProblem(health.0) { return .rejected(problem) }
     let manifest: (Data, Int)
     do {
-      manifest = try await get(baseURL.appending(path: ".well-known/omnigent.json"))
+      manifest = try await fetch(
+        URLRequest(url: baseURL.appending(path: ".well-known/omnigent.json")))
     } catch {
       return .notReady(error.description)
     }
     switch manifest.1 {
     case 200:
-      do {
-        return .ready(try LocalServerManifest.decode(manifest.0))
-      } catch {
+      do { return .ready(try LocalServerManifest.decode(manifest.0)) } catch {
         return .rejected(error.description)
       }
-    // Servers older than the manifest route are the pre-manifest baseline, not an error.
     case 404: return .ready(nil)
-    case 500...: return .notReady("the manifest returned HTTP \(manifest.1)")
-    default: return .rejected("the manifest returned HTTP \(manifest.1)")
+    default: return Self.httpFailure("the manifest", status: manifest.1)
     }
   }
 
-  /// Why a 200 `/health` body is not Omnigent's `{"status": "ok"}`, or `nil` when it is.
+  private static func httpFailure(_ target: String, status: Int) -> LocalServerProbeResult {
+    let message = "\(target) returned HTTP \(status)"
+    return status >= 500 ? .notReady(message) : .rejected(message)
+  }
+
   static func healthProblem(_ body: Data) -> String? {
     let object: Any
-    do {
-      object = try JSONSerialization.jsonObject(with: body)
-    } catch {
+    do { object = try JSONSerialization.jsonObject(with: body) } catch {
       return "/health did not return JSON: \(error.localizedDescription)"
     }
     guard (object as? [String: Any])?["status"] as? String == "ok" else {
@@ -137,57 +121,43 @@ nonisolated public struct URLSessionLocalServerProbe: LocalServerProbing {
     return nil
   }
 
-  /// The status `request` answers with, redirects unfollowed.
-  func statusCode(for request: URLRequest) async throws -> Int {
-    let (_, response) = try await session.data(for: request, delegate: RefuseRedirects())
-    guard let http = response as? HTTPURLResponse else {
-      throw ProbeProblem("\(request.url?.path() ?? "") did not return an HTTP response")
-    }
-    return http.statusCode
-  }
+  func statusCode(for request: URLRequest) async throws -> Int { try await fetch(request).1 }
 
-  private func get(_ url: URL) async throws(ProbeProblem) -> (Data, Int) {
+  private func fetch(_ request: URLRequest) async throws(ProbeProblem) -> (Data, Int) {
+    let path = request.url?.path() ?? ""
     do {
-      let (data, response) = try await session.data(
-        for: URLRequest(url: url), delegate: RefuseRedirects())
+      let (data, response) = try await session.data(for: request, delegate: RefuseRedirects())
       guard let http = response as? HTTPURLResponse else {
-        throw ProbeProblem("\(url.path()) did not return an HTTP response")
+        throw ProbeProblem("\(path) did not return an HTTP response")
       }
       return (data, http.statusCode)
     } catch let problem as ProbeProblem {
       throw problem
     } catch {
-      throw ProbeProblem("\(url.path()): \(error.localizedDescription)")
+      throw ProbeProblem("\(path): \(error.localizedDescription)")
     }
   }
 }
 
-/// Leaves 3xx responses unfollowed, so they surface as non-200 statuses.
-nonisolated private final class RefuseRedirects: NSObject, URLSessionTaskDelegate {
+nonisolated final class RefuseRedirects: NSObject, URLSessionTaskDelegate, Sendable {
   func urlSession(
     _ session: URLSession, task: URLSessionTask,
     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
     completionHandler: @escaping @Sendable (URLRequest?) -> Void
   ) {
-    // The completion-handler form: the async form crashes Swift 6.4's ObjC thunk emission.
+    // Completion-handler form avoids Swift 6.4 async ObjC thunk / SILGen crashes.
     completionHandler(nil)
   }
 }
 
-/// How to invoke the `omnigent` CLI: an executable plus any fixed leading arguments, so both
-/// `/Users/me/.local/bin/omnigent` and `uv run --project <repo> omnigent` work.
+/// How to invoke the `omnigent` CLI.
 nonisolated public struct LocalCLICommand: Equatable, Sendable {
   /// Where the command was found.
   public enum Source: Equatable, Sendable {
-    /// The path set in Settings.
     case configured
-    /// A directory on the user's login-shell `PATH`.
     case loginShellPath
-    /// A well-known install directory (`uv tool`, pipx, Homebrew, Cargo).
     case knownLocation
-    /// The `.venv` of the source checkout a development build came from.
     case developmentCheckout
-    /// Constructed by the caller, for example `uv run` in tests.
     case explicit
   }
 
@@ -206,14 +176,10 @@ nonisolated public struct LocalCLICommand: Equatable, Sendable {
   }
 
   /// The full argument list for a subcommand.
-  public func arguments(_ subcommand: [String]) -> [String] {
-    prefixArguments + subcommand
-  }
+  public func arguments(_ subcommand: [String]) -> [String] { prefixArguments + subcommand }
 
   /// The command as typed in a terminal, for Settings.
-  public var displayString: String {
-    ([executable.path] + prefixArguments).joined(separator: " ")
-  }
+  public var displayString: String { ([executable.path] + prefixArguments).joined(separator: " ") }
 }
 
 /// A discovered CLI and the `PATH` its children should get.
@@ -233,12 +199,7 @@ nonisolated public struct LocalCLIResolution: Equatable, Sendable {
   }
 }
 
-/// Finds the `omnigent` CLI the way a terminal would, for a GUI app that inherits launchd's
-/// minimal `PATH`.
-///
-/// Order: the path set in Settings (an invalid one is an error, never silently replaced), then
-/// each directory on the user's login-shell `PATH`, then well-known install directories, then the
-/// development checkout's `.venv`. Each directory is tried for `omnigent`, then its `omni` alias.
+/// Finds the `omnigent` CLI the way a terminal would.
 nonisolated public struct LocalCLIDiscovery: Sendable {
   /// What `discover()` reads from the system, injected for tests.
   public struct System: Sendable {
@@ -309,9 +270,7 @@ nonisolated public struct LocalCLIDiscovery: Sendable {
   public func discover() async throws(LocalServerError) -> LocalCLIResolution {
     var warnings: [String] = []
     var loginPath: String?
-    do {
-      loginPath = try await system.loginShellPath()
-    } catch {
+    do { loginPath = try await system.loginShellPath() } catch {
       warnings.append("Could not read your login shell's PATH: \(error.message)")
     }
     if let configuredPath, !configuredPath.isEmpty {
@@ -350,7 +309,6 @@ nonisolated public struct LocalCLIDiscovery: Sendable {
   }
 }
 
-/// Reads the user's login-shell `PATH` by running `$SHELL -l -i -c`, as a terminal would.
 nonisolated enum LoginShell {
   static let marker = "__OMNIGENT_LOGIN_PATH__"
 
@@ -379,7 +337,6 @@ nonisolated enum LoginShell {
     return path
   }
 
-  /// Extracts the `PATH` printed between markers, ignoring whatever the profile printed.
   static func parse(_ output: String) -> String? {
     guard let start = output.range(of: marker),
       let end = output.range(of: marker, range: start.upperBound..<output.endIndex)
@@ -393,7 +350,9 @@ nonisolated enum LoginShell {
 nonisolated public struct SandboxRuntime: Sendable {
   /// The only change available for the current machine state.
   public enum Action: Sendable {
-    case keepAwake, longRunning, standard
+    case keepAwake
+    case longRunning
+    case standard
   }
 
   /// The identity and state that the user sees before confirming a change.
@@ -421,7 +380,8 @@ nonisolated public struct SandboxRuntime: Sendable {
 
   /// A stale selection, failed command or unexpected provider response.
   public enum Failure: LocalizedError, Equatable {
-    case changed, unconfirmed
+    case changed
+    case unconfirmed
     case command(String)
     case malformed(String)
 

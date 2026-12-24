@@ -1,6 +1,6 @@
 //! Sandbox repository, profile, listing, and fork branch rules.
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::*;
 
@@ -11,8 +11,12 @@ fn repo(url: &str, branch: &str) -> SandboxRepo {
     }
 }
 
+fn parse(raw: &str) -> Value {
+    serde_json::from_str(raw).unwrap()
+}
+
 #[test]
-#[allow(clippy::too_many_lines, reason = "consolidated scenario test")]
+#[allow(clippy::too_many_lines, reason = "consolidated table-driven test")]
 fn validates_repo_urls_branches_workspaces_and_identities() {
     for good in [
         "https://github.com/org/repo",
@@ -47,8 +51,8 @@ fn validates_repo_urls_branches_workspaces_and_identities() {
     }
 
     assert_eq!(
-        compose_sandbox_workspace(" https://g.com/o/r ", " main "),
-        Some("https://g.com/o/r#main".to_owned())
+        compose_sandbox_workspace(" https://g.com/o/r ", " main ").as_deref(),
+        Some("https://g.com/o/r#main")
     );
     assert_eq!(
         split_sandbox_workspace("https://g.com/o/r#a#b"),
@@ -64,12 +68,9 @@ fn validates_repo_urls_branches_workspaces_and_identities() {
         sandbox_branch_problem(&long, "branch-name").as_deref(),
         Some(WORKSPACE_LENGTH_MESSAGE)
     );
+    let huge = format!("https://github.com/o/{}.git", "x".repeat(4096));
     assert_eq!(
-        sandbox_url_problem(
-            &format!("https://github.com/o/{}.git", "x".repeat(4096)),
-            &[]
-        )
-        .as_deref(),
+        sandbox_url_problem(&huge, &[]).as_deref(),
         Some(WORKSPACE_LENGTH_MESSAGE)
     );
 
@@ -81,14 +82,14 @@ fn validates_repo_urls_branches_workspaces_and_identities() {
         repo_identity("git@github.com:Org/Repo.git"),
         repo_identity("https://github.com/org/repo/")
     );
-    let selected = [repo("https://github.com/org/repo", "")];
+    let sel = [repo("https://github.com/org/repo", "")];
     assert!(
-        sandbox_url_problem("git@github.com:ORG/repo.git", &selected)
+        sandbox_url_problem("git@github.com:ORG/repo.git", &sel)
             .unwrap()
             .contains("already selected")
     );
     assert_eq!(
-        sandbox_url_problem("https://github.com/org/other", &selected),
+        sandbox_url_problem("https://github.com/org/other", &sel),
         None
     );
 
@@ -102,30 +103,17 @@ fn validates_repo_urls_branches_workspaces_and_identities() {
             .unwrap()
             .contains("at most 1 repository.")
     );
-    assert_eq!(
-        sandbox_repos_problem(&[repo("https://g.com/o/a", "a b")], 1).as_deref(),
-        Some(INVALID_BRANCH_MESSAGE)
-    );
+    let bad_b = sandbox_repos_problem(&[repo("https://g.com/o/a", "a b")], 1);
+    assert_eq!(bad_b.as_deref(), Some(INVALID_BRANCH_MESSAGE));
     assert_eq!(sandbox_option_label(None), "New Sandbox");
     assert_eq!(sandbox_option_label(Some("e2b")), "E2B Sandbox");
 }
 
 #[test]
-#[allow(clippy::too_many_lines, reason = "consolidated scenario test")]
-fn profile_pages_github_listings_and_fork_branch_resolution() {
-    let page = SandboxProfilePage::from_value(
-        &json!({
-            "profiles": [
-                {"id": "p1", "name": "GPU", "description": "A100", "provider": "modal", "revision": "r1"},
-                {"id": "p2", "name": "Other", "provider": "e2b", "revision": "r9"}
-            ],
-            "managed_providers": ["modal"],
-            "next_cursor": "c2",
-            "default_profile_ids": {"modal": "p1", "e2b": "p2"}
-        }),
-        "modal",
-    )
-    .unwrap();
+#[allow(clippy::too_many_lines, reason = "consolidated table-driven test")]
+fn profile_pages_github_listings_and_fork_branches() {
+    let raw = r#"{"profiles":[{"id":"p1","name":"GPU","description":"A100","provider":"modal","revision":"r1"},{"id":"p2","name":"Other","provider":"e2b","revision":"r9"}],"managed_providers":["modal"],"next_cursor":"c2","default_profile_ids":{"modal":"p1","e2b":"p2"}}"#;
+    let page = SandboxProfilePage::from_value(&parse(raw), "modal").unwrap();
     assert_eq!(
         (
             page.profiles.len(),
@@ -151,16 +139,19 @@ fn profile_pages_github_listings_and_fork_branch_resolution() {
         sandbox_profile_problem(&empty, "modal", None).as_deref(),
         Some("No sandbox profiles available for this provider.")
     );
-    for malformed in [
-        json!({"default_profile_ids": {"modal": 1}}),
-        json!({"profiles": [{"id": 1}]}),
-        json!({"profiles": [], "managed_providers": [1]}),
+    for bad in [
+        r#"{"default_profile_ids":{"modal":1}}"#,
+        r#"{"profiles":[{"id":1}]}"#,
+        r#"{"profiles":[],"managed_providers":[1]}"#,
     ] {
-        assert!(SandboxProfilePage::from_value(&malformed, "modal").is_err());
+        assert!(SandboxProfilePage::from_value(&parse(bad), "modal").is_err());
     }
 
-    let list = GithubRepoList::from_value(&json!({"connected": true, "truncated": true, "repos": [{"full_name": "org/app", "clone_url": null, "default_branch": "main", "private": true}]})).unwrap();
-    assert_eq!(list.repos[0].clone_url, "https://github.com/org/app.git");
+    let gh_raw = r#"{"connected":true,"truncated":true,"repos":[{"full_name":"org/app","clone_url":null,"default_branch":"main","private":true}]}"#;
+    assert_eq!(
+        GithubRepoList::from_value(&parse(gh_raw)).unwrap().repos[0].clone_url,
+        "https://github.com/org/app.git"
+    );
     assert_eq!(
         GithubRepoList::from_value(&json!({"connected": false, "repos": [{"full_name": "x/y"}]}))
             .unwrap()
@@ -176,46 +167,26 @@ fn profile_pages_github_listings_and_fork_branch_resolution() {
         Vec::<String>::new()
     );
 
-    let original = [
+    let orig = [
         repo("https://g.com/o/a", "main"),
         repo("https://g.com/o/b", ""),
         repo("https://g.com/o/c", "dev"),
         repo("https://g.com/o/e", "release"),
     ];
-    let live = repository_branches(&json!({"repositories": [
-        {"url": "https://g.com/o/a", "branch": "feature", "pushed": true},
-        {"url": "https://g.com/o/b", "branch": "local-only", "pushed": false},
-        {"url": "https://g.com/o/c", "branch": "bad name", "pushed": true},
-        {"url": "https://g.com/o/e", "branch": "unpushed", "pushed": false}
-    ]}))
-    .unwrap();
-    let forked = fork_sandbox_repos(&original, &live);
-    assert_eq!(
-        forked
-            .repos
-            .iter()
-            .map(|r| r.branch.as_str())
-            .collect::<Vec<_>>(),
-        ["feature", "", "dev", "release"]
-    );
-    assert!(
-        forked.notes[0].1.ends_with("Using the default branch.")
-            && forked.notes[1].1.ends_with("Using release.")
-    );
+    let live_raw = r#"{"repositories":[{"url":"https://g.com/o/a","branch":"feature","pushed":true},{"url":"https://g.com/o/b","branch":"local-only","pushed":false},{"url":"https://g.com/o/c","branch":"bad name","pushed":true},{"url":"https://g.com/o/e","branch":"unpushed","pushed":false}]}"#;
+    let forked = fork_sandbox_repos(&orig, &repository_branches(&parse(live_raw)).unwrap());
+    let branches: Vec<_> = forked.repos.iter().map(|r| r.branch.as_str()).collect();
+    assert_eq!(branches, ["feature", "", "dev", "release"]);
+    assert!(forked.notes[0].1.ends_with("Using the default branch."));
+    assert!(forked.notes[1].1.ends_with("Using release."));
     let dup = [
         repo("https://g.com/o/a", "main"),
         repo("https://g.com/o/a", "x"),
     ];
-    assert_eq!(
-        fork_sandbox_repos(
-            &dup,
-            &[RepositoryBranch {
-                url: "https://g.com/o/a".into(),
-                branch: Some("f".into()),
-                pushed: Some(true)
-            }]
-        )
-        .repos,
-        dup
-    );
+    let one = [RepositoryBranch {
+        url: "https://g.com/o/a".into(),
+        branch: Some("f".into()),
+        pushed: Some(true),
+    }];
+    assert_eq!(fork_sandbox_repos(&dup, &one).repos, dup);
 }

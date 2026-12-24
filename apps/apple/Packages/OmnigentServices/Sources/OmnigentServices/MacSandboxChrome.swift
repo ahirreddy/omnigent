@@ -47,15 +47,12 @@
           DispatchQueue.global(qos: .userInitiated).async { [executable] in
             socket.run(executable: executable, name: name, sink: sink)
           }
-        } catch {
-          socket.end(4462, sink: sink)
-        }
+        } catch { socket.end(4462, sink: sink) }
       }
       return socket
     }
   }
 
-  /// Only the reader calls the sink. It may block on the phone relay's one-frame credit.
   private final class SandboxChromeSocket: WebSocketHandle {
     private struct State {
       var stopped = false
@@ -81,21 +78,19 @@
       var failure: UInt16 = 4461
       do {
         guard try active(executable, name: name) else {
-          end(4462, sink: sink)
-          return
+          failure = 4462
+          throw CancellationError()
         }
         failure = 4460
         guard let url = Bundle.module.url(forResource: "sandbox_chrome", withExtension: "py") else {
-          end(failure, sink: sink)
-          return
+          throw CancellationError()
         }
         let script = try String(contentsOf: url, encoding: .utf8)
         failure = 4463
         let input = Pipe()
         let output = Pipe()
         guard fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
-          end(failure, sink: sink)
-          return
+          throw CancellationError()
         }
         let process = try launch(
           executable, ["ssh", "--quiet", name, "--", "sh", "-c", Self.command, "chrome", script],
@@ -117,12 +112,9 @@
           }
           if case .message(let message) = frame { sink.message(message: message) }
         }
-      } catch {
-        end(failure, sink: sink)
-      }
+      } catch { end(failure, sink: sink) }
     }
 
-    /// Never wake a stopped sandbox to open a browser.
     private func active(_ executable: URL, name: String) throws -> Bool {
       let output = Pipe()
       let process = try launch(
@@ -146,14 +138,10 @@
       process.arguments = arguments
       process.standardOutput = output
       process.standardError = FileHandle.nullDevice
-      if let input {
-        process.standardInput = input
-      } else {
-        process.standardInput = FileHandle.nullDevice
-      }
+      process.standardInput = input.map { $0 as Any } ?? FileHandle.nullDevice
       guard !state.withLock({ $0.stopped }) else { throw CancellationError() }
       try process.run()
-      let cancelled = state.withLock { state in
+      let cancelled = state.withLock { state -> Bool in
         if state.stopped { return true }
         state.process = process
         state.input = input?.fileHandleForWriting
@@ -167,9 +155,7 @@
     }
 
     private func timeout(_ process: Process, seconds: Int) -> DispatchWorkItem {
-      let deadline = DispatchWorkItem {
-        if process.isRunning { process.terminate() }
-      }
+      let deadline = DispatchWorkItem { if process.isRunning { process.terminate() } }
       DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(seconds), execute: deadline)
       return deadline
     }
@@ -202,16 +188,9 @@
       let bytes = try SandboxChromeFrame.control(text)
       let sent = await withCheckedContinuation { continuation in
         writer.async { [self] in
-          guard let input = state.withLock({ $0.input }) else {
-            continuation.resume(returning: false)
-            return
-          }
-          do {
-            try input.write(contentsOf: bytes)
-            continuation.resume(returning: true)
-          } catch {
-            continuation.resume(returning: false)
-          }
+          let ok =
+            state.withLock { $0.input }.map { (try? $0.write(contentsOf: bytes)) != nil } ?? false
+          continuation.resume(returning: ok)
         }
       }
       guard sent else { throw .Offline(message: "The sandbox viewer disconnected.") }
@@ -222,7 +201,6 @@
     }
   }
 
-  /// SSH carries length-prefixed viewer messages. No base64 encoding on the video path.
   enum SandboxChromeFrame {
     case message(SocketMessage)
     case closed(UInt16)
@@ -230,36 +208,31 @@
     private static let invalid = TransportError.Other(message: "Invalid sandbox viewer frame.")
 
     static func control(_ text: String) throws(TransportError) -> Data {
-      let length = text.utf8.count
-      guard length > 0, length <= 1024 * 1024 else { throw invalid }
-      var bytes = Data(capacity: 4 + length)
-      for shift in [24, 16, 8, 0] { bytes.append(UInt8(truncatingIfNeeded: length >> shift)) }
-      bytes.append(contentsOf: text.utf8)
-      return bytes
+      let utf8 = Data(text.utf8)
+      guard !utf8.isEmpty, utf8.count <= 1024 * 1024 else { throw invalid }
+      return bigEndianBytes(UInt32(utf8.count)) + utf8
     }
 
     static func read(from output: FileHandle) throws -> Self {
       let header = try read(5, from: output)
-      let length = header.dropFirst().reduce(0) { ($0 << 8) | Int($1) }
+      let length = readBigEndianUInt(header.dropFirst())
       guard length > 0, length <= URLSessionWebSocketTransport.maximumMessageSize else {
         throw invalid
       }
+      let bytes = try read(length, from: output)
       switch header.first {
       case 84:
-        let bytes = try read(length, from: output)
         guard let text = String(data: bytes, encoding: .utf8) else { throw invalid }
         return .message(.text(text: text))
-      case 66: return .message(.binary(bytes: try read(length, from: output)))
+      case 66: return .message(.binary(bytes: bytes))
       case 67 where length == 2:
-        let bytes = try read(length, from: output)
-        return .closed(bytes.reduce(0) { ($0 << 8) | UInt16($1) })
+        return .closed(UInt16(truncatingIfNeeded: readBigEndianUInt(bytes)))
       default: throw invalid
       }
     }
 
     private static func read(_ length: Int, from output: FileHandle) throws -> Data {
-      guard var data = try output.read(upToCount: length), !data.isEmpty else { throw invalid }
-      if data.count == length { return data }
+      var data = Data()
       data.reserveCapacity(length)
       while data.count < length {
         guard let next = try output.read(upToCount: length - data.count), !next.isEmpty else {

@@ -16,9 +16,6 @@ nonisolated public enum SyntaxToken: Hashable, Sendable {
 }
 
 /// A cheap highlighter: comments, quoted strings, numbers, keywords and capitalized identifiers.
-/// ``spans(in:)`` colors one line, so block comments and multi-line strings are only partly
-/// colored there; ``spans(inText:)`` colors a whole text and carries them across lines.
-/// Correctness of the text never depends on it.
 nonisolated public struct SyntaxHighlighter: Sendable {
   /// One colored span, in UTF-16 offsets of the line or text.
   public struct Span: Hashable, Sendable {
@@ -41,7 +38,6 @@ nonisolated public struct SyntaxHighlighter: Sendable {
   private let markup: Bool
 
   /// A highlighter for `language`.
-  /// - Parameter language: The core's language hint.
   public init(language: SyntaxLanguage) {
     let rules = Self.rules(for: language)
     keywords = rules.keywords
@@ -55,15 +51,12 @@ nonisolated public struct SyntaxHighlighter: Sendable {
   }
 
   /// The spans of `line`.
-  /// - Parameter line: One line, without its newline.
   public func spans(in line: String) -> [Span] {
     if markup { return markupSpans(in: line, offset: 0) }
     return scan(Array(line.utf16))
   }
 
-  /// The spans of `text`, which may hold many lines. Block comments and multi-line strings
-  /// continue across lines; line comments and ordinary strings end with their line.
-  /// - Parameter text: The text.
+  /// The spans of `text`, which may hold many lines.
   public func spans(inText text: String) -> [Span] {
     guard markup else { return scan(Array(text.utf16)) }
     var spans: [Span] = []
@@ -111,7 +104,6 @@ nonisolated public struct SyntaxHighlighter: Sendable {
     return spans
   }
 
-  /// A comment or string starting at `index`, with the offset where it ends.
   private func delimited(_ characters: [UInt16], at index: Int) -> (SyntaxToken, Int)? {
     if delimiters.lineComments.contains(where: { Self.matches($0, in: characters, at: index) }) {
       return (.comment, characters[index...].firstIndex(of: Self.newline) ?? characters.count)
@@ -162,7 +154,6 @@ nonisolated public struct SyntaxHighlighter: Sendable {
     return characters[index..<index + marker.count].elementsEqual(marker)
   }
 
-  /// The offset just past `close` at or after `start`, or the end when it never closes.
   private static func end(of close: [UInt16], in characters: [UInt16], from start: Int) -> Int {
     var index = start
     while index + close.count <= characters.count {
@@ -273,12 +264,9 @@ nonisolated extension SyntaxHighlighter {
           "DELETE", "CREATE", "TABLE", "JOIN", "LEFT", "ON", "GROUP", "BY", "ORDER", "AS", "NULL",
           "select", "from", "where", "and", "or", "insert", "into", "update", "delete", "join",
         ], comments: ["--"], quotes: standard)
-    case .json:
-      return Rules(keywords: ["true", "false", "null"], comments: [], quotes: ["\""])
-    case .html, .xml, .markdown:
-      return Rules(keywords: [], comments: [], quotes: ["\""])
-    case .css:
-      return Rules(keywords: ["important"], comments: [], quotes: standard)
+    case .json: return Rules(keywords: ["true", "false", "null"], comments: [], quotes: ["\""])
+    case .html, .xml, .markdown: return Rules(keywords: [], comments: [], quotes: ["\""])
+    case .css: return Rules(keywords: ["important"], comments: [], quotes: standard)
     case .php:
       return Rules(
         keywords: cFamily.union(["function", "echo", "use"]), comments: slash + hash,
@@ -298,7 +286,6 @@ nonisolated extension SyntaxHighlighter {
     }
   }
 
-  /// Quotes whose strings may continue onto the next line.
   fileprivate static func multilineQuotes(for language: SyntaxLanguage) -> [String] {
     switch language {
     case .javaScript, .typeScript, .go: ["`"]
@@ -306,7 +293,6 @@ nonisolated extension SyntaxHighlighter {
     }
   }
 
-  /// Triple-quoted (multi-line) string delimiters.
   fileprivate static func tripleQuotes(for language: SyntaxLanguage) -> [String] {
     switch language {
     case .python: ["\"\"\"", "'''"]
@@ -317,9 +303,7 @@ nonisolated extension SyntaxHighlighter {
 }
 
 nonisolated extension SyntaxLanguage {
-  /// The language a fenced code block's info string names (`ts`, `py`, `sh`, `rust`...), or
-  /// `nil` when it names none this highlighter knows.
-  /// - Parameter fenceName: The info string's first word, any case.
+  /// Maps a fenced code block info string to a supported `SyntaxLanguage`, if any.
   public init?(fenceName: String) {
     let name = fenceName.lowercased()
     if let language = Self(rawValue: name) ?? Self.fenceAliases[name] {

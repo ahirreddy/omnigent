@@ -48,24 +48,21 @@
     public var extensionsDirectory: URL?
 
     /// Creates a configuration.
-    public init(session: SessionConfiguration) {
-      self.session = session
-    }
+    public init(session: SessionConfiguration) { self.session = session }
 
     /// Defaults derived from `bundle`; see `SessionConfiguration.standard(bundle:)`.
     public static func standard(bundle: Bundle = .main) -> Self {
       Self(session: .standard(bundle: bundle))
     }
 
-    /// The configuration with agents' DevTools pipe on. The host gets a pipe only the app
-    /// holds; nothing listens until an agent's endpoint is asked for.
+    /// The configuration with agents' DevTools pipe on.
     public func withAgentDevTools() -> Self {
       var copy = self
       copy.session.agentDevTools = true
       return copy
     }
 
-    /// Returns a configuration loading extensions from `directory` (`BrowserEnvironment.directory`).
+    /// Returns a configuration loading extensions from `directory`.
     public func withExtensions(from directory: URL) -> Self {
       var copy = self
       copy.extensionsDirectory = directory
@@ -73,16 +70,13 @@
     }
   }
 
-  /// Chromium in the out-of-process web host. One engine owns one host `Session`; the host boots
-  /// asynchronously, so tabs show progress until it is ready, and a host crash or hang leaves
-  /// the app running with a recoverable error.
+  /// Chromium in the out-of-process web host.
   public final class ChromiumBrowserEngine: BrowserEngine {
     /// Always `.chromium`.
     public let kind = BrowserEngineKind.chromium
     /// The host session behind every tab.
     public let session: Session
 
-    /// Mirrors web-layer downloads into the engine-neutral records the tabs handed out.
     private var downloads: [UInt32: BrowserDownload] = [:]
 
     private init(session: Session) {
@@ -118,19 +112,15 @@
     }
 
     /// Starts the host and returns immediately; tabs created now appear once it is ready.
-    /// - Throws: `.engineNotBundled` or `.engineFailedToStart` when the host cannot be used.
     public static func start(configuration: ChromiumConfiguration) throws(BrowserError) -> Self {
-      if case .unavailable(let error) = availability(configuration: configuration) {
-        throw error
-      }
+      if case .unavailable(let error) = availability(configuration: configuration) { throw error }
       let session = Session(configuration: configuration.session)
       applyExtensionSettings(configuration, to: session)
       session.start()
       return Self(session: session)
     }
 
-    /// An engine over a session the caller already started, so the app and its browser tabs
-    /// share one web host.
+    /// Creates an engine sharing an already-started web host session.
     public static func attach(to session: Session) -> Self {
       session.start()
       return Self(session: session)
@@ -161,14 +151,11 @@
       case .cancelled: download.state = .cancelled
       case .interrupted: download.state = .failed("Chromium interrupted the download.")
       }
-      if webDownload.state.isFinal {
-        downloads[webDownload.id] = nil
-      }
+      if webDownload.state.isFinal { downloads[webDownload.id] = nil }
     }
   }
 
   extension ChromiumBrowserEngine: BrowserAgentDevToolsGate {
-    /// How long a host that is still starting may take before the endpoint fails.
     private static let readyWait = Duration.seconds(30)
 
     /// See `BrowserAgentDevToolsGate.agentDevToolsEndpoint(scope:)`.
@@ -195,17 +182,11 @@
     }
 
     /// See `BrowserAgentDevToolsGate.closeAgentDevToolsEndpoint()`.
-    public func closeAgentDevToolsEndpoint() {
-      session.closeAgentDevToolsEndpoint()
-    }
+    public func closeAgentDevToolsEndpoint() { session.closeAgentDevToolsEndpoint() }
   }
 
-  /// Clearing and deleting profile data on Chromium. Cookies, cache and site storage are cleared
-  /// over DevTools in a view of the profile (a hidden one if none is open); a deleted profile's
-  /// request context is closed and its directory removed.
   extension ChromiumBrowserEngine {
-    /// See `BrowserEngine.removeData(_:for:since:origins:)`. Chromium's DevTools clear cookies
-    /// and cache for all time; `since` is not applied to them.
+    /// See `BrowserEngine.removeData(_:for:since:origins:)`.
     public func removeData(
       _ types: BrowserDataTypes, for profile: BrowserProfile, since: Date?, origins: [URL]
     ) async throws(BrowserError) {
@@ -264,13 +245,10 @@
       switch profile.persistence {
       case .ephemeral:
         session.existingProfile(identifier: profile.identifier, persistence: .ephemeral)?.close()
-      case .persistent:
-        try await deletePersistentStorage(profile.identifier)
+      case .persistent: try await deletePersistentStorage(profile.identifier)
       }
     }
 
-    /// The host lets go of the context shortly after it is closed; until then Chromium may still
-    /// write into the directory. Whatever is left goes before the next host starts.
     func deletePersistentStorage(_ identifier: String, retryDelay: Duration = .milliseconds(200))
       async throws(BrowserError)
     {
@@ -287,9 +265,7 @@
     private static func origin(_ url: URL) -> String? {
       guard let scheme = url.scheme, scheme == "http" || scheme == "https",
         let host = url.host(percentEncoded: false)
-      else {
-        return nil
-      }
+      else { return nil }
       return "\(scheme)://\(host)\(url.port.map { ":\($0)" } ?? "")"
     }
 
@@ -312,7 +288,6 @@
   }
 
   extension ChromiumBrowserEngine: BrowserExtensionEngine {
-    /// Applies the store's choices to a session about to start.
     static func applyExtensionSettings(_ configuration: ChromiumConfiguration, to session: Session)
     {
       guard let directory = configuration.extensionsDirectory else { return }

@@ -1,13 +1,17 @@
 public import Foundation
 public import OmnigentCoreFFI
 
-/// The status a session list shows.
+/// Status displayed for a session in the list.
 public typealias SessionListStatus = OmnigentCoreFFI.SessionListStatus
-
+/// Session list filter.
+public typealias SessionFilter = OmnigentCoreFFI.SessionFilter
+/// Urgency-ordered attention state for a session.
+public typealias SessionAttentionState = OmnigentCoreFFI.AttentionState
+/// Nested-agent family metadata for a session.
+public typealias SessionFamilyInfo = OmnigentCoreFFI.SessionFamily
 nonisolated extension OmnigentCoreFFI.SessionListStatus: @retroactive CaseIterable {
   /// All session list statuses.
   public static let allCases: [Self] = [.idle, .running, .needsResponse]
-
   /// Stable string key matching the wire status name.
   public var rawValue: String {
     switch self {
@@ -17,57 +21,38 @@ nonisolated extension OmnigentCoreFFI.SessionListStatus: @retroactive CaseIterab
     }
   }
 }
-
-/// One session as the list shows it, backed by the core's ``OmnigentCoreFFI/SessionSummary``
-/// plus client-derived attention and project mute state.
+/// One session row backed by ``OmnigentCoreFFI/SessionSummary`` plus attention and mute flags.
 @dynamicMemberLookup
-nonisolated public struct SessionSummary: Hashable, Sendable, Identifiable {
-  /// The core session summary record.
+nonisolated public struct SessionSummary: Hashable, Sendable, Identifiable, CoreRecordWrapping {
+  /// Core session summary record.
   public var record: OmnigentCoreFFI.SessionSummary
-  /// Why it needs the user (the core's attention model).
+  /// Derived attention state.
   public var attention: SessionAttentionState
-  /// This session inherits the mute from its project.
+  /// Whether this session inherits mute from its project.
   public var isMutedByProject = false
-
+  /// Core key path for dynamic member lookup.
+  public static var coreKeyPath: WritableKeyPath<Self, OmnigentCoreFFI.SessionSummary> { \.record }
   /// Session id.
   public var id: String {
     get { record.id }
     set { record.id = newValue }
   }
-  /// The automation whose runs start from a copy of it; deleting the session deletes it too.
+  /// Automation whose runs start from a copy of this session.
   public var automationSourceID: String? {
     get { record.automationSourceId }
     set { record.automationSourceId = newValue }
   }
-
-  /// Forwards mutable core summary properties.
-  public subscript<Value>(
-    dynamicMember keyPath: WritableKeyPath<OmnigentCoreFFI.SessionSummary, Value>
-  ) -> Value {
-    get { record[keyPath: keyPath] }
-    set { record[keyPath: keyPath] = newValue }
-  }
-
-  /// Forwards read-only core summary properties.
-  public subscript<Value>(dynamicMember keyPath: KeyPath<OmnigentCoreFFI.SessionSummary, Value>)
-    -> Value
-  {
-    record[keyPath: keyPath]
-  }
-
-  /// Wraps a core summary with the core's attention for it (no read state).
+  /// Wraps a core summary with default attention (no read state).
   public init(_ record: OmnigentCoreFFI.SessionSummary) {
     self.init(record, attention: sessionAttention(session: record, isUnread: false))
   }
-
-  /// Wraps a core summary with `attention` from the shared attention model.
+  /// Wraps a core summary with shared attention state.
   public init(_ record: OmnigentCoreFFI.SessionSummary, attention: OmnigentCoreFFI.SessionAttention)
   {
     self.record = record
     self.attention = attention.state
   }
-
-  /// Creates a summary.
+  /// Creates a session summary.
   public init(
     id: String, title: String, preview: String = "", status: SessionListStatus = .idle,
     isReadOnly: Bool = false, updatedAt: Int64 = 0, workspace: String = "",
@@ -84,176 +69,134 @@ nonisolated public struct SessionSummary: Hashable, Sendable, Identifiable {
       family: family, isNestedMember: isNestedMember)
     self.attention = attention ?? SessionAttentionState(status: status, failure: failureMessage)
   }
-
-  /// ``updatedAt`` as a date.
-  public var updatedDate: Date { Date(timeIntervalSince1970: TimeInterval(record.updatedAt)) }
+  var updatedDate: Date { record.updatedAt.unixDate }
+  var nestedUnder: String? { record.isNestedMember ? record.family?.representativeID : nil }
+  var orderKey: String { record.family?.id ?? record.id }
 }
-
-/// Which sessions a list shows.
-public typealias SessionFilter = OmnigentCoreFFI.SessionFilter
-
 nonisolated extension OmnigentCoreFFI.SessionFilter: @retroactive CaseIterable,
   @retroactive Identifiable
 {
   /// All session filters.
   public static let allCases: [Self] = [.all, .running, .needsResponse, .archived]
-
   /// Identity initializer for callers converting from the core record.
-  public init(_ filter: Self) {
-    self = filter
-  }
-
+  public init(_ filter: Self) { self = filter }
   /// The filter itself.
   public var id: Self { self }
-
-  /// Stable string key matching the wire filter name.
-  public var rawValue: String {
+  /// Stable wire filter name.
+  public var rawValue: String { metadata.raw }
+  /// Display title.
+  public var title: String { metadata.title }
+  /// SF Symbol for the filter.
+  public var systemImage: String { metadata.symbol }
+  private var metadata: (raw: String, title: String, symbol: String) {
     switch self {
-    case .all: "all"
-    case .running: "running"
-    case .needsResponse: "needsResponse"
-    case .archived: "archived"
-    }
-  }
-
-  /// The display title (the core's `SessionFilter::title`).
-  public var title: String {
-    switch self {
-    case .all: "All sessions"
-    case .running: "Running"
-    case .needsResponse: "Needs you"
-    case .archived: "Archived"
-    }
-  }
-
-  /// An SF Symbol for the filter.
-  public var systemImage: String {
-    switch self {
-    case .all: "tray.full"
-    case .running: "circle.dotted.circle"
-    case .needsResponse: "hand.raised"
-    case .archived: "archivebox"
+    case .all: ("all", "All sessions", "tray.full")
+    case .running: ("running", "Running", "circle.dotted.circle")
+    case .needsResponse: ("needsResponse", "Needs you", "hand.raised")
+    case .archived: ("archived", "Archived", "archivebox")
     }
   }
 }
-
-/// Where the list stands.
+/// Load phase of a session list.
 nonisolated public enum SessionListPhase: Hashable, Sendable {
-  /// Loaded; the list may still be empty.
   case loaded
-  /// The first page is loading.
   case loading
-  /// Loading failed. Already loaded sessions stay visible.
   case failed(message: String)
 }
-
-/// The session list the sidebar renders.
+/// Session list state rendered by the sidebar.
 nonisolated public struct SessionListViewState: Hashable, Sendable {
-  /// Sessions already filtered and ordered by the core (pinned first, then most recent).
+  /// Ordered sessions.
   public var sessions: [SessionSummary]
-  /// The active filter.
+  /// Active filter.
   public var filter: SessionFilter
-  /// Sessions with activity the user has not seen (client-side; not part of the core record).
+  /// Unread session ids.
   public var unreadIds: Set<String>
-  /// Pending decision counts by session id, when known (client-side).
+  /// Pending decision counts keyed by session id.
   public var attentionCounts: [String: Int]
-  /// Count of sessions per filter, for sidebar badges. Missing filters show no badge.
+  /// Badge counts per filter.
   public var filterCounts: [SessionFilter: Int]
-  /// Loading state.
+  /// Load phase.
   public var phase: SessionListPhase
-  /// The reference "now" for date grouping. `nil` uses the current date.
+  /// Reference "now" for date grouping; `nil` uses current time.
   public var now: Date?
-
-  /// Creates list state.
+  /// Creates session list view state.
   public init(
     sessions: [SessionSummary], filter: SessionFilter = .all, unreadIds: Set<String> = [],
     attentionCounts: [String: Int] = [:], filterCounts: [SessionFilter: Int] = [:],
     phase: SessionListPhase = .loaded, now: Date? = nil
   ) {
-    self.sessions = sessions
-    self.filter = filter
-    self.unreadIds = unreadIds
-    self.attentionCounts = attentionCounts
-    self.filterCounts = filterCounts
-    self.phase = phase
+    (self.sessions, self.filter, self.unreadIds) = (sessions, filter, unreadIds)
+    (self.attentionCounts, self.filterCounts, self.phase) = (attentionCounts, filterCounts, phase)
     self.now = now
   }
 }
-
-/// Session list actions. `nil` hides or disables the matching control.
+/// Session list actions; `nil` hides or disables the corresponding control.
 public struct SessionListActions {
-  /// Pin or unpin.
+  /// Pin or unpin a session.
   public var setPinned: (@MainActor (SessionSummary, Bool) -> Void)?
-  /// Archive or restore.
+  /// Archive or restore a session.
   public var setArchived: (@MainActor (SessionSummary, Bool) -> Void)?
-  /// Rename to the given title.
+  /// Rename a session.
   public var rename: (@MainActor (SessionSummary, String) -> Void)?
-  /// Mark read or unread.
+  /// Mark a session read or unread.
   public var setUnread: (@MainActor (SessionSummary, Bool) -> Void)?
-  /// Mute or unmute for the caller; `nil` where the server keeps no per-viewer mute.
+  /// Mute or unmute a session for the caller.
   public var setMuted: (@MainActor (SessionSummary, Bool) -> Void)?
-  /// Whether a session is unread now, read when a command runs rather than when it is drawn.
+  /// Query live unread state for a session id.
   public var isUnread: (@MainActor (String) -> Bool)?
-  /// Whether a muted session has activity the user has not seen, which it shows no unread for;
-  /// read when its menu opens.
+  /// Query whether a muted session has unseen activity.
   public var hasUnseenWhileMuted: (@MainActor (String) -> Bool)?
   /// Open the Share sheet.
   public var share: (@MainActor (SessionSummary) -> Void)?
-  /// Why Share is unavailable on this server (sharing turned off); it then shows disabled.
+  /// Reason Share shows disabled, if any.
   public var shareUnavailableReason: String?
-  /// Fork (clone) the whole session.
+  /// Fork (clone) a session.
   public var fork: (@MainActor (SessionSummary) -> Void)?
-  /// Why a session cannot be forked; Fork then shows disabled with the reason.
+  /// Reason Fork shows disabled for a session, if any.
   public var forkUnavailableReason: (@MainActor (SessionSummary) -> String?)?
-  /// Open a new automation whose runs each start from a copy of the session.
+  /// Open a new automation starting from a copy of the session.
   public var createAutomation: (@MainActor (SessionSummary) -> Void)?
-  /// Whether a session can be an automation's source; without it, every owned session can.
+  /// Whether a session can source a new automation.
   public var offersCreateAutomation: (@MainActor (SessionSummary) -> Bool)?
-  /// Move to a project (`nil` removes it from its project).
+  /// Move a session to a project, or remove it (`nil`).
   public var moveToProject: (@MainActor (SessionSummary, SessionProject?) -> Void)?
-  /// Move into the nest of another session (`nil` removes it from its own); `nil` where the
-  /// server can't move sessions between nests.
+  /// Move a session into or out of (`nil`) another session's nest.
   public var moveToNest: (@MainActor (SessionSummary, SessionSummary?) -> Void)?
-  /// A session can join another nest (the server adds nested agents); without it, a nested
-  /// session can only leave its own.
+  /// Whether sessions can join another nest.
   public var canJoinNests = false
-  /// Opens the Nests picker's server search for a session.
+  /// Open the Nests picker's server search.
   public var searchNests: (@MainActor (SessionSummary) -> Void)?
-  /// Stop the running session.
+  /// Stop a running session.
   public var stop: (@MainActor (SessionSummary) -> Void)?
-  /// Delete (after confirmation).
+  /// Delete a session after confirmation.
   public var delete: (@MainActor (SessionSummary) -> Void)?
-  /// Deleting a session an automation runs from deletes the automation too, so the
-  /// confirmation says so (automations are on).
+  /// Whether deleting a source session also deletes dependent automations.
   public var deletesSourceAutomations = false
-  /// Delete, also removing the session's worktree branch when `true` (irreversible). When set,
-  /// the delete confirmation offers the cleanup for sessions with a branch.
+  /// Delete a session, optionally removing its worktree branch.
   public var deleteWithBranch: (@MainActor (SessionSummary, _ deleteBranch: Bool) -> Void)?
-  /// Leave a shared session (after confirmation).
+  /// Leave a shared session after confirmation.
   public var leave: (@MainActor (SessionSummary) -> Void)?
-  /// Open in a new window or tab.
+  /// Saved grid targets for row menus.
   public var gridTargets: [SidebarGrid] = []
-  /// Resolves the current window's cells when the row menu opens.
+  /// Resolve current window grid cells when a row menu opens.
   public var gridTargetsForMenu: (@MainActor () -> [SidebarGrid])?
-  /// Split a chosen session beside one of the visible grid cells.
+  /// Split a session beside a visible grid cell.
   public var openInGrid: (@MainActor (String, String, TabPaneEdge) -> Void)?
-  /// Opens a session in its own window.
+  /// Open a session in a new window.
   public var openInNewWindow: (@MainActor (SessionSummary) -> Void)?
-  /// Open beside the selected tab, splitting the window (where it can split).
+  /// Open a session beside the selected tab in a split.
   public var openInSplit: (@MainActor (SessionSummary) -> Void)?
-  /// The session's shareable web link, for Copy Link.
+  /// Shareable web link for Copy Link.
   public var webURL: (@MainActor (SessionSummary) -> URL?)?
   /// Start a new session.
   public var newSession: (@MainActor () -> Void)?
-  /// Open the Add nested agent composer beside a session; `nil` where the server can't add one.
+  /// Open the Add nested agent composer beside a session.
   public var addNestedAgent: (@MainActor (SessionSummary) -> Void)?
-  /// Delete an Add nested agent composer's draft, by its provisional row; offered on that row
-  /// alone.
+  /// Delete a provisional nested-agent draft row.
   public var deleteNestedDraft: (@MainActor (SessionSummary) -> Void)?
-  /// Retry after a load failure.
+  /// Retry loading after failure.
   public var retry: (@MainActor () -> Void)?
-
-  /// Creates actions.
+  /// Creates session list actions.
   public init(
     setPinned: (@MainActor (SessionSummary, Bool) -> Void)? = nil,
     setArchived: (@MainActor (SessionSummary, Bool) -> Void)? = nil,
@@ -267,40 +210,24 @@ public struct SessionListActions {
     leave: (@MainActor (SessionSummary) -> Void)? = nil,
     openInNewWindow: (@MainActor (SessionSummary) -> Void)? = nil,
     webURL: (@MainActor (SessionSummary) -> URL?)? = nil,
-    newSession: (@MainActor () -> Void)? = nil,
-    retry: (@MainActor () -> Void)? = nil
+    newSession: (@MainActor () -> Void)? = nil, retry: (@MainActor () -> Void)? = nil
   ) {
-    self.setPinned = setPinned
-    self.setArchived = setArchived
-    self.rename = rename
-    self.setUnread = setUnread
-    self.share = share
-    self.fork = fork
-    self.moveToProject = moveToProject
-    self.stop = stop
-    self.delete = delete
-    self.leave = leave
-    self.openInNewWindow = openInNewWindow
-    self.webURL = webURL
-    self.newSession = newSession
-    self.retry = retry
+    (self.setPinned, self.setArchived, self.rename) = (setPinned, setArchived, rename)
+    (self.setUnread, self.share, self.fork) = (setUnread, share, fork)
+    (self.moveToProject, self.stop, self.delete) = (moveToProject, stop, delete)
+    (self.leave, self.openInNewWindow, self.webURL) = (leave, openInNewWindow, webURL)
+    (self.newSession, self.retry) = (newSession, retry)
   }
 }
 
 // MARK: - SessionGroupSort
-
-/// How one sidebar group (Pinned, or a project) orders its sessions.
+/// Ordering mode for a sidebar group (Pinned or a project).
 nonisolated public enum SessionGroupSort: String, Hashable, Sendable, CaseIterable, Codable {
-  /// Most recent activity first.
   case recent
-  /// By title, A to Z.
   case name
-  /// Most recently created first.
   case created
-  /// The user's own order (a drag, or Move).
   case custom
-
-  /// The menu title.
+  /// Menu display title.
   public var title: String {
     switch self {
     case .recent: "Recent activity"
@@ -310,15 +237,11 @@ nonisolated public enum SessionGroupSort: String, Hashable, Sendable, CaseIterab
     }
   }
 }
-
-/// A sidebar group whose sessions sort on their own.
+/// Sidebar group with independent session sorting.
 nonisolated public enum SessionGroup: Hashable, Sendable {
-  /// The Pinned section.
   case pinned
-  /// A project folder, by its id.
   case project(String)
-
-  /// The key its sort and custom order are saved under.
+  /// Persistence key for this group's sort and custom order.
   public var key: String {
     switch self {
     case .pinned: "pinned"
@@ -326,55 +249,41 @@ nonisolated public enum SessionGroup: Hashable, Sendable {
     }
   }
 }
-
-/// Each group's sort and each project's custom order, which the host keeps per server. Pinned's
-/// custom order is the server's pin order, so none is kept for it here.
+/// Per-group sort selection and per-project custom session order persisted per server.
 nonisolated public struct SessionGroupSorts: Hashable, Sendable, Codable {
-  /// The chosen sort by group key; a group without one keeps its default.
+  /// Chosen sort by group key.
   public var chosen: [String: SessionGroupSort]
-  /// A project's custom order (session ids, top to bottom) by group key.
+  /// Custom session order (top to bottom) by project group key.
   public var customOrder: [String: [String]]
-
-  /// Creates the sorts.
+  /// Creates group sort preferences.
   public init(chosen: [String: SessionGroupSort] = [:], customOrder: [String: [String]] = [:]) {
-    self.chosen = chosen
-    self.customOrder = customOrder
+    (self.chosen, self.customOrder) = (chosen, customOrder)
   }
-
-  /// The sort `group` shows: the chosen one, or its default. Pinned keeps the pin order (Custom),
-  /// or the creation date where the list is ordered by it; a project lists recent activity first.
+  /// Active sort for `group`, falling back to its default under `listSort`.
   public func sort(of group: SessionGroup, listSort: SessionSort) -> SessionGroupSort {
     if let sort = chosen[group.key] { return sort }
     guard group == .pinned else { return .recent }
     return listSort == .created ? .created : .custom
   }
-
-  /// Whether what a row says can move it: a group sorted by name, or Pinned by recent activity
-  /// (a project's recent order is the list's own, which reports its moves).
+  /// Whether row content updates can reorder any group.
   public var followsRows: Bool {
     chosen.contains { key, sort in
       sort == .name || (sort == .recent && key == SessionGroup.pinned.key)
     }
   }
-
-  /// Chooses `sort` for `group`. A project's first Custom keeps the rows where they are.
+  /// Selects `sort` for `group`, seeding custom order on first switch.
   public mutating func choose(_ sort: SessionGroupSort, for group: SessionGroup, shown: [String]) {
     chosen[group.key] = sort
-    let isRemembered = customOrder[group.key]?.isEmpty == false
-    if sort == .custom, group != .pinned, !isRemembered, !shown.isEmpty {
+    if sort == .custom, group != .pinned, customOrder[group.key]?.isEmpty != false, !shown.isEmpty {
       customOrder[group.key] = shown
     }
   }
-
-  /// Sorts `group` by Custom with `shown` as its order (a row dragged within it, or Move).
+  /// Switches `group` to custom sort with `shown` merged into any off-screen remembered ids.
   public mutating func reorder(_ group: SessionGroup, shown: [String]) {
     chosen[group.key] = .custom
     guard group != .pinned else { return }
     customOrder[group.key] = Self.merged(stored: customOrder[group.key] ?? [], shown: shown)
   }
-
-  /// `shown` with the remembered ids that are not on screen (a search hides them, or their page
-  /// is not loaded) kept after the row each followed.
   static func merged(stored: [String], shown: [String]) -> [String] {
     let onScreen = Set(shown)
     var leading: [String] = []
@@ -391,16 +300,11 @@ nonisolated public struct SessionGroupSorts: Hashable, Sendable, Codable {
     }
     return leading + shown.flatMap { [$0] + (following[$0] ?? []) }
   }
-
-  /// Forgets the sort and order of every project but `projects`, the ones that exist.
   mutating func keep(projects: Set<String>) {
     let kept = Set(projects.map { SessionGroup.project($0).key } + [SessionGroup.pinned.key])
     chosen = chosen.filter { kept.contains($0.key) }
     customOrder = customOrder.filter { kept.contains($0.key) }
   }
-
-  /// Forgets the place of sessions that left a project; `members` has every session of each
-  /// project whose membership is fully known, by project id.
   mutating func keep(members: [String: Set<String>]) {
     for (project, sessions) in members {
       let key = SessionGroup.project(project).key
@@ -409,21 +313,16 @@ nonisolated public struct SessionGroupSorts: Hashable, Sendable, Codable {
       if remaining.count != order.count { customOrder[key] = remaining.isEmpty ? nil : remaining }
     }
   }
-
-  /// Forgets what `state` shows is gone: deleted projects, once the projects are read, and
-  /// sessions that left a project whose members are all loaded with none hidden.
+  /// Prunes deleted projects and removed sessions from saved sorts and custom orders.
   public mutating func prune(to state: SidebarViewState, isSearching: Bool) {
-    // Only the default grouping lists the projects.
     guard state.display.groupBy == .default else { return }
-    let hidesSessions =
-      isSearching || state.quickFilter != nil || state.display.show == .archived
+    let hidesSessions = isSearching || state.quickFilter != nil || state.display.show == .archived
     let complete = state.projects.filter { project in
       !hidesSessions && customOrder[SessionGroup.project(project.id).key] != nil
         && state.paging.loadedProjects.contains(project.id)
         && !state.paging.projectsWithMore.contains(project.id)
     }
     if state.projectSort != nil { keep(projects: Set(state.projects.map(\.id))) }
-    // A family's place is saved under its id.
     let families = Dictionary(
       state.list.sessions.compactMap { session in session.family.map { (session.id, $0.id) } },
       uniquingKeysWith: { first, _ in first })
@@ -434,48 +333,36 @@ nonisolated public struct SessionGroupSorts: Hashable, Sendable, Codable {
         }, uniquingKeysWith: { first, _ in first }))
   }
 }
-
 nonisolated extension SessionGroupSort {
-  /// `sessions` as this sort shows them; ties keep the order given.
   func ordered(
     _ sessions: [SessionSummary], createdAt: (SessionSummary) -> Int64, custom: [String]
   ) -> [SessionSummary] {
     switch self {
-    case .recent:
-      return Self.stablySorted(sessions) { $0.updatedAt > $1.updatedAt }
+    case .recent: return Self.stablySorted(sessions) { $0.updatedAt > $1.updatedAt }
     case .name:
       return Self.stablySorted(sessions) {
         $0.title.localizedStandardCompare($1.title) == .orderedAscending
       }
-    case .created:
-      return Self.stablySorted(sessions) { createdAt($0) > createdAt($1) }
+    case .created: return Self.stablySorted(sessions) { createdAt($0) > createdAt($1) }
     case .custom:
       let place = Dictionary(
         zip(custom, custom.indices), uniquingKeysWith: { first, _ in first })
-      // A family's place is by its id, so it moves as one.
-      let remembered = sessions.filter { place[$0.orderKey] != nil }
       return sessions.filter { place[$0.orderKey] == nil }
-        + Self.stablySorted(remembered) {
+        + Self.stablySorted(sessions.filter { place[$0.orderKey] != nil }) {
           (place[$0.orderKey] ?? 0) < (place[$1.orderKey] ?? 0)
         }
     }
   }
-
-  /// `sessions` sorted so that `precedes` holds, equal ones staying in the order given.
   private static func stablySorted(
     _ sessions: [SessionSummary], by precedes: (SessionSummary, SessionSummary) -> Bool
   ) -> [SessionSummary] {
     sessions.enumerated().sorted { left, right in
-      if precedes(left.element, right.element) { return true }
-      if precedes(right.element, left.element) { return false }
-      return left.offset < right.offset
+      precedes(left.element, right.element)
+        || (!precedes(right.element, left.element) && left.offset < right.offset)
     }.map(\.element)
   }
 }
-
 nonisolated extension Array where Element: Identifiable {
-  /// The array with `moving` placed at `target`'s index (the web's `arrayMove`); empty when
-  /// either is missing or they are the same.
   func reordered(moving: Element.ID, onto target: Element.ID) -> [Element] {
     guard let from = firstIndex(where: { $0.id == moving }),
       let to = firstIndex(where: { $0.id == target }), from != to
@@ -484,9 +371,6 @@ nonisolated extension Array where Element: Identifiable {
     result.insert(result.remove(at: from), at: to)
     return result
   }
-
-  /// The array with the element `id` moved as `move` says (the web's `moveProject`); empty when
-  /// it is missing or already there.
   func moved(_ id: Element.ID, _ move: ProjectMove) -> [Element] {
     guard let from = firstIndex(where: { $0.id == id }) else { return [] }
     let to =
@@ -496,29 +380,19 @@ nonisolated extension Array where Element: Identifiable {
       case .top: 0
       case .bottom: count - 1
       }
-    guard indices.contains(to) else { return [] }
-    return reordered(moving: id, onto: self[to].id)
+    return indices.contains(to) ? reordered(moving: id, onto: self[to].id) : []
   }
 }
 
 // MARK: - SessionAttention
-
-/// Why a session needs (or does not need) the user. Cases are in precedence order:
-/// Needs you > Failed > Working > Unread > Idle.
-public typealias SessionAttentionState = OmnigentCoreFFI.AttentionState
-
 nonisolated extension OmnigentCoreFFI.AttentionState: @retroactive CaseIterable,
   @retroactive Comparable
 {
-  /// All attention states, in precedence order.
+  /// All attention states in urgency precedence order.
   public static let allCases: [Self] = [.needsYou, .failed, .working, .unread, .idle]
-
   /// Identity initializer for callers converting from the core record.
-  public init(_ state: Self) {
-    self = state
-  }
-
-  /// The state a list status implies, for summaries that carry no attention of their own.
+  public init(_ state: Self) { self = state }
+  /// Derives attention state from list status and optional failure message.
   public init(status: SessionListStatus, failure: String?) {
     switch status {
     case .needsResponse: self = .needsYou
@@ -526,52 +400,32 @@ nonisolated extension OmnigentCoreFFI.AttentionState: @retroactive CaseIterable,
     case .idle: self = failure == nil ? .idle : .failed
     }
   }
-
   /// Precedence rank (`0` is most urgent).
-  public var rawValue: Int {
-    switch self {
-    case .needsYou: 0
-    case .failed: 1
-    case .working: 2
-    case .unread: 3
-    case .idle: 4
-    }
-  }
-
-  /// A short label, for tooltips and accessibility.
-  public var label: String {
-    switch self {
-    case .needsYou: "Needs you"
-    case .failed: "Failed"
-    case .working: "Running"
-    case .unread: "Unread"
-    case .idle: "Idle"
-    }
-  }
-
-  /// Whether `lhs` is more urgent than `rhs`.
+  public var rawValue: Int { metadata.rank }
+  /// Short accessibility and tooltip label.
+  public var label: String { metadata.label }
+  /// Orders more urgent states first.
   public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+  private var metadata: (rank: Int, label: String) {
+    switch self {
+    case .needsYou: (0, "Needs you")
+    case .failed: (1, "Failed")
+    case .working: (2, "Running")
+    case .unread: (3, "Unread")
+    case .idle: (4, "Idle")
+    }
+  }
 }
 
 // MARK: - SessionFamilyInfo
-
-/// A session's nested-agent family (the core's `SessionFamily`): independent sessions grouped
-/// under a representative for navigation. Only the viewer's own sessions carry one.
-public typealias SessionFamilyInfo = OmnigentCoreFFI.SessionFamily
-
 nonisolated extension OmnigentCoreFFI.SessionFamily {
-  /// The representative: the oldest active member, else the oldest kept one.
-  public var representativeID: String? {
-    get { representativeId }
-    set { representativeId = newValue }
-  }
-
-  /// The viewer pinned the family.
+  /// Representative session id.
+  public var representativeID: String? { representativeId }
+  /// Whether the viewer pinned the family.
   public var isPinned: Bool {
     get { pinned }
     set { pinned = newValue }
   }
-
   /// Creates a family using UI property names.
   public init(
     id: String, representativeID: String? = nil, representativeTitle: String? = nil,
@@ -583,38 +437,23 @@ nonisolated extension OmnigentCoreFFI.SessionFamily {
   }
 }
 
-nonisolated extension SessionSummary {
-  /// The representative a nested member hangs under; `nil` for a representative or any other
-  /// session. A nested member's pin, project and drag are its representative's.
-  public var nestedUnder: String? {
-    record.isNestedMember ? record.family?.representativeID : nil
-  }
-
-  /// The key a saved order places it by: its family's, so the family moves as one.
-  var orderKey: String { record.family?.id ?? record.id }
-}
-
 // MARK: - SessionProject
-
-/// A project (folder) in the sidebar's Projects section.
+/// A project folder in the sidebar's Projects section.
 nonisolated public struct SessionProject: Hashable, Sendable, Identifiable {
-  /// Stable id: the project id, or the name of a label-only project.
+  /// Stable folder identifier.
   public var id: String
   /// Display name.
   public var name: String
-  /// Its sessions, in the core's order.
+  /// Member session ids in display order.
   public var sessionIds: [String]
-  /// The server's project id; `nil` for a legacy label-only project.
+  /// First-class server project id; `nil` for legacy label projects.
   public var projectID: String?
-  /// An emoji icon, shown instead of the folder.
+  /// Optional emoji icon replacing the folder glyph.
   public var icon: String?
-  /// Whether this folder silences its sessions.
+  /// Whether this project mutes its sessions.
   public var isMuted: Bool
-  /// It stands in for a project the viewer doesn't have yet, to hold other users' automation
-  /// runs: it has no menu, board, drag or drop.
+  /// Placeholder folder standing in for shared automation runs.
   public var isPlaceholder = false
-
-  /// A row's project label when the enclosing folder does not already identify it.
   static func rowLabel(
     info: SessionRowInfo, projectsByID: [String: Self], enclosing: Self?
   ) -> Self? {
@@ -628,65 +467,35 @@ nonisolated public struct SessionProject: Hashable, Sendable, Identifiable {
     guard let name = info.projectLabel, !name.isEmpty else { return nil }
     return Self(id: name, name: name, sessionIds: [])
   }
-
-  /// Creates a project.
+  /// Creates a sidebar project folder.
   public init(
     id: String, name: String, sessionIds: [String], projectID: String? = nil, icon: String? = nil,
     isMuted: Bool = false
   ) {
-    self.id = id
-    self.name = name
-    self.sessionIds = sessionIds
-    self.projectID = projectID
-    self.icon = icon
-    self.isMuted = isMuted
+    (self.id, self.name, self.sessionIds, self.projectID) = (id, name, sessionIds, projectID)
+    (self.icon, self.isMuted) = (icon, isMuted)
   }
 }
 
 // MARK: - SessionRowPullRequest
-
-/// The PR a row's tooltip names, as the server last stored it, backed by the core's
-/// ``OmnigentCoreFFI/RowPullRequest``.
+/// Stored PR summary shown in a sidebar row tooltip, backed by ``OmnigentCoreFFI/RowPullRequest``.
 nonisolated public struct SessionRowPullRequest: Hashable, Sendable {
-  /// The core pull request record.
+  /// Core pull request record.
   public var record: OmnigentCoreFFI.RowPullRequest
-
-  /// Its number.
-  public var number: UInt64 {
-    get { record.number }
-    set { record.number = newValue }
-  }
-  /// "Open", "Draft", "Merged" or "Closed"; `nil` before its host fetched it.
+  /// Pull request number.
+  public var number: UInt64 { record.number }
+  /// Display status label (`"Open"`, `"Draft"`, `"Merged"`, `"Closed"`), or `nil`.
   public var status: String? {
-    get {
-      switch record.status {
-      case .open: "Open"
-      case .draft: "Draft"
-      case .merged: "Merged"
-      case .closed: "Closed"
-      case .unknown: nil
-      }
+    switch record.status {
+    case .open: "Open"
+    case .draft: "Draft"
+    case .merged: "Merged"
+    case .closed: "Closed"
+    case .unknown: nil
     }
-    set { record.status = Self.statusValue(newValue) }
   }
-  /// When its host last fetched it.
-  public var checkedAt: Date? {
-    get { record.checkedAt.map { Date(timeIntervalSince1970: TimeInterval($0)) } }
-    set { record.checkedAt = newValue.map { Int64($0.timeIntervalSince1970) } }
-  }
-
+  /// Timestamp when the host last fetched this PR.
+  public var checkedAt: Date? { record.checkedAt?.unixDate }
   /// Wraps a core pull request record directly.
-  public init(_ record: OmnigentCoreFFI.RowPullRequest) {
-    self.record = record
-  }
-
-  private static func statusValue(_ label: String?) -> PullRequestStatus {
-    switch label?.lowercased() {
-    case "open": .open
-    case "draft": .draft
-    case "merged": .merged
-    case "closed": .closed
-    default: .unknown
-    }
-  }
+  public init(_ record: OmnigentCoreFFI.RowPullRequest) { self.record = record }
 }

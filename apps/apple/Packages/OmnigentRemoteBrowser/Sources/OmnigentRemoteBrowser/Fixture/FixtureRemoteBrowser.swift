@@ -6,7 +6,6 @@ import Synchronization
 nonisolated public enum FixtureRemoteBrowserError: Error, Hashable, Sendable,
   CustomStringConvertible
 {
-  /// The tab does not exist.
   case tabNotFound(String)
 
   /// A readable message.
@@ -17,9 +16,7 @@ nonisolated public enum FixtureRemoteBrowserError: Error, Hashable, Sendable,
   }
 }
 
-/// A stand-in remote browser host for previews, the playground, the gallery and tests: it keeps
-/// tabs in memory and plays the recorded H.264 fixtures as their video. Tabs it does not know
-/// (for example after a relaunch) attach and then close, as a host reports a tab that is gone.
+/// A stand-in remote browser host for previews, the playground, the gallery and tests.
 public final class FixtureRemoteBrowser: RemoteBrowserConnecting {
   /// One host for the process, so tabs survive moving between windows.
   public static let shared = FixtureRemoteBrowser()
@@ -35,9 +32,6 @@ public final class FixtureRemoteBrowser: RemoteBrowserConnecting {
   private let resources: Bundle
 
   /// Creates a host.
-  /// - Parameters:
-  ///   - profiles: The machine's profiles.
-  ///   - latency: Simulated connect and request latency.
   public nonisolated convenience init(
     profiles: [RemoteBrowserProfile] = [
       RemoteBrowserProfile(name: "default", running: true),
@@ -48,7 +42,6 @@ public final class FixtureRemoteBrowser: RemoteBrowserConnecting {
     self.init(profiles: profiles, latency: latency, resources: .module)
   }
 
-  /// A host playing the streams in `resources`, so a test can leave some out.
   nonisolated init(profiles: [RemoteBrowserProfile], latency: Duration, resources: Bundle) {
     profileList = profiles
     self.latency = latency
@@ -56,10 +49,6 @@ public final class FixtureRemoteBrowser: RemoteBrowserConnecting {
   }
 
   /// Adds a tab directly, for scenarios that start with one open.
-  /// - Parameters:
-  ///   - id: The tab id.
-  ///   - url: Its URL.
-  ///   - profile: Its profile.
   public nonisolated func addTab(id: String, url: String, profile: String = "default") {
     tabs.withLock { $0[id] = Tab(url: url, profile: profile) }
   }
@@ -107,8 +96,6 @@ public final class FixtureRemoteBrowser: RemoteBrowserConnecting {
   }
 
   /// A page title for a fixture URL: its host without `www.`.
-  /// - Parameter url: The URL.
-  /// - Returns: The title.
   public nonisolated static func title(for url: String) -> String {
     guard var host = URL(string: url)?.host(), !host.isEmpty else { return url }
     if host.hasPrefix("www.") { host.removeFirst(4) }
@@ -116,9 +103,7 @@ public final class FixtureRemoteBrowser: RemoteBrowserConnecting {
   }
 }
 
-/// Plays a fixture stream as one attached tab: connects, sends a snapshot, then video at 15 fps
-/// while visible; navigation animates progress, and a URL containing `small` switches to the
-/// 640×400 stream (a format change). In control mode the user holds control from the start.
+/// Plays a fixture stream as one attached tab.
 public final class FixtureRemoteBrowserDriver: RemoteBrowserDriverProtocol {
   private struct State: Sendable {
     var snapshot: RemoteBrowserSnapshot
@@ -355,7 +340,6 @@ public final class FixtureRemoteBrowserDriver: RemoteBrowserDriverProtocol {
     } while await Self.waitForNextFrame()
   }
 
-  /// Waits one frame; false once the playback is cancelled.
   private nonisolated static func waitForNextFrame() async -> Bool {
     do {
       try await Task.sleep(for: frameInterval)
@@ -365,7 +349,6 @@ public final class FixtureRemoteBrowserDriver: RemoteBrowserDriverProtocol {
     }
   }
 
-  /// Attaches, or reports the tab gone or the fixture unreadable; `true` when attached.
   private nonisolated func connect() -> Bool {
     guard state.withLock({ $0.tabExists }) else {
       let closed = state.withLock {
@@ -403,7 +386,6 @@ public final class FixtureRemoteBrowserDriver: RemoteBrowserDriverProtocol {
 // MARK: State transitions
 
 extension FixtureRemoteBrowserDriver {
-  /// Applies a navigation to the fixture's history; `false` when nothing changed.
   private nonisolated static func navigate(_ state: inout State, _ command: NavOp, url: String?)
     -> Bool
   {
@@ -439,7 +421,6 @@ extension FixtureRemoteBrowserDriver {
     return true
   }
 
-  /// Plays the small stream for URLs containing `small`, the large one otherwise.
   private nonisolated static func switchStreamIfNeeded(_ state: inout State, resources: Bundle)
     -> FixtureStreamError?
   {
@@ -457,7 +438,6 @@ extension FixtureRemoteBrowserDriver {
     }
   }
 
-  /// One frame interval: advances loading progress and picks the next frame while visible.
   private nonisolated static func tick(_ state: inout State)
     -> (VideoFrame?, RemoteBrowserSnapshot?)
   {
@@ -484,9 +464,7 @@ extension FixtureRemoteBrowserDriver {
 
 /// Why a fixture stream could not load.
 nonisolated public enum FixtureStreamError: Error, Hashable, Sendable, CustomStringConvertible {
-  /// A resource is missing from the bundle.
   case missingResource(String)
-  /// The index or stream is malformed.
   case malformed(String)
 
   /// A readable message.
@@ -498,9 +476,7 @@ nonisolated public enum FixtureStreamError: Error, Hashable, Sendable, CustomStr
   }
 }
 
-/// A recorded H.264 stream from `client-core/fixtures/remote_browser/h264`, converted to the
-/// frames the core delivers (AVCC, SPS/PPS split out, AUD and SEI dropped). In the app the core
-/// does this conversion; this copy exists only to play fixtures without it.
+/// A recorded H.264 stream from `client-core/fixtures/remote_browser/h264`.
 nonisolated public struct FixtureVideoStream: Sendable {
   /// The coded picture size.
   public var width: Int
@@ -515,18 +491,12 @@ nonisolated public struct FixtureVideoStream: Sendable {
   public static let small = "testsrc_640x400"
 
   /// Loads a bundled stream.
-  /// - Parameters:
-  ///   - name: ``large`` or ``small``.
-  ///   - streamID: The stream id to stamp on its frames.
-  ///   - formatChanged: Mark the keyframe as a format change.
-  /// - Throws: ``FixtureStreamError``.
   public init(named name: String, streamID: UInt32 = 1, formatChanged: Bool = false)
     throws(FixtureStreamError)
   {
     try self.init(named: name, streamID: streamID, formatChanged: formatChanged, in: .module)
   }
 
-  /// Loads a stream from `resources`.
   init(named name: String, streamID: UInt32 = 1, formatChanged: Bool = false, in resources: Bundle)
     throws(FixtureStreamError)
   {
@@ -546,12 +516,6 @@ nonisolated public struct FixtureVideoStream: Sendable {
   }
 
   /// Parses a stream and its `.frames.json` index.
-  /// - Parameters:
-  ///   - annexB: The elementary stream.
-  ///   - index: The index JSON.
-  ///   - streamID: The stream id.
-  ///   - formatChanged: Mark the keyframe as a format change.
-  /// - Throws: ``FixtureStreamError/malformed(_:)``.
   public init(annexB: Data, index: Data, streamID: UInt32, formatChanged: Bool)
     throws(FixtureStreamError)
   {
@@ -578,8 +542,6 @@ nonisolated public struct FixtureVideoStream: Sendable {
   }
 
   /// The NAL units of an Annex-B access unit, without start codes.
-  /// - Parameter unit: The access unit.
-  /// - Returns: The NAL units.
   public static func nalUnits(_ unit: Data) -> [Data] {
     let bytes = [UInt8](unit)
     var starts: [(code: Int, payload: Int)] = []
@@ -634,7 +596,6 @@ nonisolated public struct FixtureVideoStream: Sendable {
   }
 }
 
-/// One access unit in a fixture's `.frames.json`.
 private nonisolated struct FixtureFrameEntry: Decodable {
   var index: Int
   var offset: Int

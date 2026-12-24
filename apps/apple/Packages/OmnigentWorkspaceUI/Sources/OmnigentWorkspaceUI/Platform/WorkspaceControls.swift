@@ -17,11 +17,128 @@ typealias WorkspaceMenuButton = NativeMenuButton
 typealias WorkspaceCommand = NativeMenuItem
 typealias WorkspaceControlRow = NativeWrapRow
 
-enum WorkspaceTextStyle {
-  case title, heading, body, small, caption, code
+#if os(macOS)
+  nonisolated func platformValue<Value>(
+    mac: @autoclosure () -> Value, touch: @autoclosure () -> Value
+  ) -> Value { mac() }
 
-  var font: NativeFont {
-    #if os(macOS)
+  func currentCGContext() -> CGContext? { NSGraphicsContext.current?.cgContext }
+
+  extension NativeColor {
+    static var findHighlight: NativeColor { .findHighlightColor }
+  }
+
+  extension NativeView {
+    var isCompactSizeClass: Bool { false }
+    func enableClipping() {
+      wantsLayer = true
+      layer?.masksToBounds = true
+    }
+    func applyTouchSurfaceFill() {}
+    func configureRedrawLayer() {}
+    func currentAccessibilityLabel() -> String { accessibilityLabel() ?? "" }
+    func setMobileAccessibilityActions(_ actions: @escaping @MainActor () -> [WorkspaceCommand]) {}
+    func addDoubleTap(target: AnyObject, action: Selector) {
+      let tap = NSClickGestureRecognizer(target: target, action: action)
+      tap.numberOfClicksRequired = 2
+      tap.delaysPrimaryMouseButtonEvents = false
+      addGestureRecognizer(tap)
+    }
+  }
+
+  extension NativeFont {
+    nonisolated var isMonospacedFace: Bool { isFixedPitch }
+    static func caption2Scaled(_ base: NativeFont) -> NativeFont { base }
+    func italicVariant() -> NativeFont {
+      NSFontManager.shared.convert(self, toHaveTrait: .italicFontMask)
+    }
+  }
+
+  extension NativeLabel {
+    func setSelectable(_ enabled: Bool = true) { isSelectable = enabled }
+    func enableDynamicType(_ enabled: Bool) {}
+  }
+
+  extension NativeSelectableText {
+    func setLineLimit(_ count: Int, lineBreakMode: NSLineBreakMode? = nil) {
+      textField.maximumNumberOfLines = count
+      if let lineBreakMode { textField.lineBreakMode = lineBreakMode }
+    }
+  }
+
+  extension NativeSegments {
+    func setSegmentSymbols(_ symbols: [String]) {
+      for (index, symbol) in symbols.enumerated() {
+        setImage(
+          NSImage(systemSymbolName: symbol, accessibilityDescription: nil), forSegment: index)
+      }
+    }
+  }
+
+  extension NativeButton {
+    func makeTransparent() { isTransparent = true }
+    func setSmallControlSize() { controlSize = .small }
+    func setBorderless(small: Bool = false, toggle: Bool = false) {
+      isBordered = false
+      if small { controlSize = .small }
+      if toggle { setButtonType(.toggle) }
+    }
+    func setAccentLinkStyle() {
+      contentTintColor = .controlAccentColor
+      controlSize = .small
+    }
+    func setMacCaptionFont() { font = .preferredFont(forTextStyle: .caption1) }
+    func styleBreadcrumb() {
+      isBordered = false
+      font = .preferredFont(forTextStyle: .caption1)
+      contentTintColor = .secondaryLabelColor
+    }
+    func styleDisclosure() {
+      symbolConfiguration = .init(pointSize: 10, weight: .medium)
+      contentTintColor = .secondaryLabelColor
+    }
+    func setMacImageLeading(_ leading: Bool) {
+      imagePosition = leading ? .imageLeading : .imageOnly
+    }
+    func setMacHelp(_ help: String) { setHelp(help) }
+    func setMacKey(_ key: String, command: Bool = false, shift: Bool = false) {
+      keyEquivalent = key
+      var mask: NSEvent.ModifierFlags = []
+      if command { mask.insert(.command) }
+      if shift { mask.insert(.shift) }
+      keyEquivalentModifierMask = mask
+    }
+    func styleLeadingText(rtl: Bool = false, wraps: Bool = false, truncateMiddle: Bool = false) {
+      isBordered = false
+      alignment = rtl ? .right : .left
+      if wraps { cell?.wraps = true }
+      if truncateMiddle { cell?.lineBreakMode = .byTruncatingMiddle }
+    }
+  }
+
+  extension NativeTextField {
+    func setBorderless() {
+      textField.isBordered = false
+      textField.drawsBackground = false
+      textField.focusRingType = .none
+    }
+    func configureReturnKey(search: Bool = false, go: Bool = false) {}
+    func dismissKeyboard() {}
+  }
+
+  extension NativeScrollPane {
+    func hideHorizontalScroller() { scrollView.hasHorizontalScroller = false }
+    func legacyHorizontalScrollerHeight(overflows: Bool) -> CGFloat {
+      scrollView.scrollerStyle == .legacy && overflows ? 16 : 0
+    }
+  }
+
+  extension NativeImage {
+    func drawImage(in rect: CGRect) { draw(in: rect) }
+  }
+
+  extension WorkspaceTextStyle {
+    var font: NativeFont {
       switch self {
       case .title: .systemFont(ofSize: 16, weight: .semibold)
       case .heading: .systemFont(ofSize: 13, weight: .semibold)
@@ -30,7 +147,125 @@ enum WorkspaceTextStyle {
       case .caption: .systemFont(ofSize: 11)
       case .code: CodeTypography.shared.nativeFont(size: 12)
       }
-    #else
+    }
+  }
+#else
+  nonisolated func platformValue<Value>(
+    mac: @autoclosure () -> Value, touch: @autoclosure () -> Value
+  ) -> Value { touch() }
+
+  func currentCGContext() -> CGContext? { UIGraphicsGetCurrentContext() }
+
+  extension NativeColor {
+    static var findHighlight: NativeColor { .systemYellow }
+  }
+
+  extension NativeView {
+    var isCompactSizeClass: Bool { traitCollection.horizontalSizeClass == .compact }
+    func enableClipping() { clipsToBounds = true }
+    func applyTouchSurfaceFill() { setSurface(background: .surfaceFill) }
+    func configureRedrawLayer() {
+      isOpaque = false
+      contentMode = .redraw
+    }
+    func currentAccessibilityLabel() -> String { accessibilityLabel ?? "" }
+    func setMobileAccessibilityActions(_ actions: @escaping @MainActor () -> [WorkspaceCommand]) {
+      accessibilityCustomActionsBlock = {
+        actions().map { command in
+          UIAccessibilityCustomAction(name: command.title) { _ in
+            command.perform()
+            return true
+          }
+        }
+      }
+    }
+    func addDoubleTap(target: AnyObject, action: Selector) {
+      let tap = UITapGestureRecognizer(target: target, action: action)
+      tap.numberOfTapsRequired = 2
+      tap.cancelsTouchesInView = false
+      isUserInteractionEnabled = true
+      addGestureRecognizer(tap)
+    }
+  }
+
+  extension NativeFont {
+    nonisolated var isMonospacedFace: Bool {
+      fontDescriptor.symbolicTraits.contains(.traitMonoSpace)
+    }
+    static func caption2Scaled(_ base: NativeFont) -> NativeFont {
+      UIFontMetrics(forTextStyle: .caption2).scaledFont(for: base)
+    }
+    func italicVariant() -> NativeFont {
+      guard
+        let italic = fontDescriptor.withSymbolicTraits([
+          fontDescriptor.symbolicTraits, .traitItalic,
+        ])
+      else { return self }
+      return UIFont(descriptor: italic, size: pointSize)
+    }
+  }
+
+  extension NativeLabel {
+    func setSelectable(_ enabled: Bool = true) {}
+    func enableDynamicType(_ enabled: Bool) { adjustsFontForContentSizeCategory = enabled }
+  }
+
+  extension NativeSelectableText {
+    func setLineLimit(_ count: Int, lineBreakMode: NSLineBreakMode? = nil) {
+      textView.textContainer.maximumNumberOfLines = count
+      if let lineBreakMode { textView.textContainer.lineBreakMode = lineBreakMode }
+    }
+  }
+
+  extension NativeSegments {
+    func setSegmentSymbols(_ symbols: [String]) {}
+  }
+
+  extension NativeButton {
+    func makeTransparent() {}
+    func setSmallControlSize() {}
+    func setBorderless(small: Bool = false, toggle: Bool = false) {}
+    func setAccentLinkStyle() {}
+    func setMacCaptionFont() {}
+    func styleBreadcrumb() {
+      configuration?.contentInsets = .zero
+      configuration?.titleTextAttributesTransformer =
+        UIConfigurationTextAttributesTransformer { input in
+          var attributes = input
+          attributes.font = .preferredFont(forTextStyle: .caption1)
+          return attributes
+        }
+    }
+    func styleDisclosure() { isAccessibilityElement = false }
+    func setMacImageLeading(_ leading: Bool) {}
+    func setMacHelp(_ help: String) {}
+    func setMacKey(_ key: String, command: Bool = false, shift: Bool = false) {}
+    func styleLeadingText(rtl: Bool = false, wraps: Bool = false, truncateMiddle: Bool = false) {
+      contentHorizontalAlignment = .leading
+      if wraps { configuration?.titleLineBreakMode = .byWordWrapping }
+    }
+  }
+
+  extension NativeTextField {
+    func setBorderless() { textField.borderStyle = .none }
+    func configureReturnKey(search: Bool = false, go: Bool = false) {
+      if search { textField.returnKeyType = .search }
+      if go { textField.returnKeyType = .go }
+    }
+    func dismissKeyboard() { textField.resignFirstResponder() }
+  }
+
+  extension NativeImage {
+    func drawImage(in rect: CGRect) { draw(in: rect) }
+  }
+
+  extension NativeScrollPane {
+    func hideHorizontalScroller() { scrollView.showsHorizontalScrollIndicator = false }
+    func legacyHorizontalScrollerHeight(overflows: Bool) -> CGFloat { 0 }
+  }
+
+  extension WorkspaceTextStyle {
+    var font: NativeFont {
       switch self {
       case .title: .preferredFont(forTextStyle: .title3)
       case .heading: .preferredFont(forTextStyle: .headline)
@@ -39,8 +274,12 @@ enum WorkspaceTextStyle {
       case .caption: .preferredFont(forTextStyle: .caption1)
       case .code: CodeTypography.shared.nativeFont(size: 12)
       }
-    #endif
+    }
   }
+#endif
+
+enum WorkspaceTextStyle {
+  case title, heading, body, small, caption, code
 }
 
 extension NativeLabel {
@@ -48,14 +287,10 @@ extension NativeLabel {
     _ value: String = "", style: WorkspaceTextStyle, secondary: Bool = false, lines: Int = 0
   ) {
     self.init(value, font: style.font, secondary: secondary, lines: lines)
-    #if os(iOS)
-      adjustsFontForContentSizeCategory = style != .code
-    #endif
+    enableDynamicType(style != .code)
   }
 
-  convenience init(inline: AttributedString) {
-    self.init(attributed: inline, selectable: true)
-  }
+  convenience init(inline: AttributedString) { self.init(attributed: inline, selectable: true) }
 }
 
 extension NativeButton {
@@ -131,8 +366,6 @@ extension NativeWrapRow {
   func show(_ controls: [NativeView]) { setViews(controls) }
 }
 
-// MARK: - Theme & Palette
-
 /// Colors and metrics for the workspace views, matching the web UI's diff and file panels.
 public enum WorkspaceTheme {
   /// The monospaced body font, sized by Settings › Appearance › Code typography.
@@ -142,8 +375,6 @@ public enum WorkspaceTheme {
   /// Row height for one code line.
   public static var lineHeight: CGFloat { (17 * CodeTypography.shared.scale).rounded() }
 
-  /// Whether the workspace views animate: off when launched with
-  /// `-OmnigentDisableAnimations YES`, as test processes are, so views change at once.
   static var animates = !UserDefaults.standard.bool(forKey: "OmnigentDisableAnimations")
 
   /// Background of added lines.
@@ -218,8 +449,7 @@ public enum WorkspaceTheme {
         (rgb(red: 0.50, green: 0.55, blue: 0.60), rgb(red: 0.36, green: 0.42, blue: 0.47))
       case .number:
         (rgb(red: 0.82, green: 0.75, blue: 0.47), rgb(red: 0.11, green: 0.00, blue: 0.81))
-      case .type:
-        (rgb(red: 0.36, green: 0.85, blue: 1.0), rgb(red: 0.04, green: 0.31, blue: 0.47))
+      case .type: (rgb(red: 0.36, green: 0.85, blue: 1.0), rgb(red: 0.04, green: 0.31, blue: 0.47))
       }
     return scheme == .dark ? dark : light
   }
@@ -246,27 +476,16 @@ extension WorkspaceFailure {
   }
 }
 
-// MARK: - Path Menu
-
-/// The path context menu shared by tree rows, search results and changed files.
 struct PathMenu {
   typealias Command = WorkspaceCommand
 
   let path: String
   let source: any WorkspaceDataSource
   let actions: WorkspaceActions
-  /// A file, which can be shared and previewed; folders cannot.
   var isFile = true
   var leadingCommands: [Command] = []
 
-  /// The name of the system file manager, for "Reveal in ...".
-  static var fileManagerName: String {
-    #if os(macOS)
-      "Finder"
-    #else
-      "Files"
-    #endif
-  }
+  static var fileManagerName: String { platformValue(mac: "Finder", touch: "Files") }
 
   init(
     path: String, source: any WorkspaceDataSource, actions: WorkspaceActions, isFile: Bool = true,
@@ -356,15 +575,4 @@ struct PathMenu {
         separatorBefore: item.separatorBefore, perform: item.perform)
     }
   }
-
-  #if os(iOS)
-    var mobileAccessibilityActions: [UIAccessibilityCustomAction] {
-      commandGroups.joined().map { command in
-        UIAccessibilityCustomAction(name: command.title) { _ in
-          command.perform()
-          return true
-        }
-      }
-    }
-  #endif
 }

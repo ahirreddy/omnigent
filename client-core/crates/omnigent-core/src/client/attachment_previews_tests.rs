@@ -1,90 +1,58 @@
 //! Attachment previews: reference scoping, media checks, 401 disconnect and races.
 
-use futures::executor::block_on;
-
-use super::SessionError;
-use super::test_support::{LOCAL, Reply, RouteTransport, connected, still_pending};
-use crate::attachments::PreviewError;
+use super::SessionError as E;
+use super::test_support::{LOCAL, Reply, RouteTransport, connected, header, run, still_pending};
+use crate::attachments::PreviewError as PE;
 
 const CONTENT: &str = "/v1/sessions/conv_a/resources/files/file_1/content";
 
-fn png(status: u16) -> Reply {
+fn typed(status: u16, ct: &str, body: &[u8]) -> Reply {
     Reply::Typed {
         status,
-        content_type: "image/png".to_owned(),
-        body: vec![0x89, b'P', b'N', b'G'],
+        content_type: ct.into(),
+        body: body.to_vec(),
     }
 }
 
 #[test]
 fn preview_scoping_media_check_and_401_disconnect() {
-    let transport = RouteTransport::local();
-    transport.enqueue(
+    let png = |s| typed(s, "image/png", &[0x89, b'P', b'N', b'G']);
+    let svg = typed(200, "image/svg+xml", b"<svg/>");
+    let t = RouteTransport::local();
+    t.enqueue(
         "GET",
         CONTENT,
-        vec![
-            png(200),
-            png(200),
-            png(200),
-            Reply::Typed {
-                status: 200,
-                content_type: "image/svg+xml".into(),
-                body: b"<svg/>".to_vec(),
-            },
-            png(401),
-        ],
+        vec![png(200), png(200), png(200), svg, png(401)],
     );
-    let core = connected(transport);
-    for reference in ["file_1", CONTENT, &format!("{LOCAL}{CONTENT}")] {
-        let preview = block_on(core.attachment_preview("conv_a", reference)).unwrap();
-        assert_eq!(preview.file_extension, "png");
-        assert_eq!(preview.data, [0x89, b'P', b'N', b'G']);
+    let c = connected(t);
+    let get = |r: &str| run(c.attachment_preview("conv_a", r));
+    let full = format!("{LOCAL}{CONTENT}");
+    for r in ["file_1", CONTENT, full.as_str()] {
+        let p = get(r).unwrap();
+        assert!(p.file_extension == "png" && p.data == [0x89, b'P', b'N', b'G']);
     }
-    for foreign in [
-        "https://example.com/cat.png",
-        "/v1/sessions/conv_b/resources/files/file_1/content",
-        "../file_1",
-    ] {
-        assert_eq!(
-            block_on(core.attachment_preview("conv_a", foreign)),
-            Err(SessionError::Preview(PreviewError::NotASessionFile))
-        );
+    let f1 = "https://example.com/cat.png";
+    let f2 = "/v1/sessions/conv_b/resources/files/file_1/content";
+    for r in [f1, f2, "../file_1"] {
+        assert_eq!(get(r), Err(E::Preview(PE::NotASessionFile)));
     }
-    assert!(matches!(
-        block_on(core.attachment_preview("conv_a", "file_1")),
-        Err(SessionError::Preview(PreviewError::UnsupportedMedia { .. }))
-    ));
-    assert_eq!(
-        block_on(core.attachment_preview("conv_a", "file_1")),
-        Err(SessionError::Preview(PreviewError::Unauthorized))
-    );
-    assert!(!core.is_connected());
-    let sent = core.transport().taken();
-    let content: Vec<_> = sent
+    let media = get("file_1").unwrap_err();
+    assert!(matches!(media, E::Preview(PE::UnsupportedMedia { .. })));
+    assert!(get("file_1") == Err(E::Preview(PE::Unauthorized)) && !c.is_connected());
+    let sent = c.transport().taken();
+    let hits: Vec<_> = sent
         .iter()
         .filter(|r| r.url.contains("/resources/"))
         .collect();
-    assert_eq!(content.len(), 5);
-    assert!(
-        content[0]
-            .headers
-            .iter()
-            .any(|h| h.name == "Accept" && h.value == "*/*")
-    );
-}
+    assert!(hits.len() == 5 && header(hits[0], "Accept") == Some("*/*"));
 
-#[test]
-fn preview_completed_after_disconnect_returns_not_connected() {
-    let transport = RouteTransport::local();
-    let gate = transport.gate("GET", CONTENT);
-    transport.enqueue("GET", CONTENT, vec![png(200)]);
-    let core = connected(transport);
-    let mut fetching = std::pin::pin!(core.attachment_preview("conv_a", "file_1"));
+    let gated = RouteTransport::local();
+    let gate = gated.gate("GET", CONTENT);
+    gated.enqueue("GET", CONTENT, vec![png(200)]);
+    let c = connected(gated);
+    let mut fetching = std::pin::pin!(c.attachment_preview("conv_a", "file_1"));
     assert!(still_pending(fetching.as_mut()));
-    core.disconnect();
+    c.disconnect();
     gate.open();
-    assert_eq!(
-        block_on(fetching).map(|_| ()),
-        Err(SessionError::NotConnected)
-    );
+    assert_eq!(run(fetching).map(|_| ()), Err(E::NotConnected));
 }

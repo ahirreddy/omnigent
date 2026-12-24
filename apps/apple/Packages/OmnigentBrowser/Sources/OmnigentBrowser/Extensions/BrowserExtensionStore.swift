@@ -2,8 +2,7 @@ internal import CryptoKit
 public import Foundation
 public import Observation
 
-/// An engine that runs Chrome extensions (Chromium). It loads them when it starts, so changes
-/// take a restart; their toolbar popups are ordinary tabs at the popup's address.
+/// An engine that runs Chrome extensions (Chromium).
 public protocol BrowserExtensionEngine: AnyObject {
   /// The extension folders the engine loaded when it last started.
   var loadedExtensionFolders: [URL] { get }
@@ -12,7 +11,6 @@ public protocol BrowserExtensionEngine: AnyObject {
   /// Lets agents reach extensions' pages, frames and content scripts, or keeps them out.
   func setAgentsMayUseExtensions(_ allowed: Bool)
   /// Runs an extension's keyboard command, as its shortcut would in Chrome, in `tab`'s profile.
-  /// - Throws: When the extension's worker cannot be reached or its listener throws.
   func runExtensionCommand(_ command: String, extensionID: String, in tab: any BrowserTab)
     async throws(BrowserError)
 }
@@ -24,9 +22,7 @@ extension BrowserEngineProvider {
   }
 }
 
-/// What the app needs from a Chrome extension's `manifest.json`: its name and version, what it
-/// may do, its toolbar action, options page and keyboard commands. `__MSG_name__` strings are
-/// resolved from `_locales`.
+/// Parsed Chrome extension `manifest.json` metadata, permissions, and commands.
 nonisolated public struct BrowserExtensionManifest: Sendable, Hashable {
   /// The extension's name.
   public let name: String
@@ -40,8 +36,7 @@ nonisolated public struct BrowserExtensionManifest: Sendable, Hashable {
   public let key: String?
   /// API permissions (`storage`, `tabs`, ...), required ones only.
   public let permissions: [String]
-  /// Host patterns it may read and change: `host_permissions` (or MV2 host permissions) and
-  /// the pages its content scripts run on.
+  /// Host patterns the extension may access via permissions or content scripts.
   public let hostPatterns: [String]
   /// The toolbar popup's path inside the extension, when its action has one.
   public let popupPath: String?
@@ -60,7 +55,6 @@ nonisolated public struct BrowserExtensionManifest: Sendable, Hashable {
   ]
 
   /// Reads `folder/manifest.json`.
-  /// - Throws: `.extensionFailed` when there is no usable manifest, or it is a theme or an app.
   public static func load(from folder: URL) throws(BrowserError) -> Self {
     let file = folder.appending(path: "manifest.json")
     let data: Data
@@ -83,22 +77,15 @@ nonisolated public struct BrowserExtensionManifest: Sendable, Hashable {
     return try Self(object: object, messages: Self.messages(folder: folder, object: object))
   }
 
-  /// Builds a manifest from its parsed JSON and its default locale's messages.
   init(object: [String: Any], messages: [String: String]) throws(BrowserError) {
     func text(_ value: Any?) -> String? {
       (value as? String).map { Self.localized($0, messages: messages) }
     }
-    guard object["theme"] == nil else {
-      throw .extensionFailed("Themes are not supported.")
-    }
-    guard object["app"] == nil else {
-      throw .extensionFailed("Chrome apps are not supported.")
-    }
+    guard object["theme"] == nil else { throw .extensionFailed("Themes are not supported.") }
+    guard object["app"] == nil else { throw .extensionFailed("Chrome apps are not supported.") }
     guard let name = text(object["name"]), !name.isEmpty,
       let version = object["version"] as? String, !version.isEmpty
-    else {
-      throw .extensionFailed("The manifest needs a name and a version.")
-    }
+    else { throw .extensionFailed("The manifest needs a name and a version.") }
     let manifestVersion = object["manifest_version"] as? Int ?? 0
     guard manifestVersion == 2 || manifestVersion == 3 else {
       throw .extensionFailed("\(name) uses manifest version \(manifestVersion); 2 or 3 is needed.")
@@ -132,12 +119,10 @@ nonisolated public struct BrowserExtensionManifest: Sendable, Hashable {
     .sorted { $0.name < $1.name }
   }
 
-  /// Whether a `permissions` entry is a host pattern rather than an API name.
   static func isHostPattern(_ entry: String) -> Bool {
     entry == "<all_urls>" || entry.contains("://")
   }
 
-  /// A path inside the extension, without a leading slash; nil when it would leave the folder.
   static func relativePath(_ path: String) -> String? {
     let trimmed = path.hasPrefix("/") ? String(path.dropFirst()) : path
     let parts = trimmed.split(separator: "/")
@@ -145,7 +130,6 @@ nonisolated public struct BrowserExtensionManifest: Sendable, Hashable {
     return trimmed
   }
 
-  /// The icon nearest 32 px from a `{"16": "a.png", ...}` dictionary or a single path.
   private static func icon(_ value: Any?) -> String? {
     if let path = value as? String { return relativePath(path) }
     guard let sizes = value as? [String: Any] else { return nil }
@@ -161,15 +145,12 @@ nonisolated public struct BrowserExtensionManifest: Sendable, Hashable {
     return values.filter { seen.insert($0).inserted }
   }
 
-  /// Replaces `__MSG_key__` with the message's text, as Chrome does (keys ignore case).
   static func localized(_ text: String, messages: [String: String]) -> String {
     guard text.hasPrefix("__MSG_"), text.hasSuffix("__"), text.count > 8 else { return text }
     let key = String(text.dropFirst(6).dropLast(2)).lowercased()
     return messages[key] ?? text
   }
 
-  /// The default locale's messages, keyed by lowercased name. A missing or damaged messages
-  /// file leaves `__MSG_` names as they are, which the user then sees.
   private static func messages(folder: URL, object: [String: Any]) -> [String: String] {
     var result: [String: String] = [:]
     for locale in [object["default_locale"] as? String, "en"].compactMap(\.self) {
@@ -205,8 +186,7 @@ nonisolated public struct BrowserExtensionCommand: Sendable, Hashable, Identifia
   public var opensPopup: Bool { BrowserExtensionManifest.actionCommands.contains(name) }
 }
 
-/// A shortcut from `suggested_key`, as Chrome reads it on the Mac: `Ctrl` and `Command` are
-/// Command, `MacCtrl` is Control, `Alt` is Option.
+/// macOS-mapped keyboard shortcut parsed from a manifest `suggested_key` string.
 nonisolated public struct BrowserExtensionShortcut: Sendable, Hashable {
   /// The key: a lowercased letter or digit, or a named key (`up`, `space`, `comma`, ...).
   public let key: String
@@ -225,8 +205,7 @@ nonisolated public struct BrowserExtensionShortcut: Sendable, Hashable {
     "insert": "Insert",
   ]
 
-  /// Parses Chrome's `suggested_key` syntax, such as `MacCtrl+Shift+Y`; nil when the key is one
-  /// the app does not map (media keys) or there is no modifier.
+  /// Parses Chrome `suggested_key` syntax (e.g. `MacCtrl+Shift+Y`), or `nil`.
   public init?(chromeKey: String) {
     let parts = chromeKey.split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) }
     guard let last = parts.last?.lowercased(), parts.count >= 2 else { return nil }
@@ -263,8 +242,7 @@ nonisolated public struct BrowserExtensionShortcut: Sendable, Hashable {
   }
 }
 
-/// Chrome extension IDs: 32 letters `a` to `p`, the first 128 bits of a SHA-256 hash in a
-/// hexadecimal alphabet shifted to letters.
+/// Computes 32-letter (`a`–`p`) Chrome extension IDs from SHA-256 digests.
 nonisolated public enum BrowserExtensionID {
   /// The ID a manifest `key` (base64 SubjectPublicKeyInfo) gives, or nil when it is not base64.
   public static func from(publicKey: String) -> String? {
@@ -293,11 +271,8 @@ nonisolated public enum BrowserExtensionID {
   }
 }
 
-/// What an extension may do, worded like Chrome's install dialog, so the user decides with the
-/// same information Chrome gives.
+/// Formats extension permissions into user-facing install review warnings.
 nonisolated public enum BrowserExtensionPermissions {
-  /// Chrome's warning for each API permission that has one, in Chrome's words where it has
-  /// them. Permissions without a warning (storage, alarms, ...) are listed as they are.
   static let apiWarnings: [String: String] = [
     "bookmarks": "Read and change your bookmarks",
     "browsingData": "Delete your browsing data",
@@ -325,7 +300,6 @@ nonisolated public enum BrowserExtensionPermissions {
     "webNavigation": "Read your browsing history",
   ]
 
-  /// Patterns that reach every site.
   static let everySite: Set<String> = [
     "<all_urls>", "*://*/*", "http://*/*", "https://*/*", "*://*/", "http://*/", "https://*/",
   ]
@@ -372,7 +346,6 @@ nonisolated public enum BrowserExtensionPermissions {
     }
   }
 
-  /// The host of a match pattern (`*.example.com` included), or nil for a malformed one.
   static func host(of pattern: String) -> String? {
     guard let range = pattern.range(of: "://") else { return nil }
     let rest = pattern[range.upperBound...]
@@ -445,10 +418,7 @@ nonisolated public struct BrowserExtensionCandidate: Identifiable, Hashable, Sen
   public var warnings: [String] { BrowserExtensionPermissions.warnings(for: manifest) }
 }
 
-/// The Chrome extensions the browser loads: added unpacked or imported from Google Chrome,
-/// enabled or not, saved in `extensions.json`. Chromium loads them at start-up, so a change
-/// takes effect when the engine restarts. Imported extensions are copied into `Extensions/`;
-/// Google Chrome's own files are only read.
+/// Persists installed unpacked and imported Chrome extensions in `extensions.json`.
 @Observable
 public final class BrowserExtensionStore {
   /// The installed extensions, in install order.
@@ -479,11 +449,8 @@ public final class BrowserExtensionStore {
     file?.onError = { [weak self] error in self?.lastError = error }
   }
 
-  static func fileURL(in directory: URL) -> URL {
-    directory.appending(path: "extensions.json")
-  }
+  static func fileURL(in directory: URL) -> URL { directory.appending(path: "extensions.json") }
 
-  /// Where imported extensions are copied.
   static func copiesURL(in directory: URL) -> URL {
     directory.appending(path: "Extensions", directoryHint: .isDirectory)
   }
@@ -495,9 +462,7 @@ public final class BrowserExtensionStore {
   }
 
   /// The folders of every enabled extension that can load.
-  public var enabledFolders: [URL] {
-    extensions.filter(\.loads).map(\.folder)
-  }
+  public var enabledFolders: [URL] { extensions.filter(\.loads).map(\.folder) }
 
   /// The extension with `id`.
   public func `extension`(id: String) -> BrowserExtension? {
@@ -505,7 +470,6 @@ public final class BrowserExtensionStore {
   }
 
   /// Checks an extension folder before the user confirms installing it.
-  /// - Throws: `.extensionFailed` when the folder holds no usable extension.
   public func inspect(folder: URL, source: BrowserExtensionSource) throws(BrowserError)
     -> BrowserExtensionCandidate
   {
@@ -518,7 +482,6 @@ public final class BrowserExtensionStore {
   }
 
   /// Installs a confirmed candidate, enabled, replacing an earlier copy with the same ID.
-  /// - Throws: `.storageFailed` when the copy fails.
   public func install(_ candidate: BrowserExtensionCandidate) throws(BrowserError) {
     var folder = candidate.folder
     var id = candidate.id
@@ -549,8 +512,7 @@ public final class BrowserExtensionStore {
     save()
   }
 
-  /// Removes an extension, and the app's copy of an imported one. Folders added unpacked stay.
-  /// - Throws: `.storageFailed` when the copy cannot be deleted.
+  /// Removes an extension, and the app's copy of an imported one.
   public func remove(_ id: String) throws(BrowserError) {
     guard let index = extensions.firstIndex(where: { $0.id == id }) else { return }
     let removed = extensions.remove(at: index)
@@ -568,9 +530,7 @@ public final class BrowserExtensionStore {
   }
 
   /// Writes pending changes now.
-  public func flush() throws(BrowserError) {
-    try file?.flush()
-  }
+  public func flush() throws(BrowserError) { try file?.flush() }
 
   private func save() {
     file?.schedule(
@@ -589,7 +549,6 @@ public final class BrowserExtensionStore {
     }
   }
 
-  /// Chromium's `load-extension` switch is a comma-separated list of absolute paths.
   private static func checkLoadable(_ folder: URL) throws(BrowserError) {
     guard !folder.path.contains(",") else {
       throw .extensionFailed(
@@ -597,15 +556,12 @@ public final class BrowserExtensionStore {
     }
   }
 
-  /// Copies `source` to `parent/id`, replacing what is there.
   private static func copy(_ source: URL, to parent: URL, id: String) throws(BrowserError) -> URL {
     let destination = parent.appending(path: id, directoryHint: .isDirectory)
     let manager = FileManager.default
     do {
       try manager.createDirectory(at: parent, withIntermediateDirectories: true)
-      if manager.fileExists(atPath: destination.path) {
-        try manager.removeItem(at: destination)
-      }
+      if manager.fileExists(atPath: destination.path) { try manager.removeItem(at: destination) }
       try manager.copyItem(at: source, to: destination)
     } catch {
       throw .storageFailed(
@@ -639,9 +595,7 @@ public final class BrowserExtensionStore {
     public let problems: [String]
   }
 
-  /// Lists the extensions installed in Google Chrome, reading
-  /// `<profile>/Extensions/<id>/<version>` under Chrome's data folder. It never writes there;
-  /// the store copies the one the user picks.
+  /// Lists extensions installed across profiles in Google Chrome's data directory.
   nonisolated public struct ChromeExtensionImporter: Sendable {
     /// Chrome's data folder.
     public let chromeDirectory: URL
@@ -697,7 +651,6 @@ public final class BrowserExtensionStore {
       name.count == 32 && name.allSatisfy { ("a"..."p").contains($0) }
     }
 
-    /// Orders Chrome's version folders ("1.9.58_0") numerically.
     static func versionOrder(_ first: String, _ second: String) -> Bool {
       func numbers(_ text: String) -> [Int] {
         text.split { !$0.isNumber }.compactMap { Int($0) }
@@ -705,7 +658,6 @@ public final class BrowserExtensionStore {
       return numbers(first).lexicographicallyPrecedes(numbers(second))
     }
 
-    /// Subfolder names; none when `url` cannot be read (no such profile, no extensions).
     private func folders(in url: URL) -> [String] {
       let manager = FileManager.default
       guard let names = try? manager.contentsOfDirectory(atPath: url.path) else { return [] }

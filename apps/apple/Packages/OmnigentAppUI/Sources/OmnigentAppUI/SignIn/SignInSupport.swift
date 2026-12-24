@@ -1,30 +1,24 @@
 public import Foundation
 public import OmnigentAuthUI
 public import OmnigentCoreFFI
+import OmnigentPlatform
 public import OmnigentServices
 import OmnigentStores
 import Security
 
 #if os(macOS)
-  import AppKit
   public import OmnigentDesktop
-#else
-  import UIKit
 #endif
 
 // MARK: - Local Server Setup
 
 #if os(macOS)
-  /// "Get started locally" over the app's ``LocalServerManager``: the CLI and server state for
-  /// the setup screens, starting (or reusing) the server and connecting the window to it, and
-  /// hosting for a joined server once signed in, as Server > Start Host on This Mac does.
+  /// "Get started locally" over the app's ``LocalServerManager``.
   public final class LocalServerSetup: LocalSetupSource {
-    /// How many output lines the progress screen shows.
     static let logLines = 12
 
     private let manager: LocalServerManager
     private let showLogs: (@MainActor () -> Void)?
-    /// The server the user asked this Mac to host for, until the window signs in to it.
     private(set) var pendingHost: String?
 
     /// Creates the setup, or `nil` when this edition cannot run local processes.
@@ -45,7 +39,6 @@ import Security
       return state
     }
 
-    /// The installer's state as the install screen shows it.
     nonisolated static func install(_ install: LocalCLIInstallState) -> LocalSetupState.Install {
       switch install {
       case .idle: .idle
@@ -62,15 +55,13 @@ import Security
     public func actions(connect: @escaping @MainActor (String) -> Void) -> LocalSetupActions {
       LocalSetupActions(
         start: { [weak self] in self?.start(connect: connect) },
-        recheckCLI: { [weak self] in
-          guard let manager = self?.manager else { return }
-          Task { await manager.refreshCLI() }
+        recheckCLI: { [weak manager] in
+          if let manager { Task { await manager.refreshCLI() } }
         },
-        hostAfterSignIn: { [weak self] url in self?.pendingHost = url },
+        hostAfterSignIn: { [weak self] in self?.pendingHost = $0 },
         showLogs: showLogs,
-        installCLI: { [weak self] in
-          guard let manager = self?.manager else { return }
-          Task { await manager.installCLI() }
+        installCLI: { [weak manager] in
+          if let manager { Task { await manager.installCLI() } }
         })
     }
 
@@ -87,8 +78,6 @@ import Security
       Task { await manager.startHost(serverURL: url) }
     }
 
-    /// Opens a running server, or starts one and connects once it is ready. A failure stays on
-    /// the manager's state, which the progress screen shows.
     private func start(connect: @escaping @MainActor (String) -> Void) {
       if let endpoint = manager.server.endpoint {
         connect(endpoint.url.absoluteString)
@@ -101,7 +90,6 @@ import Security
       }
     }
 
-    /// Maps the manager's state onto the setup screens'.
     nonisolated static func state(cli: LocalCLIState, server: LocalServerStatus, log: [String])
       -> LocalSetupState
     {
@@ -124,8 +112,6 @@ import Security
       return LocalSetupState(cli: cliState, server: serverState, log: log)
     }
 
-    /// Two server URLs share an origin. The typed URL and the server's canonical API root can
-    /// differ in their mount path.
     nonisolated static func sameServer(_ lhs: String, _ rhs: String) -> Bool {
       func origin(_ url: String) -> String? {
         guard let components = URLComponents(string: url), let host = components.host else {
@@ -169,27 +155,23 @@ public struct ExternalURLOpener {
 
   /// The system browser.
   public static let system = Self { url in
-    #if os(macOS)
-      NSWorkspace.shared.open(url)
-    #else
-      await UIApplication.shared.open(url)
-    #endif
+    do {
+      try await OmnigentPlatform.ExternalURLOpener.open(url)
+      return true
+    } catch {
+      return false
+    }
   }
 }
 
 // MARK: - Remembered Accounts
 
-/// The account last signed in on each accounts-mode server, so the next connect can ask the core
-/// to restore that account's saved credential. Only the user id is stored here; the credential
-/// itself stays in the Keychain, owned by the core.
 struct RememberedAccounts {
   static let defaultsKey = "omnigent.accountsUsers"
 
   let defaults: UserDefaults
 
-  func user(for serverURL: String) -> String? {
-    users()[Self.key(serverURL)]
-  }
+  func user(for serverURL: String) -> String? { users()[Self.key(serverURL)] }
 
   func remember(_ server: ConnectedServer) {
     guard case .accounts = server.mode else { return }
@@ -208,20 +190,27 @@ struct RememberedAccounts {
     defaults.dictionary(forKey: Self.defaultsKey) as? [String: String] ?? [:]
   }
 
-  /// Typed and canonical forms of a server share one entry: no trailing slash, lowercased.
   private static func key(_ serverURL: String) -> String {
-    var key = serverURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    while key.hasSuffix("/") { key.removeLast() }
-    return key
+    normalizedServerURL(serverURL.trimmedText)
   }
+}
+
+nonisolated func normalizedServerURL(_ url: String) -> String {
+  var value = url.lowercased()
+  while value.hasSuffix("/") { value.removeLast() }
+  return value
+}
+
+nonisolated extension String {
+  var trimmedText: String { trimmingCharacters(in: .whitespacesAndNewlines) }
 }
 
 // MARK: - Server URL Validator
 
 extension ServerURLValidator {
-  /// The picker's live check with the core's normalizer and this build's URL policy (Debug
-  /// accepts `http` to any host; Release requires `https` except for loopback), so the hint
-  /// shows exactly what connecting will use.
+  /// The picker's live check with the core's normalizer and this build's URL policy (Debug accepts
+  /// `http` to any host; Release requires `https` except for loopback), so the hint shows exactly
+  /// what connecting will use.
   public static let app = Self { raw in
     #if DEBUG
       let policy = UrlPolicy.development
@@ -236,7 +225,6 @@ extension ServerURLValidator {
   }
 }
 
-/// What a core call threw. Its calls declare only `throws`, and only ever throw ``CoreError``.
 nonisolated func thrownByCore(_ error: any Error) -> CoreError {
   error as? CoreError ?? .InvalidState(message: String(describing: error))
 }
@@ -249,8 +237,7 @@ extension DatabricksOAuthSettings {
   /// Info.plist key for the exact HTTPS redirect registered with that client.
   public static let redirectURLKey = "DatabricksOAuthRedirectURL"
 
-  /// The Databricks workspace OAuth client this build carries, or `nil` when the bundle has
-  /// none (Databricks servers then offer no native sign-in, which the sign-in screen says).
+  /// The Databricks workspace OAuth client this build carries, or `nil` when the bundle has none.
   public static func bundled(_ bundle: Bundle = .main) -> Self? {
     guard let clientID = bundle.object(forInfoDictionaryKey: clientIDKey) as? String,
       let redirect = bundle.object(forInfoDictionaryKey: redirectURLKey) as? String,
@@ -263,18 +250,6 @@ extension DatabricksOAuthSettings {
 // MARK: - Keychain Mode Selection
 
 /// Where this build stores credentials.
-///
-/// A team-signed build uses the data-protection keychain: it carries the `keychain-access-groups`
-/// entitlement, and a missing entitlement there is a packaging bug that must fail loudly (the core
-/// reports the Keychain error on sign-in).
-///
-/// A Mac build without a team (Debug, or a Release built and signed locally) has no provisioning
-/// profile, and macOS refuses it the data-protection keychain with `errSecMissingEntitlement`
-/// (-34018). The login keychain is no substitute: without an Apple-issued team ID it ties each
-/// item to the exact build that saved it, so every rebuild either loses its sign-ins or blocks on
-/// a keychain prompt. Such a build probes for the entitlement once and otherwise keeps credentials
-/// in files only the user can read (``CredentialFileStore``), reporting the fallback so it is
-/// visible.
 public enum KeychainModeSelection {
   /// The chosen storage, and why when it is not the default.
   public struct Choice: Sendable, Equatable {
@@ -286,32 +261,21 @@ public enum KeychainModeSelection {
     public var fallbackReason: String?
   }
 
-  /// Picks the storage for this build.
-  public static func current() -> Choice {
-    #if os(macOS)
+  #if os(macOS)
+    /// Picks the storage for this build.
+    public static func current() -> Choice {
       #if DEBUG
-        let kind = "Debug build"
-        let folder = "DebugCredentials"
+        let (kind, folder) = ("Debug build", "DebugCredentials")
       #else
         // A team-signed release must keep failing loudly without the entitlement.
-        guard !hasTeamIdentifier() else {
-          return Choice(mode: .dataProtection, credentialDirectory: nil, fallbackReason: nil)
-        }
-        let kind = "locally signed build"
-        let folder = "LocalCredentials"
+        guard !hasTeamIdentifier() else { return .default }
+        let (kind, folder) = ("locally signed build", "LocalCredentials")
       #endif
       return choice(probed: probeDataProtectionKeychain(), kind: kind, folder: folder)
-    #else
-      return Choice(mode: .dataProtection, credentialDirectory: nil, fallbackReason: nil)
-    #endif
-  }
+    }
 
-  #if os(macOS)
-    /// The keychain unless the probe found this build isn't entitled to it.
     static func choice(probed status: OSStatus, kind: String, folder: String) -> Choice {
-      guard status == errSecMissingEntitlement else {
-        return Choice(mode: .dataProtection, credentialDirectory: nil, fallbackReason: nil)
-      }
+      guard status == errSecMissingEntitlement else { return .default }
       let directory = credentialDirectory(folder)
       return Choice(
         mode: .dataProtection, credentialDirectory: directory,
@@ -321,37 +285,25 @@ public enum KeychainModeSelection {
           + "survive rebuilds. Team-signed builds use the keychain.")
     }
 
-    /// `Application Support/<bundle id>/<folder>`.
     static func credentialDirectory(_ folder: String) -> URL {
       URL.applicationSupportDirectory
         .appending(path: Bundle.main.bundleIdentifier ?? "ai.omnigent", directoryHint: .isDirectory)
         .appending(path: folder, directoryHint: .isDirectory)
     }
 
-    /// Whether the running app is signed by an Apple-issued team. Ad-hoc and self-signed builds
-    /// are not; nor is a binary whose signature cannot be read.
     static func hasTeamIdentifier() -> Bool {
       var code: SecCode?
-      guard unsafe SecCodeCopySelf([], &code) == errSecSuccess, let code else { return false }
       var staticCode: SecStaticCode?
-      guard unsafe SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess,
-        let staticCode
-      else { return false }
-      var information: CFDictionary?
-      guard
+      var info: CFDictionary?
+      guard unsafe SecCodeCopySelf([], &code) == errSecSuccess, let code,
+        unsafe SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode,
         unsafe SecCodeCopySigningInformation(
-          staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &information)
-          == errSecSuccess,
-        let information = information as? [String: Any]
+          staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+        let team = (info as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String
       else { return false }
-      let team = information[kSecCodeInfoTeamIdentifier as String] as? String
-      return team.map { !$0.isEmpty } ?? false
+      return !team.isEmpty
     }
 
-    /// Deletes an item that never exists. An entitled process gets `errSecItemNotFound`; an
-    /// unentitled one `errSecMissingEntitlement`. (A read is no probe: lookups in the
-    /// data-protection keychain answer "not found" even without the entitlement, and only
-    /// writes and deletes are refused.)
     private static func probeDataProtectionKeychain() -> OSStatus {
       let query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
@@ -361,5 +313,13 @@ public enum KeychainModeSelection {
       ]
       return SecItemDelete(query as CFDictionary)
     }
+  #else
+    /// Picks the storage for this build.
+    public static func current() -> Choice { .default }
   #endif
+}
+
+extension KeychainModeSelection.Choice {
+  fileprivate static let `default` = Self(
+    mode: .dataProtection, credentialDirectory: nil, fallbackReason: nil)
 }

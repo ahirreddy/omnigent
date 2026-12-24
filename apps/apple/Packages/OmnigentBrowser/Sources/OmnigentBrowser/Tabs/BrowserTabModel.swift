@@ -20,14 +20,10 @@ public final class BrowserFindModel {
   public internal(set) var selectAllRequest = 0
   /// Whether the find field has the keyboard.
   public internal(set) var isFieldFocused = false
-  /// Counts Find requests, so a slow selection read never overrides a later one.
   var seedGeneration = 0
 
-  /// Longest selection that seeds the query; longer ones leave it unchanged.
   static let maxSeedLength = 1000
 
-  /// The query a page selection seeds, or `nil`: one trimmed line of at most
-  /// ``maxSeedLength`` characters, since find doesn't match across lines.
   static func seed(fromSelection selection: String) -> String? {
     let text = selection.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty, !text.contains(where: \.isNewline), text.count <= maxSeedLength
@@ -39,9 +35,7 @@ public final class BrowserFindModel {
   public init() {}
 }
 
-/// One browser tab as the app's tab strip hosts it: profile, title, favicon, URL, loading,
-/// audio and history state, its engine tab (created lazily), and Codable restore state.
-/// Create models with `BrowserEnvironment.makeTab` or `restoreTab`.
+/// Observable browser tab model managing profile, state, lazy engine tab, and restore.
 @Observable
 public final class BrowserTabModel: Identifiable {
   /// Stable identity, kept across restore.
@@ -70,8 +64,7 @@ public final class BrowserTabModel: Identifiable {
   public internal(set) var favicon: BrowserFavicon?
   /// Increments whenever `snapshotForRestore()` would return something different.
   public internal(set) var restoreRevision = 0
-  /// The latest failure of a tab command (print, bookmark, DevTools, restore). Page load
-  /// errors are in `pageError`.
+  /// The latest failure of a tab command (print, bookmark, DevTools, restore).
   public internal(set) var lastError: BrowserError?
   /// Increments when the omnibox should take focus (new tab, ⌘L).
   public internal(set) var omniboxFocusRequest = 0
@@ -79,15 +72,13 @@ public final class BrowserTabModel: Identifiable {
   public internal(set) var extensionPopupRequest: BrowserExtensionPopupRequest?
   /// Why the page icon could not be loaded, if it could not.
   public internal(set) var faviconError: BrowserError?
-  /// What an agent driving the page over DevTools is doing; `nil` while none holds it. Set with
-  /// `setAgentControl(_:)`.
+  /// What an agent driving the page over DevTools is doing; `nil` while none holds it.
   public internal(set) var agentControl: BrowserAgentControl?
   /// Runs after the agent strip's Take Over, Hand Back or Stop changed `agentControl`.
   @ObservationIgnored public var agentControlAction:
     (@MainActor (BrowserAgentControlAction) -> Void)?
 
   @ObservationIgnored let environment: BrowserEnvironment
-  /// Saved state shown until the engine tab has rebuilt it.
   @ObservationIgnored var pending: BrowserTabRestoreState?
   @ObservationIgnored var restore = RestoreProgress.idle
   @ObservationIgnored var lastRecordedURL: URL?
@@ -125,7 +116,6 @@ public final class BrowserTabModel: Identifiable {
     if state == nil, url == nil { omniboxFocusRequest = 1 }
   }
 
-  /// Wraps a tab a page opened (popup, target=_blank, "Open Link in New Tab").
   init(environment: BrowserEnvironment, profileID: UUID, adopting tab: any BrowserTab) {
     self.environment = environment
     id = UUID()
@@ -157,8 +147,6 @@ public final class BrowserTabModel: Identifiable {
       self.pending = self.snapshot(of: tab)
     }
   }
-
-  // MARK: Display state
 
   /// The live engine tab.
   public var tab: (any BrowserTab)? { controller.tab }
@@ -235,18 +223,14 @@ public final class BrowserTabModel: Identifiable {
     return environment.bookmarks(for: profileID).isBookmarked(url)
   }
 
-  // MARK: Lifecycle
-
-  /// Creates the engine tab on first call, restoring saved history; later calls switch to the
-  /// preferred engine if it changed.
+  /// Activates the engine tab (restoring history) or switches to the preferred engine.
   public func activate() {
     guard !isClosed else { return }
     isActivated = true
     controller.activate()
   }
 
-  /// Closes the engine tab, records the tab in `environment.recentlyClosed` and returns its
-  /// restore state.
+  /// Closes the engine tab, records it in `recentlyClosed`, and returns restore state.
   @discardableResult
   public func close() -> BrowserTabRestoreState {
     let state = snapshotForRestore()
@@ -256,8 +240,6 @@ public final class BrowserTabModel: Identifiable {
     environment.didClose(self, state: state)
     return state
   }
-
-  // MARK: Restore
 
   /// The tab's state for saving. Before activation it is the state the tab was restored from.
   public func snapshotForRestore() -> BrowserTabRestoreState {
@@ -282,8 +264,7 @@ public final class BrowserTabModel: Identifiable {
     return state
   }
 
-  /// Replaces the tab's content with `state` (its history, mute and pin). Loads at once when
-  /// the tab is active, otherwise on activation.
+  /// Replaces the tab's content with `state` (its history, mute and pin).
   public func restore(from state: BrowserTabRestoreState) {
     pending = state
     isMuted = state.isMuted
@@ -306,7 +287,6 @@ public final class BrowserTabModel: Identifiable {
       webKitInteractionState: tab.engineKind == .system ? tab.engineRestoreData : nil,
       isPinned: isPinned, isMuted: isMuted, engine: controller.pinnedEngine)
   }
-
 }
 
 extension Logger {
@@ -319,8 +299,7 @@ nonisolated public enum BrowserAgentControl: Hashable, Sendable {
   case active
   /// The agent holds the page but has not acted recently.
   case idle
-  /// The user took over; the agent's clicks, typing and navigation are refused until the user
-  /// hands the page back.
+  /// The user took over; agent input is blocked until the user hands the page back.
   case user
 }
 
@@ -350,8 +329,6 @@ extension BrowserTabModel {
     agentControlAction?(action)
   }
 
-  // MARK: Commands
-
   /// Loads `url`.
   public func load(_ url: URL, typed: Bool = false) {
     guard !isClosed else { return }
@@ -363,21 +340,17 @@ extension BrowserTabModel {
   }
 
   /// Loads what the omnibox holds: a URL, or a search with the chosen engine.
-  /// - Throws: `.invalidURL` for empty text.
   public func submitOmnibox(_ text: String) throws(BrowserError) {
     guard
       let input = BrowserOmnibox.interpret(text, searchEngine: environment.settings.searchEngine)
-    else {
-      throw .invalidURL(text)
-    }
+    else { throw .invalidURL(text) }
     load(input.url, typed: true)
   }
 
   /// Asks the content view to focus the omnibox.
   public func focusOmnibox() { omniboxFocusRequest += 1 }
 
-  /// Whether the tab is still on a new tab's empty page. There is nothing to type into, so the
-  /// address field takes the keyboard when the tab shows; on any other page the page does.
+  /// Whether the tab is still on a new tab's empty page.
   public var showsEmptyPage: Bool {
     guard let url else { return true }
     return !BrowserRestorePlaceholder.isRestorable(url)
@@ -420,8 +393,6 @@ extension BrowserTabModel {
     find.focusRequest += 1
   }
 
-  /// The page's selection for seeding find: the focused text field's selected range, else the
-  /// document selection; never a password field's.
   static let findSeedScript = """
     (() => {
       const active = document.activeElement;
@@ -436,8 +407,7 @@ extension BrowserTabModel {
     })()
     """
 
-  /// Find (Command-F) from a menu or key: shows the bar at once, then fills it from the page's
-  /// selected line once the page answers (``showFindBarSeedingSelection()``).
+  /// Shows the find bar immediately, then seeds it from the page selection asynchronously.
   public func findSeedingSelection() {
     let inField = find.isVisible && find.isFieldFocused
     showFindBar()
@@ -445,9 +415,7 @@ extension BrowserTabModel {
     if !inField { Task { await seedFindQuery(searches: false) } }
   }
 
-  /// Find (Command-F): shows the bar with the page's selected line as its query, searched and
-  /// selected so typing replaces it. Pressed in the field, it keeps what was typed; a query typed
-  /// while the selection is read wins, and a later Find replaces an earlier one's read.
+  /// Shows the find bar seeded with the page's selected line and selects the query.
   public func showFindBarSeedingSelection() async {
     if find.isVisible, find.isFieldFocused {
       showFindBar()
@@ -456,8 +424,6 @@ extension BrowserTabModel {
     await seedFindQuery(searches: !find.isVisible)
   }
 
-  /// Reads the page's selection into the query and shows the bar; `searches` runs the search for
-  /// a bar that won't run it itself.
   private func seedFindQuery(searches: Bool) async {
     find.seedGeneration += 1
     let generation = find.seedGeneration
@@ -498,8 +464,7 @@ extension BrowserTabModel {
     }
   }
 
-  /// Makes the page's selected text the text to find, for Find Next and Find Previous (Edit >
-  /// Use Selection for Find). A page with nothing selected keeps the text it had.
+  /// Copies the page's selected text into `find.query` (Use Selection for Find).
   public func useSelectionForFind() async {
     guard let tab else { return }
     do {
@@ -565,10 +530,7 @@ extension BrowserTabModel {
   /// Clears `lastError`.
   public func dismissError() { lastError = nil }
 
-  // MARK: Design tools
-
-  /// Whether the toolbar offers Annotate and Draw: the app takes their requests, and a page
-  /// (not a new tab's empty one) is showing.
+  /// Whether Annotate and Draw are available (sender configured on a non-empty page).
   public var offersDesignTools: Bool {
     environment.designRequestSender != nil && tab != nil && !showsEmptyPage
   }
@@ -600,8 +562,6 @@ extension BrowserTabModel {
       try sender(request, self)
     }
   }
-
-  // MARK: Engine tab
 
   func prepare(_ tab: any BrowserTab) {
     if isMuted { tab.setAudioMuted(true) }
@@ -635,7 +595,6 @@ extension BrowserTabModel {
     }
   }
 
-  /// Whether a restore's wait ran its course; a cancelled wait times nothing out.
   static func restoreWaitRanOut(
     sleep: () async throws -> Void = { try await Task.sleep(for: .seconds(15)) }
   ) async -> Bool {
@@ -656,8 +615,7 @@ extension BrowserTabModel {
         url: history.current?.url, code: 0,
         message: "Restoring the tab's history timed out; only the current page was loaded.")
       if let url = history.current?.url { tab.load(url) }
-    case .idle, .done:
-      break
+    case .idle, .done: break
     }
   }
 
@@ -676,9 +634,7 @@ extension BrowserTabModel {
     } onChange: { [weak self] in
       Task { @MainActor in
         guard let self, !self.isClosed, let current = self.tab, ObjectIdentifier(current) == tabID
-        else {
-          return
-        }
+        else { return }
         self.stateChanged(current)
         self.observe(current)
       }
@@ -726,12 +682,9 @@ extension BrowserTabModel {
     case .rebuilding:
       guard let url = tab.state.url, !BrowserRestorePlaceholder.isPlaceholder(url),
         url.absoluteString != "about:blank"
-      else {
-        return
-      }
+      else { return }
       restore = .done
-    case .idle, .done:
-      break
+    case .idle, .done: break
     }
   }
 
@@ -744,13 +697,10 @@ extension BrowserTabModel {
     if let url = history.current?.url { tab.load(url) }
   }
 
-  /// The user went back or forward onto an entry that has not loaded since restore.
   func replacePlaceholder(_ url: URL, in tab: any BrowserTab) {
     guard !tab.state.isLoading, url != lastReplacedPlaceholder,
       BrowserRestorePlaceholder.entry(from: url) != nil
-    else {
-      return
-    }
+    else { return }
     lastReplacedPlaceholder = url
     Task { [weak self] in
       do throws(BrowserError) {
@@ -808,9 +758,7 @@ extension BrowserTabModel {
     restoreRevision += 1
   }
 
-  func bumpRevision() {
-    restoreRevision += 1
-  }
+  func bumpRevision() { restoreRevision += 1 }
 }
 
 /// A request to open an extension's toolbar popup; `serial` tells repeated requests apart.
@@ -832,31 +780,26 @@ nonisolated public struct BrowserExtensionCommandEntry: Identifiable, Sendable {
   public var id: String { "\(item.id)/\(command.name)" }
 }
 
-/// Chrome extensions in this tab's toolbar and keyboard commands.
 extension BrowserTabModel {
-  /// The extensions with a toolbar popup that the running engine loaded, when this tab runs
-  /// in that engine.
-  public var toolbarExtensions: [BrowserExtension] {
-    guard engineKind == .chromium, let store = environment.extensions,
-      let engine = environment.provider.runningExtensionEngine
-    else { return [] }
-    let loaded = Set(engine.loadedExtensionFolders.map(\.path))
-    return store.extensions.filter {
-      $0.loads && $0.popupURL != nil && loaded.contains($0.folder.path)
-    }
-  }
-
-  /// The loaded extensions' commands that have a shortcut, for the Browser menu.
-  public var extensionCommands: [BrowserExtensionCommandEntry] {
+  private var loadedExtensions: [BrowserExtension] {
     guard engineKind == .chromium, let store = environment.extensions,
       let engine = environment.provider.runningExtensionEngine
     else { return [] }
     let loaded = Set(engine.loadedExtensionFolders.map(\.path))
     return store.extensions.filter { $0.loads && loaded.contains($0.folder.path) }
-      .flatMap { item in
-        (item.manifest?.commands ?? []).filter { $0.shortcut != nil }
-          .map { BrowserExtensionCommandEntry(item: item, command: $0) }
-      }
+  }
+
+  /// Loaded extensions with a toolbar popup when this tab runs on Chromium.
+  public var toolbarExtensions: [BrowserExtension] {
+    loadedExtensions.filter { $0.popupURL != nil }
+  }
+
+  /// The loaded extensions' commands that have a shortcut, for the Browser menu.
+  public var extensionCommands: [BrowserExtensionCommandEntry] {
+    loadedExtensions.flatMap { item in
+      (item.manifest?.commands ?? []).filter { $0.shortcut != nil }
+        .map { BrowserExtensionCommandEntry(item: item, command: $0) }
+    }
   }
 
   /// Opens `extensionID`'s toolbar popup, as its `_execute_action` shortcut does.

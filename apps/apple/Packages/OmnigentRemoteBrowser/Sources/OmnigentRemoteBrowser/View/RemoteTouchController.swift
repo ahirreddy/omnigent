@@ -4,20 +4,9 @@
   import QuartzCore
   import UIKit
 
-  /// Touch on a remote page (design doc sections 16.3–16.5):
-  ///
-  /// - Tap clicks; a two-finger tap right-clicks; double tap zooms (not in Mobile Size).
-  /// - Pinch zooms the video locally; one finger pans the zoomed video first and scrolls the
-  ///   page with the rest; two fingers always scroll the page.
-  /// - Scrolling is wheel deltas with `UIScrollView` momentum computed here, and the video
-  ///   rubber-bands at the page's edges (from the host's scroll reports).
-  /// - A drag that starts on a desktop page's scroll bar grabs it (a mouse drag); a drag on a
-  ///   mobile page's scroll indicator scrubs; long press selects a word and dragging extends the
-  ///   selection, then the edit menu appears (`RemoteTouchController+Selection`).
   final class RemoteTouchController: NSObject {
     private enum PanMode {
       case scroll
-      /// Grabbing the page's scroll bar; `armed` once the button is down.
       case mouseDrag(armed: Bool)
       case scrub(indicator: RemoteScrollIndicator, metrics: RemoteScrollMetrics, sent: Double)
     }
@@ -33,22 +22,17 @@
     let hover = UIHoverGestureRecognizer()
     var editMenu: UIEditMenuInteraction?
     var menuAnchor: CGPoint?
-    /// The edit menu waiting for the host's selection report; a newer touch cancels it.
     private var pendingMenu: Task<Void, Never>?
-    /// The scroll bar press waiting for the bar to show; the pan ending cancels it.
     private var scrollBarGrab: Task<Void, Never>?
 
     private var panMode: PanMode?
     private var lastPanPoint = CGPoint.zero
     private var momentum: RemoteMomentum?
-    /// The finger's distance past the page's edge, before rubber-band resistance.
     private var overscroll = CGPoint.zero
     private var springFrom: (overscroll: CGPoint, start: CFTimeInterval)?
     private var displayLink: CADisplayLink?
     private var lastTick: CFTimeInterval = 0
 
-    /// The recognizers whose state the others consult are passed in, so a test can stand in
-    /// for the fingers.
     init(
       view: RemoteBrowserView, pinch: UIPinchGestureRecognizer = UIPinchGestureRecognizer(),
       pan: UIPanGestureRecognizer = UIPanGestureRecognizer(),
@@ -232,8 +216,6 @@
       return .scroll
     }
 
-    /// Presses on the scroll bar. Overlay scroll bars (macOS hosts) only take a drag while
-    /// shown, so a one-pixel scroll shows them first.
     private func grabScrollBar(at point: CGPoint) {
       mouse(.wheel, point, deltaY: 1)
       scrollBarGrab = Task { [weak self] in
@@ -269,8 +251,6 @@
 
     // MARK: Scrolling
 
-    /// Moves the zoomed video (one finger) and scrolls the page with the rest; past the page's
-    /// edge, the video rubber-bands instead.
     private func scroll(by delta: CGPoint, at location: CGPoint, oneFinger: Bool) {
       guard let view, let store else { return }
       if pinch.state == .began || pinch.state == .changed {
@@ -290,7 +270,6 @@
       view.relayout()
     }
 
-    /// Sends what the page can take as a wheel event; the rest stretches the rubber band.
     private func scrollPage(
       by movement: CGPoint, at location: CGPoint, geometry: RemoteViewportGeometry
     ) {
@@ -308,7 +287,6 @@
         .wheel, point, deltaX: -geometry.cssLength(wheel.x), deltaY: -geometry.cssLength(wheel.y))
     }
 
-    /// A finger moving back toward the page first undoes the rubber band.
     private func absorbOverscroll(_ delta: CGPoint) -> CGPoint {
       func axis(_ over: inout CGFloat, _ amount: CGFloat) -> CGFloat {
         guard over != 0, amount != 0, (over > 0) != (amount > 0) else { return amount }
@@ -379,8 +357,6 @@
     }
   }
 
-  /// Long press to select, the edit menu at the selection, pointer hover, and which gestures
-  /// run together (design doc section 16.5).
   extension RemoteTouchController: UIGestureRecognizerDelegate, UIEditMenuInteractionDelegate {
     // MARK: Long press: select, then the edit menu
 
@@ -411,8 +387,6 @@
       }
     }
 
-    /// Shows the edit menu once the host has reported the new selection, which follows within
-    /// about 100 ms. A tap or another long press before then cancels it.
     func presentEditMenuSoon() {
       pendingMenu?.cancel()
       pendingMenu = Task { [weak self] in
@@ -425,13 +399,11 @@
       }
     }
 
-    /// Hides the edit menu, and one that was about to appear.
     private func dismissEditMenu() {
       pendingMenu?.cancel()
       editMenu?.dismissMenu()
     }
 
-    /// Shows the edit menu at the page's selection (or where the finger lifted).
     func presentEditMenu() {
       guard let view, let editMenu else { return }
       let anchor = selectionRect().map { CGPoint(x: $0.midX, y: $0.minY) } ?? menuAnchor
@@ -442,7 +414,6 @@
       editMenu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: anchor))
     }
 
-    /// The host's selection rectangle in view points.
     private func selectionRect() -> CGRect? {
       guard let rect = store?.snapshot.selection?.rect, let geometry = view?.displayGeometry
       else { return nil }
@@ -503,9 +474,6 @@
     }
   }
 
-  /// The software keyboard for a remote text field: an invisible first responder that takes
-  /// over while the page's focused field is editable (after the user tapped the page), typing
-  /// committed text and named keys into the remote page. Hardware keys go to the view.
   final class RemoteKeyboardProxy: UITextField {
     weak var owner: RemoteBrowserView?
 
@@ -530,7 +498,6 @@
 
     override var canBecomeFirstResponder: Bool { true }
 
-    /// Always true, so Delete stays enabled: the page owns the text.
     override var hasText: Bool { true }
 
     override func insertText(_ text: String) {
@@ -588,7 +555,6 @@
         selectedRange: NSRange(location: lower.utf16Offset(in: composing), length: 0))
     }
 
-    /// Matches the keyboard to the remote field and returns whether traits changed.
     func configure(for mode: TextInputKind) -> Bool {
       let (type, returnKey): (UIKeyboardType, UIReturnKeyType) =
         switch mode {

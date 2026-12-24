@@ -10,7 +10,6 @@ import OmnigentUIComponents
   import UIKit
 #endif
 
-/// One owner for the window's command sources, effects and presenters. Switching tabs leaves it mounted.
 final class ConnectedWindow: NativeLayoutView {
   let session: ServerSession
   private var input: ConnectedServerView
@@ -55,9 +54,6 @@ final class ConnectedWindow: NativeLayoutView {
     apply(window, in: context)
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
   override func arrange(in rect: CGRect) {
     workspace.place(in: rect)
     recent.arrange(in: rect)
@@ -88,17 +84,15 @@ final class ConnectedWindow: NativeLayoutView {
     if visible {
       account.bind { [session] in
         session.connection.connectedServer?.accountId
-      } update: { [session] _ in
+      } update: {
+        [session] _ in
         session.designOutbox.restoreSaved()
       }
       options.start()
       refresh()
     } else {
       options.stop()
-      account.cancel()
-      offers.cancel()
-      forms.cancel()
-      edits.cancel()
+      for observation in [account, offers, forms, edits] { observation.cancel() }
       fork.dismiss()
       recent.stop()
       sidebar.stop()
@@ -122,9 +116,7 @@ final class ConnectedWindow: NativeLayoutView {
       return (context, gridAccount, views)
     } deliver: { [weak self] snapshot in
       guard let self else { return }
-      #if os(macOS)
-        session.tabs.useGrids(account: snapshot.1)
-      #endif
+      if AppPlatform.isMac { session.tabs.useGrids(account: snapshot.1) }
       palette.savedViews = snapshot.2
       copy.update(snapshot.0)
       bind(window, in: copy.context)
@@ -233,7 +225,6 @@ struct UnavailablePage: PageContent {
   func update(_ view: NativeView, in context: NativeViewContext) {}
 }
 
-/// Keeps inactive pages mounted without reading their stores in the window's observation scope.
 final class WindowPage: NativeLayoutView {
   private let body = NativeSlot(frame: .zero)
   private let banner = NativeSlot(frame: .zero)
@@ -243,14 +234,10 @@ final class WindowPage: NativeLayoutView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    let column = NativeStack()
-    column.append(banner)
+    let column = NativeStack(views: [banner])
     column.append(body, share: 1)
     addSubview(column)
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   func apply(
     in context: NativeViewContext,
@@ -279,36 +266,23 @@ final class WindowPage: NativeLayoutView {
 
 // MARK: - Recent Sessions Switching
 
-/// Control-Tab's recent-sessions switcher on the Mac (web `RecentSessionsSwitcher`): Control-Tab
-/// opens it on the session after the open one, each further Tab moves down (Shift up), and
-/// releasing Control opens the selection; Esc, or the window losing focus, cancels.
 @MainActor final class RecentSessionsSwitching {
   let connection: ConnectionStore
-  /// The open session.
   let active: @MainActor () -> String?
   let visited: @MainActor () -> [String]
   let sidebarOrder: @MainActor () -> [String]
   let open: @MainActor (String) -> Void
-  private struct PendingSwitch {
+  fileprivate struct PendingSwitch {
     let first: Int
     var additional = 0
     var released = false
   }
 
-  private var pending: PendingSwitch?
-  private var direction = 1
-  private var holding = true
-  private var state: RecentSessionsSwitcherState?
-  #if os(macOS)
-    private let monitor = SwitcherKeyMonitor()
-    private let keys = SidebarSessionKeyView()
-    private var context = NativeViewContext()
-    private let visits = NativeObservation()
-    private let availability = NativeObservation()
-    private var account: String?
-    private var lastVisit: String?
-    private var overlay: NSView?
-  #endif
+  fileprivate var pending: PendingSwitch?
+  fileprivate var direction = 1
+  fileprivate var holding = true
+  fileprivate var state: RecentSessionsSwitcherState?
+  fileprivate let platform = RecentSessionsPlatform()
 
   init(
     connection: ConnectionStore, active: @escaping @MainActor () -> String?,
@@ -322,7 +296,6 @@ final class WindowPage: NativeLayoutView {
     self.open = open
   }
 
-  /// Live visits first, then the sidebar's remaining rows in their displayed order.
   @MainActor static func rows(_ list: SessionListStore, visited: [String], sidebar: [String])
     -> [RecentSessionRow]
   {
@@ -335,44 +308,57 @@ final class WindowPage: NativeLayoutView {
         id: id, title: row.title, agent: row.agentName.isEmpty ? "Other" : row.agentName)
     }
   }
+}
 
-  func update(_ context: inout NativeViewContext, window: ConnectedServerView) {
-    #if os(macOS)
-      self.context = context
-      keys.numbered = SidebarSessionShortcuts(open: window.openNumberedSession)
-      keys.step = { [weak self] offset in
-        guard let self, connection.pages?.quickPickEnabled == true else { return false }
+#if os(macOS)
+  @MainActor private final class RecentSessionsPlatform {
+    let monitor = SwitcherKeyMonitor()
+    let keys = SidebarSessionKeyView()
+    var context = NativeViewContext()
+    let visits = NativeObservation()
+    let availability = NativeObservation()
+    var account: String?
+    var lastVisit: String?
+    var overlay: NSView?
+  }
+
+  extension RecentSessionsSwitching {
+    private var isQuickPickEnabled: Bool { connection.pages?.quickPickEnabled == true }
+
+    func update(_ context: inout NativeViewContext, window: ConnectedServerView) {
+      platform.context = context
+      platform.keys.numbered = SidebarSessionShortcuts(open: window.openNumberedSession)
+      platform.keys.step = { [weak self] offset in
+        guard let self, isQuickPickEnabled else { return false }
         begin(offset, holding: true)
         return true
       }
-      keys.resign = { [weak self] in self?.cancel() }
-      if let anchor = context.presentationAnchor, unsafe keys.superview !== anchor {
-        anchor.addSubview(keys)
+      platform.keys.resign = { [weak self] in self?.cancel() }
+      if let anchor = context.presentationAnchor, platform.keys.parentView !== anchor {
+        anchor.addSubview(platform.keys)
       }
       let actions = windowActions
       context.paletteRecentSessions = actions
       context.recentSessions = actions
-      visits.observe { [weak self] in
+      platform.visits.observe { [weak self] in
         guard let self else { return }
         let account = connection.connectedServer?.accountId
-        if self.account != account {
-          self.account = account
-          lastVisit = nil
+        if platform.account != account {
+          platform.account = account
+          platform.lastVisit = nil
           cancel()
         }
         let current = active()
-        guard current != lastVisit else { return }
-        lastVisit = current
+        guard current != platform.lastVisit else { return }
+        platform.lastVisit = current
         RecentSessionVisits.record(
-          current, account: account, defaults: self.context.settingsDefaults)
+          current, account: account, defaults: platform.context.settingsDefaults)
       }
       refreshOverlay()
-    #endif
-  }
+    }
 
-  func arrange(in rect: CGRect) {
-    #if os(macOS)
-      guard let overlay else { return }
+    func arrange(in rect: CGRect) {
+      guard let overlay = platform.overlay else { return }
       let width = max(0, min(480, rect.width - 48))
       let top = pending != nil ? rect.minY + 16 : rect.minY + rect.height / 4
       let height = pending != nil ? 54 : overlay.contentSizeThatFits(width: width).height
@@ -380,21 +366,15 @@ final class WindowPage: NativeLayoutView {
         in: CGRect(
           x: rect.midX - width / 2, y: top, width: width,
           height: min(max(0, rect.maxY - top), height)))
-    #endif
-  }
+    }
 
-  func stop() {
-    #if os(macOS)
-      visits.cancel()
-      keys.numbered = nil
-      keys.removeFromSuperview()
+    func stop() {
+      platform.visits.cancel()
+      platform.keys.numbered = nil
+      platform.keys.removeFromSuperview()
       cancel()
-    #endif
-  }
+    }
 
-}
-extension RecentSessionsSwitching {
-  #if os(macOS)
     private var windowActions: RecentSessionsAction {
       var actions = RecentSessionsAction { [weak self] in self?.begin($0, holding: true) }
       actions.choose = { [weak self] in self?.begin(1, holding: false) }
@@ -402,8 +382,8 @@ extension RecentSessionsSwitching {
         guard let self else { return false }
         return sessionRows().contains { $0.id != active() }
       }
-      actions.canStepSidebar = { [connection, active, sidebarOrder] in
-        connection.pages?.quickPickEnabled == true
+      actions.canStepSidebar = { [weak self, active, sidebarOrder] in
+        self?.isQuickPickEnabled == true
           && SidebarNavigationOrder.step(from: active(), by: 1, in: sidebarOrder()) != nil
       }
       actions.stepSidebar = { [active, sidebarOrder, open] offset in
@@ -419,8 +399,8 @@ extension RecentSessionsSwitching {
       if starting { self.holding = holding }
       step(offset)
       guard starting, state != nil || pending != nil else { return }
-      monitor.start { [weak self] in self?.handle($0) ?? false }
-      availability.observe { [weak self] in
+      platform.monitor.start { [weak self] in self?.handle($0) ?? false }
+      platform.availability.observe { [weak self] in
         guard let self else { return }
         _ = connection.sessionList.placementRevision
         if pending != nil { resumePending() } else { reconcile() }
@@ -431,7 +411,7 @@ extension RecentSessionsSwitching {
     }
 
     private func refreshOverlay() {
-      guard let anchor = context.presentationAnchor else { return }
+      guard let anchor = platform.context.presentationAnchor else { return }
       if let state {
         let panel = RecentSessionsSwitcherView(
           state: state,
@@ -440,39 +420,41 @@ extension RecentSessionsSwitching {
             self.state?.selected = index
             refreshOverlay()
           }, commit: { [weak self] in self?.commit() })
-        if let overlay, !(overlay is LoadingCaptionView) {
-          panel.update(overlay, in: context)
+        if let overlay = platform.overlay, !(overlay is LoadingCaptionView) {
+          panel.update(overlay, in: platform.context)
         } else {
-          overlay?.removeFromSuperview()
-          overlay = panel.makeView(in: context)
+          platform.overlay?.removeFromSuperview()
+          platform.overlay = panel.makeView(in: platform.context)
         }
       } else if pending != nil {
-        if overlay == nil {
+        if platform.overlay == nil {
           let loading = LoadingCaptionView(title: String(localized: "Loading sessions…"))
-          loading.setSurface(background: .windowBackgroundColor, cornerRadius: 10, continuous: false)
-          overlay = loading
+          loading.setSurface(background: .windowBackground, cornerRadius: 10, continuous: false)
+          platform.overlay = loading
         }
       } else {
         cancel()
         return
       }
-      if let overlay, unsafe overlay.superview !== anchor { anchor.addSubview(overlay) }
+      if let overlay = platform.overlay, overlay.parentView !== anchor {
+        anchor.addSubview(overlay)
+      }
       arrange(in: anchor.bounds)
     }
 
     private func sessionRows() -> [RecentSessionRow] {
       let list = connection.sessionList
-      if connection.pages?.quickPickEnabled == true {
+      if isQuickPickEnabled {
         let history = RecentSessionVisits.read(
-          account: connection.connectedServer?.accountId, defaults: context.settingsDefaults)
+          account: connection.connectedServer?.accountId,
+          defaults: platform.context.settingsDefaults)
         return Self.rows(list, visited: history + visited(), sidebar: sidebarOrder())
-      } else {
-        let active = list.sessionsByID.values.filter { !$0.isArchived }.sorted {
-          $0.updatedAt > $1.updatedAt
-        }
-        return Self.rows(
-          list, visited: [], sidebar: active.prefix(RecentSessionsSwitcherState.limit).map(\.id))
       }
+      let active = list.sessionsByID.values.filter { !$0.isArchived }.sorted {
+        $0.updatedAt > $1.updatedAt
+      }
+      return Self.rows(
+        list, visited: [], sidebar: active.prefix(RecentSessionsSwitcherState.limit).map(\.id))
     }
 
     private func step(_ offset: Int) {
@@ -481,9 +463,7 @@ extension RecentSessionsSwitching {
         return
       }
       let list = connection.sessionList
-      if connection.pages?.quickPickEnabled == true, !list.isLoaded, list.lastError == nil,
-        list.sessionsByID.isEmpty
-      {
+      if isQuickPickEnabled, !list.isLoaded, list.lastError == nil, list.sessionsByID.isEmpty {
         pending = PendingSwitch(first: offset)
         return
       }
@@ -499,10 +479,10 @@ extension RecentSessionsSwitching {
     private func cancel() {
       state = nil
       pending = nil
-      monitor.stop()
-      availability.cancel()
-      overlay?.removeFromSuperview()
-      overlay = nil
+      platform.monitor.stop()
+      platform.availability.cancel()
+      platform.overlay?.removeFromSuperview()
+      platform.overlay = nil
     }
 
     private func resumePending() {
@@ -532,8 +512,6 @@ extension RecentSessionsSwitching {
       if let target, target != active() { open(target) }
     }
 
-    /// While the switcher shows: Control's release opens the selection, Tab and the arrows move
-    /// it, Return opens it and Esc cancels.
     private func handle(_ event: NSEvent) -> Bool {
       if event.type == .flagsChanged {
         if holding && !event.modifierFlags.contains(.control) { commit() }
@@ -541,7 +519,7 @@ extension RecentSessionsSwitching {
       }
       switch event.keyCode {
       case 30, 33:
-        guard connection.pages?.quickPickEnabled == true,
+        guard isQuickPickEnabled,
           event.modifierFlags.intersection([.command, .shift, .option, .control]) == .control
         else { return false }
         step(event.keyCode == 30 ? 1 : -1)
@@ -554,17 +532,13 @@ extension RecentSessionsSwitching {
       }
       return true
     }
-  #endif
-}
+  }
 
-#if os(macOS)
-  /// The key monitor the switcher holds while it shows.
   @MainActor final class SwitcherKeyMonitor {
     private var token: Any?
 
     isolated deinit { stop() }
 
-    /// Watches key presses and Control; `handle` returns whether it took the event.
     func start(_ handle: @escaping @MainActor (NSEvent) -> Bool) {
       stop()
       token = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown]) { event in
@@ -572,17 +546,23 @@ extension RecentSessionsSwitching {
       }
     }
 
-    /// Stops watching.
     func stop() {
       if let token { NSEvent.removeMonitor(token) }
       token = nil
     }
   }
+#else
+  @MainActor private struct RecentSessionsPlatform {}
+
+  extension RecentSessionsSwitching {
+    func update(_ context: inout NativeViewContext, window: ConnectedServerView) {}
+    func arrange(in rect: CGRect) {}
+    func stop() {}
+  }
 #endif
 
 // MARK: - Recent Session Visits
 
-/// A bounded visit history shared by the windows connected to one server account.
 @MainActor
 enum RecentSessionVisits {
   static func read(account: String?, defaults: UserDefaults = .standard) -> [String] {

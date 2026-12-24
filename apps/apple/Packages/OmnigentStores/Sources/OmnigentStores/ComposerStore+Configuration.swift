@@ -13,8 +13,6 @@ public struct HarnessOption: Hashable, Sendable, Identifiable {
   public var id: String { choice.id }
 }
 
-/// The core's verdicts on a composer's configuration, recomputed only when the configuration,
-/// catalog or skills change.
 struct ConfigurationRules {
   var effective: SessionConfiguration?
   var modelChoices: [ModelChoice] = []
@@ -67,11 +65,9 @@ struct ConfigurationRules {
 
 extension ComposerStore {
   /// The models to offer: the runner's, or the host's preview when the runner reported none.
-  /// Hidden rows are excluded.
   public var modelChoices: [ModelChoice] { rules.modelChoices }
 
-  /// Efforts selectable with `model` (`nil`: the runner's default model). Empty when the
-  /// session's wrapper does not forward effort changes.
+  /// Efforts selectable with `model` (`nil`: the runner's default model).
   public func efforts(for model: String?) -> [String] {
     if let cached = rules.effortsByModel[model] { return cached }
     guard let configuration = rules.effective else { return [] }
@@ -84,19 +80,14 @@ extension ComposerStore {
   /// Whether the harness has a runner-owned model picker.
   public var supportsModelChoice: Bool { rules.supportsModelChoice }
 
-  /// The session's approval modes and the current one; `nil` when its harness has no live
-  /// switch.
+  /// The session's approval modes and the current one; `nil` when its harness has no live switch.
   public var approvalModeMenu: ApprovalModeMenu? { rules.approvalModeMenu }
 
   /// Whether a message sent mid-turn steers the running turn.
-  public var supportsSteering: Bool {
-    nativeSubmissionModes?.canSteer == true
-  }
+  public var supportsSteering: Bool { nativeSubmissionModes?.canSteer == true }
 
   /// Whether a busy session can take a queued follow-up.
-  public var supportsBusyQueue: Bool {
-    nativeSubmissionModes?.canQueue == true
-  }
+  public var supportsBusyQueue: Bool { nativeSubmissionModes?.canQueue == true }
 
   /// Why nothing can run in this session now, or `nil` (the core's rule).
   public var executionUnavailableReason: String? { rules.executionUnavailableReason }
@@ -113,7 +104,6 @@ extension ComposerStore {
   /// Smart Routing is on: the router picks the model and effort each turn.
   public var isSmartRoutingOn: Bool { configuration?.routingMode == "on" }
 
-  /// The configuration with the host's model preview merged in when the runner reported none.
   var effectiveConfiguration: SessionConfiguration? { rules.effective }
 
   func refreshRules() {
@@ -123,9 +113,7 @@ extension ComposerStore {
       options: commandOptions)
   }
 
-  /// Reads the session's configuration and what it may switch to. Failures are kept in
-  /// ``configurationError``; a failed host model preview is in the catalog's
-  /// `modelOptionsError` and does not hide the harness list.
+  /// Reads the session's configuration and what it may switch to.
   public func loadConfiguration() async {
     let revision = configurationRevision
     do {
@@ -171,38 +159,49 @@ extension ComposerStore {
   public func watchRunningSubmissionModes() async {
     while !Task.isCancelled {
       try? await loadNativeSubmissionModes()
-      do {
-        try await Task.sleep(for: .seconds(5))
-      } catch {
-        return
-      }
+      await sleepUnlessCancelled(for: .seconds(5))
     }
   }
 
-  /// Chooses `model` (`nil`: the harness default). The effort is kept when the new model
-  /// supports it. The choice shows at once and goes back if it fails. Never retried; an
-  /// uncertain outcome is in ``configurationError``.
+  /// Chooses `model` (`nil`: the harness default).
   public func selectModel(_ model: String?) async {
-    guard await stopRoutingForChoice() else { return }
-    guard let baseline = effectiveConfiguration else {
-      configurationError = .InvalidState(message: "Settings have not loaded yet.")
-      return
-    }
-    let edit = configurationSelectModel(edit: configurationEdit(baseline: baseline), model: model)
-    await apply(edit)
+    await editConfiguration { configurationSelectModel(edit: $0, model: model) }
   }
 
   /// Chooses `effort` (`nil`: the harness default).
   public func selectEffort(_ effort: String?) async {
+    await editConfiguration {
+      var edit = $0
+      edit.effortSelected = true
+      edit.effort = effort
+      return edit
+    }
+  }
+
+  private func editConfiguration(
+    _ build: (ConfigurationEdit) -> ConfigurationEdit
+  ) async {
     guard await stopRoutingForChoice() else { return }
     guard let baseline = effectiveConfiguration else {
       configurationError = .InvalidState(message: "Settings have not loaded yet.")
       return
     }
-    var edit = configurationEdit(baseline: baseline)
-    edit.effortSelected = true
-    edit.effort = effort
-    await apply(edit)
+    await apply(build(configurationEdit(baseline: baseline)))
+  }
+
+  private func applyingConfiguration(
+    revision: Int? = nil, _ body: () async throws -> Void
+  ) async {
+    isApplyingConfiguration = true
+    defer { isApplyingConfiguration = false }
+    do {
+      try await body()
+      if revision == nil || revision == configurationRevision { configurationError = nil }
+    } catch {
+      if revision == nil || revision == configurationRevision {
+        configurationError = coreError(error)
+      }
+    }
   }
 
   /// Switches the session in place to the built-in agent `agentID`, keeping its history.
@@ -211,9 +210,7 @@ extension ComposerStore {
       configurationError = .InvalidState(message: "Settings have not loaded yet.")
       return
     }
-    isApplyingConfiguration = true
-    defer { isApplyingConfiguration = false }
-    do {
+    await applyingConfiguration {
       let summary = try await core.switchHarness(
         sessionId: sessionID, targetId: agentID, baseline: baseline)
       if let next = summary.configuration,
@@ -228,59 +225,44 @@ extension ComposerStore {
       adopt(summary)
       configurationCatalog = try await core.configurationCatalog(sessionId: sessionID)
       try await loadNativeSubmissionModes()
-      configurationError = nil
-    } catch {
-      configurationError = coreError(error)
     }
   }
 
-  /// Switches the live approval mode to `value`, also while a turn runs. The mode shows at once;
-  /// when the switch fails or the harness lands on another mode, the session's mode is read back
-  /// and ``configurationError`` says so.
+  /// Switches the live approval mode to `value`, also while a turn runs.
   public func selectApprovalMode(_ value: String) async {
     let revision = configurationRevision
     let settled = configuration?.approvalMode
-    isApplyingConfiguration = true
-    defer { isApplyingConfiguration = false }
-    show(approvalMode: value)
     let previousReport = lastApprovalSectionMode
-    do {
-      let result = try await core.setApprovalMode(sessionId: sessionID, value: value)
-      guard revision == configurationRevision else { return }
-      adoptMode(result, since: previousReport)
-      configurationError = nil
-    } catch {
-      guard revision == configurationRevision else { return }
-      let failure = coreError(error)
-      show(approvalMode: settled)
+    show(approvalMode: value)
+    await applyingConfiguration(revision: revision) {
       do {
-        let read = try await core.configurationSnapshot(sessionId: sessionID)
-        guard revision == configurationRevision else { return }
-        adoptMode(read, since: previousReport)
-        configurationError = failure
+        let result = try await core.setApprovalMode(sessionId: sessionID, value: value)
+        if revision == configurationRevision { adoptMode(result, since: previousReport) }
       } catch {
-        configurationError = .InvalidState(
-          message:
-            "\(failure.message) The current mode could not be read: \(coreError(error).message)")
+        guard revision == configurationRevision else { return }
+        let failure = coreError(error)
+        show(approvalMode: settled)
+        do {
+          let read = try await core.configurationSnapshot(sessionId: sessionID)
+          guard revision == configurationRevision else { return }
+          adoptMode(read, since: previousReport)
+        } catch {
+          throw CoreError.InvalidState(
+            message:
+              "\(failure.message) The current mode could not be read: \(coreError(error).message)")
+        }
+        throw failure
       }
     }
   }
 
-  /// Turns Smart Routing on or off. Never retried; an uncertain outcome is in
-  /// ``configurationError``.
+  /// Turns Smart Routing on or off.
   public func setSmartRouting(_ enabled: Bool) async {
-    isApplyingConfiguration = true
-    defer { isApplyingConfiguration = false }
-    do {
+    await applyingConfiguration {
       adopt(try await core.setSmartRouting(sessionId: sessionID, enabled: enabled))
-      configurationError = nil
-    } catch {
-      configurationError = coreError(error)
     }
   }
 
-  /// A model or effort chosen while Smart Routing is on pins it, as on the web: routing turns
-  /// off first. Returns whether the choice can go ahead.
   private func stopRoutingForChoice() async -> Bool {
     guard isSmartRoutingOn else { return true }
     await setSmartRouting(false)
@@ -288,31 +270,25 @@ extension ComposerStore {
   }
 
   /// Clears ``configurationError`` after the user has seen it.
-  public func dismissConfigurationError() {
-    configurationError = nil
-  }
+  public func dismissConfigurationError() { configurationError = nil }
 
-  /// Sends `edit`. Its model and effort show at once; a failure shows the last values the
-  /// server gave again and is kept in ``configurationError``.
   private func apply(_ edit: ConfigurationEdit) async {
     let revision = configurationRevision
     let settled = configuration
-    isApplyingConfiguration = true
-    defer { isApplyingConfiguration = false }
     show(model: edit.model, effort: edit.effort)
-    do {
-      let summary = try await core.applyConfiguration(sessionId: sessionID, edit: edit)
-      guard revision == configurationRevision else { return }
-      adopt(summary)
-      configurationError = nil
-    } catch {
-      guard revision == configurationRevision else { return }
-      show(model: settled?.modelOverride, effort: settled?.effort)
-      configurationError = coreError(error)
+    await applyingConfiguration(revision: revision) {
+      do {
+        let summary = try await core.applyConfiguration(sessionId: sessionID, edit: edit)
+        if revision == configurationRevision { adopt(summary) }
+      } catch {
+        if revision == configurationRevision {
+          show(model: settled?.modelOverride, effort: settled?.effort)
+        }
+        throw error
+      }
     }
   }
 
-  /// Shows `model` and `effort` as the session's, leaving the rest of its configuration as read.
   private func show(model: String?, effort: String?) {
     var shown = configuration
     shown?.modelOverride = model
@@ -320,13 +296,10 @@ extension ComposerStore {
     if shown != configuration { configuration = shown }
   }
 
-  /// Shows `mode` as the session's approval mode.
   private func show(approvalMode mode: String?) {
     if configuration?.approvalMode != mode { configuration?.approvalMode = mode }
   }
 
-  /// The harness reported its approval mode on the stream. A session that never switched has no
-  /// label for its configuration to read, so this is the only word on its mode.
   func harnessReported(mode: String?) {
     guard let mode, mode != lastApprovalSectionMode else { return }
     lastApprovalSectionMode = mode
@@ -341,8 +314,6 @@ extension ComposerStore {
     adopt(summary)
   }
 
-  /// Takes the server's `summary` as the session's configuration. A choice already shown is
-  /// usually what comes back, so only what differs is assigned.
   private func adopt(_ summary: SessionSummary) {
     var read = withTerminalReports(summary.configuration)
     if let read, let previous = configuration,
@@ -358,27 +329,7 @@ extension ComposerStore {
     let labels = read.map { OmnigentCoreFFI.configurationLabels(configuration: $0) }
     if configurationLabels != labels { configurationLabels = labels }
   }
-}
 
-// MARK: - ConfigurationRead
-
-/// Concurrent views of a composer share each in-flight configuration GET for the same harness.
-@MainActor
-final class ConfigurationRead<Value: Sendable> {
-  private var pending: (revision: Int, read: Task<Value, any Error>)?
-
-  func value(revision: Int, load: @escaping @MainActor () async throws -> Value) async throws
-    -> Value
-  {
-    if let pending, pending.revision == revision { return try await pending.read.value }
-    let read = Task { try await load() }
-    pending = (revision, read)
-    defer { if pending?.read == read { pending = nil } }
-    return try await read.value
-  }
-}
-
-extension ComposerStore {
   private nonisolated struct ReadID: Equatable, Sendable {
     let store: ObjectIdentifier
     let revision: Int
@@ -399,46 +350,14 @@ extension ComposerStore {
       do {
         return try await request.value(revision: revision, load: load)
       } catch CoreError.Session(.configuration, _, _, _, _) {
-        // Both read endpoints report this only when newer session metadata overtakes their GET.
         try await Task.sleep(for: delay)
         delay = min(delay * 2, .seconds(2))
       }
     }
     return nil
   }
-}
 
-// MARK: - SessionRuntimeIdentity
-
-/// Session settings and streamed sections belong to the agent that produced them.
-struct SessionRuntimeIdentity: Equatable {
-  let agent: String?
-  let harness: String?
-  let wrapper: String?
-
-  init(_ settings: SessionSettings) {
-    agent = settings.agentId
-    harness = settings.harness
-    wrapper = settings.wrapper
-  }
-
-  init(_ configuration: SessionConfiguration) {
-    agent = configuration.agentId
-    harness = configuration.harness
-    wrapper = configuration.wrapper
-  }
-
-  func conflicts(with other: Self) -> Bool {
-    func differ(_ first: String?, _ second: String?) -> Bool {
-      first != nil && second != nil && first != second
-    }
-    return differ(agent, other.agent) || differ(harness, other.harness)
-      || differ(wrapper, other.wrapper)
-  }
-}
-
-extension ComposerStore {
-  /// A confirmed local switch can reach the picker before the previous terminal's header is replaced.
+  /// A confirmed local switch can reach the picker before the previous terminal header updates.
   public func acceptsTerminalSettings(_ settings: SessionSettings) -> Bool {
     supersededTerminal?.conflicts(with: .init(settings)) ?? true
   }
@@ -449,7 +368,6 @@ extension ComposerStore {
       && terminalSettings.map({ scope.conflicts(with: .init($0)) }) != true
   }
 
-  /// Keeps the running settings separate from the configured values used for edits.
   func adoptTerminalReports(_ settings: SessionSettings?) {
     guard let settings, acceptsTerminalSettings(settings) else { return }
     let next = SessionRuntimeIdentity(settings)
@@ -478,6 +396,51 @@ extension ComposerStore {
     value.baseModel = settings.baseModel
     if let report = settings.reportedReasoningEffort { value.reportedReasoningEffort = report }
     return value
+  }
+}
+
+// MARK: - ConfigurationRead
+
+@MainActor
+final class ConfigurationRead<Value: Sendable> {
+  private var pending: (revision: Int, read: Task<Value, any Error>)?
+
+  func value(revision: Int, load: @escaping @MainActor () async throws -> Value) async throws
+    -> Value
+  {
+    if let pending, pending.revision == revision { return try await pending.read.value }
+    let read = Task { try await load() }
+    pending = (revision, read)
+    defer { if pending?.read == read { pending = nil } }
+    return try await read.value
+  }
+}
+
+// MARK: - SessionRuntimeIdentity
+
+struct SessionRuntimeIdentity: Equatable {
+  let agent: String?
+  let harness: String?
+  let wrapper: String?
+
+  init(_ settings: SessionSettings) {
+    agent = settings.agentId
+    harness = settings.harness
+    wrapper = settings.wrapper
+  }
+
+  init(_ configuration: SessionConfiguration) {
+    agent = configuration.agentId
+    harness = configuration.harness
+    wrapper = configuration.wrapper
+  }
+
+  func conflicts(with other: Self) -> Bool {
+    func differ(_ first: String?, _ second: String?) -> Bool {
+      first != nil && second != nil && first != second
+    }
+    return differ(agent, other.agent) || differ(harness, other.harness)
+      || differ(wrapper, other.wrapper)
   }
 }
 

@@ -86,13 +86,13 @@ final class BrowserDownloadsView: NativeLayoutView {
   ) {
     super.init(frame: CGRect(x: 0, y: 0, width: 380, height: 320))
     identify("browser.downloadsList")
-    #if os(iOS)
-      backgroundColor = .systemBackground
-    #endif
+    applySystemBackground()
     let empty = NativeLabel.browser("No Downloads", style: .headline)
     empty.align(.center)
     list.emptyView = NativeStack.centered([empty])
-    let footer = NativeStack(.vertical, insets: ContentInsets(top: 0, leading: 10, bottom: 10, trailing: 10), views: [preferences])
+    let footer = NativeStack(
+      .vertical, insets: ContentInsets(top: 0, leading: 10, bottom: 10, trailing: 10),
+      views: [preferences])
     content.append(list, share: 1)
     content.append(footer)
     addSubview(content)
@@ -109,16 +109,9 @@ final class BrowserDownloadsView: NativeLayoutView {
     }
   }
 
-  override func arrange(in rect: CGRect) {
-    #if os(macOS)
-      content.place(in: rect)
-    #else
-      content.place(in: rect.inset(by: safeAreaInsets))
-    #endif
-  }
+  override func arrange(in rect: CGRect) { content.place(in: safeContentRect(in: rect)) }
 }
 
-/// A download's progress changes independently of the rest of the list.
 final class BrowserDownloadRow: NativeLayoutView {
   private let name = NativeLabel.browser()
   private let status = NativeLabel.browser(secondary: true, style: .caption1)
@@ -128,31 +121,20 @@ final class BrowserDownloadRow: NativeLayoutView {
     .horizontal, spacing: 8, insets: ContentInsets(horizontal: 10, vertical: 4), alignment: .center)
   private let observation = NativeObservation()
   private var download: BrowserDownload?
-  #if os(macOS)
-    private let progress = NSProgressIndicator()
-  #else
-    private let progress = UIProgressView(progressViewStyle: .default)
-    private let busy = NativeSpinner(size: .small, spinning: false)
-  #endif
+  private let progress = BrowserProgressBar(frame: .zero)
 
   init(download: BrowserDownload? = nil) {
     super.init(frame: .zero)
     issue.textColor = .systemRed
     issue.isHidden = true
     action.onPress = { [weak self] in self?.perform() }
-    #if os(macOS)
-      progress.style = .bar
-      progress.maxValue = 1
-    #endif
     let details = NativeStack(.vertical, spacing: 3)
     details.append(name)
     details.append(progress, fixed: 6)
     details.append(status)
     details.append(issue)
     row.append(details, share: 1)
-    #if os(iOS)
-      row.append(busy)
-    #endif
+    appendPlatformAccessory()
     row.append(action, fixed: 44)
     addSubview(row)
     if let download { show(download) }
@@ -168,12 +150,7 @@ final class BrowserDownloadRow: NativeLayoutView {
 
   private func perform() {
     guard let download else { return }
-    #if os(macOS)
-      if download.state == .complete {
-        NSWorkspace.shared.activateFileViewerSelecting([download.destination])
-        return
-      }
-    #endif
+    if revealComplete(download) { return }
     guard !download.state.isFinal else { return }
     do {
       try download.cancel()
@@ -190,28 +167,35 @@ final class BrowserDownloadRow: NativeLayoutView {
     action.isHidden = download.state.isFinal
     status.value = Self.statusText(download)
     action.update(title: "Cancel", symbol: "xmark.circle")
-    #if os(macOS)
+    progress.update(
+      visible: browserValue(mac: indeterminate || fraction != nil, touch: fraction != nil),
+      value: fraction ?? 0, indeterminate: indeterminate)
+    updatePlatformState(download, indeterminate: indeterminate)
+    requestLayout()
+  }
+
+  #if os(macOS)
+    private func appendPlatformAccessory() {}
+    private func revealComplete(_ download: BrowserDownload) -> Bool {
+      guard download.state == .complete else { return false }
+      NSWorkspace.shared.activateFileViewerSelecting([download.destination])
+      return true
+    }
+    private func updatePlatformState(_ download: BrowserDownload, indeterminate: Bool) {
       if download.state == .complete {
         action.isHidden = false
         action.update(title: "Show in Finder", symbol: "magnifyingglass")
       }
-      progress.isHidden = !indeterminate && fraction == nil
-      progress.isIndeterminate = indeterminate
-      if indeterminate {
-        progress.startAnimation(nil)
-      } else {
-        progress.stopAnimation(nil)
-        progress.doubleValue = fraction ?? 0
-      }
-    #else
-      progress.isHidden = fraction == nil
-      progress.progress = Float(fraction ?? 0)
+    }
+  #else
+    private let busy = NativeSpinner(size: .small, spinning: false)
+    private func appendPlatformAccessory() { row.append(busy) }
+    private func revealComplete(_ download: BrowserDownload) -> Bool { false }
+    private func updatePlatformState(_ download: BrowserDownload, indeterminate: Bool) {
       busy.isSpinning = indeterminate
-    #endif
-    requestLayout()
-  }
+    }
+  #endif
 
-  /// The line under the download's progress.
   static func statusText(_ download: BrowserDownload) -> String {
     let received = ByteCountFormatter.string(
       fromByteCount: download.receivedBytes, countStyle: .file)

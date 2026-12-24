@@ -2,372 +2,275 @@ import Foundation
 import Network
 import OmnigentViewTesting
 import Synchronization
+import Testing
 
 @testable import OmnigentDesktop
 
-struct FixtureError: Error, CustomStringConvertible {
-  let description: String
+let fakeCLI = "/fake/bin/omnigent"
+func url(_ raw: String) throws -> URL { try #require(URL(string: raw)) }
+func loopback(_ port: Int) throws -> URL {
+  try #require(LocalServerEndpoint.loopbackURL(port: port))
+}
+func announces(_ port: Int) -> FakeRunner.Behavior {
+  { $0.print("Starting omnigent server on 127.0.0.1:\(port)") }
+}
+func writeText(_ text: String, to file: URL) throws {
+  try FileManager.default.createDirectory(
+    at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+  try Data(text.utf8).write(to: file)
+}
+func freshDefaults(_ prefix: String = "ai.omnigent.desktop.tests") throws -> UserDefaults {
+  let suite = "\(prefix).\(UUID().uuidString)"
+  let defs = try #require(UserDefaults(suiteName: suite))
+  defs.removePersistentDomain(forName: suite)
+  return defs
+}
+@MainActor func waitUntil(within dur: Duration, _ cond: () -> Bool) async {
+  _ = await MainLoop.waitUntil(timeout: dur, cond)
 }
 
-func url(_ string: String) throws -> URL {
-  guard let url = URL(string: string) else { throw FixtureError(description: "bad URL \(string)") }
-  return url
+final class TempDir: Sendable {
+  let url: URL
+  init() throws {
+    url = FileManager.default.temporaryDirectory.appending(path: "ot-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+  }
+  deinit { try? FileManager.default.removeItem(at: url) }
 }
 
 final class FakeProcess: LocalProcessHandle {
-  private struct State {
-    var exit: LocalProcessExit?
-    var waiters: [CheckedContinuation<LocalProcessExit, Never>] = []
-    var signals: [LocalProcessSignal] = []
-  }
-
   let pid: Int32
   let output: AsyncStream<LocalProcessOutput>
   let launch: LocalProcessLaunch
-  let exitsOnTerminate: Bool
-  let survivesKill: @Sendable () -> Bool
-  private let continuation: AsyncStream<LocalProcessOutput>.Continuation
-  private let state = Mutex(State())
-
-  init(
-    pid: Int32, launch: LocalProcessLaunch, exitsOnTerminate: Bool,
-    survivesKill: @escaping @Sendable () -> Bool = { false }
-  ) {
-    self.pid = pid
-    self.launch = launch
-    self.exitsOnTerminate = exitsOnTerminate
-    self.survivesKill = survivesKill
-    (output, continuation) = AsyncStream.makeStream(of: LocalProcessOutput.self)
+  private let termExits: Bool
+  private let cont: AsyncStream<LocalProcessOutput>.Continuation
+  private let state = Mutex<(exit: LocalProcessExit?, signals: [LocalProcessSignal])>((nil, []))
+  init(pid: Int32, launch: LocalProcessLaunch, termExits: Bool) {
+    (self.pid, self.launch, self.termExits) = (pid, launch, termExits)
+    (output, cont) = AsyncStream.makeStream(of: LocalProcessOutput.self)
   }
-
-  var signals: [LocalProcessSignal] { state.withLock { $0.signals } }
-  var hasExited: Bool { state.withLock { $0.exit != nil } }
-
+  var signals: [LocalProcessSignal] { state.withLock(\.signals) }
+  var exited: Bool { state.withLock { $0.exit != nil } }
   func print(_ line: String, stream: LocalProcessOutput.Stream = .standardOutput) {
-    continuation.yield(LocalProcessOutput(stream, Data((line + "\n").utf8)))
+    cont.yield(LocalProcessOutput(stream, Data((line + "\n").utf8)))
   }
-
-  func exit(_ exit: LocalProcessExit) {
-    continuation.finish()
-    let waiters = state.withLock { current -> [CheckedContinuation<LocalProcessExit, Never>] in
-      guard current.exit == nil else { return [] }
-      current.exit = exit
-      defer { current.waiters = [] }
-      return current.waiters
-    }
-    for waiter in waiters { waiter.resume(returning: exit) }
+  func exit(_ code: LocalProcessExit) {
+    cont.finish()
+    state.withLock { if $0.exit == nil { $0.exit = code } }
   }
-
   func waitForExit() async -> LocalProcessExit {
-    await withCheckedContinuation { continuation in
-      let done = state.withLock { current -> LocalProcessExit? in
-        if let exit = current.exit { return exit }
-        current.waiters.append(continuation)
-        return nil
-      }
-      if let done { continuation.resume(returning: done) }
+    while true {
+      if let code = state.withLock(\.exit) { return code }
+      if (try? await Task.sleep(for: .milliseconds(2))) == nil { await Task.yield() }
     }
   }
-
-  func send(_ signal: LocalProcessSignal) throws(LocalServerError) {
-    let running = state.withLock { current -> Bool in
-      guard current.exit == nil else { return false }
-      current.signals.append(signal)
+  func send(_ sig: LocalProcessSignal) throws(LocalServerError) {
+    let alive = state.withLock { cur -> Bool in
+      guard cur.exit == nil else { return false }
+      cur.signals.append(sig)
       return true
     }
-    guard running else { return }
-    if signal == .kill ? !survivesKill() : exitsOnTerminate { exit(.signaled(signal.rawValue)) }
+    if alive && (sig == .kill || termExits) { exit(.signaled(sig.rawValue)) }
   }
 }
 
 final class FakeRunner: LocalProcessRunning {
   typealias Behavior = @Sendable (FakeProcess) -> Void
-
-  private struct State {
-    var nextPID: Int32 = 1_000
+  struct State {
     var processes: [FakeProcess] = []
     var behaviors: [Behavior] = []
     var external: [Int32: LocalProcessIdentity] = [:]
     var externalSignals: [(Int32, LocalProcessSignal)] = []
-    var externalWaiters: [Int32: [CheckedContinuation<Void, Never>]] = [:]
     var busyPorts: Set<Int> = []
     var ignoresTerminate = false
     var launchFailure: LocalServerError?
     var portCheckFailure: LocalServerError?
-    var survivesKill = false
   }
-
-  private let state = Mutex(State())
-
-  var processes: [FakeProcess] { state.withLock { $0.processes } }
+  let state = Mutex(State())
+  var processes: [FakeProcess] { state.withLock(\.processes) }
   var launches: [LocalProcessLaunch] { processes.map(\.launch) }
-  var externalSignals: [(Int32, LocalProcessSignal)] { state.withLock { $0.externalSignals } }
-
-  func script(_ behaviors: Behavior...) { state.withLock { $0.behaviors += behaviors } }
-  func failLaunches(with error: LocalServerError) { state.withLock { $0.launchFailure = error } }
-  func failPortChecks(with error: LocalServerError) {
-    state.withLock { $0.portCheckFailure = error }
-  }
-  func surviveKill() { state.withLock { $0.survivesKill = true } }
-  func ignoreTerminate() { state.withLock { $0.ignoresTerminate = true } }
-  func setBusy(_ port: Int) { state.withLock { _ = $0.busyPorts.insert(port) } }
-  func addExternal(_ identity: LocalProcessIdentity) {
-    state.withLock { $0.external[identity.pid] = identity }
-  }
-
-  func endExternal(_ pid: Int32) {
-    let waiters = state.withLock { current -> [CheckedContinuation<Void, Never>] in
-      current.external[pid] = nil
-      defer { current.externalWaiters[pid] = nil }
-      return current.externalWaiters[pid] ?? []
-    }
-    for waiter in waiters { waiter.resume() }
-  }
-
+  var externalSignals: [(Int32, LocalProcessSignal)] { state.withLock(\.externalSignals) }
+  func script(_ list: Behavior...) { state.withLock { $0.behaviors += list } }
+  func addExternal(_ id: LocalProcessIdentity) { state.withLock { $0.external[id.pid] = id } }
   func launch(_ launch: LocalProcessLaunch) throws(LocalServerError) -> any LocalProcessHandle {
-    if let failure = state.withLock({ $0.launchFailure }) { throw failure }
-    let (process, behavior) = state.withLock { current -> (FakeProcess, Behavior?) in
-      current.nextPID += 1
-      let process = FakeProcess(
-        pid: current.nextPID, launch: launch, exitsOnTerminate: !current.ignoresTerminate,
-        survivesKill: { [weak self] in self?.state.withLock { $0.survivesKill } ?? false })
-      current.processes.append(process)
-      let behavior = current.behaviors.isEmpty ? nil : current.behaviors.removeFirst()
-      return (process, behavior)
+    if let err = state.withLock(\.launchFailure) { throw err }
+    let (proc, act) = state.withLock { cur -> (FakeProcess, Behavior?) in
+      let pid = Int32(1_001 + cur.processes.count)
+      let proc = FakeProcess(pid: pid, launch: launch, termExits: !cur.ignoresTerminate)
+      cur.processes.append(proc)
+      return (proc, cur.behaviors.isEmpty ? nil : cur.behaviors.removeFirst())
     }
-    behavior?(process)
-    return process
+    act?(proc)
+    return proc
   }
-
   func identity(of pid: Int32) -> LocalProcessIdentity? {
-    state.withLock { current in
-      if let external = current.external[pid] { return external }
-      guard let process = current.processes.first(where: { $0.pid == pid }), !process.hasExited
-      else { return nil }
+    state.withLock { cur in
+      if let ext = cur.external[pid] { return ext }
+      guard cur.processes.contains(where: { $0.pid == pid && !$0.exited }) else { return nil }
       return LocalProcessIdentity(pid: pid, startMicroseconds: Int64(pid) * 1_000)
     }
   }
-
   func waitForExit(ofUnrelated pid: Int32) async {
-    await withTaskCancellationHandler {
-      await withCheckedContinuation { continuation in
-        let gone = state.withLock { current -> Bool in
-          guard current.external[pid] != nil else { return true }
-          current.externalWaiters[pid, default: []].append(continuation)
-          return false
-        }
-        if gone { continuation.resume() }
-      }
-    } onCancel: {
-      endWaiters(pid)
+    while state.withLock({ $0.external[pid] != nil }) {
+      guard (try? await Task.sleep(for: .milliseconds(5))) != nil else { return }
     }
   }
-
-  private func endWaiters(_ pid: Int32) {
-    let waiters = state.withLock { current in
-      defer { current.externalWaiters[pid] = nil }
-      return current.externalWaiters[pid] ?? []
+  func send(_ sig: LocalProcessSignal, toGroupOf pid: Int32) throws(LocalServerError) {
+    state.withLock { cur in
+      cur.externalSignals.append((pid, sig))
+      if sig == .kill || !cur.ignoresTerminate { cur.external[pid] = nil }
     }
-    for waiter in waiters { waiter.resume() }
   }
-
-  func send(_ signal: LocalProcessSignal, toGroupOf pid: Int32) throws(LocalServerError) {
-    let ends = state.withLock { current -> Bool in
-      current.externalSignals.append((pid, signal))
-      return signal == .kill || !current.ignoresTerminate
-    }
-    if ends { endExternal(pid) }
-  }
-
   func isLoopbackPortAvailable(_ port: Int) throws(LocalServerError) -> Bool {
-    if let failure = state.withLock({ $0.portCheckFailure }) { throw failure }
+    if let err = state.withLock(\.portCheckFailure) { throw err }
     return state.withLock { !$0.busyPorts.contains(port) }
   }
 }
 
 final class FakeProbe: LocalServerProbing {
-  private let answers = Mutex([URL: [LocalServerProbeResult]]())
-  private let counts = Mutex([URL: Int]())
-  private let signIn = Mutex((answer: CLISignInProbe.unreachable, bearers: [String?]()))
-
-  func answer(_ url: URL, _ results: LocalServerProbeResult...) {
-    answers.withLock { $0[url] = results }
+  struct State {
+    var answers: [URL: [LocalServerProbeResult]] = [:]
+    var counts: [URL: Int] = [:]
+    var signIn: CLISignInProbe = .unreachable
+    var bearers: [String?] = []
   }
-  func count(_ url: URL) -> Int { counts.withLock { $0[url] ?? 0 } }
-  func answerSignIn(_ answer: CLISignInProbe) { signIn.withLock { $0.answer = answer } }
-  var signInBearers: [String?] { signIn.withLock(\.bearers) }
-
+  let state = Mutex(State())
+  func answer(_ url: URL, _ list: LocalServerProbeResult...) {
+    state.withLock { $0.answers[url] = list }
+  }
   func signInProbe(_ serverURL: URL, bearer: String?) async -> CLISignInProbe {
     await Task.yield()
-    return signIn.withLock { state in
-      state.bearers.append(bearer)
-      return state.answer
+    return state.withLock { cur in
+      cur.bearers.append(bearer)
+      return cur.signIn
     }
   }
-
   func probe(_ baseURL: URL) async -> LocalServerProbeResult {
     await Task.yield()
-    counts.withLock { $0[baseURL, default: 0] += 1 }
-    return answers.withLock { current in
-      guard var results = current[baseURL], !results.isEmpty else {
+    return state.withLock { cur in
+      cur.counts[baseURL, default: 0] += 1
+      guard var list = cur.answers[baseURL], !list.isEmpty else {
         return .notReady("connection refused")
       }
-      let next = results.count > 1 ? results.removeFirst() : results[0]
-      current[baseURL] = results
+      let next = list.count > 1 ? list.removeFirst() : list[0]
+      cur.answers[baseURL] = list
       return next
     }
   }
 }
 
 final class FakeClock: LocalServerClock {
+  private struct State {
+    var elapsed = Duration.zero
+    var sleeps: [Duration] = []
+    var holds = false
+  }
   private let base = ContinuousClock.now
-  private let elapsed = Mutex(Duration.zero)
-  private let sleeps = Mutex([Duration]())
-  private let holdsSleeps = Mutex(false)
-
-  var now: ContinuousClock.Instant { base + elapsed.withLock { $0 } }
-  var recordedSleeps: [Duration] { sleeps.withLock { $0 } }
-
-  func holdLaterSleeps(_ holds: Bool = true) { holdsSleeps.withLock { $0 = holds } }
-
-  func sleep(for duration: Duration) async throws {
+  private let state = Mutex(State())
+  var now: ContinuousClock.Instant { base + state.withLock(\.elapsed) }
+  var recordedSleeps: [Duration] { state.withLock(\.sleeps) }
+  func holdLaterSleeps(_ holds: Bool = true) { state.withLock { $0.holds = holds } }
+  func sleep(for dur: Duration) async throws {
     try Task.checkCancellation()
-    if holdsSleeps.withLock({ $0 }) {
-      sleeps.withLock { $0.append(duration) }
-      try await Task.sleep(for: .seconds(600))
+    let holds = state.withLock { cur -> Bool in
+      cur.sleeps.append(dur)
+      if !cur.holds { cur.elapsed += dur }
+      return cur.holds
     }
-    sleeps.withLock { $0.append(duration) }
-    elapsed.withLock { $0 += duration }
+    if holds { try await Task.sleep(for: .seconds(600)) }
     for _ in 0..<5 { await Task.yield() }
     try Task.checkCancellation()
   }
 }
 
 @MainActor
-struct LocalServerHarness {
+final class LocalServerHarness {
   let runner = FakeRunner()
   let probe = FakeProbe()
   let clock = FakeClock()
-  let root: URL
+  let dir: TempDir
+  let dataDirectory: URL
   let preferences: LocalServerPreferences
   let manager: LocalServerManager
   let records: LocalServerRecordStore
   let dependencies: LocalServerManager.Dependencies
-
-  nonisolated static let cliPath = "/fake/bin/omnigent"
-
   init(
-    capability: LocalServerCapability = .available,
-    executables: Set<String> = [Self.cliPath],
+    capability: LocalServerCapability = .available, executables: Set<String> = [fakeCLI],
     configure: (LocalServerPreferences) -> Void = { _ in }
   ) throws {
-    root = FileManager.default.temporaryDirectory
-      .appending(path: "lsm-tests-\(UUID().uuidString)", directoryHint: .isDirectory)
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    let suite = "ai.omnigent.desktop.lsm.\(UUID().uuidString)"
-    guard let defaults = UserDefaults(suiteName: suite) else {
-      throw FixtureError(description: "no defaults suite")
-    }
-    preferences = LocalServerPreferences(defaults: defaults)
-    preferences.dataDirectory = root.appending(path: "data").path
+    dir = try TempDir()
+    dataDirectory = dir.url.appending(path: "data")
+    preferences = LocalServerPreferences(defaults: try freshDefaults("ai.omnigent.desktop.lsm"))
+    preferences.dataDirectory = dataDirectory.path
     configure(preferences)
-    records = LocalServerRecordStore(directory: root.appending(path: "records"))
-    let system = LocalCLIDiscovery.System(
-      homeDirectory: root, isExecutableFile: { executables.contains($0) },
+    records = LocalServerRecordStore(directory: dir.url.appending(path: "records"))
+    let sys = LocalCLIDiscovery.System(
+      homeDirectory: dir.url, isExecutableFile: { executables.contains($0) },
       loginShellPath: { "/fake/bin:/usr/bin:/bin" })
     var timing = LocalServerManager.Timing()
-    timing.serverReadiness = .seconds(30)
-    timing.hostConnect = .seconds(30)
+    (timing.serverReadiness, timing.hostConnect) = (.seconds(30), .seconds(30))
     dependencies = LocalServerManager.Dependencies(
-      runner: runner, probe: probe, clock: clock, records: records, cliSystem: system,
-      environment: ["HOME": root.path, "DYLD_INSERT_LIBRARIES": "/x.dylib", "LANG": "C"],
-      homeDirectory: root, timing: timing)
+      runner: runner, probe: probe, clock: clock, records: records, cliSystem: sys,
+      environment: ["HOME": dir.url.path, "DYLD_INSERT_LIBRARIES": "/x.dylib", "LANG": "C"],
+      homeDirectory: dir.url, timing: timing)
     manager = LocalServerManager(
       capability: capability, preferences: preferences, dependencies: dependencies)
   }
-
-  var dataDirectory: URL { root.appending(path: "data") }
-
-  func writeCanonicalRecord(pid: Int32, port: Int) throws {
-    try FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
-    try "\(pid)\n\(port)\n".write(
-      to: CanonicalServerRecord.fileURL(dataDirectory: dataDirectory), atomically: true,
-      encoding: .utf8)
+  func startReady(
+    port: Int = 6767, manifest: LocalServerManifest? = nil, trigger: LocalServerStartTrigger = .user
+  ) async throws -> URL {
+    let tgt = try loopback(port)
+    runner.script(announces(port))
+    probe.answer(tgt, .ready(manifest))
+    await manager.startServer(trigger: trigger)
+    return tgt
   }
-
-  func cleanUp() {
-    try? FileManager.default.removeItem(at: root)
-  }
-}
-
-func announces(_ port: Int) -> FakeRunner.Behavior {
-  { process in process.print("Starting omnigent server on 127.0.0.1:\(port)") }
-}
-
-func loopback(_ port: Int) throws -> URL {
-  guard let url = LocalServerEndpoint.loopbackURL(port: port) else {
-    throw FixtureError(description: "bad port \(port)")
-  }
-  return url
-}
-
-@MainActor
-func waitUntil(within duration: Duration, _ condition: () -> Bool) async {
-  _ = await MainLoop.waitUntil(timeout: duration, condition)
 }
 
 final class LoopbackStub: Sendable {
   struct Reply: Sendable {
-    var status: Int
-    var body = ""
-    var headers: [String: String] = [:]
+    let status: Int
+    let body: String
+    let location: String?
+    init(_ status: Int, _ body: String = "", _ location: String? = nil) {
+      (self.status, self.body, self.location) = (status, body, location)
+    }
   }
-
-  private let listener: NWListener
+  let listener: NWListener
   let port: Int
-
+  let url: URL
   init(_ replies: [String: Reply]) async throws {
-    let parameters = NWParameters.tcp
-    parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
-    listener = try NWListener(using: parameters)
-    listener.newConnectionHandler = { connection in Self.serve(connection, replies: replies) }
-    let ready = AsyncStream<Int>.makeStream()
-    let listener = listener
-    listener.stateUpdateHandler = { state in
-      if case .ready = state {
-        ready.continuation.yield(Int(listener.port?.rawValue ?? 0))
-        ready.continuation.finish()
+    let params = NWParameters.tcp
+    params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+    let sock = try NWListener(using: params)
+    listener = sock
+    sock.newConnectionHandler = { conn in
+      conn.start(queue: .global())
+      conn.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { data, _, _, _ in
+        let req = data.flatMap { String(bytes: $0, encoding: .utf8) } ?? ""
+        let path = req.split(separator: " ").dropFirst().first.map(String.init) ?? ""
+        let rep = replies[path] ?? Reply(404)
+        let hdr = rep.location.map { "Location: \($0)\r\n" } ?? ""
+        let raw = Data(
+          ("HTTP/1.1 \(rep.status) OK\r\nContent-Length: \(rep.body.utf8.count)\r\n"
+            + "Connection: close\r\n\(hdr)\r\n" + rep.body).utf8)
+        conn.send(content: raw, completion: .contentProcessed { _ in conn.cancel() })
       }
     }
-    listener.start(queue: DispatchQueue(label: "loopback-stub"))
-    var bound = 0
-    for await value in ready.stream { bound = value }
-    port = bound
-  }
-
-  var url: URL {
-    get throws { try OmnigentDesktopTests.url("http://127.0.0.1:\(port)") }
-  }
-
-  func stop() { listener.cancel() }
-
-  private static func serve(_ connection: NWConnection, replies: [String: Reply]) {
-    connection.start(queue: DispatchQueue(label: "loopback-stub-connection"))
-    connection.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { data, _, _, _ in
-      let request = data.flatMap { String(bytes: $0, encoding: .utf8) } ?? ""
-      let path = request.split(separator: " ").dropFirst().first.map(String.init) ?? ""
-      let reply = replies[path] ?? Reply(status: 404)
-      guard reply.status != 0 else {
-        connection.cancel()
-        return
+    let bound = await withCheckedContinuation { (cont: CheckedContinuation<Int, Never>) in
+      let done = Mutex(false)
+      sock.stateUpdateHandler = { state in
+        guard case .ready = state else { return }
+        if done.withLock({ cur in
+          defer { cur = true }
+          return !cur
+        }) {
+          cont.resume(returning: Int(sock.port?.rawValue ?? 0))
+        }
       }
-      let headers = reply.headers.map { "\($0.key): \($0.value)\r\n" }.joined()
-      let head =
-        "HTTP/1.1 \(reply.status) Status\r\nContent-Length: \(reply.body.utf8.count)\r\n"
-        + "Connection: close\r\n\(headers)\r\n"
-      connection.send(
-        content: Data((head + reply.body).utf8),
-        completion: .contentProcessed { _ in connection.cancel() })
+      sock.start(queue: .global())
     }
+    (port, url) = (bound, try OmnigentDesktopTests.url("http://127.0.0.1:\(bound)"))
   }
+  deinit { listener.cancel() }
 }

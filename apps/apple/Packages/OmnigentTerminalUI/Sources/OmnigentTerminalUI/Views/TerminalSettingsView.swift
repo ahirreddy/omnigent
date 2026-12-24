@@ -2,11 +2,9 @@ public import OmnigentPlatform
 
 #if os(macOS)
   public import AppKit
-  private typealias TerminalControl = NSControl
   private typealias ColorWell = NSColorWell
 #else
   public import UIKit
-  private typealias TerminalControl = UIControl
   private typealias ColorWell = UIColorWell
 #endif
 
@@ -74,13 +72,7 @@ public final class TerminalSettingsView: NativeLayoutView {
     attachmentDidChange = { [weak self] attached in
       if attached { self?.loadFamilies() }
     }
-    #if os(iOS)
-      registerForTraitChanges([
-        UITraitPreferredContentSizeCategory.self, UITraitUserInterfaceStyle.self,
-      ]) { (view: Self, _) in
-        view.refresh()
-      }
-    #endif
+    onAppearanceChange { [weak self] in self?.refresh() }
     installControls()
     refresh()
     defaultsObservation = NativeDefaultsObservation(.standard) { [weak self] in
@@ -111,13 +103,6 @@ public final class TerminalSettingsView: NativeLayoutView {
     scroll.place(in: rect)
   }
 
-  #if os(macOS)
-    public override func viewDidChangeEffectiveAppearance() {
-      super.viewDidChangeEffectiveAppearance()
-      update(in: context)
-    }
-  #endif
-
   private func installControls() {
     heading("Appearance")
     add("Preset", "settings.terminal-preset", preset)
@@ -133,14 +118,14 @@ public final class TerminalSettingsView: NativeLayoutView {
     heading("Clipboard")
     add("Copying from terminals", "settings.terminal-clipboard", clipboard)
     note(
-      "Allowing copying also lets terminal programs silently replace your clipboard with text or commands you didn\u{2019}t intend to paste."
-    )
+      "Allowing copying also lets terminal programs silently replace your clipboard with text "
+        + "or commands you didn\u{2019}t intend to paste.")
     heading("Colors")
     form.addSubview(palette)
     heading("Ghostty configuration")
     note(
-      "Local overrides take precedence over the controls above. Enter one setting per line, such as font-size = 15. Apply or revert your draft to edit colors."
-    )
+      "Local overrides take precedence over the controls above. Enter one setting per line, "
+        + "such as font-size = 15. Apply or revert your draft to edit colors.")
     form.addSubview(overrides)
     message.textColor = .systemOrange
     form.addSubview(message)
@@ -148,7 +133,8 @@ public final class TerminalSettingsView: NativeLayoutView {
   }
 
   private func note(_ text: String) {
-    form.addSubview(NativeLabel(text, font: .preferredFont(forTextStyle: .caption1), secondary: true))
+    form.addSubview(
+      NativeLabel(text, font: .preferredFont(forTextStyle: .caption1), secondary: true))
   }
 
   private func heading(_ title: String) {
@@ -158,7 +144,7 @@ public final class TerminalSettingsView: NativeLayoutView {
   }
 
   private func add(
-    _ label: String, _ identifier: String, _ control: TerminalControl,
+    _ label: String, _ identifier: String, _ control: NativeControl,
     companion: NativeChoicePicker? = nil
   ) {
     let setting = TerminalSetting(
@@ -194,11 +180,7 @@ public final class TerminalSettingsView: NativeLayoutView {
 
   private func revealError() {
     guard !message.isHidden else { return }
-    #if os(macOS)
-      layoutSubtreeIfNeeded()
-    #else
-      layoutIfNeeded()
-    #endif
+    layoutNow()
     scroll.reveal(message)
   }
 
@@ -275,9 +257,14 @@ public final class TerminalSettingsView: NativeLayoutView {
     }
   }
 
+  private func bindIndex(
+    _ picker: NativeChoicePicker, _ action: @escaping @MainActor (Int) -> Void
+  ) {
+    picker.onSelect = { id in if let index = Int(id) { action(index) } }
+  }
+
   private func configureActions() {
-    preset.onSelect = { [weak self] id in
-      guard let index = Int(id) else { return }
+    bindIndex(preset) { [weak self] index in
       self?.edit { $0.applyPreset(TerminalPreset.allCases[index]) }
     }
     palette.onChange = { [weak self] slot, hex in
@@ -296,25 +283,20 @@ public final class TerminalSettingsView: NativeLayoutView {
         refresh()
       }
     }
-    overrides.onApply = { [weak self] draft in
-      self?.edit { $0.customConfig = draft }
-    }
+    overrides.onApply = { [weak self] draft in self?.edit { $0.customConfig = draft } }
     size.onChange = { [weak self] value in self?.edit { $0.fontSize = value } }
     blink.onChange = { [weak self] on in self?.edit { $0.cursorBlink = on } }
     #if os(macOS)
       optionAsAlt.onChange = { [weak self] on in self?.edit { $0.optionAsAlt = on } }
     #endif
-    font.onSelect = { [weak self] id in
-      guard let self, let index = Int(id) else { return }
-      let family = index == 0 ? nil : families[index - 1]
-      edit { $0.fontFamily = family }
+    bindIndex(font) { [weak self] index in
+      guard let self else { return }
+      edit { $0.fontFamily = index == 0 ? nil : self.families[index - 1] }
     }
-    history.onSelect = { [weak self] id in
-      guard let index = Int(id) else { return }
+    bindIndex(history) { [weak self] index in
       self?.edit { $0.scrollback = TerminalScrollback.allCases[index] }
     }
-    clipboard.onSelect = { [weak self] id in
-      guard let index = Int(id) else { return }
+    bindIndex(clipboard) { [weak self] index in
       let policy = TerminalClipboardPolicy.allCases[index]
       UserDefaults.standard.set(policy.rawValue, forKey: TerminalClipboardPolicy.key)
       self?.refresh()
@@ -341,25 +323,18 @@ public final class TerminalSettingsView: NativeLayoutView {
 
 // MARK: - Settings row
 
-/// A settings row that stacks the title and editor when they cannot fit side by side.
 private final class TerminalSetting: NativeLayoutView {
   let caption: NativeLabel
-  let control: TerminalControl
+  let control: NativeControl
   private let companion: NativeChoicePicker?
-  private let identifierKey: String
-  private let revealRow: (NativeView) -> Void
-  #if os(macOS)
-    private var reveal: AppKitSettingsRow?
-  #endif
+  private var reveal: NativeSettingsRowReveal?
 
   init(
-    _ title: String, identifier: String, control: TerminalControl,
+    _ title: String, identifier: String, control: NativeControl,
     companion: NativeChoicePicker? = nil, revealRow: @escaping (NativeView) -> Void
   ) {
     self.control = control
     self.companion = companion
-    self.identifierKey = identifier
-    self.revealRow = revealRow
     caption = NativeLabel(title, font: .preferredFont(forTextStyle: .body))
     super.init(frame: .zero)
     addSubview(caption)
@@ -369,33 +344,17 @@ private final class TerminalSetting: NativeLayoutView {
     caption.configureAccessibility(isElement: false)
     control.identify(identifier, label: title)
     companion?.identify(identifier + "-choices", label: title)
-    #if os(macOS)
-      reveal = AppKitSettingsRow(identifier, row: self, control: control)
-      attachmentDidChange = { [weak self] attached in
-        if attached { self?.reveal?.revealIfMounted() }
-      }
-    #endif
+    reveal = NativeSettingsRowReveal(identifier, row: self, control: control, reveal: revealRow)
+    attachmentDidChange = { [weak self] attached in
+      if attached { self?.reveal?.revealIfMounted() }
+    }
   }
 
   func update(_ context: NativeViewContext) {
     control.isEnabled = context.isEnabled
     companion?.isEnabled = context.isEnabled
-    #if os(macOS)
-      let color = reveal?.update(in: context) ?? .surfaceFill
-      setSurface(background: color, cornerRadius: 8)
-    #else
-      setSurface(
-        background: context.markedSettingsRow?.anchor == identifierKey
-          ? context.settingsMarkColor : .secondarySystemGroupedBackground, cornerRadius: 8)
-      if let request = context.requestedSettingsRow, request.anchor == identifierKey {
-        Task { @MainActor [weak self] in
-          guard let self, self.isAttachedToWindow else { return }
-          self.revealRow(self)
-          context.foundSettingsRow?.value = request
-          unsafe UIAccessibility.post(notification: .layoutChanged, argument: self.control)
-        }
-      }
-    #endif
+    let color = reveal?.update(in: context) ?? .groupedSurfaceFill
+    setSurface(background: color, cornerRadius: 8)
   }
 
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
@@ -469,11 +428,7 @@ extension TerminalAppearance {
     if usesP3 {
       return NativeColor(displayP3Red: red, green: green, blue: blue, alpha: 1)
     }
-    #if os(macOS)
-      return NSColor(srgbRed: red, green: green, blue: blue, alpha: 1)
-    #else
-      return UIColor(red: red, green: green, blue: blue, alpha: 1)
-    #endif
+    return .sRGB(red: red, green: green, blue: blue)
   }
 
   func hex(for color: NativeColor) -> String? {
@@ -490,7 +445,6 @@ extension TerminalAppearance {
   }
 }
 
-/// Each well edits the matching Ghostty directive. The same slots drive the reset action.
 private final class TerminalPaletteView: NativeLayoutView {
   private var wells: [TerminalColorSlot: ColorWell] = [:]
   private var labels: [TerminalColorSlot: NativeLabel] = [:]
@@ -621,7 +575,6 @@ private final class TerminalPaletteView: NativeLayoutView {
 
 // MARK: - Config editor
 
-/// Keep an invalid or unfinished draft out of both the running terminals and UserDefaults.
 final class TerminalConfigEditor: NativeLayoutView {
   #if os(macOS)
     private let scroll = NSTextView.scrollableTextView()
@@ -685,12 +638,10 @@ final class TerminalConfigEditor: NativeLayoutView {
       editor.smartDashesType = .no
       editor.spellCheckingType = .no
       editor.identify("settings.terminal-config", label: "Ghostty configuration")
-      registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: Self, _) in
-        view.styleEditor()
-      }
       name = UITextView.textDidChangeNotification
     #endif
     styleEditor()
+    onAppearanceChange { [weak self] in self?.styleEditor() }
     apply.onPress = { [weak self] in
       guard let self, self.enabled, self.isDirty else { return }
       self.onApply?(self.draft)
@@ -734,20 +685,13 @@ final class TerminalConfigEditor: NativeLayoutView {
       scroll.setSurface(border: .separator, borderWidth: 1, cornerRadius: 8)
     #else
       editor.setSurface(
-        background: .secondarySystemGroupedBackground, border: .separator, borderWidth: 1,
-        cornerRadius: 8)
+        background: .groupedSurfaceFill, border: .separator, borderWidth: 1, cornerRadius: 8)
     #endif
   }
 
-  #if os(macOS)
-    override func viewDidChangeEffectiveAppearance() {
-      super.viewDidChangeEffectiveAppearance()
-      styleEditor()
-    }
-  #endif
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    CGSize(width: limit.width ?? bounds.width, height: 156 + max(44, apply.contentSizeThatFits().height))
+    let buttonHeight = max(44, apply.contentSizeThatFits().height)
+    return CGSize(width: limit.width ?? bounds.width, height: 156 + buttonHeight)
   }
 
   override func arrange(in rect: CGRect) {

@@ -395,19 +395,18 @@ mod tests {
 
     fn envelopes(path: &str) -> Vec<(u16, String)> {
         let text = fixture(path);
-        let values: Vec<Value> = if std::path::Path::new(path)
+        let vals: Vec<Value> = if std::path::Path::new(path)
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl"))
         {
             text.lines()
-                .filter(|line| !line.trim().is_empty())
-                .map(|line| serde_json::from_str(line).unwrap())
+                .filter(|l| !l.trim().is_empty())
+                .map(|l| serde_json::from_str(l).unwrap())
                 .collect()
         } else {
             vec![serde_json::from_str(&text).unwrap()]
         };
-        values
-            .iter()
+        vals.iter()
             .map(|v| {
                 (
                     u16::try_from(v["status"].as_u64().unwrap()).unwrap(),
@@ -417,9 +416,9 @@ mod tests {
             .collect()
     }
 
-    fn script(transport: &ScriptedTransport, path: &str) {
-        for (status, body) in envelopes(path) {
-            transport.json(status, &body);
+    fn script(t: &ScriptedTransport, path: &str) {
+        for (s, b) in envelopes(path) {
+            t.json(s, &b);
         }
     }
 
@@ -433,185 +432,153 @@ mod tests {
     }
 
     #[test]
-    fn local_connect_verifies_identity_and_fails_closed_on_unsupported_or_missing() {
-        let transport = ScriptedTransport::new();
-        script(
-            &transport,
-            "sessions/LocalServerSessionClient--_shared--info.json",
-        );
-        script(
-            &transport,
-            "sessions/LocalServerSessionClient--_shared--me.json",
-        );
-        let endpoint = ServerEndpoint::new("http://127.0.0.1:6767").unwrap();
-        let mut conn = HostedConnection::new(endpoint.clone(), None, None).unwrap();
-        let info = block_on(conn.connect(&transport)).unwrap();
+    fn local_connect_and_fail_closed_cases() {
+        use HostedAuthError as E;
+
+        let t = ScriptedTransport::new();
+        script(&t, "sessions/LocalServerSessionClient--_shared--info.json");
+        script(&t, "sessions/LocalServerSessionClient--_shared--me.json");
+        let ep = ServerEndpoint::new("http://127.0.0.1:6767").unwrap();
+        let mut conn = HostedConnection::new(ep.clone(), None, None).unwrap();
+        let info = block_on(conn.connect(&t)).unwrap();
         assert_eq!(
             (info.base_url.as_str(), info.user_id.as_str()),
             ("http://127.0.0.1:6767", "local")
         );
         assert_eq!(
             conn.rotate_bearer(SecretString::new("t")),
-            Err(HostedAuthError::UnsupportedAuthentication)
+            Err(E::UnsupportedAuthentication)
         );
 
-        for (status, body) in envelopes(
+        for (st, body) in envelopes(
             "sessions/LocalServerSessionClient--UnsupportedAuthenticationFailsClosed.jsonl",
         ) {
             let t = ScriptedTransport::new();
-            t.json(status, &body);
-            let mut c = HostedConnection::new(endpoint.clone(), None, None).unwrap();
-            assert_eq!(
-                block_on(c.connect(&t)),
-                Err(HostedAuthError::UnsupportedAuthentication)
-            );
+            t.json(st, &body);
+            let mut c = HostedConnection::new(ep.clone(), None, None).unwrap();
+            assert_eq!(block_on(c.connect(&t)), Err(E::UnsupportedAuthentication));
         }
-        for (status, body) in envelopes(
+        for (st, body) in envelopes(
             "sessions/LocalServerSessionClient--MissingOrDifferentIdentityFailsClosed.jsonl",
         ) {
             let t = ScriptedTransport::new();
             script(&t, "sessions/LocalServerSessionClient--_shared--info.json");
-            t.json(status, &body);
-            let mut c = HostedConnection::new(endpoint.clone(), None, None).unwrap();
-            assert_eq!(
-                block_on(c.connect(&t)),
-                Err(HostedAuthError::IdentityUnavailable)
-            );
+            t.json(st, &body);
+            let mut c = HostedConnection::new(ep.clone(), None, None).unwrap();
+            assert_eq!(block_on(c.connect(&t)), Err(E::IdentityUnavailable));
         }
     }
 
     #[test]
-    fn hosted_connect_scopes_to_mount_requires_bearer_and_rejects_single_user_fallback() {
-        let transport = ScriptedTransport::new();
-        script(
-            &transport,
-            "sessions/HostedServerAuthentication--_shared--hosted-configure.jsonl",
-        );
+    fn hosted_connect_mount_scoping_and_fallbacks() {
+        use HostedAuthError as E;
+
+        let t = ScriptedTransport::new();
+        let cfg = "sessions/HostedServerAuthentication--_shared--hosted-configure.jsonl";
+        script(&t, cfg);
         let mut conn = HostedConnection::new(hosted(), bearer(), Some("alice".into())).unwrap();
-        let info = block_on(conn.connect(&transport)).unwrap();
-        assert_eq!(info.scope, hosted().identity_scope("alice"));
-        block_on(conn.get_json(&transport, "/v1/sessions", &[])).unwrap();
-        for request in transport.take() {
+        assert_eq!(
+            block_on(conn.connect(&t)).unwrap().scope,
+            hosted().identity_scope("alice")
+        );
+        block_on(conn.get_json(&t, "/v1/sessions", &[])).unwrap();
+        let auth = format!("Bearer {TOKEN}");
+        for req in t.take() {
             assert_eq!(
-                header(&request, "Authorization"),
-                Some(format!("Bearer {TOKEN}").as_str())
+                (header(&req, "Authorization"), header(&req, "Cookie")),
+                (Some(auth.as_str()), None)
             );
-            assert_eq!(header(&request, "Cookie"), None);
-            assert!(
-                url::Url::parse(&request.url)
-                    .unwrap()
-                    .path()
-                    .starts_with(MOUNT)
-            );
+            assert!(url::Url::parse(&req.url).unwrap().path().starts_with(MOUNT));
         }
 
-        // Missing bearer fails closed; single-user fallback is never mistaken for bearer auth.
-        let t = ScriptedTransport::new();
-        script(
-            &t,
-            "sessions/HostedServerAuthentication--_shared--hosted-configure.jsonl",
-        );
+        let t1 = ScriptedTransport::new();
+        script(&t1, cfg);
+        let mut c1 = HostedConnection::new(hosted(), None, None).unwrap();
         assert_eq!(
-            block_on(
-                HostedConnection::new(hosted(), None, None)
-                    .unwrap()
-                    .connect(&t)
-            ),
-            Err(HostedAuthError::Unauthorized { reason: None })
+            block_on(c1.connect(&t1)),
+            Err(E::Unauthorized { reason: None })
         );
-        let t = ScriptedTransport::new();
+
+        let t2 = ScriptedTransport::new();
         script(
-            &t,
+            &t2,
             "sessions/HostedServerAuthentication--HostedSingleUserFallbackIsNotMistakenForBearerAuthentication.json",
         );
-        assert_eq!(
-            block_on(
-                HostedConnection::new(hosted(), bearer(), None)
-                    .unwrap()
-                    .connect(&t)
-            ),
-            Err(HostedAuthError::UnsupportedAuthentication)
-        );
+        let mut c2 = HostedConnection::new(hosted(), bearer(), None).unwrap();
+        assert_eq!(block_on(c2.connect(&t2)), Err(E::UnsupportedAuthentication));
     }
 
     #[test]
-    fn bearer_rotation_401_revocation_and_disconnect_generation() {
-        let transport = ScriptedTransport::new();
-        transport
-            .json(200, r#"{"single_user":false,"accounts_enabled":false}"#)
+    fn rotation_revocation_and_identity_pinning() {
+        use HostedAuthError as E;
+
+        let t = ScriptedTransport::new();
+        t.json(200, r#"{"single_user":false,"accounts_enabled":false}"#)
             .json(200, r#"{"user_id":"alice"}"#)
             .json(401, "{}");
         let mut conn = HostedConnection::new(hosted(), bearer(), None).unwrap();
         assert_eq!(
             conn.rotate_bearer(SecretString::new("renewed")),
-            Err(HostedAuthError::NotConnected)
+            Err(E::NotConnected)
         );
-        block_on(conn.connect(&transport)).unwrap();
-        let generation = conn.generation();
+        block_on(conn.connect(&t)).unwrap();
+        let epoch = conn.generation();
         assert_eq!(
             conn.rotate_bearer(SecretString::new("bad token")),
-            Err(HostedAuthError::Unauthorized { reason: None })
+            Err(E::Unauthorized { reason: None })
         );
         conn.rotate_bearer(SecretString::new("renewed")).unwrap();
-        assert_eq!(conn.generation(), generation);
+        assert_eq!(conn.generation(), epoch);
         assert_eq!(
-            conn.authorization().map(|v| v.expose().to_owned()),
-            Some("Bearer renewed".to_owned())
+            conn.authorization()
+                .map(|v| v.expose().to_owned())
+                .as_deref(),
+            Some("Bearer renewed")
         );
-
-        // 401 revokes connection so subsequent reads fail without network traffic.
         assert_eq!(
-            block_on(conn.get_json(&transport, "/v1/sessions", &[])),
-            Err(HostedAuthError::Unauthorized { reason: None })
+            block_on(conn.get_json(&t, "/v1/sessions", &[])),
+            Err(E::Unauthorized { reason: None })
         );
         assert!(!conn.is_connected());
         assert_eq!(
-            block_on(conn.get_json(&transport, "/v1/sessions", &[])),
-            Err(HostedAuthError::NotConnected)
+            block_on(conn.get_json(&t, "/v1/sessions", &[])),
+            Err(E::NotConnected)
         );
-
         conn.disconnect();
-        assert_ne!(conn.generation(), generation);
-    }
+        assert_ne!(conn.generation(), epoch);
 
-    #[test]
-    fn expected_identity_and_reconnect_pinning_reject_account_mismatch() {
-        assert_eq!(
-            HostedConnection::new(hosted(), bearer(), Some("  ".into())).map(|_| ()),
-            Err(HostedAuthError::IdentityUnavailable)
-        );
-        let transport = ScriptedTransport::new();
-        transport
-            .json(200, r#"{"single_user":false,"accounts_enabled":false}"#)
+        let blank = HostedConnection::new(hosted(), bearer(), Some("  ".into())).map(|_| ());
+        assert_eq!(blank, Err(E::IdentityUnavailable));
+        let tp = ScriptedTransport::new();
+        tp.json(200, r#"{"single_user":false,"accounts_enabled":false}"#)
             .json(200, r#"{"user_id":"alice"}"#)
             .json(200, r#"{"single_user":false,"accounts_enabled":false}"#)
             .json(200, r#"{"user_id":"bob"}"#);
-        let mut conn = HostedConnection::new(hosted(), bearer(), None).unwrap();
-        block_on(conn.connect(&transport)).unwrap();
+        let mut pin = HostedConnection::new(hosted(), bearer(), None).unwrap();
+        block_on(pin.connect(&tp)).unwrap();
+        assert_eq!(block_on(pin.connect(&tp)), Err(E::IdentityMismatch));
         assert_eq!(
-            block_on(conn.connect(&transport)),
-            Err(HostedAuthError::IdentityMismatch)
-        );
-        assert_eq!(
-            block_on(conn.get_json(&transport, "/v1/sessions", &[])),
-            Err(HostedAuthError::NotConnected)
+            block_on(pin.get_json(&tp, "/v1/sessions", &[])),
+            Err(E::NotConnected)
         );
     }
 
     #[test]
-    fn databricks_org_scoping_and_read_error_mapping() {
+    fn databricks_org_routing_and_http_errors() {
+        use HostedAuthError as E;
+
         let root = format!("https://fixture.cloud.{WORKSPACE_DOMAIN}:8443{MOUNT}");
         let ep1 = ServerEndpoint::new(&format!("{root}?o=123")).unwrap();
         let ep2 = ServerEndpoint::new(&format!("{root}?o=456")).unwrap();
-        let t1 = ScriptedTransport::new();
-        let t2 = ScriptedTransport::new();
+        let (t1, t2) = (ScriptedTransport::new(), ScriptedTransport::new());
         script(&t1, "sessions/DatabricksRouting--_shared--configure.jsonl");
         script(&t2, "sessions/DatabricksRouting--_shared--configure.jsonl");
-        let mut first = HostedConnection::new(ep1, bearer(), None).unwrap();
-        let mut second = HostedConnection::new(ep2, bearer(), None).unwrap();
-        let info1 = block_on(first.connect(&t1)).unwrap();
-        let info2 = block_on(second.connect(&t2)).unwrap();
-        assert_ne!(info1.scope, info2.scope);
+        let mut c1 = HostedConnection::new(ep1, bearer(), None).unwrap();
+        let mut c2 = HostedConnection::new(ep2, bearer(), None).unwrap();
+        assert_ne!(
+            block_on(c1.connect(&t1)).unwrap().scope,
+            block_on(c2.connect(&t2)).unwrap().scope
+        );
         for req in t1.take() {
             assert_eq!(header(&req, DATABRICKS_ORG_HEADER), Some("123"));
             assert!(
@@ -621,20 +588,16 @@ mod tests {
                     .any(|(k, _)| k == "o")
             );
         }
-
         t1.json(403, "{}").json(500, "{}").json(200, "not json");
-        assert!(first.websocket_url("/v1/x", &[]).is_ok());
+        assert!(c1.websocket_url("/v1/x", &[]).is_ok());
+        assert_eq!(block_on(c1.get_json(&t1, "/v1/x", &[])), Err(E::Forbidden));
         assert_eq!(
-            block_on(first.get_json(&t1, "/v1/x", &[])),
-            Err(HostedAuthError::Forbidden)
-        );
-        assert_eq!(
-            block_on(first.get_json(&t1, "/v1/x", &[])),
-            Err(HostedAuthError::HttpStatus { status: 500 })
+            block_on(c1.get_json(&t1, "/v1/x", &[])),
+            Err(E::HttpStatus { status: 500 })
         );
         assert!(matches!(
-            block_on(first.get_json(&t1, "/v1/x", &[])),
-            Err(HostedAuthError::MalformedResponse { .. })
+            block_on(c1.get_json(&t1, "/v1/x", &[])),
+            Err(E::MalformedResponse { .. })
         ));
     }
 }

@@ -3,8 +3,7 @@ internal import CoreText
 public import Foundation
 internal import ImageIO
 
-/// The Browser design tools: Annotate (pick an element, say what should change) and Draw (mark
-/// up the page and send a screenshot).
+/// Browser design tools: Annotate (element picker) and Draw (screenshot markup).
 nonisolated public enum BrowserDesignTool: String, CaseIterable, Hashable, Sendable {
   /// Pick an element and describe a change.
   case annotate
@@ -207,7 +206,6 @@ nonisolated public struct BrowserDesignMark: Hashable, Sendable {
     return points.contains { $0 != first }
   }
 
-  /// The mark with each point moved by `move`.
   func mapped(_ move: (CGPoint) -> CGPoint) -> Self {
     var mark = self
     mark.points = points.map(move)
@@ -248,8 +246,7 @@ nonisolated public struct BrowserDesignRequest: Hashable, Sendable {
   /// A one-line name for lists: `Annotate p "Hello"`, or `Draw: the note`.
   public var label: String {
     switch content {
-    case .element(let element, _):
-      return "Annotate \(element.shortName)"
+    case .element(let element, _): return "Annotate \(element.shortName)"
     case .drawing(let note, let marks):
       let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
       return "Draw: \(trimmed.isEmpty ? (marks == 1 ? "1 mark" : "\(marks) marks") : trimmed)"
@@ -274,8 +271,7 @@ nonisolated public struct BrowserDesignNotice: Hashable, Sendable, Identifiable 
   }
 }
 
-/// Where the visible page sits in its document, as the page reads it. Draw keeps its marks in
-/// the page's CSS pixels, as the web's do, so they scroll with the page and scale with its zoom.
+/// Where the visible page sits in its document, as the page reads it.
 nonisolated public struct BrowserDesignViewport: Hashable, Sendable {
   /// The visible area's top left, in the document's CSS pixels.
   public var origin: CGPoint
@@ -305,28 +301,22 @@ nonisolated public struct BrowserDesignViewport: Hashable, Sendable {
     return CGPoint(x: (page.x - origin.x) * factor, y: (page.y - origin.y) * factor)
   }
 
-  /// Maps page CSS pixels into a space `targetWidth` wide over the same visible area, a view's
-  /// points or a screenshot's pixels, from its top left.
+  /// Maps CSS pixels into a `targetWidth`-wide top-left coordinate space.
   public func transform(toWidth targetWidth: CGFloat) -> CGAffineTransform {
     let factor = width > 0 ? targetWidth / width : 1
     return CGAffineTransform(scaleX: factor, y: factor).translatedBy(x: -origin.x, y: -origin.y)
   }
 
-  /// `page` drawn under `old`, moved to show at the same place under this viewport.
   func rebased(_ page: CGPoint, from old: Self) -> CGPoint {
     pagePoint(old.viewPoint(page, viewWidth: 1), viewWidth: 1)
   }
 
-  /// The script answering with the visible area: JSON `{ x, y, width }` in CSS pixels. A pinch
-  /// shows the visual viewport, narrower than the layout's.
   static let script = """
     (() => { const v = window.visualViewport; const pinched = !!v && v.scale > 1.001; \
     return JSON.stringify({ x: v ? v.pageLeft : window.scrollX, \
     y: v ? v.pageTop : window.scrollY, width: pinched ? v.width : window.innerWidth }); })()
     """
 
-  /// The script's answer, checked: it is the page's data.
-  /// - Throws: `BrowserError.scriptFailed` for an answer that isn't the script's.
   static func viewport(from answer: BrowserScriptValue) throws(BrowserError) -> Self {
     guard let json = answer.stringValue,
       case .object(let fields) = try BrowserScriptValue(jsonData: Data(json.utf8)),
@@ -338,18 +328,14 @@ nonisolated public struct BrowserDesignViewport: Hashable, Sendable {
   }
 }
 
-/// Draws Draw's marks, for the live overlay and the screenshot alike, so what is sent is drawn
-/// exactly as it was shown (the web's `drawShape`).
+/// Renders Draw marks identically onto both the live overlay and exported screenshots.
 nonisolated public enum BrowserDesignMarkDrawing {
-  /// A mark's stroke width, in points.
   static let lineWidth: CGFloat = 3
-  /// An arrow head's side, in points, and its angle off the shaft.
   static let arrowHead: CGFloat = 14
   static let arrowAngle: CGFloat = 0.5
-  /// A text mark's size, in points.
   static let textSize: CGFloat = 18
 
-  /// Draws `marks` (oldest first) in `context`, whose coordinates are points from top left (y down).
+  /// Draws `marks` (oldest first) in `context` using top-left point coordinates.
   public static func draw(_ marks: [BrowserDesignMark], in context: CGContext) {
     for mark in marks { draw(mark, in: context) }
   }
@@ -369,8 +355,7 @@ nonisolated public enum BrowserDesignMarkDrawing {
     context.setLineJoin(.round)
     context.beginPath()
     switch mark.kind {
-    case .pen:
-      context.addLines(between: mark.points)
+    case .pen: context.addLines(between: mark.points)
     case .rectangle:
       context.addRect(
         CGRect(x: start.x, y: start.y, width: end.x - start.x, height: end.y - start.y))
@@ -383,14 +368,11 @@ nonisolated public enum BrowserDesignMarkDrawing {
           y: end.y - arrowHead * sin(angle + side * arrowAngle))
         context.addLines(between: [end, barb])
       }
-    case .text:
-      break
+    case .text: break
     }
     context.strokePath()
   }
 
-  /// Words with a contrasting halo, so they read over any part of the page; `point` is the
-  /// middle of their left edge.
   private static func drawText(
     _ text: String, color: BrowserDesignMarkColor, at point: CGPoint, in context: CGContext
   ) {
@@ -419,7 +401,6 @@ nonisolated public enum BrowserDesignMarkDrawing {
     CTLineDraw(line, context)
   }
 
-  /// The system font, semibold (weight 0.3 on Core Text's scale).
   private static var font: CTFont {
     let base =
       CTFontCreateUIFontForLanguage(.system, textSize, nil)
@@ -431,16 +412,10 @@ nonisolated public enum BrowserDesignMarkDrawing {
   }
 }
 
-/// The tools' screenshots, from a snapshot of the page alone: Annotate's of the element it
-/// picked, and Draw's with the marks drawn on.
 nonisolated enum BrowserDesignCapture {
-  /// The margin round a picked element's screenshot, in CSS pixels.
   static let padding: CGFloat = 8
-  /// The largest image a message may carry (the server's limit for images).
   static let maxPNGBytes = 5 * 1024 * 1024
 
-  /// Decodes a PNG snapshot.
-  /// - Throws: `BrowserError.snapshotFailed` for data that isn't an image.
   static func image(fromPNG data: Data) throws(BrowserError) -> CGImage {
     guard let source = CGImageSourceCreateWithData(data as CFData, nil),
       let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
@@ -448,9 +423,6 @@ nonisolated enum BrowserDesignCapture {
     return image
   }
 
-  /// The pixels to crop for an element at `rect` (CSS pixels) from an image of `imageSize`
-  /// showing a `viewport` (CSS pixels): the element and its margin, inside the image.
-  /// - Throws: `BrowserError.snapshotFailed` when none of it is on screen.
   static func elementCrop(_ rect: CGRect, viewport: CGSize, imageSize: CGSize) throws(BrowserError)
     -> CGRect
   {
@@ -472,8 +444,6 @@ nonisolated enum BrowserDesignCapture {
     return inside
   }
 
-  /// The element's screenshot as PNG.
-  /// - Throws: `BrowserError.snapshotFailed` when it is off screen or can't be encoded.
   static func elementPNG(snapshot: CGImage, hit: BrowserDesignHit) throws(BrowserError) -> Data {
     let size = CGSize(width: snapshot.width, height: snapshot.height)
     let crop = try elementCrop(hit.rect, viewport: hit.viewport, imageSize: size)
@@ -483,9 +453,6 @@ nonisolated enum BrowserDesignCapture {
     return try pngData(cropped)
   }
 
-  /// The page's snapshot with `marks` (in the page's CSS pixels) drawn on where `viewport`, the
-  /// visible area the snapshot shows, puts them, as PNG.
-  /// - Throws: `BrowserError.snapshotFailed` when it can't be drawn or encoded.
   static func drawingPNG(
     snapshot: CGImage, marks: [BrowserDesignMark], viewport: BrowserDesignViewport
   ) throws(BrowserError) -> Data {
@@ -506,8 +473,6 @@ nonisolated enum BrowserDesignCapture {
     return try pngData(image)
   }
 
-  /// `image` as PNG, halved until it fits ``maxPNGBytes``.
-  /// - Throws: `BrowserError.snapshotFailed` when it can't be encoded, or is still too large.
   static func pngData(_ image: CGImage, limit: Int = maxPNGBytes) throws(BrowserError) -> Data {
     var current = image
     while true {
@@ -554,17 +519,9 @@ nonisolated enum BrowserDesignCapture {
   }
 }
 
-/// Annotate's element picker: the page script that finds the element under a point, and the
-/// check of its answer. Ported from the web's `designToolsPage.mjs`; the script is built from
-/// checked numbers only, and everything it returns is the page's data, so it is validated.
 nonisolated enum BrowserDesignPicker {
-  /// The longest a field of the answer may be; the script sends 200 characters of text, but a
-  /// page running the script in its own world could send more.
   static let fieldLimit = 1000
 
-  /// The script answering with the element at a point given as a fraction of the viewport
-  /// (`0...1` each way): JSON `{ element, rect, viewport, key }`, or JSON `null`. Fractions
-  /// keep the point right at any page zoom.
   static func script(at fraction: CGPoint) -> String? {
     guard fraction.x.isFinite, fraction.y.isFinite else { return nil }
     let fractionX = min(max(Double(fraction.x), 0), 1)
@@ -581,7 +538,6 @@ nonisolated enum BrowserDesignPicker {
       """
   }
 
-  /// `describe(el)`: what the messages say about an element.
   private static let describe =
     "const describe = (el) => { "
     + "const classes = typeof el.className === 'string' && el.className.trim() "
@@ -592,21 +548,17 @@ nonisolated enum BrowserDesignPicker {
     + "ariaLabel: el.getAttribute('aria-label') || '', "
     + "role: el.getAttribute('role') || '' }; }; "
 
-  /// `keyOf(el)`: the same key for an element each time and never another's.
   private static let keyOf =
     "const keyOf = (el) => { const keys = window.omnigentElementKeys || "
     + "(window.omnigentElementKeys = new WeakMap()); let key = keys.get(el); "
     + "if (!key) { window.omnigentElementNext = (window.omnigentElementNext || 0) + 1; "
     + "key = 'e' + window.omnigentElementNext; keys.set(el, key); } return key; }; "
 
-  /// `at(x, y)`: the element at a viewport point, inside any open shadow roots there.
   private static let deepAt =
     "const at = (x, y) => { let el = document.elementFromPoint(x, y); "
     + "while (el && el.shadowRoot) { const inner = el.shadowRoot.elementFromPoint(x, y); "
     + "if (!inner || inner === el) break; el = inner; } return el; }; "
 
-  /// The script's answer, checked: `nil` for JSON `null`.
-  /// - Throws: `BrowserError.scriptFailed` for an answer that isn't the picker's.
   static func hit(from answer: BrowserScriptValue) throws(BrowserError) -> BrowserDesignHit? {
     guard let json = answer.stringValue else {
       throw .scriptFailed(message: "The element picker gave no answer.")
@@ -616,9 +568,7 @@ nonisolated enum BrowserDesignPicker {
     guard case .object(let fields) = value, case .object(let element)? = fields["element"],
       let rect = Self.rect(fields["rect"]), let viewport = Self.size(fields["viewport"]),
       viewport.width > 0, viewport.height > 0
-    else {
-      throw .scriptFailed(message: "The element picker's answer was malformed.")
-    }
+    else { throw .scriptFailed(message: "The element picker's answer was malformed.") }
     let field = { (name: String) in String((element[name]?.stringValue ?? "").prefix(fieldLimit)) }
     return BrowserDesignHit(
       element: BrowserDesignElement(
@@ -657,8 +607,5 @@ nonisolated enum BrowserDesignPicker {
 }
 
 nonisolated extension BrowserDesignHit {
-  /// Whether `other` is the same element, by its key and every field the messages read.
-  func isSameElement(as other: Self) -> Bool {
-    key == other.key && element == other.element
-  }
+  func isSameElement(as other: Self) -> Bool { key == other.key && element == other.element }
 }

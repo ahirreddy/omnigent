@@ -93,7 +93,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rarer_codes_have_their_own_sentences() {
+    fn descriptions_headlines_and_neutral_codes() {
         for (code, phrase) in [
             ("required_terminal_exited", "terminal exited"),
             ("connection_error", "connection to the agent dropped"),
@@ -107,13 +107,11 @@ mod tests {
             ("client_update_required", "too old"),
             ("output_limit_exceeded", "maximum output length"),
         ] {
-            let sentence = failure_description(code).unwrap();
-            assert!(sentence.contains(phrase), "{code}: {sentence}");
+            assert!(
+                failure_description(code).unwrap().contains(phrase),
+                "{code}"
+            );
         }
-    }
-
-    #[test]
-    fn the_runner_title_wins_then_the_code_then_a_generic_line() {
         assert_eq!(
             failure_headline(Some("Signed in"), "rate_limit_exceeded", false),
             "Signed in"
@@ -127,11 +125,8 @@ mod tests {
             "Something went wrong"
         );
         assert_eq!(failure_headline(None, "unheard_of", true), "Notice");
-    }
-
-    #[test]
-    fn spent_budgets_are_neutral() {
-        assert!(is_neutral_failure("budget_exhausted"));
-        assert!(!is_neutral_failure("runner_unavailable"));
+        assert!(
+            is_neutral_failure("budget_exhausted") && !is_neutral_failure("runner_unavailable")
+        );
     }
 }

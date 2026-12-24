@@ -9,19 +9,14 @@
   import AppKit
   import OmnigentGhosttyKit
 
-  /// The view a terminal surface renders into. libghostty makes it layer-hosting and attaches its
-  /// Metal (IOSurface) layer; this class feeds it input and size.
   final class TerminalSurfaceNSView: NSView, NSMenuItemValidation {
     weak var controller: TerminalSurfaceController?
 
-    /// Whether a `keyDown` is running `interpretKeyEvents`.
     var interpretingKeyDown = false
-    /// Text `interpretKeyEvents` committed during the current `keyDown`.
     var keyText: [String] = []
     var markedText = NSMutableAttributedString()
     var trackingArea: NSTrackingArea?
     var focused = false
-    /// Follows the window to another display.
     private var screenObserver: (any NSObjectProtocol)?
 
     override var acceptsFirstResponder: Bool { true }
@@ -58,8 +53,6 @@
       reportSize()
     }
 
-    /// Tells Ghostty which display the window is on, now and whenever the window moves to
-    /// another, so its display link paces frames to that display's refreshes.
     private func followScreen() {
       if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
       screenObserver = nil
@@ -144,8 +137,6 @@
       send(action, event: event, text: nil, composing: false)
     }
 
-    /// Lets Ghostty's keybindings (Cmd-C, Cmd-V, Cmd-F, Cmd-A, ...) see Command and Control
-    /// chords before AppKit turns them into menu commands or `doCommand(by:)`.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
       guard event.type == .keyDown, focused,
         !event.modifierFlags.isDisjoint(with: [.command, .control])
@@ -160,13 +151,11 @@
       return true
     }
 
-    /// Command-F alone.
     static func isFind(_ event: NSEvent) -> Bool {
       event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command
         && event.charactersIgnoringModifiers?.lowercased() == "f"
     }
 
-    /// Whether Ghostty's configuration binds this key, which leaves all others to the app's menus.
     func isBinding(_ event: NSEvent) -> Bool {
       guard let surface = unsafe controller?.surface else { return false }
       var key = unsafe event.ghosttyKeyEvent(GHOSTTY_ACTION_PRESS)
@@ -214,13 +203,9 @@
       return menu
     }
 
-    /// Copies the selection.
     @objc func copy(_ sender: Any?) { controller?.copy() }
-    /// Pastes the clipboard.
     @objc func paste(_ sender: Any?) { controller?.paste() }
-    /// Selects everything.
     @objc override func selectAll(_ sender: Any?) { controller?.selectAll() }
-    /// Opens the find bar.
     @objc func findTerminal(_ sender: Any?) { controller?.startSearch() }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
@@ -241,18 +226,14 @@
       }
     }
 
-    /// Sounds the bell. A test swaps it so a test run stays quiet.
     var ringBell: @MainActor () -> Void = NSSound.beep
 
-    /// macOS frames come from Ghostty's renderer thread; nothing to schedule.
     @discardableResult
     func requestRender() -> Bool { false }
 
-    /// Nothing to stop on macOS.
     func stopRendering() {}
   }
 
-  /// Mouse buttons, motion and scrolling.
   extension TerminalSurfaceNSView {
     override func updateTrackingAreas() {
       if let trackingArea { removeTrackingArea(trackingArea) }
@@ -345,7 +326,6 @@
     }
   }
 
-  /// IME support: marked text becomes Ghostty preedit; committed text is typed.
   extension TerminalSurfaceNSView: NSTextInputClient {
     func insertText(_ string: Any, replacementRange: NSRange) {
       let text: String
@@ -405,7 +385,6 @@
     }
   }
 
-  /// Ghostty modifier bits for AppKit flags.
   func ghosttyMods(_ flags: NSEvent.ModifierFlags) -> ghostty_input_mods_e {
     var mods = GHOSTTY_MODS_NONE.rawValue
     if flags.contains(.shift) { mods |= GHOSTTY_MODS_SHIFT.rawValue }
@@ -422,7 +401,6 @@
   }
 
   extension NSEvent {
-    /// A Ghostty key event without text. The caller sets `text` for the call's duration.
     func ghosttyKeyEvent(_ action: ghostty_input_action_e) -> ghostty_input_key_s {
       var key = unsafe ghostty_input_key_s()
       unsafe key.action = action
@@ -441,8 +419,6 @@
       return unsafe key
     }
 
-    /// The event's text for Ghostty: control characters are left to Ghostty's own encoder, and
-    /// function-key private-use characters are dropped.
     var ghosttyCharacters: String? {
       guard let characters else { return nil }
       if characters.count == 1, let scalar = characters.unicodeScalars.first {

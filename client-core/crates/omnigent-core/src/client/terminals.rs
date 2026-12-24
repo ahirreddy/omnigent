@@ -231,47 +231,36 @@ mod tests {
     const TERMINALS: &str = "/api/2.0/omnigent/v1/sessions/conv_a/resources/terminals";
 
     #[test]
-    fn terminals_list_every_page_then_create_and_close() {
-        let transport = RouteTransport::with_prefix(MOUNT, false);
-        transport.enqueue(
-            "GET",
-            TERMINALS,
-            vec![
-                Reply::json(
-                    200,
-                    r#"{"data":[{"id":"terminal_a"}],"has_more":true,"last_id":"terminal_a"}"#,
-                ),
-                Reply::json(200, r#"{"data":[{"id":"terminal_b"}],"has_more":false}"#),
-            ],
+    fn list_create_delete_invalid_id_and_cursor_cycle() {
+        let t = RouteTransport::with_prefix(MOUNT, false);
+        let p1 = Reply::json(
+            200,
+            r#"{"data":[{"id":"terminal_a"}],"has_more":true,"last_id":"terminal_a"}"#,
         );
-        transport.respond(
-            Some("POST"),
-            TERMINALS,
-            None,
-            Reply::json(201, r#"{"id":"terminal_new","type":"terminal"}"#),
-        );
-        let closed = format!("{TERMINALS}/terminal_new");
-        transport.enqueue(
+        let p2 = Reply::json(200, r#"{"data":[{"id":"terminal_b"}],"has_more":false}"#);
+        t.enqueue("GET", TERMINALS, vec![p1, p2]);
+        let created = Reply::json(201, r#"{"id":"terminal_new","type":"terminal"}"#);
+        t.respond(Some("POST"), TERMINALS, None, created);
+        t.enqueue(
             "DELETE",
-            &closed,
+            &format!("{TERMINALS}/terminal_new"),
             vec![
                 Reply::json(200, r#"{"id":"terminal_new","deleted":true}"#),
                 Reply::json(404, r#"{"detail":"gone"}"#),
             ],
         );
-        let core = connected_hosted(transport);
-        let ids: Vec<String> = block_on(core.list_terminals("conv_a"))
-            .unwrap()
-            .into_iter()
-            .map(|terminal| terminal.id)
-            .collect();
+        let core = connected_hosted(t);
+        let list = block_on(core.list_terminals("conv_a")).unwrap();
+        let ids: Vec<_> = list.into_iter().map(|x| x.id).collect();
         assert_eq!(ids, ["terminal_a", "terminal_b"]);
-        let create = CreateTerminal {
+        let req = CreateTerminal {
             terminal: "bash".into(),
             session_key: "u-1".into(),
         };
-        let created = block_on(core.create_terminal("conv_a", &create)).unwrap();
-        assert_eq!(created.id, "terminal_new");
+        assert_eq!(
+            block_on(core.create_terminal("conv_a", &req)).unwrap().id,
+            "terminal_new"
+        );
         assert_eq!(
             block_on(core.delete_terminal("conv_a", "terminal_new")),
             Ok(DeleteOutcome::Deleted)
@@ -280,98 +269,77 @@ mod tests {
             block_on(core.delete_terminal("conv_a", "terminal_new")),
             Ok(DeleteOutcome::AlreadyGone)
         );
+
+        let invalid = connected_hosted(RouteTransport::with_prefix(MOUNT, false));
+        assert!(block_on(invalid.list_terminals("../x")).is_err());
+        assert_eq!(invalid.transport().writes(), []);
+
+        let pg = |last: &str| {
+            let b = format!(r#"{{"object":"list","data":[],"has_more":true,"last_id":"{last}"}}"#);
+            Reply::json(200, b)
+        };
+        core.transport()
+            .enqueue("GET", TERMINALS, vec![pg("a"), pg("b"), pg("a")]);
+        let cyc = block_on(core.list_terminals("conv_a"));
+        assert!(
+            matches!(cyc, Err(TerminalError::MalformedResponse { detail }) if detail.contains("repeated"))
+        );
     }
 
     #[test]
-    fn a_rejected_token_ends_the_connection_and_a_late_reply_is_dropped() {
-        let transport = RouteTransport::with_prefix(MOUNT, false);
-        transport.enqueue(
+    fn auth_disconnect_and_attach_credentials() {
+        let t1 = RouteTransport::with_prefix(MOUNT, false);
+        t1.enqueue(
             "GET",
             TERMINALS,
             vec![Reply::json(401, r#"{"detail":"expired"}"#)],
         );
-        let core = connected_hosted(transport);
+        let c1 = connected_hosted(t1);
         assert!(matches!(
-            block_on(core.list_terminals("conv_a")),
+            block_on(c1.list_terminals("conv_a")),
             Err(TerminalError::Unauthorized { .. })
         ));
         assert_eq!(
-            block_on(core.list_terminals("conv_a")),
+            block_on(c1.list_terminals("conv_a")),
             Err(TerminalError::NotConnected)
         );
 
-        let transport = RouteTransport::with_prefix(MOUNT, false);
-        transport.ok(TERMINALS, r#"{"data":[],"has_more":false}"#);
-        let gate = transport.gate("GET", TERMINALS);
-        let core = connected_hosted(transport);
-        let mut listing = std::pin::pin!(core.list_terminals("conv_a"));
+        let t2 = RouteTransport::with_prefix(MOUNT, false);
+        t2.ok(TERMINALS, r#"{"data":[],"has_more":false}"#);
+        let gate = t2.gate("GET", TERMINALS);
+        let c2 = connected_hosted(t2);
+        let mut listing = std::pin::pin!(c2.list_terminals("conv_a"));
         assert!(still_pending(listing.as_mut()));
-        core.disconnect();
+        c2.disconnect();
         gate.open();
         assert_eq!(block_on(listing), Err(TerminalError::NotConnected));
-    }
 
-    #[test]
-    fn an_unusable_session_id_is_refused_before_sending() {
-        let core = connected_hosted(RouteTransport::with_prefix(MOUNT, false));
-        assert!(block_on(core.list_terminals("../x")).is_err());
-        assert_eq!(core.transport().writes().len(), 0);
-    }
-
-    #[test]
-    fn a_terminal_list_cursor_that_comes_back_ends_the_listing() {
-        let path = format!("{MOUNT}/v1/sessions/conv_a/resources/terminals");
-        let page = |last: &str| {
-            Reply::json(
-                200,
-                format!(r#"{{"object":"list","data":[],"has_more":true,"last_id":"{last}"}}"#),
-            )
-        };
-        let transport = RouteTransport::with_prefix(MOUNT, false);
-        transport.enqueue("GET", &path, vec![page("a"), page("b"), page("a")]);
-        let core = connected_hosted(transport);
-        assert!(
-            matches!(
-                block_on(core.list_terminals("conv_a")),
-                Err(TerminalError::MalformedResponse { detail }) if detail.contains("repeated")
-            ),
-            "a cycle of cursors must not page forever"
-        );
-    }
-
-    #[test]
-    fn terminal_calls_carry_the_connection_credentials_and_a_401_disconnects() {
-        let transport = RouteTransport::with_prefix(MOUNT, false);
-        transport.ok(
-            &format!("{MOUNT}/v1/sessions/conv_a/resources/terminals"),
-            r#"{"object":"list","data":[{"id":"terminal_codex_main","type":"terminal","metadata":{"running":true}}],"has_more":false}"#,
-        );
-        let core = connected_hosted(transport);
-        let terminals = block_on(core.list_terminals("conv_a")).unwrap();
-        assert_eq!(terminals[0].id, "terminal_codex_main");
-        let requests = core.transport().taken();
-        let list = requests.last().unwrap();
-        assert!(header(list, "Authorization").is_some());
-        let attach = core
-            .terminal_attach_request(
-                "conv_a",
-                "terminal_codex_main",
-                &attach_options(Some(2), Some("host_1")),
-            )
-            .unwrap();
-        assert!(attach.url.starts_with("wss://"), "{}", attach.url);
-        assert!(attach.url.contains("read_only=true"));
-        assert!(attach.url.contains("omnigent_slice_key=host_1"));
-        assert!(header(&attach, "Authorization").is_some());
+        let t3 = RouteTransport::with_prefix(MOUNT, false);
+        let body = r#"{"object":"list","data":[{"id":"terminal_codex_main","type":"terminal","metadata":{"running":true}}],"has_more":false}"#;
+        t3.ok(TERMINALS, body);
+        let c3 = connected_hosted(t3);
         assert_eq!(
-            core.terminal_attach_request("conv_a", "../x", &AttachOptions::default()),
+            block_on(c3.list_terminals("conv_a")).unwrap()[0].id,
+            "terminal_codex_main"
+        );
+        assert!(header(c3.transport().taken().last().unwrap(), "Authorization").is_some());
+        let opts = attach_options(Some(2), Some("host_1"));
+        let att = c3
+            .terminal_attach_request("conv_a", "terminal_codex_main", &opts)
+            .unwrap();
+        assert!(att.url.starts_with("wss://") && att.url.contains("read_only=true"));
+        assert!(att.url.contains("omnigent_slice_key=host_1"));
+        assert!(header(&att, "Authorization").is_some());
+        let bad = c3.terminal_attach_request("conv_a", "../x", &AttachOptions::default());
+        assert_eq!(
+            bad,
             Err(TerminalError::InvalidIdentifier {
                 value: "../x".into()
             })
         );
-        core.disconnect();
+        c3.disconnect();
         assert_eq!(
-            block_on(core.list_terminals("conv_a")),
+            block_on(c3.list_terminals("conv_a")),
             Err(TerminalError::NotConnected)
         );
     }

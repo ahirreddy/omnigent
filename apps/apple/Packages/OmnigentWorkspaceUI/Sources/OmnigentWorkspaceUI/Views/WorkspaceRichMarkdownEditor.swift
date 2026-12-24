@@ -11,7 +11,6 @@ import cmark_gfm_extensions
   import UniformTypeIdentifiers
 #endif
 
-/// Only the active block owns a text editor. Rendered groups are retained while they are visible.
 final class WorkspaceRichMarkdownEditor: WorkspaceSurface {
   private let toolbar = MarkdownToolbar(frame: .zero)
   private let find = MarkdownEditorFindBar()
@@ -49,9 +48,6 @@ final class WorkspaceRichMarkdownEditor: WorkspaceSurface {
     addSubview(toolbar)
     addSubview(sections)
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   func show(
     _ model: FileEditorView, renderer: WorkspaceMarkdownRenderer, context: NativeViewContext,
@@ -228,8 +224,6 @@ final class WorkspaceRichMarkdownEditor: WorkspaceSurface {
   }
 }
 
-// MARK: - Block View
-
 struct MarkdownBlockDisplay {
   let document: MarkdownEditingDocument
   let block: MarkdownEditingBlock
@@ -368,17 +362,7 @@ final class MarkdownBlockView: WorkspaceSurface, PreviewSectionViewport {
     preview?.removeFromSuperview()
     preview = view
     addSubview(view)
-    #if os(macOS)
-      let tap = NSClickGestureRecognizer(target: self, action: #selector(doubleClick))
-      tap.numberOfClicksRequired = 2
-      tap.delaysPrimaryMouseButtonEvents = false
-    #else
-      let tap = UITapGestureRecognizer(target: self, action: #selector(doubleClick))
-      tap.numberOfTapsRequired = 2
-      tap.cancelsTouchesInView = false
-      view.isUserInteractionEnabled = true
-    #endif
-    view.addGestureRecognizer(tap)
+    view.addDoubleTap(target: self, action: #selector(doubleClick))
   }
 
   @objc private func doubleClick() {
@@ -401,11 +385,8 @@ final class MarkdownBlockView: WorkspaceSurface, PreviewSectionViewport {
     button.invoke = { [weak self] in self?.toggleAction?() }
     button.isEnabled = context.isEnabled
     button.identify("workspace.editor.block.\(block.id)")
-    #if os(macOS)
-      button.isBordered = false
-      button.controlSize = .small
-      button.imagePosition = displaysText ? .imageLeading : .imageOnly
-    #endif
+    button.setBorderless(small: true)
+    button.setMacImageLeading(displaysText)
   }
 
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
@@ -436,9 +417,6 @@ final class MarkdownBlockView: WorkspaceSurface, PreviewSectionViewport {
   }
 }
 
-// MARK: - Block Style
-
-/// Typesets editable Markdown while preserving its source offsets for undo, comments and copy.
 enum MarkdownBlockStyle {
   static func apply(to storage: NSTextStorage, range: NSRange, font: NativeFont) {
     let text = storage.mutableString
@@ -465,20 +443,8 @@ enum MarkdownBlockStyle {
         let intent = run.inlinePresentationIntent ?? []
         var face =
           intent.contains(.stronglyEmphasized) ? NativeFont.boldSystemFont(ofSize: pointSize) : base
-        if intent.contains(.code) {
-          face = .monospaced(size: pointSize)
-        }
-        if intent.contains(.emphasized) {
-          #if os(macOS)
-            face = NSFontManager.shared.convert(face, toHaveTrait: .italicFontMask)
-          #else
-            if let italic = face.fontDescriptor.withSymbolicTraits([
-              face.fontDescriptor.symbolicTraits, .traitItalic,
-            ]) {
-              face = UIFont(descriptor: italic, size: pointSize)
-            }
-          #endif
-        }
+        if intent.contains(.code) { face = .monospaced(size: pointSize) }
+        if intent.contains(.emphasized) { face = face.italicVariant() }
         storage.addAttribute(.font, value: face, range: location)
         if intent.contains(.strikethrough) {
           storage.addAttribute(
@@ -493,9 +459,6 @@ enum MarkdownBlockStyle {
   }
 }
 
-// MARK: - Toolbar
-
-/// A scrollable formatting toolbar. Insert Table and Copy remain available between edits.
 final class MarkdownToolbar: WorkspaceSurface {
   private static let groups: [[MarkdownFormat]] = [
     [.paragraph, .heading1, .heading2, .heading3, .quote],
@@ -521,27 +484,16 @@ final class MarkdownToolbar: WorkspaceSurface {
   var find: (() -> Void)?
   private var formatting = false
   private var controller: CodeEditorController?
-  private var side: CGFloat {
-    #if os(macOS)
-      26
-    #else
-      40
-    #endif
-  }
+  private var side: CGFloat { platformValue(mac: 26, touch: 40) }
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     identify("workspace.editor.markdownToolbar")
     addSubview(strip)
     copyButton.setHelp("Copy the selection, or the whole Markdown file")
-    #if os(macOS)
-      strip.scrollView.hasHorizontalScroller = false
-      copyButton.isBordered = false
-      search.keyEquivalent = "f"
-      search.keyEquivalentModifierMask = .command
-    #else
-      strip.scrollView.showsHorizontalScrollIndicator = false
-    #endif
+    strip.hideHorizontalScroller()
+    copyButton.setBorderless()
+    search.setMacKey("f", command: true)
     for group in Self.groups {
       formats.append(
         group.map { format in
@@ -551,13 +503,10 @@ final class MarkdownToolbar: WorkspaceSurface {
           ) { [weak self] in
             self?.controller?.apply(format)
           }
-          #if os(macOS)
-            if format == .bold || format == .italic {
-              button.keyEquivalent = format == .bold ? "b" : "i"
-              button.keyEquivalentModifierMask = .command
-              button.setHelp(format == .bold ? "Bold (Command-B)" : "Italic (Command-I)")
-            }
-          #endif
+          if format == .bold || format == .italic {
+            button.setMacKey(format == .bold ? "b" : "i", command: true)
+            button.setMacHelp(format == .bold ? "Bold (Command-B)" : "Italic (Command-I)")
+          }
           return button
         })
       rules.append(NativeRule(.vertical))
@@ -568,9 +517,6 @@ final class MarkdownToolbar: WorkspaceSurface {
     copyButton.invoke = { [weak self] in self?.copySource() }
     search.invoke = { [weak self] in self?.find?() }
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   func show(_ controller: CodeEditorController, formatting: Bool, context: NativeViewContext) {
     use(context)
@@ -594,11 +540,7 @@ final class MarkdownToolbar: WorkspaceSurface {
       return
     }
     guard let textView = controller?.textView, let range = controller?.selectedRange else { return }
-    #if os(macOS)
-      MarkdownClipboard.copy(textView.string, selection: range)
-    #else
-      MarkdownClipboard.copy(textView.text, selection: range)
-    #endif
+    MarkdownClipboard.copy(textView.plainText, selection: range)
   }
 
   private func chooseTable() {
@@ -652,9 +594,6 @@ final class MarkdownToolbar: WorkspaceSurface {
   }
 }
 
-// MARK: - Find Bar
-
-/// Recompute active matches when the text changes. Editing in a block keeps the caret there.
 final class MarkdownEditorFindBar {
   let view = WorkspaceFindBar("Find in file", prefix: "workspace.markdown.find")
   private let observation = NativeObservation()
@@ -672,9 +611,7 @@ final class MarkdownEditorFindBar {
       self?.index = 0
       self?.refresh(reveal: true)
     }
-    #if os(macOS)
-      view.shortcuts()
-    #endif
+    view.configureShortcuts()
   }
 
   func open(
@@ -730,8 +667,6 @@ final class MarkdownEditorFindBar {
   }
 }
 
-// MARK: - Find Commands
-
 /// Non-document highlights for the workspace editor and its supplied Markdown renderer.
 public enum WorkspaceMarkdownFind {
   static let passive = NativeColor.systemYellow.withAlphaComponent(0.38)
@@ -760,9 +695,6 @@ public enum WorkspaceMarkdownFind {
   }
 }
 
-// MARK: - Clipboard & Parser
-
-/// Source for a plain-text paste and rendered, sanitized HTML for rich-text destinations.
 enum MarkdownClipboard {
   static func copy(_ source: String, selection: NSRange) {
     let text = selectedSource(source, range: selection)
@@ -780,7 +712,6 @@ enum MarkdownClipboard {
     #endif
   }
 
-  /// Completes formatting that starts before or ends after the selected source text.
   static func selectedSource(_ source: String, range: NSRange) -> String {
     guard range.length > 0, let selected = Range(range, in: source) else { return source }
     let slice = String(source[selected])
@@ -851,46 +782,34 @@ enum WorkspaceMarkdownParser {
   }
 }
 
-#if os(macOS)
-  final class MarkdownCopyTextView: NSTextView {
-    var copiesMarkdown = false
-    var focusWhenAttached = false
+final class MarkdownCopyTextView: PlatformTextView {
+  var copiesMarkdown = false
+  var focusWhenAttached = false
 
+  private func focusIfPending() {
+    guard focusWhenAttached, isAttachedToWindow else { return }
+    focusWhenAttached = false
+    focusKeyboard()
+  }
+
+  #if os(macOS)
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
-      if focusWhenAttached, let window = unsafe self.window {
-        focusWhenAttached = false
-        window.makeFirstResponder(self)
-      }
+      focusIfPending()
     }
-
-    override func copy(_ sender: Any?) {
-      guard copiesMarkdown, selectedRange().length > 0 else {
-        super.copy(sender)
-        return
-      }
-      MarkdownClipboard.copy(string, selection: selectedRange())
-    }
-  }
-#else
-  final class MarkdownCopyTextView: UITextView {
-    var copiesMarkdown = false
-    var focusWhenAttached = false
-
+  #else
     override func didMoveToWindow() {
       super.didMoveToWindow()
-      if focusWhenAttached, window != nil {
-        focusWhenAttached = false
-        becomeFirstResponder()
-      }
+      focusIfPending()
     }
+  #endif
 
-    override func copy(_ sender: Any?) {
-      guard copiesMarkdown, selectedRange.length > 0 else {
-        super.copy(sender)
-        return
-      }
-      MarkdownClipboard.copy(text, selection: selectedRange)
+  override func copy(_ sender: Any?) {
+    let range = currentSelection
+    guard copiesMarkdown, range.length > 0 else {
+      super.copy(sender)
+      return
     }
+    MarkdownClipboard.copy(plainText, selection: range)
   }
-#endif
+}

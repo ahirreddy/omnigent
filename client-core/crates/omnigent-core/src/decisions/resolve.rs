@@ -545,39 +545,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_non_permission_response_is_not_a_permission_choice() {
-        let request = omnigent_protocol::ElicitationRequest::from_value(
+    fn non_permission_encode_and_approval_body() {
+        let req = omnigent_protocol::ElicitationRequest::from_value(
             json!({"elicitation_id": "request", "params": {}}),
         )
         .unwrap();
-        let decision = Decision::from_request(&request, "session");
-        for response in [
+        let dec = Decision::from_request(&req, "session");
+        for resp in [
             DecisionResponse::Approve,
             DecisionResponse::Decline,
             DecisionResponse::Cancel,
-            DecisionResponse::Answer("a".to_owned()),
+            DecisionResponse::Answer("a".into()),
             DecisionResponse::Form(BTreeMap::new()),
         ] {
-            assert_eq!(
-                decision.permission_result(&response),
-                Err(DecisionError::NotOffered),
-                "{response:?}"
-            );
+            assert_eq!(dec.permission_result(&resp), Err(DecisionError::NotOffered));
         }
-    }
-
-    #[test]
-    fn an_encoder_failure_reads_as_an_encode_error() {
-        let failure = serde_json::from_str::<Value>("{").unwrap_err();
-        let detail = failure.to_string();
+        let err = serde_json::from_str::<Value>("{").unwrap_err();
         assert_eq!(
-            encode_failed(&failure),
-            ResolveError::Encode { message: detail }
+            encode_failed(&err),
+            ResolveError::Encode {
+                message: err.to_string()
+            }
         );
-    }
-
-    #[test]
-    fn an_approval_event_needs_an_object_result() {
         assert_eq!(
             approval_event_body(json!({"action": "accept"}), "e1"),
             Ok(json!({"type": "approval", "data": {"action": "accept", "elicitation_id": "e1"}}))
@@ -585,7 +574,7 @@ mod tests {
         assert_eq!(
             approval_event_body(json!(7), "e1"),
             Err(ResolveError::Encode {
-                message: "expected an object result, got 7".to_owned()
+                message: "expected an object result, got 7".into()
             })
         );
     }

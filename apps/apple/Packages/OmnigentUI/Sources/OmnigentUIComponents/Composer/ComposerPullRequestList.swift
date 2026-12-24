@@ -136,7 +136,7 @@ private final class RequestPreview: NativeSlot {
 }
 
 final class ComposerHover: NativeSlot {
-  init(_ body: NativeView, changed: @escaping (Bool) -> Void) {
+  init(_ body: NativeView, changed: @escaping @MainActor (Bool) -> Void) {
     super.init(frame: .zero)
     content = body
     _ = onHover(changed)

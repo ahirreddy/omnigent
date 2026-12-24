@@ -1,140 +1,101 @@
-use futures::executor::block_on;
-use serde_json::{Value, json};
+use serde_json::Value;
 
+use super::BatchRoute::{CarriedBy, Refused, Send};
 use super::*;
 use crate::client::pin_order::PinStamp;
-use crate::client::test_support::{Reply, RouteTransport, connected, record};
+use crate::client::test_support::{RouteTransport, connected, json_str, record, run};
 use crate::session_families::SessionFamily;
 
-fn member(id: &str, representative: &str) -> SessionSummary {
-    SessionSummary {
-        family: Some(SessionFamily {
-            id: "lead".into(),
-            representative_id: Some(representative.into()),
-            representative_title: None,
-            pinned: false,
-            pinned_at: None,
-        }),
-        ..SessionSummary::new(id, id, "")
-    }
+fn member(id: &str, rep: &str) -> SessionSummary {
+    let mut s = SessionSummary::new(id, id, "");
+    s.family = Some(SessionFamily {
+        id: "lead".into(),
+        representative_id: Some(rep.into()),
+        representative_title: None,
+        pinned: false,
+        pinned_at: None,
+    });
+    s
 }
 
-fn family_row(id: &str, representative: &str, title: Option<&str>) -> Value {
-    let mut row = json!({"id": id, "status": "idle", "created_at": 1, "updated_at": 2,
-        "permission_level": 4, "family": {"id": "lead", "representative_id": representative, "pinned": false}});
-    if let Some(title) = title {
-        row["title"] = json!(title);
-    }
-    row
+fn frow(id: &str, rep: &str, title: Option<&str>) -> Value {
+    let extra = title.map_or_else(String::new, |t| format!(r#","title":"{t}""#));
+    let raw = format!(
+        r#"{{"id":"{id}","status":"idle","created_at":1,"updated_at":2,"permission_level":4,"family":{{"id":"lead","representative_id":"{rep}","pinned":false}}{extra}}}"#
+    );
+    json_str(&raw)
 }
 
 #[test]
 fn family_changed_by_and_batch_routes() {
-    let lead = member("lead", "lead");
-    let peer = member("peer", "lead");
+    let (lead, peer) = (member("lead", "lead"), member("peer", "lead"));
     let solo = SessionSummary::new("solo", "solo", "");
     let pin = SessionChange::Pinned {
         pinned: true,
         at_ms: 5,
     };
-    let reorder = SessionChange::PinnedAt(PinStamp::new(3.0).unwrap());
-    let project = SessionChange::Project(Some("p".into()));
-    let archive = SessionChange::Archived {
+    let reord = SessionChange::PinnedAt(PinStamp::new(3.0).unwrap());
+    let proj = SessionChange::Project(Some("p".into()));
+    let arch = SessionChange::Archived {
         archived: true,
         delete_worktree: false,
     };
-    for change in [&pin, &reorder, &project] {
-        assert_eq!(
-            family_changed_by(change, Some(&lead)).as_deref(),
-            Some("lead")
-        );
-        assert_eq!(family_changed_by(change, Some(&peer)), None);
+    let by = |c: &SessionChange, s: &SessionSummary| family_changed_by(c, Some(s));
+    for c in [&pin, &reord, &proj] {
+        assert!(by(c, &lead).as_deref() == Some("lead") && by(c, &peer).is_none());
     }
-    assert_eq!(
-        family_changed_by(&archive, Some(&peer)).as_deref(),
-        Some("lead")
-    );
-    assert_eq!(
-        family_changed_by(&SessionChange::Title("New".into()), Some(&lead)),
-        None
-    );
-    assert_eq!(family_changed_by(&archive, Some(&solo)), None);
-
+    assert_eq!(by(&arch, &peer).as_deref(), Some("lead"));
+    let title = SessionChange::Title("New".into());
+    assert!(by(&title, &lead).is_none() && by(&arch, &solo).is_none());
     let rows = [lead, peer, member("other_peer", "other")];
     let cached = |id: &str| rows.iter().find(|r| r.id == id).cloned();
-    assert_eq!(
-        batch_routes(
-            &[
-                ("peer".into(), project.clone()),
-                ("lead".into(), project.clone()),
-                ("solo".into(), project.clone())
-            ],
-            cached
-        ),
-        [BatchRoute::CarriedBy(1), BatchRoute::Send, BatchRoute::Send]
-    );
-    assert_eq!(
-        batch_routes(
-            &[
-                ("other_peer".into(), project.clone()),
-                ("solo".into(), project.clone()),
-                ("lead".into(), archive.clone())
-            ],
-            cached
-        ),
-        [BatchRoute::Refused, BatchRoute::Refused, BatchRoute::Send]
-    );
-    assert_eq!(
-        batch_routes(
-            &[("peer".into(), archive), ("lead".into(), project)],
-            cached
-        ),
-        [BatchRoute::Send, BatchRoute::Send]
-    );
+    let rt = |xs: &[(&str, &SessionChange)]| {
+        let v: Vec<_> = xs.iter().map(|&(i, c)| (i.into(), c.clone())).collect();
+        batch_routes(&v, cached)
+    };
+    let r1 = rt(&[("peer", &proj), ("lead", &proj), ("solo", &proj)]);
+    let r2 = rt(&[("other_peer", &proj), ("solo", &proj), ("lead", &arch)]);
+    let r3 = rt(&[("peer", &arch), ("lead", &proj)]);
+    assert_eq!(r1, [CarriedBy(1), Send, Send]);
+    assert_eq!(r2, [Refused, Refused, Send]);
+    assert_eq!(r3, [Send, Send]);
 }
 
 #[test]
 fn refresh_family_updates_peers_drops_404_keeps_500_and_skips_solo() {
-    let transport = RouteTransport::local();
-    transport.ok(
-        "/v1/sessions/peer",
-        family_row("peer", "peer", Some("Promoted")).to_string(),
-    );
-    transport.respond(
-        None,
-        "/v1/sessions/gone",
-        None,
-        Reply::json(404, r#"{"error":{"code":"not_found","message":"gone"}}"#),
-    );
-    transport.respond(None, "/v1/sessions/broken", None, Reply::json(500, "{}"));
-    let core = connected(transport);
-    core.apply_session_rows(vec![
-        family_row("lead", "lead", None),
-        family_row("peer", "lead", None),
-        family_row("gone", "lead", None),
-        family_row("broken", "lead", None),
-        json!({"id": "solo", "status": "idle", "created_at": 1}),
-    ])
-    .unwrap();
+    let core = connected(RouteTransport::local());
+    let api = core.transport();
+    let peer = frow("peer", "peer", Some("Promoted")).to_string();
+    let nf = r#"{"error":{"code":"not_found","message":"gone"}}"#;
+    api.ok("/v1/sessions/peer", peer);
+    api.on("GET", "/v1/sessions/gone", 404, nf)
+        .on("GET", "/v1/sessions/broken", 500, "{}");
+    let solo = json_str(r#"{"id":"solo","status":"idle","created_at":1}"#);
+    let mut seed: Vec<_> = ["lead", "peer", "gone", "broken"]
+        .map(|i| frow(i, "lead", None))
+        .into();
+    seed.push(solo);
+    core.apply_session_rows(seed).unwrap();
     let events = record(&core);
-    let refreshed = block_on(core.refresh_family("lead", "lead"));
+    let refreshed = run(core.refresh_family("lead", "lead"));
     core.dispatch();
-    assert_eq!(refreshed.keys().collect::<Vec<_>>(), ["peer"]);
+    let keys: Vec<_> = refreshed.keys().collect();
+    assert_eq!(keys, ["peer"]);
     assert!(refreshed["peer"].title == "Promoted" && !refreshed["peer"].is_nested_member());
     assert!(core.cached_summary("gone").is_none() && core.cached_summary("broken").is_some());
-    let emitted = events.take();
-    assert!(emitted.contains(&ClientEvent::SessionsRemoved {
-        ids: vec!["gone".into()]
-    }));
-    assert!(emitted.contains(&ClientEvent::SessionsChanged {
-        sessions: vec![refreshed["peer"].clone()]
-    }));
-    assert!(emitted.contains(&ClientEvent::InventoryInvalidated));
-    assert!(
-        core.transport()
-            .lines()
-            .iter()
-            .all(|l| !l.ends_with("/lead") && !l.ends_with("/solo"))
-    );
-    assert!(block_on(core.refresh_family("solo", "solo")).is_empty());
+    let evs = events.take();
+    let rm = ClientEvent::SessionsRemoved {
+        ids: vec!["gone".into()],
+    };
+    let ch = ClientEvent::SessionsChanged {
+        sessions: vec![refreshed["peer"].clone()],
+    };
+    assert!(evs.contains(&rm) && evs.contains(&ch));
+    assert!(evs.contains(&ClientEvent::InventoryInvalidated));
+    let keep = api
+        .lines()
+        .iter()
+        .all(|l| !l.ends_with("/lead") && !l.ends_with("/solo"));
+    assert!(keep);
+    assert_eq!(run(core.refresh_family("solo", "solo")).len(), 0);
 }

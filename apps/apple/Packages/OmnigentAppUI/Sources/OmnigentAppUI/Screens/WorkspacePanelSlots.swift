@@ -13,36 +13,22 @@ import OmnigentWorkspaceUI
   import UIKit
 #endif
 
-/// The right panel's content for one conversation, as the web's workspace rail has it: Files,
-/// Changes and Search over the core's workspace reads, files and diffs opening as panel tabs,
-/// the stored pull requests, and "Open new" for terminals and browsers, which open as window
-/// tabs.
 struct WorkspacePanelSlots {
   let workspace: WorkspaceBrowserModel?
-  /// The web page of the session whose workspace these slots show.
   var sessionURL: URL?
   let panel: SessionPanelStore?
   let terminals: TerminalStore?
   let tabRoutes: ConversationTabRoutes?
   let terminalNames: DeclaredTerminals
   let permissionLevel: Int64?
-  /// The tabs backed by the viewer’s workspace file access.
   var showsWorkspaceFiles = true
-  /// The caller can change the session, so the Pull Requests tab offers its changes.
   var canEdit = true
-  /// The session's managed sandbox, for the Pull Requests tab's offline wording.
   var pullRequestSandbox = PullRequestSandbox.awake
-  /// Availability of the runner that serves the session’s file lists.
   var fileSandbox = WorkspaceListSandbox.available
-  /// Starts a side chat; `nil` hides it.
   var newSideChat: (@MainActor () -> Void)?
-  /// The Agents tab; `nil` lists the conversation's own sub-agents.
   var agents: NativeView?
-  /// The Tasks tab; `nil` hides it.
   var tasks: TasksSlot?
-  /// The conversation's composer, for path references and "Ask About This".
   let composer: ComposerStore?
-  /// Shows a failure, such as a path that would not open.
   var report: @MainActor (String) -> Void = { _ in }
 
   var context = NativeViewContext()
@@ -90,39 +76,34 @@ struct WorkspacePanelSlots {
     }
     let source = WorkspaceDownloadDestination.Source(
       workspace: workspace, actions: actions, report: report)
-    slots.files = WorkspaceDownloadDestination.panel(
-      source, in: context, reusing: views.files
-    ) {
+    func mountPanel<Screen: WorkspaceScreen>(
+      _ slot: ReferenceWritableKeyPath<WorkspacePanelViews, WorkspaceDownloadDestination?>,
+      _ content: (WorkspaceActions) -> Screen
+    ) -> NativeView {
+      let host = WorkspaceDownloadDestination.panel(
+        source, in: context, reusing: views[keyPath: slot], content: content)
+      views[keyPath: slot] = host
+      return host
+    }
+    slots.files = mountPanel(\.files) {
       FileTreeView(
         model: workspace.tree, source: workspace.source, actions: $0, sandbox: fileSandbox)
     }
-    views.files = slots.files as? WorkspaceDownloadDestination
-    let openDiff: (ChangedFile) -> Void = { file in
-      Task { await workspace.open(.diff(path: file.path)) }
-    }
-    slots.changes = WorkspaceDownloadDestination.panel(
-      source, in: context, reusing: views.changes
-    ) {
+    slots.changes = mountPanel(\.changes) {
       ChangedFilesList(
-        model: workspace.changes, source: workspace.source, actions: $0, sandbox: fileSandbox,
-        onOpen: openDiff)
+        model: workspace.changes, source: workspace.source, actions: $0, sandbox: fileSandbox
+      ) { file in Task { await workspace.open(.diff(path: file.path)) } }
     }
-    views.changes = slots.changes as? WorkspaceDownloadDestination
     if panel?.offersContentSearch == true {
-      let openMatch: (OmnigentWorkspaceUI.ContentMatch) -> Void = { match in
-        Task { await workspace.open(.file(path: match.path, line: match.line)) }
-      }
       func search(_ actions: WorkspaceActions) -> ContentSearchPanel {
         ContentSearchPanel(
-          model: workspace.search, source: workspace.source, actions: actions, onOpen: openMatch)
+          model: workspace.search, source: workspace.source, actions: actions
+        ) { match in Task { await workspace.open(.file(path: match.path, line: match.line)) } }
       }
       #if os(macOS)
         slots.setContentSearch(search(actions))
       #else
-        slots.search = WorkspaceDownloadDestination.panel(
-          source, in: context, reusing: views.search,
-          content: search)
-        views.search = slots.search as? WorkspaceDownloadDestination
+        slots.search = mountPanel(\.search, search)
       #endif
     }
     slots.documents = Self.documents(
@@ -130,7 +111,6 @@ struct WorkspacePanelSlots {
     return slots
   }
 
-  /// The open files and diffs as panel tabs.
   static func documents(
     _ workspace: WorkspaceBrowserModel, actions: WorkspaceActions,
     report: @escaping @MainActor (String) -> Void = { _ in },
@@ -176,8 +156,6 @@ struct WorkspacePanelSlots {
     }
   }
 
-  /// "Open new": the agent's terminal (the chat's Terminal view), a new shell per declared
-  /// terminal, the session's running shells, and a browser, each in a window tab.
   private var openNew: [InspectorMenuSection] {
     guard let tabRoutes else { return [] }
     var sections: [InspectorMenuSection] = []
@@ -201,20 +179,17 @@ struct WorkspacePanelSlots {
       }
       if let newTerminal = tabRoutes.newTerminal {
         let canStart = terminalCanType(permissionLevel: permissionLevel)
-        for name in terminalNames.choices {
-          items.append(
-            InspectorMenuItem(
-              id: "new-\(name)", title: "Shell (\(name))", systemImage: "terminal",
-              isEnabled: canStart
-            ) { newTerminal(name) })
+        items += terminalNames.choices.map { name in
+          InspectorMenuItem(
+            id: "new-\(name)", title: "Shell (\(name))", systemImage: "terminal",
+            isEnabled: canStart, action: { newTerminal(name) })
         }
       }
       sections.append(InspectorMenuSection(id: "new", items: items))
       let running = terminals.terminals.userShells.map { row in
         InspectorMenuItem(
           id: "open-\(row.terminal.id)", title: row.terminal.displayLabel,
-          systemImage: "apple.terminal"
-        ) { tabRoutes.openTerminal(row.terminal.id) }
+          systemImage: "apple.terminal", action: { tabRoutes.openTerminal(row.terminal.id) })
       }
       if !running.isEmpty {
         sections.append(InspectorMenuSection(id: "running", title: "Terminals", items: running))
@@ -227,8 +202,7 @@ struct WorkspacePanelSlots {
           items: [
             InspectorMenuItem(
               id: "browser", title: "Browser", systemImage: "globe", action: openBrowser)
-          ]
-        ))
+          ]))
     }
     return sections.filter { !$0.items.isEmpty }
   }
@@ -236,7 +210,6 @@ struct WorkspacePanelSlots {
 
 // MARK: - Download Destination
 
-/// The current inspector owns its views. These references don't keep a closed panel alive.
 final class WorkspacePanelViews {
   weak var files: WorkspaceDownloadDestination?
   weak var changes: WorkspaceDownloadDestination?
@@ -245,14 +218,12 @@ final class WorkspacePanelViews {
   weak var agents: NativeView?
 }
 
-/// Delay building a native tree or viewer until the user opens that tab.
 final class WorkspaceDownloadDestination: NativeSlot {
   private var show: (() -> Void)?
   private weak var source: WorkspaceBrowserModel?
-  #if os(iOS)
-    private var download: Task<Void, Never>?
-    deinit { download?.cancel() }
-  #endif
+  fileprivate var download: Task<Void, Never>?
+
+  deinit { download?.cancel() }
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -260,9 +231,6 @@ final class WorkspaceDownloadDestination: NativeSlot {
       if attached { self?.show?() }
     }
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   struct Source {
     let workspace: WorkspaceBrowserModel
@@ -279,11 +247,7 @@ final class WorkspaceDownloadDestination: NativeSlot {
     let host = existing?.source === workspace ? existing ?? Self(frame: .zero) : Self(frame: .zero)
     host.source = workspace
     var local = source.actions
-    #if os(iOS)
-      local.download = { [weak host, report = source.report] path in
-        host?.prepare(workspace, path: path, report: report)
-      }
-    #endif
+    host.configureDownload(for: workspace, into: &local, report: source.report)
     let screen = content(local)
     host.show = { [weak host] in
       guard let host else { return }
@@ -298,8 +262,19 @@ final class WorkspaceDownloadDestination: NativeSlot {
     if host.contentIsAttached { host.show?() }
     return host
   }
+}
 
+extension WorkspaceDownloadDestination {
   #if os(iOS)
+    fileprivate func configureDownload(
+      for workspace: WorkspaceBrowserModel, into actions: inout WorkspaceActions,
+      report: @escaping @MainActor (String) -> Void
+    ) {
+      actions.download = { [weak self] path in
+        self?.prepare(workspace, path: path, report: report)
+      }
+    }
+
     private func prepare(
       _ workspace: WorkspaceBrowserModel, path: String,
       report: @escaping @MainActor (String) -> Void
@@ -308,20 +283,24 @@ final class WorkspaceDownloadDestination: NativeSlot {
       download = Task { [weak self] in
         do {
           let file = try await workspace.source.download(path)
-          guard !Task.isCancelled, let self, self.window != nil else { return }
-          try self.exportDocument(file.data, filename: WorkspaceFileExport.completeName(for: file))
+          guard !Task.isCancelled, let self, isAttachedToWindow else { return }
+          try exportDocument(file.data, filename: WorkspaceFileExport.completeName(for: file))
         } catch {
           guard !Task.isCancelled else { return }
           report((error as? WorkspaceFailure)?.message ?? String(describing: error))
         }
       }
     }
+  #else
+    fileprivate func configureDownload(
+      for workspace: WorkspaceBrowserModel, into actions: inout WorkspaceActions,
+      report: @escaping @MainActor (String) -> Void
+    ) {}
   #endif
 }
 
 // MARK: - Panel Defaults
 
-/// A user choice sets the next chat’s default. Opening a file also reveals its panel.
 final class WorkspacePanelDefaults {
   private let choices = NativeObservation()
   private let documents = NativeObservation()
@@ -372,7 +351,6 @@ extension ConversationContainer {
   fileprivate var workspaceStore: WorkspaceStore? { workspace?.source as? WorkspaceStore }
 }
 
-/// Discovers the current session's workspace once permissions have loaded, in either panel placement.
 final class WorkspacePanelReader {
   private let changes = NativeObservation()
   private let loading = ConversationRead<Read>()

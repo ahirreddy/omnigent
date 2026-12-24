@@ -7,9 +7,7 @@ public import OmnigentPlatform
   public import UIKit
 #endif
 
-/// A workspace video as the web's `VideoPlayer` card shows it: its name and Download, then Play
-/// recording, which streams the file into the system player; a recording with a chapters file
-/// lists its chapters beside the player (below it when narrow), each seeking to its start.
+/// Workspace video player card with streaming playback, download actions, and chapters.
 public struct WorkspaceVideoView: WorkspaceScreen {
   let path: String
   let name: String?
@@ -18,12 +16,9 @@ public struct WorkspaceVideoView: WorkspaceScreen {
   let compact: Bool
   let openFile: (() -> Void)?
 
-  /// What a video that would not play says, as on the web.
   static let failureMessage =
     "This video couldn't be played. Download the file to open it in another app."
-  /// Wider than this and the chapters sit beside the player.
   static let wideWidth: CGFloat = 640
-  /// The chat card's stage: 16:10 at its 320-point width, as on the web.
   static let compactStageHeight: CGFloat = 200
 
   /// Creates a workspace video player card.
@@ -40,21 +35,15 @@ public struct WorkspaceVideoView: WorkspaceScreen {
   }
 
   /// Creates the native workspace video player.
-  public func makeView() -> NativeView {
-    let card = VideoCard(frame: .zero)
-    update(card)
-    return card
-  }
+  public func makeView() -> NativeView { makeBoundView(VideoCard(frame: .zero)) }
 
   /// Updates an existing workspace video player in place.
   public func update(_ view: NativeView, context: NativeViewContext?) {
-    guard let card = view as? VideoCard else { return }
-    card.bind(context) { [weak card] in card?.show(.workspace(self)) }
+    updateBoundView(view, as: VideoCard.self, context: context) { $0.show(.workspace(self)) }
   }
 }
 
 nonisolated enum WorkspaceVideoTime {
-  /// `m:ss`, the whole seconds of `seconds`.
   static func clock(_ seconds: Double) -> String {
     let whole = seconds.isFinite ? max(0, Int(seconds.rounded(.down))) : 0
     let remainder = whole % 60
@@ -62,16 +51,11 @@ nonisolated enum WorkspaceVideoTime {
   }
 }
 
-// MARK: - Remote Video
-
-/// A direct link to a video file on the web as the web's compact `VideoPlayer` shows it: its
-/// title and Open in Browser, then Play video. Nothing is fetched before Play; a video that
-/// won't play offers the browser instead.
+/// Compact remote video player card that streams on demand or opens in the browser.
 public struct RemoteVideoView: WorkspaceScreen {
   let url: URL
   let title: String
 
-  /// What a remote video that would not play says.
   static let failureMessage = "This video couldn't be played here."
 
   /// Creates a remote video player card.
@@ -81,20 +65,13 @@ public struct RemoteVideoView: WorkspaceScreen {
   }
 
   /// Creates the native remote video player.
-  public func makeView() -> NativeView {
-    let card = VideoCard(frame: .zero)
-    update(card)
-    return card
-  }
+  public func makeView() -> NativeView { makeBoundView(VideoCard(frame: .zero)) }
 
   /// Updates an existing remote video player in place.
   public func update(_ view: NativeView, context: NativeViewContext?) {
-    guard let card = view as? VideoCard else { return }
-    card.bind(context) { [weak card] in card?.show(.remote(self)) }
+    updateBoundView(view, as: VideoCard.self, context: context) { $0.show(.remote(self)) }
   }
 }
-
-// MARK: - Video Card
 
 enum VideoRecording {
   case workspace(WorkspaceVideoView)
@@ -135,7 +112,6 @@ extension WorkspaceVideoView {
   }
 }
 
-/// Retains playback through resizing and updates. Only the chapters follow playhead changes.
 final class VideoCard: WorkspaceSurface {
   private let playback = WorkspaceVideoPlayback()
   private var recording: VideoRecording?
@@ -151,11 +127,7 @@ final class VideoCard: WorkspaceSurface {
   override init(frame: CGRect) {
     super.init(frame: frame)
     setSurface(background: .surfaceFill, border: .separator, borderWidth: 1, cornerRadius: 12)
-    #if os(macOS)
-      layer?.masksToBounds = true
-    #else
-      clipsToBounds = true
-    #endif
+    enableClipping()
     addSubview(header)
     addSubview(stage)
     header.toggle = { [weak self] in
@@ -175,9 +147,6 @@ final class VideoCard: WorkspaceSurface {
       self?.updateStage()
     }
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   isolated deinit { loading?.cancel() }
 
@@ -280,8 +249,6 @@ final class VideoCard: WorkspaceSurface {
   }
 }
 
-// MARK: - Video Header
-
 private final class VideoHeader: WorkspaceSurface {
   private let icon = WorkspaceSymbol()
   private let label = WorkspaceLabel(style: .small, lines: 1)
@@ -304,20 +271,11 @@ private final class VideoHeader: WorkspaceSurface {
     label.lineBreakMode = .byTruncatingMiddle
     recordingMenu.identify("workspace.video.download")
     actions.invoke = { [weak self] in self?.toggle?() }
-    #if os(macOS)
-      link.isBordered = false
-      link.contentTintColor = .linkColor
-      link.alignment = .left
-      link.cell?.lineBreakMode = .byTruncatingMiddle
-    #else
-      link.contentHorizontalAlignment = .leading
-    #endif
+    link.buttonRole = .link
+    link.styleLeadingText(truncateMiddle: true)
     addSubview(icon)
     addSubview(controls)
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   func show(
     _ recording: VideoRecording, chapters: VideoChapters, expanded: Bool,
@@ -409,8 +367,6 @@ private final class VideoHeader: WorkspaceSurface {
   }
 }
 
-// MARK: - Video Stage
-
 private final class VideoStage: WorkspaceSurface {
   private let start = WorkspaceButton("Play video", symbol: "play.fill")
   private let loading = LoadingCaptionView(title: "Loading video\u{2026}")
@@ -420,12 +376,6 @@ private final class VideoStage: WorkspaceSurface {
   private let alternative = WorkspaceButton("Download")
   private let icon = WorkspaceSymbol()
   private var phase = WorkspaceVideoPlayback.Phase.idle
-  #if os(macOS)
-    private var playerView: AVPlayerView?
-  #else
-    private var controller: AVPlayerViewController?
-    private var playerView: UIView? { controller?.view }
-  #endif
   var play: (() -> Void)?
   var retry: (() -> Void)?
   private var downloadAction: (() -> Void)?
@@ -437,13 +387,8 @@ private final class VideoStage: WorkspaceSurface {
     icon.show(symbol: "video.slash")
     message.align(.center)
     loading.setSurface(background: .surfaceFill, cornerRadius: 15)
-    #if os(macOS)
-      start.controlSize = .large
-    #endif
+    configureStartButton()
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   func show(
     _ recording: VideoRecording, playback: WorkspaceVideoPlayback, context: NativeViewContext
@@ -493,8 +438,11 @@ private final class VideoStage: WorkspaceSurface {
     }
   }
 
-  private func install(_ player: AVPlayer) {
-    #if os(macOS)
+  #if os(macOS)
+    private var playerView: AVPlayerView?
+    private func configureStartButton() { start.controlSize = .large }
+
+    private func install(_ player: AVPlayer) {
       let view = playerView ?? AVPlayerView(frame: .zero)
       if playerView == nil {
         view.controlsStyle = .inline
@@ -503,27 +451,33 @@ private final class VideoStage: WorkspaceSurface {
         playerView = view
       }
       if view.player !== player { view.player = player }
-    #else
+    }
+
+    func clear() {
+      playerView?.player = nil
+      playerView?.removeFromSuperview()
+      playerView = nil
+    }
+  #else
+    private var controller: AVPlayerViewController?
+    private var playerView: UIView? { controller?.view }
+    private func configureStartButton() {}
+
+    private func install(_ player: AVPlayer) {
       let owner = controller ?? AVPlayerViewController()
       controller = owner
       if owner.player !== player { owner.player = player }
       attach(owner)
-    #endif
-  }
+    }
 
-  func clear() {
-    #if os(macOS)
-      playerView?.player = nil
-      playerView?.removeFromSuperview()
-      playerView = nil
-    #else
+    func clear() {
       if let controller {
         controller.player = nil
         detach(controller)
         self.controller = nil
       }
-    #endif
-  }
+    }
+  #endif
 
   override func placeContents() {
     switch phase {
@@ -554,8 +508,6 @@ private final class VideoStage: WorkspaceSurface {
   }
 }
 
-// MARK: - Chapter List
-
 private final class VideoChapterList: WorkspaceSurface {
   private let stack = NativeStack(.vertical, spacing: 2, insets: ContentInsets(8))
   private lazy var pane = NativeScrollPane(content: stack)
@@ -569,9 +521,6 @@ private final class VideoChapterList: WorkspaceSurface {
     addSubview(pane)
     identify(nil, label: "Recording actions")
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   func show(
     _ chapters: [VideoChapter], playback: WorkspaceVideoPlayback, context: NativeViewContext
@@ -634,14 +583,11 @@ private final class VideoChapterButton: WorkspaceSurface {
     setSurface(cornerRadius: 6)
     title.configureAccessibility(isElement: false)
     time.configureAccessibility(isElement: false)
-    #if os(macOS)
-      button.isTransparent = true
-    #endif
+    button.makeTransparent()
     for child in [icon, title, time, button] as [NativeView] { addSubview(child) }
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+  @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
   func show(current: Bool, enabled: Bool) {
     button.isEnabled = enabled

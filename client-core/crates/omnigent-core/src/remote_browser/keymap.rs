@@ -412,63 +412,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tables_have_no_duplicate_keys() {
+    fn tables_mac_hid_and_resolve() {
         for table in [MAC, HID] {
-            let mut codes: Vec<u16> = table.iter().map(|(code, _)| *code).collect();
+            let mut codes: Vec<u16> = table.iter().map(|(c, _)| *c).collect();
             codes.sort_unstable();
             codes.dedup();
             assert_eq!(codes.len(), table.len());
         }
-    }
-
-    #[test]
-    fn mac_and_hid_agree_on_every_shared_code() {
-        assert_eq!(dom_code_for_mac(0x00), Some("KeyA"));
-        assert_eq!(dom_code_for_mac(0x7E), Some("ArrowUp"));
-        assert_eq!(dom_code_for_mac(0x34), None);
-        assert_eq!(dom_code_for_hid(0x04), Some("KeyA"));
-        assert_eq!(dom_code_for_hid(0x0007_0004), Some("KeyA"));
+        assert_eq!(
+            (
+                dom_code_for_mac(0x00),
+                dom_code_for_mac(0x7E),
+                dom_code_for_mac(0x34)
+            ),
+            (Some("KeyA"), Some("ArrowUp"), None)
+        );
         assert_eq!(dom_code_for_hid(0x32), dom_code_for_hid(0x31));
-        assert_eq!(dom_code_for_hid(0x74), Some("Open"));
-        assert_eq!(dom_code_for_hid(0x0007_00b6), Some("NumpadParenLeft"));
-        assert_eq!(dom_code_for_hid(0x0007_00d9), Some("NumpadClearEntry"));
-        assert_eq!(dom_code_for_hid(0x000C_00E9), None);
-        let mac: std::collections::BTreeSet<&str> = MAC.iter().map(|(_, name)| *name).collect();
-        let hid: std::collections::BTreeSet<&str> = HID.iter().map(|(_, name)| *name).collect();
-        // Every mac key except Fn (no HID usage on page 7) has a HID counterpart.
-        let missing: Vec<&&str> = mac.difference(&hid).collect();
-        assert_eq!(missing, [&"Fn"]);
-    }
+        for (hid, want) in [
+            (0x04, Some("KeyA")),
+            (0x0007_0004, Some("KeyA")),
+            (0x74, Some("Open")),
+            (0x0007_00b6, Some("NumpadParenLeft")),
+            (0x0007_00d9, Some("NumpadClearEntry")),
+            (0x000C_00E9, None),
+        ] {
+            assert_eq!(dom_code_for_hid(hid), want);
+        }
+        let mac: std::collections::BTreeSet<&str> = MAC.iter().map(|(_, n)| *n).collect();
+        let hid: std::collections::BTreeSet<&str> = HID.iter().map(|(_, n)| *n).collect();
+        assert_eq!(mac.difference(&hid).collect::<Vec<_>>(), [&"Fn"]);
 
-    #[test]
-    fn resolve_prefers_explicit_codes_and_names_function_keys() {
-        assert_eq!(
-            resolve(None, Some(0x7E), None, "\u{F700}"),
-            ("ArrowUp".to_owned(), "ArrowUp".to_owned())
-        );
-        assert_eq!(
-            resolve(None, Some(0x24), None, "\r"),
-            ("Enter".to_owned(), "Enter".to_owned())
-        );
-        assert_eq!(
-            resolve(None, Some(0x00), None, "A"),
-            ("KeyA".to_owned(), "A".to_owned())
-        );
-        assert_eq!(
-            resolve(Some("KeyQ"), Some(0x00), Some(0x04), "q"),
-            ("KeyQ".to_owned(), "q".to_owned())
-        );
-        assert_eq!(
-            resolve(None, None, Some(0x2A), ""),
-            ("Backspace".to_owned(), "Backspace".to_owned())
-        );
-        assert_eq!(
-            resolve(None, None, None, ""),
-            ("Unidentified".to_owned(), "Unidentified".to_owned())
-        );
-        assert_eq!(
-            resolve(None, Some(0x7A), None, "\u{F704}"),
-            ("F1".to_owned(), "F1".to_owned())
-        );
+        for (exp, m, h, key, wc, wk) in [
+            (None, Some(0x7E), None, "\u{F700}", "ArrowUp", "ArrowUp"),
+            (None, Some(0x24), None, "\r", "Enter", "Enter"),
+            (None, Some(0x00), None, "A", "KeyA", "A"),
+            (Some("KeyQ"), Some(0x00), Some(0x04), "q", "KeyQ", "q"),
+            (None, None, Some(0x2A), "", "Backspace", "Backspace"),
+            (None, None, None, "", "Unidentified", "Unidentified"),
+            (None, Some(0x7A), None, "\u{F704}", "F1", "F1"),
+        ] {
+            assert_eq!(resolve(exp, m, h, key), (wc.into(), wk.into()));
+        }
     }
 }

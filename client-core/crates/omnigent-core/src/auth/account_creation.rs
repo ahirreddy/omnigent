@@ -107,47 +107,33 @@ mod tests {
     use crate::auth::accounts::credential_from_login;
     use crate::auth::testing::{body_text, header};
 
-    fn response(status: u16, body: &str) -> HttpResponse {
-        HttpResponse {
+    #[test]
+    fn setup_and_register_requests_responses_and_invite_tokens() {
+        let resp = |status, body: &str| HttpResponse {
             status,
             headers: vec![HttpHeader::new("Content-Type", "application/json")],
             body: body.as_bytes().to_vec(),
-        }
-    }
-
-    #[test]
-    fn setup_and_register_requests_responses_and_invite_tokens() {
+        };
         let ep = ServerEndpoint::new("https://h.example.com/omnigent").unwrap();
-        let setup = creation_request(
-            &ep,
-            &AccountCreation::FirstAdmin,
-            "admin",
-            &SecretString::new("pw"),
-        )
-        .unwrap();
+        let pw = SecretString::new("pw");
+        let setup = creation_request(&ep, &AccountCreation::FirstAdmin, "admin", &pw).unwrap();
         assert_eq!(setup.url, "https://h.example.com/omnigent/auth/setup");
         assert_eq!(header(&setup, "Authorization"), None);
-        assert_eq!(
-            serde_json::from_str::<Value>(&body_text(&setup)).unwrap(),
-            json!({"username": "admin", "password": "pw"})
-        );
+        let sb: Value = serde_json::from_str(&body_text(&setup)).unwrap();
+        assert_eq!(sb, json!({"username": "admin", "password": "pw"}));
 
-        let invite = creation_request(
-            &ep,
-            &AccountCreation::Invited {
-                invite: "abc_1".into(),
-            },
-            "bob",
-            &SecretString::new("pw"),
-        )
-        .unwrap();
-        assert_eq!(invite.url, "https://h.example.com/omnigent/auth/register");
+        let inv = AccountCreation::Invited {
+            invite: "abc_1".into(),
+        };
+        let reg = creation_request(&ep, &inv, "bob", &pw).unwrap();
+        assert_eq!(reg.url, "https://h.example.com/omnigent/auth/register");
+        let rb: Value = serde_json::from_str(&body_text(&reg)).unwrap();
         assert_eq!(
-            serde_json::from_str::<Value>(&body_text(&invite)).unwrap(),
+            rb,
             json!({"invite": "abc_1", "username": "bob", "password": "pw"})
         );
 
-        let ok = response(
+        let ok = resp(
             200,
             r#"{"token":"tok","expires_in":60,"user":{"id":"admin"}}"#,
         );
@@ -158,36 +144,30 @@ mod tests {
                 .expires_at_ms,
             61_000
         );
+        let refused = HostedAuthError::AccountRefused {
+            status: 409,
+            reason: Some("taken".into()),
+        };
         assert_eq!(
-            check_creation_response(&response(409, r#"{"error":"taken"}"#)),
-            Err(HostedAuthError::AccountRefused {
-                status: 409,
-                reason: Some("taken".into())
-            })
+            check_creation_response(&resp(409, r#"{"error":"taken"}"#)),
+            Err(refused)
         );
         assert_eq!(
-            check_creation_response(&response(500, "{}")),
+            check_creation_response(&resp(500, "{}")),
             Err(HostedAuthError::HttpStatus { status: 500 })
         );
 
-        let token = "Zm9v_YmFy-0123456789abcdefghijklmnopqrstuvw";
-        assert_eq!(
-            invite_token(&format!("  {token}\n")).as_deref(),
-            Some(token)
-        );
-        assert_eq!(
-            invite_token(&format!(
-                "https://h.example.com/omnigent/register?invite={token}"
-            ))
-            .as_deref(),
-            Some(token)
-        );
+        let tok = "Zm9v_YmFy-0123456789abcdefghijklmnopqrstuvw";
+        assert_eq!(invite_token(&format!("  {tok}\n")).as_deref(), Some(tok));
+        let link = format!("https://h.example.com/omnigent/register?invite={tok}");
+        assert_eq!(invite_token(&link).as_deref(), Some(tok));
+        let too_long = "a".repeat(129);
         for bad in [
             "",
             "https://h.example.com/register",
             "javascript:alert(1)?invite=abc",
             "not a token",
-            &"a".repeat(129),
+            &too_long,
         ] {
             assert_eq!(invite_token(bad), None, "{bad:?}");
         }

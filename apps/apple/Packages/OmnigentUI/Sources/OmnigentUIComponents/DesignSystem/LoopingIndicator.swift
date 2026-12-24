@@ -133,8 +133,6 @@ final class LoopingLayerHost: NativeView {
       guard let window = unsafe window else { return false }
       return window.occlusionState.contains(.visible)
     }
-
-    private var displayScale: CGFloat { unsafe window?.backingScaleFactor ?? 2 }
   #else
     override func layoutSubviews() {
       super.layoutSubviews()
@@ -147,7 +145,6 @@ final class LoopingLayerHost: NativeView {
     }
 
     private var isOnScreen: Bool { isAttachedToWindow }
-    private var displayScale: CGFloat { traitCollection.displayScale }
   #endif
 
   private func buildParts() {

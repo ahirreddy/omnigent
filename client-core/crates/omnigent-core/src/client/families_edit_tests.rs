@@ -4,81 +4,80 @@
 
 use std::sync::Arc;
 
-use futures::executor::block_on;
 use serde_json::{Value, json};
 
+use super::super::SessionError::{
+    self, InvalidIdentifier, InvalidInput, ReadOnly, SessionNotFound,
+};
 use super::super::pin_order::PinStamp;
 use super::super::projects::{ProjectSummary, REPRESENTATIVE_UNAVAILABLE};
+use super::super::sessions::SessionChange::{Archived, Pinned, PinnedAt, Project, Title};
 use super::super::sessions::{SessionChange, SessionSummary, edit_request};
 use super::super::test_support::{
-    Recorder, Reply, RouteTransport, body_json, connected, lines_after_connect, path_of, record,
+    Recorder, RouteTransport, body_json, connected, json_str, lines_after_connect, merge, path_of,
+    record, run,
 };
-use super::super::{ClientCore, ClientEvent, SessionError};
+use super::super::{ClientCore, ClientEvent};
 use crate::intents::SessionPatch;
 use crate::session_families::{NESTED_MEMBER_EDIT_REFUSAL, SessionFamily, shows_pinned};
 
 type Core = ClientCore<RouteTransport>;
+const GONE: &str = r#"{"error":{"code":"not_found","message":"gone"}}"#;
 
-fn merge_extra(mut row: Value, extra: &Value) -> Value {
-    for (k, v) in extra.as_object().unwrap() {
-        row[k] = v.clone();
-    }
-    row
+fn frow(id: &str, rep: &str, extra: &str) -> Value {
+    let raw = format!(
+        r#"{{"id":"{id}","status":"idle","created_at":1,"updated_at":2,"permission_level":4,"project_id":"p_old","labels":{{}},"family":{{"id":"lead","representative_id":"{rep}","pinned":false}}}}"#
+    );
+    merge(json_str(&raw), &json_str(extra))
 }
 
-fn family_row(id: &str, rep: &str, extra: &Value) -> Value {
-    merge_extra(
-        json!({"id": id, "status": "idle", "created_at": 1, "updated_at": 2, "permission_level": 4, "project_id": "p_old", "labels": {}, "family": {"id": "lead", "representative_id": rep, "pinned": false}}),
-        extra,
-    )
+fn srow(extra: &str) -> Value {
+    let raw = r#"{"id":"solo","status":"idle","created_at":1,"updated_at":2,"permission_level":4,"labels":{}}"#;
+    merge(json_str(raw), &json_str(extra))
 }
 
-fn solo_row(extra: &Value) -> Value {
-    merge_extra(
-        json!({"id": "solo", "status": "idle", "created_at": 1, "updated_at": 2, "permission_level": 4, "labels": {}}),
-        extra,
-    )
+fn ok_f(api: &RouteTransport, method: &str, id: &str, rep: &str, extra: &str) {
+    api.on_ok(
+        method,
+        &format!("/v1/sessions/{id}"),
+        frow(id, rep, extra).to_string(),
+    );
 }
 
-fn ok(row: &Value) -> Reply {
-    Reply::json(200, row.to_string())
+fn line_str(core: &Core) -> String {
+    lines_after_connect(core)
+        .join(", ")
+        .replace("/v1/sessions/", "")
 }
 
-fn gone() -> Reply {
-    Reply::json(404, r#"{"error":{"code":"not_found","message":"gone"}}"#)
-}
-
-fn family_core(transport: RouteTransport) -> (Core, Arc<Recorder>) {
-    let core = connected(transport);
-    core.apply_session_rows(vec![
-        family_row("lead", "lead", &json!({})),
-        family_row("peer", "lead", &json!({})),
-        solo_row(&json!({})),
-    ])
-    .unwrap();
-    let recorder = record(&core);
-    (core, recorder)
+fn family_core() -> (Core, Arc<Recorder>) {
+    let core = connected(RouteTransport::local());
+    let rows = vec![
+        frow("lead", "lead", "{}"),
+        frow("peer", "lead", "{}"),
+        srow("{}"),
+    ];
+    core.apply_session_rows(rows).unwrap();
+    let rec = record(&core);
+    (core, rec)
 }
 
 fn refusal() -> SessionError {
-    SessionError::InvalidInput {
+    InvalidInput {
         reason: NESTED_MEMBER_EDIT_REFUSAL.to_owned(),
     }
 }
 
-fn project(id: &str) -> SessionChange {
-    SessionChange::Project(Some(id.to_owned()))
+fn proj(id: &str) -> SessionChange {
+    Project(Some(id.to_owned()))
 }
 
-fn changed_rows(recorder: &Recorder) -> Vec<Vec<SessionSummary>> {
-    recorder
-        .take()
-        .into_iter()
-        .filter_map(|e| match e {
-            ClientEvent::SessionsChanged { sessions } => Some(sessions),
-            _ => None,
-        })
-        .collect()
+fn changed_rows(rec: &Recorder) -> Vec<Vec<SessionSummary>> {
+    let get = |e| match e {
+        ClientEvent::SessionsChanged { sessions } => Some(sessions),
+        _ => None,
+    };
+    rec.take().into_iter().filter_map(get).collect()
 }
 
 fn project_of(rows: &[SessionSummary], id: &str) -> Option<String> {
@@ -88,100 +87,54 @@ fn project_of(rows: &[SessionSummary], id: &str) -> Option<String> {
 }
 
 #[test]
-fn nested_member_and_permission_guards_reject_before_sending() {
-    let (core, _) = family_core(RouteTransport::local());
-    for change in [
-        SessionChange::Pinned {
-            pinned: true,
-            at_ms: 5,
-        },
-        SessionChange::PinnedAt(PinStamp::new(5.0).unwrap()),
-        project("p_new"),
-        SessionChange::Project(None),
-    ] {
-        assert_eq!(block_on(core.edit_session("peer", change)), Err(refusal()));
+fn nested_member_guards_and_pinning_reconciliation() {
+    let (core, _) = family_core();
+    let pin = Pinned {
+        pinned: true,
+        at_ms: 5,
+    };
+    let stamped = PinnedAt(PinStamp::new(5.0).unwrap());
+    for change in [pin, stamped, proj("p_new"), Project(None)] {
+        assert_eq!(run(core.edit_session("peer", change)), Err(refusal()));
     }
-    assert_eq!(block_on(core.move_pin("peer", "solo", 9)), Err(refusal()));
-    assert!(
-        edit_request(
-            "peer",
-            SessionChange::Title("Renamed".into()),
-            core.cached_summary("peer").as_ref()
-        )
-        .is_ok()
-    );
-
-    core.apply_session_rows(vec![solo_row(&json!({"permission_level": 1}))])
+    let peer = core.cached_summary("peer");
+    assert_eq!(run(core.move_pin("peer", "solo", 9)), Err(refusal()));
+    assert!(edit_request("peer", Title("Renamed".into()), peer.as_ref()).is_ok());
+    core.apply_session_rows(vec![srow(r#"{"permission_level":1}"#)])
         .unwrap();
-    assert_eq!(
-        block_on(core.move_to_nest("solo", Some("lead"))),
-        Err(SessionError::ReadOnly)
-    );
-    assert!(matches!(
-        block_on(core.move_to_nest("bad id", None)),
-        Err(SessionError::InvalidIdentifier { .. })
-    ));
-    assert_eq!(lines_after_connect(&core), Vec::<String>::new());
-}
-
-#[test]
-fn pinning_representative_updates_family_optimistically_and_reconciles() {
-    let transport = RouteTransport::local();
-    let pinned =
-        json!({"id": "lead", "representative_id": "lead", "pinned": true, "pinned_at": "5"});
-    transport
-        .respond(
-            Some("PATCH"),
-            "/v1/sessions/lead",
-            None,
-            ok(&family_row(
-                "lead",
-                "lead",
-                &json!({"labels": {"omnigent.pinned": "5"}, "family": pinned}),
-            )),
-        )
-        .respond(
-            Some("GET"),
-            "/v1/sessions/peer",
-            None,
-            ok(&family_row("peer", "lead", &json!({"family": pinned}))),
-        );
-    let (core, recorder) = family_core(transport);
+    assert_eq!(run(core.move_to_nest("solo", Some("lead"))), Err(ReadOnly));
+    let bad = run(core.move_to_nest("bad id", None));
+    assert!(matches!(bad, Err(InvalidIdentifier { .. })));
+    assert_eq!(lines_after_connect(&core).len(), 0);
+    let (core, rec) = family_core();
+    let api = core.transport();
+    let pinned = r#"{"id":"lead","representative_id":"lead","pinned":true,"pinned_at":"5"}"#;
+    let lead_ex = format!(r#"{{"labels":{{"omnigent.pinned":"5"}},"family":{pinned}}}"#);
+    let peer_ex = format!(r#"{{"family":{pinned}}}"#);
+    ok_f(api, "PATCH", "lead", "lead", &lead_ex);
+    ok_f(api, "GET", "peer", "lead", &peer_ex);
     let peer_before = core.cached_summary("peer").unwrap();
-
-    assert!(
-        block_on(core.edit_session(
-            "lead",
-            SessionChange::Pinned {
-                pinned: true,
-                at_ms: 5
-            }
-        ))
-        .unwrap()
-        .is_pinned
-    );
-    let shown = &changed_rows(&recorder)[0][0];
+    let ch = Pinned {
+        pinned: true,
+        at_ms: 5,
+    };
+    assert!(run(core.edit_session("lead", ch)).unwrap().is_pinned);
+    let shown = &changed_rows(&rec)[0][0];
     assert!(shown.is_pinned && shown.family.as_ref().unwrap().pinned);
-    assert!(
-        !peer_before.family.as_ref().unwrap().pinned && shows_pinned(&peer_before, Some(shown))
-    );
-    assert_eq!(
-        lines_after_connect(&core),
-        ["PATCH /v1/sessions/lead", "GET /v1/sessions/peer"]
-    );
+    let was = peer_before.family.as_ref().unwrap().pinned;
+    assert!(!was && shows_pinned(&peer_before, Some(shown)));
+    assert_eq!(line_str(&core), "PATCH lead, GET peer");
     let peer = core.cached_summary("peer").unwrap();
     assert!(peer.family.unwrap().pinned && !peer.is_pinned);
-
-    let rep = SessionSummary {
-        family: Some(SessionFamily {
-            id: "lead".into(),
-            representative_id: Some("lead".into()),
-            representative_title: None,
-            pinned: false,
-            pinned_at: None,
-        }),
-        ..SessionSummary::new("lead", "Lead", "")
+    let fam = SessionFamily {
+        id: "lead".into(),
+        representative_id: Some("lead".into()),
+        representative_title: None,
+        pinned: false,
+        pinned_at: None,
     };
+    let mut rep = SessionSummary::new("lead", "Lead", "");
+    rep.family = Some(fam);
     let mut row = rep.clone();
     SessionPatch::Pin(Some("7".into())).apply(&mut row);
     assert!(row.is_pinned && row.family.as_ref().unwrap().pinned);
@@ -196,341 +149,137 @@ fn pinning_representative_updates_family_optimistically_and_reconciles() {
 }
 
 #[test]
-fn moving_representative_reconciles_members_and_rolls_back_on_conflict() {
-    let transport = RouteTransport::local();
-    let moved = json!({"project_id": "p_new"});
-    transport
-        .respond(
-            Some("PATCH"),
-            "/v1/sessions/lead",
-            None,
-            ok(&family_row("lead", "lead", &moved)),
-        )
-        .respond(
-            Some("GET"),
-            "/v1/sessions/peer",
-            None,
-            ok(&family_row("peer", "lead", &moved)),
-        )
-        .respond(None, "/v1/sessions/gone", None, gone())
-        .respond(None, "/v1/sessions/broken", None, Reply::json(500, "{}"));
-    let (core, recorder) = family_core(transport);
+fn moving_and_bulk_moving_reconcile_dedup_and_roll_back() {
+    let moved = r#"{"project_id":"p_new"}"#;
+    let (core, rec) = family_core();
+    let api = core.transport();
+    ok_f(api, "PATCH", "lead", "lead", moved);
+    ok_f(api, "GET", "peer", "lead", moved);
+    api.on("GET", "/v1/sessions/gone", 404, GONE)
+        .on("GET", "/v1/sessions/broken", 500, "{}");
     core.apply_session_rows(vec![
-        family_row("gone", "lead", &json!({})),
-        family_row("broken", "lead", &json!({})),
+        frow("gone", "lead", "{}"),
+        frow("broken", "lead", "{}"),
     ])
     .unwrap();
-    recorder.take();
-
-    block_on(core.edit_session("lead", project("p_new"))).unwrap();
-    let changes = changed_rows(&recorder);
+    rec.take();
+    run(core.edit_session("lead", proj("p_new"))).unwrap();
+    let ch = changed_rows(&rec);
     for id in ["lead", "peer", "gone", "broken"] {
-        assert_eq!(
-            project_of(&changes[0], id).as_deref(),
-            Some("p_new"),
-            "{id}"
-        );
+        assert_eq!(project_of(&ch[0], id).as_deref(), Some("p_new"), "{id}");
     }
     assert_eq!(
         core.cached_summary("peer").unwrap().project_id.as_deref(),
         Some("p_new")
     );
     assert!(core.cached_summary("gone").is_none());
-    assert_eq!(
-        changes
-            .iter()
-            .rev()
-            .find_map(|r| project_of(r, "broken"))
-            .as_deref(),
-        Some("p_new")
-    );
-
-    let transport = RouteTransport::local();
-    transport.respond(
-        Some("PATCH"),
-        "/v1/sessions/lead",
-        None,
-        Reply::json(
-            409,
-            r#"{"error":{"code":"conflict","message":"Session family changed"}}"#,
-        ),
-    );
-    let (core, recorder) = family_core(transport);
-    assert!(block_on(core.edit_session("lead", project("p_new"))).is_err());
-    let changes = changed_rows(&recorder);
-    assert_eq!(project_of(&changes[0], "peer").as_deref(), Some("p_new"));
-    assert_eq!(
-        changes
-            .iter()
-            .rev()
-            .find_map(|r| project_of(r, "peer"))
-            .as_deref(),
-        Some("p_old")
-    );
-    assert!(!lines_after_connect(&core).contains(&"GET /v1/sessions/peer".to_owned()));
-}
-
-#[test]
-fn bulk_move_dedups_representatives_and_propagates_member_outcomes() {
-    let transport = RouteTransport::local();
-    let moved = json!({"project_id": "p_new"});
-    transport
-        .respond(
-            Some("PATCH"),
-            "/v1/sessions/lead",
-            None,
-            ok(&family_row("lead", "lead", &moved)),
-        )
-        .respond(
-            Some("PATCH"),
-            "/v1/sessions/solo",
-            None,
-            ok(&solo_row(&moved)),
-        )
-        .respond(
-            Some("GET"),
-            "/v1/sessions/peer",
-            None,
-            ok(&family_row("peer", "lead", &moved)),
-        );
-    let (core, _) = family_core(transport);
-    let results = block_on(core.edit_sessions(vec![
-        ("peer".into(), project("p_new")),
-        ("lead".into(), project("p_new")),
-        ("solo".into(), project("p_new")),
-    ]));
+    let broken = ch.iter().rev().find_map(|r| project_of(r, "broken"));
+    assert_eq!(broken.as_deref(), Some("p_new"));
+    let (core, rec) = family_core();
+    let conflict = r#"{"error":{"code":"conflict","message":"Session family changed"}}"#;
+    core.transport()
+        .on("PATCH", "/v1/sessions/lead", 409, conflict);
+    assert!(run(core.edit_session("lead", proj("p_new"))).is_err());
+    let ch = changed_rows(&rec);
+    assert_eq!(project_of(&ch[0], "peer").as_deref(), Some("p_new"));
+    let rev = ch.iter().rev().find_map(|r| project_of(r, "peer"));
+    assert!(rev.as_deref() == Some("p_old") && !line_str(&core).contains("GET peer"));
+    let (core, _) = family_core();
+    let api = core.transport();
+    ok_f(api, "PATCH", "lead", "lead", moved);
+    api.on_ok("PATCH", "/v1/sessions/solo", srow(moved).to_string());
+    ok_f(api, "GET", "peer", "lead", moved);
+    let batch = |ids: &[&str], p: &str| ids.iter().map(|&id| (id.into(), proj(p))).collect();
+    let res = run(core.edit_sessions(batch(&["peer", "lead", "solo"], "p_new")));
     assert!(
-        results
-            .iter()
+        res.iter()
             .all(|r| r.as_ref().unwrap().project_id.as_deref() == Some("p_new"))
     );
     assert_eq!(
-        core.transport()
-            .writes()
-            .iter()
-            .map(path_of)
-            .collect::<Vec<_>>(),
-        ["/v1/sessions/lead", "/v1/sessions/solo"]
+        api.write_paths().join(" "),
+        "/v1/sessions/lead /v1/sessions/solo"
     );
-
-    let before = core.transport().taken().len();
-    assert_eq!(
-        block_on(core.edit_sessions(vec![
-            ("peer".into(), project("p_other")),
-            ("solo".into(), project("p_other"))
-        ])),
-        [Err(refusal()), Err(refusal())]
-    );
-    assert_eq!(core.transport().taken().len(), before);
-
-    let transport = RouteTransport::local();
-    transport
-        .enqueue(
-            "PATCH",
-            "/v1/sessions/lead",
-            vec![
-                Reply::json(500, "{}"),
-                ok(&family_row("lead", "lead", &moved)),
-            ],
-        )
-        .respond(Some("GET"), "/v1/sessions/peer", None, gone());
-    let (core, _) = family_core(transport);
-    let failed = block_on(core.edit_sessions(vec![
-        ("peer".into(), project("p_new")),
-        ("lead".into(), project("p_new")),
-    ]));
+    let before = api.taken().len();
+    let denied = run(core.edit_sessions(batch(&["peer", "solo"], "p_other")));
+    assert!(denied == [Err(refusal()), Err(refusal())] && api.taken().len() == before);
+    let (core, _) = family_core();
+    let api = core.transport();
+    let q = [
+        (500, "{}".into()),
+        (200, frow("lead", "lead", moved).to_string()),
+    ];
+    api.queue("PATCH", "/v1/sessions/lead", q)
+        .on("GET", "/v1/sessions/peer", 404, GONE);
+    let failed = run(core.edit_sessions(batch(&["peer", "lead"], "p_new")));
     assert!(failed[1].is_err() && failed[0] == failed[1]);
-    let vanished = block_on(core.edit_sessions(vec![
-        ("peer".into(), project("p_new")),
-        ("lead".into(), project("p_new")),
-    ]));
-    assert!(vanished[1].is_ok());
-    assert_eq!(
-        vanished[0],
-        Err(SessionError::SessionNotFound {
-            session_id: "peer".into()
-        })
-    );
+    let gone = run(core.edit_sessions(batch(&["peer", "lead"], "p_new")));
+    let nf = SessionNotFound {
+        session_id: "peer".into(),
+    };
+    assert!(gone[1].is_ok() && gone[0] == Err(nf));
 }
 
 #[test]
-#[allow(clippy::too_many_lines, reason = "consolidated scenario test")]
-fn archive_delete_and_pin_order_reconcile_family_state() {
-    let transport = RouteTransport::local();
-    transport
-        .respond(
-            Some("PATCH"),
-            "/v1/sessions/lead",
-            None,
-            ok(&family_row("lead", "peer", &json!({"archived": true}))),
-        )
-        .respond(
-            Some("GET"),
-            "/v1/sessions/peer",
-            None,
-            ok(&family_row("peer", "peer", &json!({}))),
-        )
-        .respond(
-            Some("DELETE"),
-            "/v1/sessions/lead",
-            None,
-            Reply::json(200, "{}"),
-        )
-        .respond(
-            Some("DELETE"),
-            "/v1/sessions/solo",
-            None,
-            Reply::json(200, "{}"),
-        );
-    let (core, _) = family_core(transport);
-    let archived = block_on(core.edit_session(
-        "lead",
-        SessionChange::Archived {
-            archived: true,
-            delete_worktree: false,
-        },
-    ))
-    .unwrap();
-    assert!(
-        archived.is_nested_member() && !core.cached_summary("peer").unwrap().is_nested_member()
-    );
-    block_on(core.delete_session("lead")).unwrap();
-    block_on(core.delete_session("solo")).unwrap();
-    assert_eq!(
-        lines_after_connect(&core),
-        [
-            "PATCH /v1/sessions/lead",
-            "GET /v1/sessions/peer",
-            "DELETE /v1/sessions/lead",
-            "GET /v1/sessions/peer",
-            "DELETE /v1/sessions/solo"
-        ]
-    );
-
-    let transport = RouteTransport::local();
-    transport
-        .respond(
-            Some("PATCH"),
-            "/v1/sessions/lead",
-            None,
-            ok(&family_row(
-                "lead",
-                "lead",
-                &json!({"labels": {"omnigent.pinned": "19"}}),
-            )),
-        )
-        .respond(
-            Some("GET"),
-            "/v1/sessions/peer",
-            None,
-            ok(&family_row("peer", "lead", &json!({}))),
-        );
-    let core = connected(transport);
-    let pf = json!({"id": "lead", "representative_id": "lead", "pinned": true, "pinned_at": "30"});
-    core.apply_session_rows(vec![
-        family_row(
-            "lead",
-            "lead",
-            &json!({"labels": {"omnigent.pinned": "30"}, "family": pf}),
-        ),
-        family_row(
-            "peer",
-            "lead",
-            &json!({"labels": {"omnigent.pinned": "15"}, "family": pf}),
-        ),
-        solo_row(&json!({"labels": {"omnigent.pinned": "20"}})),
-    ])
-    .unwrap();
-    block_on(core.set_pin_order(&["lead".into(), "solo".into()], 99)).unwrap();
-    assert_eq!(
-        lines_after_connect(&core),
-        ["PATCH /v1/sessions/lead", "GET /v1/sessions/peer"]
-    );
-    assert_eq!(
-        body_json(&core.transport().writes()[0]),
-        json!({"labels": {"omnigent.pinned": "19"}})
-    );
+fn archive_delete_pin_order_and_nest_moves_reconcile_family_state() {
+    let (core, _) = family_core();
+    let api = core.transport();
+    ok_f(api, "PATCH", "lead", "peer", r#"{"archived":true}"#);
+    ok_f(api, "GET", "peer", "peer", "{}");
+    api.on_ok("DELETE", "/v1/sessions/lead", "{}")
+        .on_ok("DELETE", "/v1/sessions/solo", "{}");
+    let arch = Archived {
+        archived: true,
+        delete_worktree: false,
+    };
+    let archived = run(core.edit_session("lead", arch)).unwrap();
+    assert!(archived.is_nested_member());
+    assert!(!core.cached_summary("peer").unwrap().is_nested_member());
+    run(core.delete_session("lead")).unwrap();
+    run(core.delete_session("solo")).unwrap();
+    let want = "PATCH lead, GET peer, DELETE lead, GET peer, DELETE solo";
+    assert_eq!(line_str(&core), want);
+    let core = connected(RouteTransport::local());
+    let api = core.transport();
+    let p19 = r#"{"labels":{"omnigent.pinned":"19"}}"#;
+    ok_f(api, "PATCH", "lead", "lead", p19);
+    ok_f(api, "GET", "peer", "lead", "{}");
+    let pf = r#"{"id":"lead","representative_id":"lead","pinned":true,"pinned_at":"30"}"#;
+    let ex = |p| format!(r#"{{"labels":{{"omnigent.pinned":"{p}"}},"family":{pf}}}"#);
+    let r3 = srow(r#"{"labels":{"omnigent.pinned":"20"}}"#);
+    let seed = vec![
+        frow("lead", "lead", &ex("30")),
+        frow("peer", "lead", &ex("15")),
+        r3,
+    ];
+    core.apply_session_rows(seed).unwrap();
+    run(core.set_pin_order(&["lead".into(), "solo".into()], 99)).unwrap();
+    assert_eq!(line_str(&core), "PATCH lead, GET peer");
+    assert_eq!(api.last_body(), json_str(p19));
+    let (core, _) = family_core();
+    let api = core.transport();
+    ok_f(api, "PATCH", "solo", "lead", "{}");
+    ok_f(api, "GET", "lead", "lead", "{}");
+    ok_f(api, "GET", "peer", "lead", "{}");
+    let joined = run(core.move_to_nest("solo", Some("lead"))).unwrap();
+    assert_eq!(joined.family.unwrap().id, "lead");
+    let mut lines = lines_after_connect(&core);
+    lines.sort();
+    let joined = lines.join(", ").replace("/v1/sessions/", "");
+    assert_eq!(joined, "GET lead, GET peer, PATCH solo");
+    let b = json_str(r#"{"nest_source_id":"lead"}"#);
+    assert_eq!(api.write_bodies(), [b]);
+    let (core, _) = family_core();
+    let api = core.transport();
+    let left_row = srow(r#"{"id":"peer","family":null}"#).to_string();
+    api.on_ok("PATCH", "/v1/sessions/peer", left_row);
+    ok_f(api, "GET", "lead", "lead", "{}");
+    let left = run(core.move_to_nest("peer", None)).unwrap();
+    assert!(left.family.is_none());
+    assert_eq!(line_str(&core), "PATCH peer, GET lead");
+    assert_eq!(api.write_bodies(), [json_str(r#"{"nest_source_id":null}"#)]);
 }
 
 #[test]
-fn move_to_nest_joins_leaves_and_refreshes_affected_nests() {
-    let transport = RouteTransport::local();
-    transport
-        .respond(
-            Some("PATCH"),
-            "/v1/sessions/solo",
-            None,
-            ok(&family_row("solo", "lead", &json!({}))),
-        )
-        .respond(
-            Some("GET"),
-            "/v1/sessions/lead",
-            None,
-            ok(&family_row("lead", "lead", &json!({}))),
-        )
-        .respond(
-            Some("GET"),
-            "/v1/sessions/peer",
-            None,
-            ok(&family_row("peer", "lead", &json!({}))),
-        );
-    let (core, _) = family_core(transport);
-    assert_eq!(
-        block_on(core.move_to_nest("solo", Some("lead")))
-            .unwrap()
-            .family
-            .unwrap()
-            .id,
-        "lead"
-    );
-    let mut join_lines = lines_after_connect(&core);
-    join_lines.sort();
-    assert_eq!(
-        join_lines,
-        [
-            "GET /v1/sessions/lead",
-            "GET /v1/sessions/peer",
-            "PATCH /v1/sessions/solo"
-        ]
-    );
-    assert_eq!(
-        core.transport().write_bodies(),
-        [json!({"nest_source_id": "lead"})]
-    );
-
-    let transport = RouteTransport::local();
-    transport
-        .respond(
-            Some("PATCH"),
-            "/v1/sessions/peer",
-            None,
-            ok(&solo_row(&json!({"id": "peer", "family": null}))),
-        )
-        .respond(
-            Some("GET"),
-            "/v1/sessions/lead",
-            None,
-            ok(&family_row("lead", "lead", &json!({}))),
-        );
-    let (core, _) = family_core(transport);
-    assert!(
-        block_on(core.move_to_nest("peer", None))
-            .unwrap()
-            .family
-            .is_none()
-    );
-    assert_eq!(
-        lines_after_connect(&core),
-        ["PATCH /v1/sessions/peer", "GET /v1/sessions/lead"]
-    );
-    assert_eq!(
-        core.transport().write_bodies(),
-        [json!({"nest_source_id": null})]
-    );
-}
-
-#[test]
-#[allow(clippy::too_many_lines, reason = "consolidated scenario test")]
 fn project_rename_and_delete_preserve_family_ordering() {
     let folder = ProjectSummary {
         id: Some("p_old".into()),
@@ -539,110 +288,60 @@ fn project_rename_and_delete_preserve_family_ordering() {
         muted: false,
     };
     let page = |rows: &[Value]| json!({"data": rows, "has_more": false}).to_string();
-
-    let transport = RouteTransport::local();
-    transport
-        .ok("/v1/projects/p_old", r#"{"id":"p_old","name":"Renamed"}"#)
-        .ok(
-            "/v1/sessions",
-            page(&[
-                family_row("lead", "lead", &json!({})),
-                family_row("peer", "lead", &json!({})),
-                solo_row(&json!({})),
-            ]),
-        )
-        .respond(
-            Some("PATCH"),
-            "/v1/sessions/lead",
-            None,
-            ok(&family_row("lead", "lead", &json!({}))),
-        )
-        .respond(
-            Some("PATCH"),
-            "/v1/sessions/solo",
-            None,
-            ok(&solo_row(&json!({}))),
-        )
-        .respond(
-            Some("GET"),
-            "/v1/sessions/peer",
-            None,
-            ok(&family_row("peer", "lead", &json!({}))),
-        );
-    let (core, _) = family_core(transport);
-    block_on(core.rename_project(&folder, "Renamed")).unwrap();
-    let lines: Vec<_> = lines_after_connect(&core)
+    let f0 = |id, r| frow(id, r, "{}");
+    let (core, _) = family_core();
+    let api = core.transport();
+    api.ok("/v1/projects/p_old", r#"{"id":"p_old","name":"Renamed"}"#);
+    api.ok(
+        "/v1/sessions",
+        page(&[f0("lead", "lead"), f0("peer", "lead"), srow("{}")]),
+    );
+    ok_f(api, "PATCH", "lead", "lead", "{}");
+    api.on_ok("PATCH", "/v1/sessions/solo", srow("{}").to_string());
+    ok_f(api, "GET", "peer", "lead", "{}");
+    run(core.rename_project(&folder, "Renamed")).unwrap();
+    let got: Vec<_> = lines_after_connect(&core)
         .into_iter()
         .filter(|l| l != "GET /v1/sessions")
         .collect();
+    let clean = got.join(", ").replace("/v1/sessions/", "");
     assert_eq!(
-        lines,
-        [
-            "PATCH /v1/projects/p_old",
-            "PATCH /v1/sessions/lead",
-            "GET /v1/sessions/peer",
-            "PATCH /v1/sessions/solo"
-        ]
+        clean,
+        "PATCH /v1/projects/p_old, PATCH lead, GET peer, PATCH solo"
     );
-
-    let transport = RouteTransport::local();
-    transport
-        .ok(
-            "/v1/sessions",
-            page(&[
-                family_row("peer", "lead", &json!({})),
-                family_row("lead", "lead", &json!({})),
-                family_row("orphan", "elsewhere", &json!({})),
-                solo_row(&json!({})),
-            ]),
-        )
-        .respond(
-            Some("PATCH"),
-            "/v1/sessions/lead",
-            None,
-            ok(&family_row("lead", "lead", &json!({"archived": true}))),
-        )
-        .respond(
-            Some("PATCH"),
-            "/v1/sessions/peer",
-            None,
-            ok(&family_row("peer", "lead", &json!({"archived": true}))),
-        )
-        .respond(
-            Some("PATCH"),
-            "/v1/sessions/solo",
-            None,
-            Reply::json(403, "{}"),
-        );
-    let core = connected(transport);
-    assert!(block_on(core.delete_project(&folder)).is_err());
-    let unfile = json!({"archived": true, "project_id": "", "labels": {"omni_project": ""}});
-    let sent: Vec<_> = core
-        .transport()
+    let core = connected(RouteTransport::local());
+    let api = core.transport();
+    let list = [
+        f0("peer", "lead"),
+        f0("lead", "lead"),
+        f0("orphan", "elsewhere"),
+        srow("{}"),
+    ];
+    api.ok("/v1/sessions", page(&list));
+    ok_f(api, "PATCH", "lead", "lead", r#"{"archived":true}"#);
+    ok_f(api, "PATCH", "peer", "lead", r#"{"archived":true}"#);
+    api.on("PATCH", "/v1/sessions/solo", 403, "{}");
+    assert!(run(core.delete_project(&folder)).is_err());
+    let unfile = json_str(r#"{"archived":true,"project_id":"","labels":{"omni_project":""}}"#);
+    let sent: Vec<_> = api
         .writes()
         .iter()
         .map(|r| (path_of(r), body_json(r)))
         .collect();
+    let arch = json_str(r#"{"archived":true}"#);
+    let want = [
+        ("/v1/sessions/lead".into(), unfile.clone()),
+        ("/v1/sessions/solo".into(), unfile),
+        ("/v1/sessions/peer".into(), arch),
+    ];
+    assert_eq!(sent, want);
+    let core = connected(RouteTransport::local());
+    core.transport()
+        .ok("/v1/sessions", page(&[f0("orphan", "elsewhere")]));
+    let reason = REPRESENTATIVE_UNAVAILABLE.to_owned();
     assert_eq!(
-        sent,
-        [
-            ("/v1/sessions/lead".to_owned(), unfile.clone()),
-            ("/v1/sessions/solo".to_owned(), unfile),
-            ("/v1/sessions/peer".to_owned(), json!({"archived": true}))
-        ]
-    );
-
-    let transport = RouteTransport::local();
-    transport.ok(
-        "/v1/sessions",
-        page(&[family_row("orphan", "elsewhere", &json!({}))]),
-    );
-    let core = connected(transport);
-    assert_eq!(
-        block_on(core.delete_project(&folder)),
-        Err(SessionError::InvalidInput {
-            reason: REPRESENTATIVE_UNAVAILABLE.to_owned()
-        })
+        run(core.delete_project(&folder)),
+        Err(InvalidInput { reason })
     );
     assert_eq!(core.transport().writes(), []);
 }

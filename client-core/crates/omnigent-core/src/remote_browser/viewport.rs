@@ -125,25 +125,22 @@ pub fn video_pixels(viewport: &Viewport, scale: f64) -> (f64, f64) {
 mod tests {
     use super::*;
 
-    const VIEWPORT: Viewport = Viewport {
-        w: 1280,
-        h: 800,
-        dpr: 1.0,
-    };
-
     #[test]
-    fn letterboxes_and_maps_points_back_to_css_px() {
-        let placement = place(&VIEWPORT, 640.0, 600.0).unwrap();
-        assert!((placement.scale - 0.5).abs() < 1e-9);
-        assert!((placement.y - 100.0).abs() < 1e-9);
-        assert_eq!(placement.to_viewport(320.0, 300.0), Some((640.0, 400.0)));
-        assert_eq!(placement.to_viewport(320.0, 50.0), None);
-        assert_eq!(placement.to_viewport_clamped(320.0, 50.0), (640.0, 0.0));
-        assert!(place(&VIEWPORT, 0.0, 10.0).is_none());
-    }
+    fn place_fit_and_match_view() {
+        let vp = Viewport {
+            w: 1280,
+            h: 800,
+            dpr: 1.0,
+        };
+        let p = place(&vp, 640.0, 600.0).unwrap();
+        assert!((p.scale - 0.5).abs() < 1e-9 && (p.y - 100.0).abs() < 1e-9);
+        assert_eq!(
+            (p.to_viewport(320.0, 300.0), p.to_viewport(320.0, 50.0)),
+            (Some((640.0, 400.0)), None)
+        );
+        assert_eq!(p.to_viewport_clamped(320.0, 50.0), (640.0, 0.0));
+        assert!(place(&vp, 0.0, 10.0).is_none());
 
-    #[test]
-    fn fit_to_window_clamps_and_picks_the_dpr() {
         assert_eq!(
             fit_to_window(1440.4, 899.6, true),
             Some(Viewport {
@@ -152,14 +149,11 @@ mod tests {
                 dpr: 2.0
             })
         );
-        assert_eq!(fit_to_window(100.0, 9000.0, false).unwrap().w, 200);
-        assert_eq!(fit_to_window(100.0, 9000.0, false).unwrap().h, 3840);
+        let clamped = fit_to_window(100.0, 9000.0, false).unwrap();
+        assert_eq!((clamped.w, clamped.h), (200, 3840));
         assert!(fit_to_window(f64::NAN, 1.0, false).is_none());
-        assert_eq!(video_pixels(&VIEWPORT, 0.5), (640.0, 400.0));
-    }
+        assert_eq!(video_pixels(&vp, 0.5), (640.0, 400.0));
 
-    #[test]
-    fn match_view_uses_points_and_the_screen_scale() {
         assert_eq!(
             match_view(393.0, 659.6, 3.0),
             Some(Viewport {
@@ -168,14 +162,12 @@ mod tests {
                 dpr: 3.0
             })
         );
-        let landscape_with_keyboard = match_view(852.0, 120.0, 3.0).unwrap();
-        assert_eq!(
-            (landscape_with_keyboard.w, landscape_with_keyboard.h),
-            (852, 200)
-        );
+        let kb = match_view(852.0, 120.0, 3.0).unwrap();
+        assert_eq!((kb.w, kb.h), (852, 200));
         assert!((match_view(1180.0, 820.0, 4.0).unwrap().dpr - 3.0).abs() < f64::EPSILON);
         assert!((match_view(1180.0, 820.0, 0.5).unwrap().dpr - 1.0).abs() < f64::EPSILON);
-        assert!(match_view(0.0, 820.0, 2.0).is_none());
-        assert!(match_view(390.0, 820.0, f64::NAN).is_none());
+        assert!(
+            match_view(0.0, 820.0, 2.0).is_none() && match_view(390.0, 820.0, f64::NAN).is_none()
+        );
     }
 }

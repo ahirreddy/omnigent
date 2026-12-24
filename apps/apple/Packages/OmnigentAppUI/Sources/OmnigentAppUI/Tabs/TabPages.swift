@@ -14,9 +14,6 @@ import os
   import UIKit
 #endif
 
-/// A user shell in a tab. The surface lives in the session's ``TerminalStore``, so switching
-/// tabs keeps its screen and scrollback. It attaches once the conversation header has the
-/// caller's permission level (below owner attaches read-only).
 struct TerminalTabView: PageAdapter {
   let session: ServerSession
   let sessionID: String
@@ -25,17 +22,60 @@ struct TerminalTabView: PageAdapter {
 
   var opener: TerminalLinkOpener?
   var local = MountedTerminal()
-  var identity: AnyHashable {
-    TabPageOwner(session, sessionID, terminalID)
-  }
+  var identity: AnyHashable { TabPageOwner(session, sessionID, terminalID) }
 
   final class MountedTerminal {
     var view: SessionTerminalView?
     var attempt: Attempt?
     #if os(iOS)
-      let body = NativeSlot()
-      let column = NativeStack()
-      let actions = NativeSlot()
+      private let body = NativeSlot(frame: .zero)
+      private let column = NativeStack()
+      private let actions = NativeSlot(frame: .zero)
+
+      private func chatButton(
+        in context: NativeViewContext, showChat: @escaping @MainActor () -> Void
+      ) -> NativeView {
+        let back = ContentAction(
+          "Show Chat", symbol: TabKind.chat.systemImage, in: context, action: showChat)
+        back.explain("Show this session's chat")
+        return back.named("terminal-tab-chat")
+      }
+
+      func present(
+        _ content: NativeView, showChat: @escaping @MainActor () -> Void,
+        in page: PageAdapterContent<TerminalTabView>
+      ) {
+        if column.subviews.isEmpty {
+          column.append(actions)
+          column.append(body, share: 1)
+        }
+        if page.context.isActiveTabPane {
+          let line = NativeStack(
+            .horizontal, spacing: 8, insets: .init(horizontal: 12, vertical: 6))
+          line.appendSpace()
+          line.append(chatButton(in: page.context, showChat: showChat))
+          actions.content = line
+        } else {
+          actions.content = nil
+        }
+        body.content = content
+        page.show(column)
+      }
+
+      func unavailableActions(
+        showChat: @escaping @MainActor () -> Void, in context: NativeViewContext
+      ) -> [NativeView] {
+        context.isActiveTabPane ? [chatButton(in: context, showChat: showChat)] : []
+      }
+    #else
+      func present(
+        _ content: NativeView, showChat: @escaping @MainActor () -> Void,
+        in page: PageAdapterContent<TerminalTabView>
+      ) { page.show(content) }
+
+      func unavailableActions(
+        showChat: @escaping @MainActor () -> Void, in context: NativeViewContext
+      ) -> [NativeView] { [] }
     #endif
   }
 
@@ -62,53 +102,18 @@ struct TerminalTabView: PageAdapter {
         context.sessionTitle?(row?.terminal.displayLabel ?? "Terminal", sessionTitle)
       }
     }
-    #if os(iOS)
-      if local.column.subviews.isEmpty {
-        local.column.append(local.actions)
-        local.column.append(local.body, share: 1)
-      }
-      if context.isActiveTabPane {
-        let line = NativeStack(.horizontal, spacing: 8, insets: .init(horizontal: 12, vertical: 6))
-        line.appendSpace()
-        let back = ContentAction(
-          "Show Chat", symbol: TabKind.chat.systemImage, in: context, action: showChat)
-        back.explain("Show this session's chat")
-        line.append(back.named("terminal-tab-chat"))
-        local.actions.content = line
-      } else {
-        local.actions.content = nil
-      }
-    #endif
     if let view = local.view {
       view.openTerminalURL = opener
       view.isEnabled = context.isEnabled
-      presentBody(view, in: page)
+      local.present(view, showChat: showChat, in: page)
       view.updateFocus(isShown: page.isVisible, isActive: context.isActiveTabPane)
     } else {
       pending(in: page)
     }
   }
 
-  private func presentBody(_ content: NativeView, in page: PageAdapterContent<Self>) {
-    #if os(iOS)
-      local.body.content = content
-      page.show(local.column)
-    #else
-      page.show(content)
-    #endif
-  }
-
   private func pending(in page: PageAdapterContent<Self>) {
-    var actions: [NativeView] = []
-    #if os(iOS)
-      if page.context.isActiveTabPane {
-        actions = [
-          ContentAction(
-            "Show Chat", symbol: TabKind.chat.systemImage, in: page.context, action: showChat
-          ).named("terminal-tab-chat")
-        ]
-      }
-    #endif
+    let actions = local.unavailableActions(showChat: showChat, in: page.context)
     if let error = store?.lastError {
       page.unavailable(
         "Terminal Unavailable", symbol: "exclamationmark.triangle",
@@ -118,21 +123,16 @@ struct TerminalTabView: PageAdapter {
         "Terminal Closed", symbol: "terminal",
         message: "This terminal is no longer running in the session.", actions: actions)
     } else {
-      presentBody(LoadingCaptionView(title: "Attaching the terminal\u{2026}"), in: page)
+      local.present(
+        LoadingCaptionView(title: "Attaching the terminal\u{2026}"), showChat: showChat, in: page)
     }
   }
 
-  func stop() {
-    local.view?.updateFocus(isShown: false, isActive: false)
-  }
+  func stop() { local.view?.updateFocus(isShown: false, isActive: false) }
 
-  private var row: TerminalRow? {
-    store?.terminals.rows.first { $0.terminal.id == terminalID }
-  }
+  private var row: TerminalRow? { store?.terminals.rows.first { $0.terminal.id == terminalID } }
 
-  private var sessionTitle: String {
-    session.connection.sessionList.sessionWithoutActivity(sessionID)?.title ?? ""
-  }
+  private var sessionTitle: String { session.connection.sessionList.title(of: sessionID) ?? "" }
 
   private func attach() {
     guard local.view == nil, let store, let header else { return }
@@ -161,7 +161,6 @@ struct TabPageOwner: Hashable {
   }
 }
 
-/// A side question from the transcript in its own tab.
 struct SideChatTabContainer: PageAdapter {
   let session: ServerSession
   let sessionID: String
@@ -196,8 +195,7 @@ struct SideChatTabContainer: PageAdapter {
   }
 
   private var state: SideChatTabState {
-    let title =
-      session.connection.sessionList.sessionWithoutActivity(sessionID)?.title ?? "the conversation"
+    let title = session.connection.sessionList.title(of: sessionID) ?? "the conversation"
     guard let conversation = session.connection.openConversation(sessionID) else {
       return SideChatTabState(phase: .loading, sessionTitle: title)
     }
@@ -206,9 +204,10 @@ struct SideChatTabContainer: PageAdapter {
       return SideChatTabState(
         phase: conversation.header == nil ? .loading : .unavailable, sessionTitle: title)
     }
-    let question = Self.detail("question", in: activity) ?? activity.summary
     return SideChatTabState(
-      phase: .loaded(question: question, answer: Self.detail("answer", in: activity)),
+      phase: .loaded(
+        question: Self.detail("question", in: activity) ?? activity.summary,
+        answer: Self.detail("answer", in: activity)),
       sessionTitle: title)
   }
 
@@ -217,7 +216,6 @@ struct SideChatTabContainer: PageAdapter {
   }
 }
 
-/// A browser tab: the browser host's page, or why there is none.
 struct BrowserTabContainer: PageAdapter {
   let host: (any BrowserTabHosting)?
   let tab: AppTab
@@ -231,15 +229,14 @@ struct BrowserTabContainer: PageAdapter {
   func render(in page: PageAdapterContent<Self>) {
     guard let host else {
       page.unavailable(
-        "Browser Unavailable", symbol: "globe",
-        message: "This build of the app has no browser.")
+        "Browser Unavailable", symbol: "globe", message: "This build of the app has no browser.")
       return
     }
     if page.isVisible {
       local.show(in: page.context, host: host) {
         host.content(
-          for: browserID, restoring: tab.browserState, navigation: navigation,
-          in: page.context, onChange: changed)
+          for: browserID, restoring: tab.browserState, navigation: navigation, in: page.context,
+          onChange: changed)
       }
     }
     if let view = local.view { page.show(view) }
@@ -248,18 +245,13 @@ struct BrowserTabContainer: PageAdapter {
   func stop() { local.hide(host: host) }
 }
 
-/// Browser pages keep their native controls and yield menu commands when hidden.
 final class MountedBrowser {
   private(set) var view: NativeView?
   private var context: NativeViewContext?
 
   func show(in context: NativeViewContext, host: any BrowserTabHosting, make: () -> NativeView?) {
     self.context = context
-    if let view {
-      host.update(view, in: context)
-    } else {
-      view = make()
-    }
+    if let view { host.update(view, in: context) } else { view = make() }
   }
 
   func hide(host: (any BrowserTabHosting)?) {
@@ -271,7 +263,6 @@ final class MountedBrowser {
   }
 }
 
-/// An agent's browser for a session, read-only.
 struct AgentBrowserTabContainer: PageAdapter {
   let host: (any BrowserTabHosting)?
   let sessionID: String
@@ -300,12 +291,9 @@ struct AgentBrowserTabContainer: PageAdapter {
 
 // MARK: - Remote Browser Tabs
 
-/// Which remote browser connector this build uses, and whether the new-tab menus offer remote
-/// tabs. The server advertises a session Chrome stream or per-tab host in `/v1/info`.
-/// Two user defaults (also launch arguments such as `-OmnigentRemoteBrowser YES`) remain for development:
-/// - `OmnigentRemoteBrowser`: offer remote tabs whatever the server says.
-/// - `OmnigentRemoteBrowserFixture`: the in-process fixture host that plays recorded video, for
-///   development, screenshots and UI tests.
+private let remoteBrowserLogger = Logger(subsystem: "ai.omnigent.remote-browser", category: "tabs")
+
+/// Which remote browser connector this build uses, and whether the new-tab menus offer remote tabs.
 public enum RemoteBrowserAvailability {
   /// The user default that offers remote browser tabs whatever the server says.
   public static let enabledDefault = "OmnigentRemoteBrowser"
@@ -316,12 +304,9 @@ public enum RemoteBrowserAvailability {
   public static func connector(
     core: ClientCore?, sandbox: (any SandboxChromeTransport)? = nil,
     defaults: UserDefaults = .standard
-  )
-    -> (any RemoteBrowserConnecting)?
-  {
+  ) -> (any RemoteBrowserConnecting)? {
     if defaults.bool(forKey: fixtureDefault) { return FixtureRemoteBrowser.shared }
-    guard let core else { return nil }
-    return CoreRemoteBrowserConnector(core: core, sandbox: sandbox)
+    return core.map { CoreRemoteBrowserConnector(core: $0, sandbox: sandbox) }
   }
 
   /// Whether a development default offers remote tabs without asking the server.
@@ -333,8 +318,6 @@ public enum RemoteBrowserAvailability {
 enum RemoteBrowserOffer { case available, disabled, unknown }
 
 extension ServerSession {
-  /// Asks the server whether it offers remote tabs, then reads the remote browser profiles of a
-  /// session's machine for the new-tab menus.
   func loadRemoteBrowserProfiles(_ sessionID: String?) async {
     _ = await refreshRemoteBrowserOffer()
     guard !Task.isCancelled, let sessionID, remoteBrowsers?.backend == .hostedTab,
@@ -343,7 +326,6 @@ extension ServerSession {
     await remoteBrowsers?.loadProfiles(sessionID: sessionID)
   }
 
-  /// A failed read leaves the last confirmed capability intact.
   func refreshRemoteBrowserOffer() async -> RemoteBrowserOffer {
     guard let remoteBrowsers else { return .disabled }
     if remoteBrowsersForced { return remoteBrowsers.offered ? .available : .disabled }
@@ -351,30 +333,27 @@ extension ServerSession {
       return .unknown
     }
     let generation = connection.signedInGeneration
+    func isCurrent() -> Bool {
+      !Task.isCancelled && connection.connectedServer == server
+        && connection.signedInGeneration == generation
+    }
     do {
       let backend = try await core.remoteBrowserBackend()
-      guard !Task.isCancelled, connection.connectedServer == server,
-        connection.signedInGeneration == generation
-      else { return .unknown }
-      let hosts: Set<String>
-      if backend == nil, let sandboxChromeProvider {
-        hosts = Set(try await core.sandboxChromeHostIds(provider: sandboxChromeProvider))
-      } else {
-        hosts = []
-      }
-      guard !Task.isCancelled, connection.connectedServer == server,
-        connection.signedInGeneration == generation
-      else { return .unknown }
+      guard isCurrent() else { return .unknown }
+      let hosts: Set<String> =
+        if backend == nil, let sandboxChromeProvider {
+          Set(try await core.sandboxChromeHostIds(provider: sandboxChromeProvider))
+        } else { [] }
+      guard isCurrent() else { return .unknown }
       sandboxChromeHosts = hosts
       remoteBrowserOfferAccount = server.accountId
       remoteBrowsers.backend = backend
       remoteBrowserUnavailable = backend == nil
       return backend == nil && hosts.isEmpty ? .disabled : .available
     } catch {
-      Logger(subsystem: "ai.omnigent.remote-browser", category: "tabs")
-        .error(
-          "Reading remote browser availability failed: \(String(describing: error), privacy: .public)"
-        )
+      remoteBrowserLogger.error(
+        "Reading remote browser availability failed: \(String(describing: error), privacy: .public)"
+      )
       return .unknown
     }
   }
@@ -393,7 +372,6 @@ extension ServerSession {
     return remoteBrowserUnavailable ? .serverDisabled : .unconfirmed
   }
 
-  /// Prefer the workspace protocol. A direct sandbox session has its own local tab identity.
   func chromeTabID(in sessionID: String) -> String? {
     if remoteBrowsers?.backend == .chrome { return RemoteBrowserTabs.chromeTabID }
     guard remoteBrowsers?.backend == nil, sandboxChromeProvider != nil,
@@ -405,44 +383,35 @@ extension ServerSession {
   }
 
   func remoteBrowserLaunchIssue(in sessionID: String) -> RemoteBrowserLaunchIssue? {
-    if let issue = remoteBrowserLaunchIssue { return issue }
-    if remoteBrowsers?.backend == nil && chromeTabID(in: sessionID) == nil {
-      return .sandboxUnavailable
-    }
-    return nil
+    remoteBrowserLaunchIssue
+      ?? (remoteBrowsers?.backend == nil && chromeTabID(in: sessionID) == nil
+        ? .sandboxUnavailable : nil)
   }
 
-  /// A restored Chrome tab may be visible before its conversation has opened.
   func remoteBrowserTarget(in sessionID: String, chrome: Bool) -> (
     mode: RemoteBrowserMode, hostID: String?
   )? {
+    let summary = connection.sessionList.sessionWithoutActivity(sessionID)
     if let header = connection.openConversation(sessionID)?.header {
-      let hostID =
-        header.settings?.hostId
-        ?? connection.sessionList.sessionWithoutActivity(sessionID)?.configuration?.hostId
-      return (remoteBrowserMode(permissionLevel: header.permissionLevel), hostID)
+      return (
+        remoteBrowserMode(permissionLevel: header.permissionLevel),
+        header.settings?.hostId ?? summary?.configuration?.hostId
+      )
     }
     guard chrome else { return nil }
-    let summary = connection.sessionList.sessionWithoutActivity(sessionID)
     return (
       remoteBrowserMode(permissionLevel: summary?.permissionLevel), summary?.configuration?.hostId
     )
   }
 }
 
-/// A remote browser tab: its live store once the server offers remote tabs and the session's
-/// header gives the attach mode and host, or why there is none. An attached tab keeps working
-/// whatever the server says later.
 struct RemoteBrowserTabContainer: PageAdapter {
   let session: ServerSession
   let tab: AppTab
   let sessionID: String
   let tabID: String
-  /// Opens a new remote tab at a URL in place of this one.
   let reopen: @MainActor (String, RemoteBrowserTabRecord) -> Void
-  /// Shows the session list, from the tab's page menu where it hides the navigation bar.
   let showSessions: @MainActor () -> Void
-  /// The tab overview button for the tab's own toolbar (iPhone).
   let tabsButton: @MainActor () -> TabSwitcherButton
 
   var local = AttachedBrowser()
@@ -494,7 +463,6 @@ struct RemoteBrowserTabContainer: PageAdapter {
 
   func stop() { local.view?.control.isTabVisible = false }
 
-  /// Owners can control the remote tab. Others attach in view-only mode.
   private func attach() {
     guard local.store == nil, let remote = session.remoteBrowsers else { return }
     if let existing = remote.existingStore(sessionID: sessionID, tabID: tabID) {
@@ -511,15 +479,12 @@ struct RemoteBrowserTabContainer: PageAdapter {
     local.store = store
   }
 
-  /// The tab's saved record, when it has a readable one.
   static func record(_ tab: AppTab) -> RemoteBrowserTabRecord? {
     guard let data = tab.browserState else { return nil }
-    do {
-      return try RemoteBrowserTabRecord(decoding: data)
-    } catch {
+    do { return try RemoteBrowserTabRecord(decoding: data) } catch {
       // A record from a newer build: show the tab without its last page.
-      Logger(subsystem: "ai.omnigent.remote-browser", category: "tabs")
-        .error("Unreadable remote tab record: \(String(describing: error), privacy: .public)")
+      remoteBrowserLogger.error(
+        "Unreadable remote tab record: \(String(describing: error), privacy: .public)")
       return nil
     }
   }

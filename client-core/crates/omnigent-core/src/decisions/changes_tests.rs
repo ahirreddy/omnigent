@@ -1,286 +1,146 @@
 //! File change extraction, line diff counting, and preview re-indentation tests.
 
-use omnigent_protocol::{ElicitationRequest, FromWire};
 use serde_json::{Value, json};
 
 use super::changes::format_preview;
+use super::tests::{card, params, pstr};
 use super::*;
-use crate::client::test_support::fixture_json;
+use crate::client::test_support::{fixture_json, json_str};
 use FileChangeKind::{Create, Delete, Modify, Write};
 
 const SESSION_RS: &str = "/Users/dev/omnigent/client-core/crates/omnigent-core/src/auth/session.rs";
 
-fn card(label: &str) -> Decision {
+fn fmt_changes(files: &[FileChange]) -> String {
+    let opt = |n: Option<u32>| n.map_or_else(|| "-".into(), |count| count.to_string());
+    let one = |f: &FileChange| {
+        let k = match f.kind {
+            Some(Create) => "C",
+            Some(Modify) => "M",
+            Some(Delete) => "D",
+            Some(Write) => "W",
+            None => "_",
+        };
+        let (a, r) = (opt(f.lines_added), opt(f.lines_removed));
+        format!("{}|{k}|{a}/{r}", f.path)
+    };
+    files.iter().map(one).collect::<Vec<_>>().join("; ")
+}
+
+fn req_changes(value: &Value) -> String {
+    fmt_changes(&params(value).permissions.file_changes)
+}
+
+fn tool_changes(preview: &str) -> String {
+    req_changes(&json!({"content_preview": preview}))
+}
+
+#[test]
+fn server_approval_shapes_and_preview_formatting() {
     let shapes = fixture_json("decisions/FileChanges--ServerApprovalShapes.json");
-    let value = shapes
-        .get(label)
-        .unwrap_or_else(|| panic!("no fixture {label}"));
-    Decision::from_request(
-        &ElicitationRequest::from_value(value.clone()).unwrap(),
-        "conv_a",
-    )
-}
-
-fn change(
-    path: &str,
-    kind: Option<FileChangeKind>,
-    added: Option<u32>,
-    removed: Option<u32>,
-) -> FileChange {
-    FileChange {
-        path: path.to_owned(),
-        kind,
-        lines_added: added,
-        lines_removed: removed,
-    }
-}
-
-fn request_changes(params: &Value) -> Vec<FileChange> {
-    let request =
-        ElicitationRequest::from_value(json!({"elicitation_id": "x", "params": params})).unwrap();
-    Decision::from_request(&request, "conv_a")
-        .permissions
-        .file_changes
-}
-
-fn tool_changes(preview: &str) -> Vec<FileChange> {
-    request_changes(&json!({"content_preview": preview}))
-}
-
-#[test]
-fn server_approval_shapes_extract_edit_patch_and_truncated_file_changes() {
-    for (label, expected) in [
-        (
-            "claude-edit",
-            vec![change(SESSION_RS, Some(Modify), Some(3), Some(1))],
-        ),
-        (
-            "claude-multiedit",
-            vec![change(
-                "/Users/dev/omnigent/README.md",
-                Some(Modify),
-                Some(2),
-                Some(1),
-            )],
-        ),
-        (
-            "claude-write",
-            vec![change(
-                "/Users/dev/omnigent/docs/notes.md",
-                Some(Write),
-                Some(4),
-                None,
-            )],
-        ),
-        (
-            "claude-notebook",
-            vec![change(
-                "/Users/dev/analysis.ipynb",
-                Some(Modify),
-                Some(2),
-                Some(0),
-            )],
-        ),
-        (
-            "devin-edit",
-            vec![change("/repo/app.py", Some(Modify), Some(1), Some(1))],
-        ),
-        (
-            "claude-edit-cut",
-            vec![change(SESSION_RS, Some(Modify), None, None)],
-        ),
-        (
-            "codex-apply-patch-cut",
-            vec![
-                change("/repo/src/a.rs", Some(Modify), Some(1), Some(1)),
-                change("/repo/src/big.rs", Some(Create), None, None),
-                change("/repo/src/z.rs", None, None, None),
-            ],
-        ),
-        (
-            "policy-apply-patch",
-            vec![
-                change("/repo/src/new.rs", Some(Create), Some(1), Some(0)),
-                change("/repo/src/old.rs", Some(Delete), Some(0), Some(2)),
-                change("/repo/src/main.rs", Some(Modify), Some(1), Some(1)),
-            ],
-        ),
-        ("claude-bash", Vec::new()),
+    for row in [
+        "claude-edit => SESSION|M|3/1",
+        "claude-multiedit => /Users/dev/omnigent/README.md|M|2/1",
+        "claude-write => /Users/dev/omnigent/docs/notes.md|W|4/-",
+        "claude-notebook => /Users/dev/analysis.ipynb|M|2/0",
+        "devin-edit => /repo/app.py|M|1/1",
+        "claude-edit-cut => SESSION|M|-/-",
+        "codex-apply-patch-cut => R/a.rs|M|1/1; R/big.rs|C|-/-; R/z.rs|_|-/-",
+        "policy-apply-patch => R/new.rs|C|1/0; R/old.rs|D|0/2; R/main.rs|M|1/1",
+        "claude-bash => ",
     ] {
-        assert_eq!(card(label).permissions.file_changes, expected, "{label}");
+        let (label, want) = row.split_once(" => ").unwrap();
+        let want = want
+            .replace("SESSION", SESSION_RS)
+            .replace("R/", "/repo/src/");
+        let got = fmt_changes(&card(&shapes[label], "conv_a").permissions.file_changes);
+        assert_eq!(got, want, "{label}");
     }
-}
-
-#[test]
-fn message_tool_input_split_and_preview_reindent_bounds() {
-    let edit = card("claude-edit");
+    let edit = card(&shapes["claude-edit"], "conv_a");
+    let prefix = format!("Edit({{\n  \"file_path\": \"{SESSION_RS}\"");
     assert_eq!(
         edit.message.as_deref(),
         Some("Claude wants to call **Edit**")
     );
-    let input = edit.tool_input.unwrap();
-    assert!(input.starts_with(&format!("Edit({{\n  \"file_path\": \"{SESSION_RS}\"")));
-    assert!(
-        card("claude-edit-cut")
-            .tool_input
-            .unwrap()
-            .ends_with("let value_2)")
+    assert!(edit.tool_input.unwrap().starts_with(&prefix));
+    let cut_in = card(&shapes["claude-edit-cut"], "conv_a")
+        .tool_input
+        .unwrap();
+    assert!(cut_in.ends_with("let value_2)"));
+    let cmd = pstr(
+        r#"{"message":"Run?","command":"cargo test","content_preview":"{\"command\": \"cargo test\"}"}"#,
     );
-
-    let command = Decision::from_request(
-        &ElicitationRequest::from_value(json!({
-            "elicitation_id": "c",
-            "params": {"message": "Run?", "command": "cargo test", "content_preview": "{\"command\": \"cargo test\"}"}
-        }))
-        .unwrap(),
-        "conv_a",
-    );
-    assert_eq!(command.tool_input, None);
-
-    assert_eq!(
-        format_preview(r#"{"a": [], "b": {   "c": "x { y"}}"#).as_deref(),
-        Some("{\n  \"a\": [],\n  \"b\": {\n    \"c\": \"x { y\"\n  }\n}")
-    );
+    assert_eq!(cmd.tool_input, None);
+    let fmt = format_preview(r#"{"a": [], "b": {   "c": "x { y"}}"#);
+    let want = "{\n  \"a\": [],\n  \"b\": {\n    \"c\": \"x { y\"\n  }\n}";
+    assert_eq!(fmt.as_deref(), Some(want));
     assert_eq!(format_preview("   "), None);
-    let deep = format_preview(&"[".repeat(50_000)).unwrap();
-    assert!(deep.len() < 50_000 * 200);
+    assert!(format_preview(&"[".repeat(50_000)).unwrap().len() < 50_000 * 200);
 }
 
 #[test]
-fn line_diff_counts_hunkless_diffs_and_explicit_file_change_summaries() {
+fn line_diff_counts_multi_edit_notebook_and_patch_shapes() {
     let edit = |old: &str, new: &str| {
-        let preview = format!(
-            "Edit({})",
-            json!({"file_path": "/f", "old_string": old, "new_string": new})
-        );
-        let file = tool_changes(&preview).into_iter().next().unwrap();
-        (file.lines_added.unwrap(), file.lines_removed.unwrap())
+        let j = json!({"file_path": "/f", "old_string": old, "new_string": new});
+        tool_changes(&format!("Edit({j})"))
     };
-    assert_eq!(edit("a\nb", "a\nb\n"), (1, 0));
-    assert_eq!(edit("a\nb\n", "a\nb"), (0, 1));
-    assert_eq!(edit("same", "same"), (0, 0));
-    assert_eq!(edit("a\nx\nb\nc\n", "a\ny\nb\nz\nc\n"), (2, 1));
-    let lines = |mark: &str| {
+    for (old, new, want) in [
+        ("a\nb", "a\nb\n", "/f|M|1/0"),
+        ("a\nb\n", "a\nb", "/f|M|0/1"),
+        ("same", "same", "/f|M|0/0"),
+        ("a\nx\nb\nc\n", "a\ny\nb\nz\nc\n", "/f|M|2/1"),
+    ] {
+        assert_eq!(edit(old, new), want);
+    }
+    let lines = |m: &str| {
         (0..600)
-            .map(|i| format!("{mark}{i}"))
+            .map(|i| format!("{m}{i}"))
             .collect::<Vec<_>>()
             .join("\n")
     };
-    assert_eq!(edit(&lines("o"), &lines("n")), (600, 600));
-
-    let diff_counts = |diff: &str| {
-        let body = json!({"name": "apply_patch", "arguments": {"changes": [
-            {"path": "/f", "kind": "update", "diff": diff},
-        ]}});
-        tool_changes(&body.to_string())
-            .first()
-            .map(|file| (file.lines_added, file.lines_removed))
+    assert_eq!(edit(&lines("o"), &lines("n")), "/f|M|600/600");
+    let diff_str = |d: &str| {
+        let ch = json!([{"path": "/f", "kind": "update", "diff": d}]);
+        tool_changes(&json!({"name": "apply_patch", "arguments": {"changes": ch}}).to_string())
     };
-    assert_eq!(
-        diff_counts("--- a\n+++ b\n+added\n"),
-        Some((Some(1), Some(0)))
-    );
-    assert_eq!(diff_counts(""), None);
-
-    let legacy = json!({"tool_name": "Edit", "tool_input": {
-        "file_path": "src/file", "old_string": "old", "new_string": "new"
-    }});
-    assert_eq!(
-        request_changes(&json!({"file_changes": [{"path": "  "}], "file_edit": legacy})),
-        vec![change("src/file", Some(Modify), Some(1), Some(1))]
-    );
-    assert_eq!(
-        request_changes(&json!({
-            "content_preview": "Edit({",
-            "file_changes": [{"path": "other", "kind": "write", "lines_added": 3}]
-        })),
-        vec![change("other", Some(Write), Some(3), None)]
-    );
-}
-
-#[test]
-fn multi_edit_notebook_and_malformed_previews() {
-    let body = json!({"file_path": "/a", "edits": [
-        {"old_string": "x", "new_string": "y"},
-        {"old_string": "same", "new_string": "same"},
-    ]});
-    assert_eq!(
-        tool_changes(&format!("MultiEdit({body})")),
-        vec![change("/a", Some(Modify), Some(1), Some(1))]
-    );
-    assert_eq!(
-        tool_changes(r#"MultiEdit({"file_path": "/a", "edits": [{"old_string": "x", "new_str"#),
-        vec![change("/a", Some(Modify), None, None)]
-    );
-
-    for (mode, expected) in [
-        ("replace", (Some(2), None)),
-        ("insert", (Some(2), Some(0))),
-        ("delete", (Some(0), None)),
-        ("other", (None, None)),
+    assert_eq!(diff_str("--- a\n+++ b\n+added\n"), "/f|M|1/0");
+    assert_eq!(diff_str(""), "");
+    let leg = r#"{"file_changes":[{"path":"  "}],"file_edit":{"tool_name":"Edit","tool_input":{"file_path":"src/file","old_string":"old","new_string":"new"}}}"#;
+    assert_eq!(req_changes(&json_str(leg)), "src/file|M|1/1");
+    let exp = r#"{"content_preview":"Edit({","file_changes":[{"path":"other","kind":"write","lines_added":3}]}"#;
+    assert_eq!(req_changes(&json_str(exp)), "other|W|3/-");
+    let multi = r#"MultiEdit({"file_path":"/a","edits":[{"old_string":"x","new_string":"y"},{"old_string":"same","new_string":"same"}]})"#;
+    let cut = r#"MultiEdit({"file_path": "/a", "edits": [{"old_string": "x", "new_str"#;
+    assert_eq!(tool_changes(multi), "/a|M|1/1");
+    assert_eq!(tool_changes(cut), "/a|M|-/-");
+    for (mode, want) in [
+        ("replace", "2/-"),
+        ("insert", "2/0"),
+        ("delete", "0/-"),
+        ("other", "-/-"),
     ] {
-        let input = json!({"notebook_path": "/n.ipynb", "new_source": "a\nb\n", "edit_mode": mode});
-        let files = tool_changes(&format!("NotebookEdit({input})"));
-        assert_eq!((files[0].lines_added, files[0].lines_removed), expected);
+        let nb = json!({"notebook_path": "/n.ipynb", "new_source": "a\nb\n", "edit_mode": mode});
+        let got = tool_changes(&format!("NotebookEdit({nb})"));
+        assert_eq!(got, format!("/n.ipynb|M|{want}"));
     }
-
-    for invalid in [
+    for bad in [
         "Edit(not json)",
-        "Edit({\"old_string\": \"a\", \"new_string\": \"b\"})",
+        r#"Edit({"old_string": "a", "new_string": "b"})"#,
         "free text (or not)",
     ] {
-        assert_eq!(tool_changes(invalid), Vec::new(), "{invalid}");
+        assert_eq!(tool_changes(bad), "", "{bad}");
     }
-    let arguments = json!({"path": "/a", "content": "x\n"}).to_string();
-    assert_eq!(
-        tool_changes(&json!({"name": "write", "arguments": arguments}).to_string()),
-        vec![change("/a", Some(Write), Some(1), None)]
+    let write = json!({"name": "write", "arguments": r#"{"path":"/a","content":"x\n"}"#});
+    assert_eq!(tool_changes(&write.to_string()), "/a|W|1/-");
+    let ch = json_str(
+        r#"[{"path":"/odd","kind":{"type":"brand_new"},"diff":"x"},{"path":"/s","kind":"add","diff":"one\n"},{"path":"/same","kind":{"type":"update"},"diff":"@@ -1 +1 @@\n unchanged\n"},{"path":"/moved","kind":{"type":"update","move_path":"/new"},"diff":"@@ -1 +1 @@\n x\n"}]"#,
     );
-}
-
-#[test]
-fn apply_patch_and_legacy_codex_file_change_shapes() {
-    let patch = |changes: Value| {
-        tool_changes(&json!({"name": "apply_patch", "arguments": {"changes": changes}}).to_string())
-    };
-    assert_eq!(
-        patch(json!([
-            {"path": "/odd", "kind": {"type": "brand_new"}, "diff": "x"},
-            {"path": "/s", "kind": "add", "diff": "one\n"},
-            {"path": "/same", "kind": {"type": "update"}, "diff": "@@ -1 +1 @@\n unchanged\n"},
-            {"path": "/moved", "kind": {"type": "update", "move_path": "/new"}, "diff": "@@ -1 +1 @@\n x\n"},
-        ])),
-        vec![
-            change("/s", Some(Create), Some(1), Some(0)),
-            change("/moved", Some(Modify), Some(0), Some(0)),
-        ]
-    );
-
-    let entries = json!({"fileChanges": {
-        "/add": {"add": {"content": "one\ntwo\n"}},
-        "/del": {"delete": {"content": "one\n"}},
-        "/upd": {"update": {"unified_diff": "--- a\n+++ b\n+new\n-old\n"}},
-        "/none": {},
-    }})
-    .to_string();
-    let files = request_changes(&json!({
-        "phase": "codex_apply_patch_approval", "content_preview": entries
-    }));
-    assert_eq!(
-        files,
-        vec![
-            change("/add", Some(Create), Some(2), Some(0)),
-            change("/del", Some(Delete), Some(0), Some(1)),
-            change("/none", None, None, None),
-            change("/upd", Some(Modify), Some(1), Some(1)),
-        ]
-    );
-    assert_eq!(
-        request_changes(&json!({
-            "phase": "codex_apply_patch_approval",
-            "content_preview": "{}",
-            "files": ["/listed", "", 7],
-        })),
-        vec![change("/listed", None, None, None)]
-    );
+    let patch_s = json!({"name": "apply_patch", "arguments": {"changes": ch}}).to_string();
+    assert_eq!(tool_changes(&patch_s), "/s|C|1/0; /moved|M|0/0");
+    let entries = r#"{"fileChanges":{"/add":{"add":{"content":"one\ntwo\n"}},"/del":{"delete":{"content":"one\n"}},"/upd":{"update":{"unified_diff":"--- a\n+++ b\n+new\n-old\n"}},"/none":{}}}"#;
+    let codex = json!({"phase": "codex_apply_patch_approval", "content_preview": entries});
+    let want_c = "/add|C|2/0; /del|D|0/1; /none|_|-/-; /upd|M|1/1";
+    assert_eq!(req_changes(&codex), want_c);
+    let listed =
+        r#"{"phase":"codex_apply_patch_approval","content_preview":"{}","files":["/listed","",7]}"#;
+    assert_eq!(req_changes(&json_str(listed)), "/listed|_|-/-");
 }

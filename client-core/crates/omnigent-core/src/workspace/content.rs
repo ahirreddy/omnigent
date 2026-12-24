@@ -507,24 +507,23 @@ pub(super) fn file_content(
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     fn text_file(path: &str, body: &str, truncated: bool) -> FileContent {
-        let byte_count = u64::try_from(body.len()).unwrap();
-        let path = WorkspacePath::parse(path).unwrap();
-        let body = FileBody::Text(body.to_owned());
         FileContent {
-            path,
+            path: WorkspacePath::parse(path).unwrap(),
             content_type: None,
-            byte_count,
+            byte_count: u64::try_from(body.len()).unwrap(),
             truncated,
-            body,
+            body: FileBody::Text(body.to_owned()),
         }
     }
 
     fn as_text(preview: FilePreview) -> TextPreview {
         let FilePreview::Text { preview } = preview else {
-            panic!("expected text, got {preview:?}");
+            panic!("expected text, got {preview:?}")
         };
         preview
     }
@@ -532,11 +531,11 @@ mod tests {
     #[test]
     fn decoding_clipping_and_languages() {
         use WorkspaceError as E;
+
         let req = WorkspacePath::parse("a.txt").unwrap();
-        let dir = file_content(&serde_json::json!({"object": "list"}), &req);
+        let dir = file_content(&json!({"object": "list"}), &req);
         assert!(matches!(dir, Err(E::UnexpectedKind { .. })));
-        let enc_raw = serde_json::json!({"encoding": "utf-16", "content": "x"});
-        let enc = file_content(&enc_raw, &req);
+        let enc = file_content(&json!({"encoding": "utf-16", "content": "x"}), &req);
         assert!(matches!(enc, Err(E::MalformedResponse { .. })));
         assert_eq!(line_ending("a\r\nb\n"), LineEnding::Mixed);
         for (s, max, exp) in [("éé", 2, "é"), ("é", 1, "")] {
@@ -553,15 +552,13 @@ mod tests {
             max_highlight_line_bytes: 4,
         };
         let rust = as_text(text_file("a.rs", "1\n2\n3\n4\n", false).preview(&lim));
-        assert_eq!(rust.text, "1\n2\n3\n");
-        assert!(rust.clipped);
+        assert_eq!((rust.text.as_str(), rust.clipped), ("1\n2\n3\n", true));
         assert_eq!(rust.language, Some(SyntaxLanguage::Rust));
         let utf8 = as_text(text_file("a.txt", "ééééééééé", true).preview(&lim));
         assert_eq!(utf8.text, "ééééé");
         assert!(utf8.skip_highlighting && utf8.server_truncated);
         let bom = as_text(text_file("a.txt", "\u{feff}hi\r\n", false).preview(&lim));
-        assert!(bom.has_bom && !bom.clipped);
-        assert_eq!(bom.line_ending, LineEnding::CrLf);
+        assert!(bom.has_bom && !bom.clipped && bom.line_ending == LineEnding::CrLf);
 
         let lang = |p: &str| SyntaxLanguage::detect(&WorkspacePath::parse(p).unwrap());
         assert_eq!(lang("Dockerfile"), Some(SyntaxLanguage::Dockerfile));
@@ -574,6 +571,7 @@ mod tests {
         use BinaryReason as R;
         use FilePreview as P;
         use ImageFormat as F;
+
         let def = PreviewLimits::default();
         let reason = |p| match p {
             P::Binary { reason, .. } => reason,
@@ -583,13 +581,12 @@ mod tests {
         assert_eq!(reason(nul), R::NulBytes);
         let png = b"\x89PNG\r\n\x1a\n rest".to_vec();
         let mut c = text_file("a.dat", "", false);
-        c.byte_count = 14;
-        c.body = FileBody::Binary(png.clone());
-        let want = P::Image {
+        (c.byte_count, c.body) = (14, FileBody::Binary(png.clone()));
+        let img = P::Image {
             format: F::Png,
             data: png,
         };
-        assert_eq!(c.preview(&def), want);
+        assert_eq!(c.preview(&def), img);
         c.truncated = true;
         assert_eq!(reason(c.preview(&def)), R::TruncatedImage);
         c.body = FileBody::Binary(vec![1, 2, 3]);

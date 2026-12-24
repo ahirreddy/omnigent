@@ -11,8 +11,7 @@ public final class ConversationStore {
   public private(set) var rows: [Row] = []
   /// Messages sent here that the server has not echoed yet.
   public internal(set) var pendingMessages = PendingMessages()
-  /// How many messages and commands were posted from here. The transcript goes to its newest
-  /// row for each one, which rows alone cannot tell from a message that arrived.
+  /// How many messages and commands were posted from here.
   public internal(set) var sendCount = 0
   /// The session header, once known.
   public private(set) var header: SessionHeader? {
@@ -49,8 +48,7 @@ public final class ConversationStore {
   public private(set) var answeredNotFoundBeforeLoading = false
   /// Whether a snapshot has been received for this conversation.
   public private(set) var hasLoaded = false
-  /// The last terminal or browser read found the runner offline: the agent is asleep until a
-  /// message relaunches it. A panel state, not a session error.
+  /// The last terminal or browser read found the runner offline.
   public private(set) var runnerUnavailable: CoreError?
   /// The core closed the session (removed or access lost).
   public private(set) var isClosed = false
@@ -58,11 +56,9 @@ public final class ConversationStore {
   public private(set) var supersededBy: String?
   /// The rows are what this device saved, because the server cannot be reached.
   public internal(set) var isOffline = false
-  /// When the running turn started and how long finished turns worked, for the turns this
-  /// store saw start.
+  /// When the running turn started and how long finished turns worked.
   public private(set) var turnTimer = TurnTimer()
-  /// What the status line needs from the rows. Changes only when those facts do, so views that
-  /// read it do not re-render for every streamed delta.
+  /// What the status line needs from the rows.
   public private(set) var transcriptDigest = TranscriptDigest(rows: [])
   /// Decision cards.
   public let decisions: DecisionStore
@@ -74,16 +70,13 @@ public final class ConversationStore {
   public private(set) var hasOlderHistory = false
   /// A page of older history is loading.
   public private(set) var isLoadingOlderHistory = false
-  /// Counts the reads of older history that ended. A read can start and end between two
-  /// renders, so a view that acts when one ends watches this, not ``isLoadingOlderHistory``.
+  /// Counts the reads of older history that ended.
   public private(set) var olderHistoryReads = 0
-  /// The agent's MCP servers and the session's policies, once ``loadAgentInfo(agentID:)`` read
-  /// them.
+  /// The agent's MCP servers and the session's policies, once ``loadAgentInfo`` read them.
   public private(set) var agentInfo: AgentInfo?
 
   let core: ClientCore
   let listStatus: ListStatusExpectation
-  /// The running status each message being sent shows in the session list, by its row.
   @ObservationIgnored private var sendingListStatus: [String: ListStatusExpectation.Pending] = [:]
   @ObservationIgnored let rowChangeReaders = NSHashTable<ConversationRowChanges>
     .weakObjects()
@@ -104,8 +97,6 @@ public final class ConversationStore {
     composer.transcript = self
   }
 
-  /// What the composer's `/context` and held sends read. Read on demand, never while
-  /// rendering.
   private var composerFacts: ConversationFacts {
     let usage = sections.first { $0.id == "usage" }
     let settings = header?.settings
@@ -118,8 +109,7 @@ public final class ConversationStore {
       permissionLevel: header?.permissionLevel)
   }
 
-  /// Observes the row `rowID` on its own, for a view that shows only that row (see
-  /// ``RowWatch``). Reading it does not subscribe to ``rows``.
+  /// Observes the row `rowID` on its own, for a view that shows only that row (see ``RowWatch``).
   public func watchRow(_ rowID: String) -> RowWatch {
     // `_rows` is the untracked storage: a body calling this must not depend on every row.
     rowWatches.watch(rowID) { _rows }
@@ -130,7 +120,7 @@ public final class ConversationStore {
     pendingMessages.entries.isEmpty ? rows : rows + pendingMessages.rows
   }
 
-  /// Changes whenever ``displayRows`` does, which ``revision`` alone misses for a message sent here.
+  /// Changes whenever ``displayRows`` does.
   public var displayRevision: UInt64 { revision &+ pendingMessages.generation }
 
   /// Rows that belong in the transcript.
@@ -142,8 +132,7 @@ public final class ConversationStore {
   /// Whether a turn is running.
   public var isRunning: Bool { header?.status == .running }
 
-  /// Stops the active turn. The session list shows it idle at once (see
-  /// ``SessionListStore/expect(_:for:)``); a failure reverts that and is kept in ``errors``.
+  /// Stops the active turn.
   public func interrupt() async {
     let expectation = listStatus.expect(.idle)
     do {
@@ -166,18 +155,15 @@ public final class ConversationStore {
     }
   }
 
-  /// Recovers the failed turn as `recovery` says (the error card's Retry). A failure, or a
-  /// resume that found the runner already connected, is kept in ``errors``.
+  /// Recovers the failed turn as `recovery` says (the error card's Retry).
   public func recoverTurn(_ recovery: FailureRecovery) async {
     do {
-      let recovered = try await core.recoverTurn(sessionId: sessionID, recovery: recovery)
-      if !recovered {
-        let message =
-          recovery == .resume
-          ? "The session is already connected; nothing was recovered."
-          : "The retry was not accepted."
-        record(.InvalidState(message: message))
-      }
+      guard try await !core.recoverTurn(sessionId: sessionID, recovery: recovery) else { return }
+      record(
+        .InvalidState(
+          message: recovery == .resume
+            ? "The session is already connected; nothing was recovered."
+            : "The retry was not accepted."))
     } catch {
       record(coreError(error))
     }
@@ -193,17 +179,13 @@ public final class ConversationStore {
     }
   }
 
-  /// Reads the page of history above ``rows``; it arrives as rows inserted at the top. Does
-  /// nothing without older history or while a page is loading.
+  /// Reads the page of history above ``rows``; it arrives as rows inserted at the top.
   public func loadOlderHistory() {
-    guard hasOlderHistory, !isLoadingOlderHistory else { return }
-    core.loadOlderHistory(sessionId: sessionID)
+    if hasOlderHistory, !isLoadingOlderHistory { core.loadOlderHistory(sessionId: sessionID) }
   }
 
   /// Clears ``errors`` after the user has seen them.
-  public func dismissErrors() {
-    errors = []
-  }
+  public func dismissErrors() { errors = [] }
 
   func reset(
     revision: UInt64, rows: [Row], header: SessionHeader?, sections: [EventSection],
@@ -254,8 +236,6 @@ public final class ConversationStore {
     if !pendingMessages.entries.isEmpty { pendingMessages.retireEchoes(in: rows) }
   }
 
-  /// The core's stand-in header, shown until the server's metadata loads, is no header: the
-  /// session is still loading, not an empty read-only one titled "Conversation".
   private static func known(_ header: SessionHeader?) -> SessionHeader? {
     header?.isPlaceholder == true ? nil : header
   }
@@ -272,7 +252,6 @@ public final class ConversationStore {
     if timer != turnTimer { turnTimer = timer }
   }
 
-  /// The response ids of the rows after the last user message.
   private func latestTurnResponseIDs() -> [String] {
     let start = rows.lastIndex { $0.role == .user }.map { $0 + 1 } ?? rows.startIndex
     var seen = Set<String>()
@@ -306,23 +285,17 @@ public final class ConversationStore {
     if !isLoading { olderHistoryReads += 1 }
   }
 
-  func failure(_ message: String) {
-    if message != lastFailure { lastFailure = message }
-  }
+  func failure(_ message: String) { if message != lastFailure { lastFailure = message } }
 
   func closed() {
     if !isClosed { isClosed = true }
     if isHydrated { isHydrated = false }
   }
 
-  func superseded(by target: String) {
-    if target != supersededBy { supersededBy = target }
-  }
+  func superseded(by target: String) { if target != supersededBy { supersededBy = target } }
 
-  /// A failure of the session's stream or snapshot, rather than of something the user asked for.
   func recordStreamFailure(_ error: CoreError) {
     if error.isSessionNotFound {
-      // The connection line says so while the core retries, and closing follows if it gives up.
       if !hasLoaded { answeredNotFoundBeforeLoading = true }
       return
     }
@@ -337,11 +310,9 @@ public final class ConversationStore {
     errors.append(error)
     if errors.count > 50 { errors.removeFirst(errors.count - 50) }
   }
-}
 
-// MARK: - Relays, Logs, Costs, Hosts & Sandbox
+  // MARK: - Relays, Logs, Costs, Hosts & Sandbox
 
-extension ConversationStore {
   /// The store holds readers weakly. Only a transcript that has actually read rows tracks changes.
   public func observeRowChanges() -> ConversationRowChanges {
     let reader = ConversationRowChanges()
@@ -358,13 +329,8 @@ extension ConversationStore {
     LatestRequest.of(rows: rows, pending: pendingMessages.rows)
   }
 
-  /// The server can or cannot be reached while the rows show what this device saved.
-  func offlineChanged(_ offline: Bool) {
-    if offline != isOffline { isOffline = offline }
-  }
+  func offlineChanged(_ offline: Bool) { if offline != isOffline { isOffline = offline } }
 
-  /// The connection is back: failures that only said the server could not be reached go. A
-  /// message that may have landed keeps its banner, and an unsent one its Restore.
   func connectionRecovered() {
     if errors.contains(where: \.isConnectivityProblem) {
       errors.removeAll { $0.isConnectivityProblem }
@@ -374,8 +340,6 @@ extension ConversationStore {
     }
   }
 
-  /// Shows a message being sent until the server echoes it, and an idle session working in the
-  /// list until its next server row (the transcript's working state comes from the core).
   func showSending(_ text: String, attachments: [Attachment] = []) -> String? {
     sendCount += 1
     let settings = header?.settings
@@ -391,13 +355,8 @@ extension ConversationStore {
     return rowID
   }
 
-  /// A command the server runs (a skill, `/compact`) is being posted. It shows no row until the
-  /// server echoes one, and is something the user sent all the same.
-  func commandPosted() {
-    sendCount += 1
-  }
+  func commandPosted() { sendCount += 1 }
 
-  /// The server accepted the message on `rowID`. The echo may already have arrived.
   func messageAccepted(_ rowID: String?, _ sent: MessageSent, queued: Bool = false) {
     guard let rowID else { return }
     sendingListStatus[rowID] = nil
@@ -407,7 +366,6 @@ extension ConversationStore {
     digestRows()
   }
 
-  /// The message on `rowID` did not go out; whoever sent it keeps its text.
   func messageNotSent(_ rowID: String?) {
     guard let rowID else { return }
     sendingListStatus.removeValue(forKey: rowID)?.withdraw()
@@ -415,7 +373,6 @@ extension ConversationStore {
     digestRows()
   }
 
-  /// A new terminal model report also updates the baseline of the composer's next edit.
   private func relayTerminalReports(after previous: SessionHeader?) {
     let settings = header?.settings
     guard
@@ -428,7 +385,6 @@ extension ConversationStore {
     composer.adoptTerminalReports(settings)
   }
 
-  /// Tells the composer the mode the harness last reported, which its chip shows.
   private func relayReportedMode() {
     let settings = header?.settings
     if let settings, !composer.acceptsTerminalSettings(settings) { return }
@@ -444,34 +400,28 @@ extension ConversationStore {
     composer.harnessReported(mode: section?.details.first { $0.id == "mode" }?.text)
   }
 
-  // `nil` (no such route on the server) differs from empty (nothing priced yet), as the core's.
   // swiftlint:disable discouraged_optional_collection
-  /// The cost tags of this session and every agent under it, by session id; agents with no
-  /// known cost are left out.
+  /// The cost tags of this session and every agent under it, by session id.
   public func agentCostTags() async throws(CoreError) -> [String: String]? {
     try await mapCoreError {
-      try await core.agentCostTags(sessionId: sessionID).map { tags in
-        Dictionary(tags.map { ($0.id, $0.label) }, uniquingKeysWith: { first, _ in first })
-      }
+      try await core.agentCostTags(sessionId: sessionID)?.keyedFirst { ($0.id, $0.label) }
     }
   }
   // swiftlint:enable discouraged_optional_collection
 
   /// A page of `sessionID`'s items as raw JSON, oldest first, after `cursor`.
-  public func executionLogPage(of sessionID: String, after cursor: String?)
-    async throws(CoreError) -> RawSessionItemsPage
-  {
+  public func executionLogPage(
+    of sessionID: String, after cursor: String?
+  ) async throws(CoreError) -> RawSessionItemsPage {
     try await mapCoreError { try await core.rawSessionItems(sessionId: sessionID, after: cursor) }
   }
 
-  /// The events kept from `sessionID`'s open stream (the last 500 since it was opened), those
-  /// after the `after` index only.
+  /// The events kept from `sessionID`'s open stream, those after the `after` index only.
   public func streamLog(of sessionID: String, after: UInt64?) -> [StreamLogEvent] {
     core.sessionStreamLog(sessionId: sessionID, after: after)
   }
 
   /// Asks the server to wake the session's sandbox and start its agent, or to stop the agent.
-  /// One request, never retried; the session's next status says what came of it.
   @discardableResult
   public func performSandboxOperation(
     _ operation: SandboxOperation
@@ -486,11 +436,10 @@ extension ConversationStore {
     try await mapCoreError { try await core.hosts() }
   }
 
-  /// A folder on `hostID` (its home when `path` is `nil`), for the folder browser and the
-  /// default directory.
-  public func hostDirectory(hostID: String, path: String?) async throws(CoreError)
-    -> HostDirectoryListing
-  {
+  /// A folder on `hostID` (its home when `path` is `nil`).
+  public func hostDirectory(
+    hostID: String, path: String?
+  ) async throws(CoreError) -> HostDirectoryListing {
     try await mapCoreError { try await core.hostDirectory(hostId: hostID, path: path) }
   }
 
@@ -500,9 +449,9 @@ extension ConversationStore {
   }
 
   /// Moves the session to `hostID`, starting its runner in `workspace` there.
-  public func switchHost(to hostID: String, workspace: String) async throws(CoreError)
-    -> RunnerLaunch
-  {
+  public func switchHost(
+    to hostID: String, workspace: String
+  ) async throws(CoreError) -> RunnerLaunch {
     try await mapCoreError {
       try await core.switchSessionHost(sessionId: sessionID, hostId: hostID, workspace: workspace)
     }
@@ -514,9 +463,9 @@ extension ConversationStore {
   }
 
   /// Moves the session into a new sandbox of `provider`, cloning `repository` at `branch`.
-  public func moveToSandbox(provider: String, repository: String, branch: String)
-    async throws(CoreError) -> SandboxMoveOutcome
-  {
+  public func moveToSandbox(
+    provider: String, repository: String, branch: String
+  ) async throws(CoreError) -> SandboxMoveOutcome {
     try await mapCoreError {
       try await core.moveSessionToSandbox(
         sessionId: sessionID, provider: provider, repository: repository, branch: branch)
@@ -524,9 +473,9 @@ extension ConversationStore {
   }
 
   /// Starts the session, bound to no host, on `hostID` in `workspace`.
-  public func resume(onHost hostID: String, workspace: String, git: CreationGit?)
-    async throws(CoreError)
-  {
+  public func resume(
+    onHost hostID: String, workspace: String, git: CreationGit?
+  ) async throws(CoreError) {
     try await mapCoreError {
       _ = try await core.resumeSessionOnHost(
         sessionId: sessionID, hostId: hostID, workspace: workspace, git: git)
@@ -541,8 +490,7 @@ extension ConversationStore {
 
 // MARK: - TranscriptDigest
 
-/// The transcript facts the session status line reads: whether there are rows, whether the last
-/// was interrupted, and the latest in-progress tool.
+/// The transcript facts the session status line reads.
 public struct TranscriptDigest: Equatable, Sendable {
   /// No transcript rows yet.
   public var isEmpty: Bool
@@ -553,7 +501,6 @@ public struct TranscriptDigest: Equatable, Sendable {
   /// The latest in-progress tool's title.
   public var activityTitle: String?
 
-  /// Streaming text leaves the activity summary intact even in very long transcripts.
   static func isAffected(by ops: [RowOp], in rows: [Row]) -> Bool {
     ops.contains { operation in
       guard case .update(let index, let updated) = operation, rows.indices.contains(Int(index))
@@ -619,9 +566,7 @@ public final class ConversationRowChanges {
   }
 }
 
-/// One row of a conversation, observed apart from the others. A view that shows a single row
-/// (a side-chat tab, its tab title) reads ``row`` and re-renders when that row changes, not for
-/// every streamed delta of ``ConversationStore/rows``.
+/// One row of a conversation, observed apart from the others.
 @Observable
 public final class RowWatch {
   /// The watched row's id.
@@ -634,18 +579,15 @@ public final class RowWatch {
     self.row = row
   }
 
-  /// Takes the row as `rows` has it now; a row that did not change notifies nothing.
   func refresh(from rows: [Row]) {
     let current = rows.first { $0.id == rowID }
     if current != row { row = current }
   }
 }
 
-/// The row watches a conversation keeps current as its rows change.
 struct RowWatches {
   private var watches: [String: RowWatch] = [:]
 
-  /// The watch for `rowID`, made the first time it is asked for.
   mutating func watch(_ rowID: String, rows: () -> [Row]) -> RowWatch {
     if let watch = watches[rowID] { return watch }
     let watch = RowWatch(rowID: rowID, row: rows().first { $0.id == rowID })
@@ -653,12 +595,8 @@ struct RowWatches {
     return watch
   }
 
-  /// Refreshes every watch after the rows were replaced.
-  func refreshAll(from rows: [Row]) {
-    for watch in watches.values { watch.refresh(from: rows) }
-  }
+  func refreshAll(from rows: [Row]) { for watch in watches.values { watch.refresh(from: rows) } }
 
-  /// Refreshes the watches of the rows `ops` touched.
   func refresh(touchedBy ops: [RowOp], in rows: [Row]) {
     guard !watches.isEmpty else { return }
     var touched = Set<String>()
@@ -680,13 +618,12 @@ public struct RowOpMismatch: Error, Equatable, Sendable {
   public let detail: String
 }
 
-/// Applies `ops` to `rows` in order, with the core's reference semantics (`apply_row_ops`):
-/// indexes are positions after every earlier op of the set.
+/// Applies `ops` to `rows` in order, with the core's reference semantics (`apply_row_ops`).
 public func applyRowOps(_ ops: [RowOp], to rows: inout [Row]) throws(RowOpMismatch) {
   try applyRowOps(ops, to: &rows, id: \.id, project: { $0 })
 }
 
-/// Applies the same ordered operations to a view's mirror, converting only inserted or updated rows.
+/// Applies the same ordered operations to a view's mirror.
 public func applyRowOps<Value>(
   _ ops: [RowOp], to rows: inout [Value], id: KeyPath<Value, String>, project: (Row) -> Value
 ) throws(RowOpMismatch) {
@@ -733,20 +670,17 @@ private func prependHistory<Value>(
 
 // MARK: - PlanStop & TurnTimer
 
-/// The plan's Stop, from its press until the session is seen to stop working, during which the
-/// Tasks tab shows "Stopping…" in its place (web `planStops`).
+/// The plan's Stop, from its press until the session is seen to stop working.
 public struct PlanStop: Equatable, Sendable {
   /// Tells one Stop from the next.
   public let id: Int
-  /// The transcript's latest request when Stop was pressed; a newer one that isn't a stop
-  /// message, such as Continue from another window, ends this Stop.
+  /// The transcript's latest request when Stop was pressed.
   public let baselineRequestID: String?
   /// The session took the stop message.
   public var sent = false
 }
 
-/// The transcript's latest request: whether it is the plan's stop message, which after a
-/// relaunch stands in for a Stop pressed here.
+/// The transcript's latest request.
 public struct LatestRequest: Equatable, Sendable {
   /// Its row.
   public var id: String
@@ -765,15 +699,10 @@ public struct LatestRequest: Equatable, Sendable {
   }
 }
 
-/// The Stops and the transcript's stop messages seen to end, which no longer count. Kept out of
-/// observation: the tab notes them as it reads whether the run is stopping.
 struct PlanStopSettlement {
   private var stopIDs: Set<Int> = []
   private var messageIDs: Set<String> = []
 
-  /// Whether the run is stopping: a Stop not sent yet; or, while the session works, a Stop it
-  /// took or, without one, the transcript's latest stop message. Once the session is seen idle,
-  /// or takes another request, they settle and no longer count.
   mutating func stopping(_ stop: PlanStop?, working: Bool, latest: LatestRequest?) -> Bool {
     if let stop, !stopIDs.contains(stop.id) {
       let followed = latest.map { !$0.isStop && $0.id != stop.baselineRequestID } ?? false
@@ -792,10 +721,7 @@ struct PlanStopSettlement {
   }
 }
 
-/// Times the turns a conversation sees run: when the running turn started and how long each
-/// finished turn worked. The core reports no turn times, so only turns this client saw start are
-/// timed; a turn already running when the conversation opened has no start, rather than a wrong
-/// one.
+/// Times the turns a conversation sees run.
 public struct TurnTimer: Equatable, Sendable {
   /// When the running turn started, when this client saw it start.
   public private(set) var startedAt: Date?

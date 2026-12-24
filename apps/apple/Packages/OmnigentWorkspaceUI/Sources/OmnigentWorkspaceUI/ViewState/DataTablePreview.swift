@@ -18,8 +18,7 @@ nonisolated public struct DataTableColumn: Hashable, Sendable, Identifiable {
   public var name: String
   /// What it holds.
   public var type: DataColumnType
-  /// Each row's place in the column's ascending order, from the core: 0 for an empty cell, else
-  /// from 1, equal cells sharing one.
+  /// Ascending sort rank per row (0 for empty cells; equal values share a rank).
   public var ranks: [UInt32]
 
   /// A column.
@@ -50,13 +49,9 @@ nonisolated public struct DataTablePreview: Hashable, Sendable {
   /// The server sent only the start of the file, so ``totalRows`` is a lower bound.
   public var truncated: Bool
 
-  /// Rows the preview keeps; the rest are only counted (`workspace::DATA_TABLE_MAX_ROWS`).
   static let maxRows = 1000
-  /// Columns the preview keeps.
   static let maxColumns = 500
-  /// Characters of cell text the preview keeps.
   static let maxChars = 2_000_000
-  /// Longest a column name is kept.
   static let maxNameChars = 1000
 
   /// A table.
@@ -81,8 +76,7 @@ nonisolated public struct DataTablePreview: Hashable, Sendable {
     return rows[row][column]
   }
 
-  /// "1,204 rows · 6 columns", with "At least" for a cut file, and the format (`Parquet`) or
-  /// the encoding when it isn't UTF-8.
+  /// Summary such as "1,204 rows · 6 columns", noting truncation, format, or encoding.
   public var summary: String {
     let rowCount = "\(truncated ? "At least " : "")\(Self.count(totalRows, "row"))"
     let source = format ?? (encoding == "utf-8" ? nil : encoding)
@@ -90,8 +84,7 @@ nonisolated public struct DataTablePreview: Hashable, Sendable {
     return "\(rowCount) \u{00B7} \(Self.count(totalColumns, "column"))\(sourceNote)"
   }
 
-  /// What the table leaves out, "Showing the first 1,000 of 5,000 rows. Download the file to
-  /// see every row.", and whether text was cut short; `nil` when it shows the whole file.
+  /// What the table leaves out, "Showing the first 1,000 of 5,000 rows.
   public var omissionNote: String? {
     let shown = rows.count
     var notes: [String] = []
@@ -132,8 +125,7 @@ nonisolated public struct DataTablePreview: Hashable, Sendable {
   }
 }
 
-/// How a data table's rows are sorted and filtered. Sorting and filtering apply to the rows the
-/// table keeps, not the whole file.
+/// How a data table's rows are sorted and filtered.
 nonisolated public struct DataTableQuery: Hashable, Sendable {
   /// A column's order.
   public struct Sort: Hashable, Sendable {
@@ -186,8 +178,7 @@ nonisolated public struct DataTableQuery: Hashable, Sendable {
     self.sort = sort.ascending ? Sort(column: column, ascending: false) : nil
   }
 
-  /// The order a system table's header asks for. It turns a descending column ascending on a
-  /// click, which here goes back to file order instead, as the web's header does.
+  /// The order a system table's header asks for.
   public mutating func request(_ requested: Sort?) {
     guard let requested else {
       sort = nil
@@ -214,8 +205,7 @@ nonisolated public struct DataTableQuery: Hashable, Sendable {
   /// Whether a filter with text applies.
   public var isFiltering: Bool { filters.contains { !Self.needle($0.text).isEmpty } }
 
-  /// The rows `table` shows, by index into its rows: those every filter matches, in the sort's
-  /// order (by the core's ranks, then file order), with empty cells last either way.
+  /// Returns matching row indices in sorted order with empty cells placed last.
   public func rows(of table: DataTablePreview) -> [Int] {
     let active = filters.map { (column: $0.column, needle: Self.needle($0.text)) }
       .filter { !$0.needle.isEmpty }
@@ -244,10 +234,7 @@ nonisolated public struct DataTableQuery: Hashable, Sendable {
   }
 }
 
-// MARK: - Find in Data Table
-
-/// Find in a data table, as a text view's find bar: the cells holding the query (ignoring case
-/// and accents) in the order the table shows them, row by row, and the one found now.
+/// Case- and accent-insensitive find state across visible data table cells.
 nonisolated public struct DataTableFind: Hashable, Sendable {
   /// One cell holding the query: a row (by index into the table's rows) and a column.
   public struct Match: Hashable, Sendable {
@@ -291,8 +278,7 @@ nonisolated public struct DataTableFind: Hashable, Sendable {
     matched.contains(Match(row: row, column: column))
   }
 
-  /// Finds ``text`` in `rows` of `table` (the rows it shows, in its order). The match found now
-  /// stays on its cell while that still matches, else the first match is found.
+  /// Finds ``text`` in `rows` of `table` (the rows it shows, in its order).
   public mutating func search(_ table: DataTablePreview, rows: [Int]) {
     let needle = Self.needle(text)
     let previous = currentMatch
@@ -311,7 +297,6 @@ nonisolated public struct DataTableFind: Hashable, Sendable {
   }
 
   /// Finds the next match, or the previous one, wrapping around the table.
-  /// - Parameter forward: The next match, else the previous one.
   public mutating func step(forward: Bool) {
     guard !matches.isEmpty else { return }
     guard let current else {

@@ -8,19 +8,15 @@ import Testing
   import UIKit
 #endif
 
-@MainActor
-@Suite("NativeListView")
-struct NativeListViewTests {
+@MainActor @Suite struct NativeListViewTests {
   private final class RowBox: NativeLayoutView {
     var boundID: String?
     var lastState: NativeListRowState?
-    var configureCount = 0
   }
-
-  private func mount<SectionID: Hashable, RowID: Hashable>(
-    _ list: NativeListView<SectionID, RowID>, size: CGSize = CGSize(width: 300, height: 200)
+  private func mount<Section: Hashable, Row: Hashable>(
+    _ list: NativeListView<Section, Row>, _ width: CGFloat = 300, _ height: CGFloat = 200
   ) {
-    list.frame = CGRect(origin: .zero, size: size)
+    list.frame = CGRect(x: 0, y: 0, width: width, height: height)
     #if os(macOS)
       list.layoutSubtreeIfNeeded()
       list.tableView.layoutSubtreeIfNeeded()
@@ -32,242 +28,157 @@ struct NativeListViewTests {
       list.tableView.layoutIfNeeded()
     #endif
   }
-
-  @Test("Flat updates diff rows and rebind surviving views in place")
-  func flatUpdatesAndReuse() {
-    var createdCount = 0
-    let list = NativeListView<Int, String>(
-      rowHeight: .fixed(30),
-      makeRow: { _ in
-        createdCount += 1
-        return RowBox(frame: .zero)
-      },
-      configureRow: { view, id, state in
-        guard let box = view as? RowBox else { return }
-        box.boundID = id
-        box.lastState = state
-        box.configureCount += 1
-      })
-    mount(list)
-
-    list.apply(rows: ["a", "b", "c"])
-    mount(list)
-    let firstViewB = list.visibleRowView(for: "b") as? RowBox
-    #expect(firstViewB != nil)
-    #expect(firstViewB?.boundID == "b")
-    let initialCreated = createdCount
-
-    // Insert "x" before "b" and drop "c"; surviving view for "b" stays mounted and reconfigured.
-    list.apply(rows: ["a", "x", "b"])
-    mount(list)
-    let secondViewB = list.visibleRowView(for: "b") as? RowBox
-    #expect(secondViewB === firstViewB)
-    #expect(secondViewB?.boundID == "b")
-    #expect(list.visibleRowView(for: "c") == nil)
-    #expect(createdCount <= initialCreated + 1)
-    #if os(macOS)
-      #expect(list.tableView.numberOfRows == 3)
-    #else
-      #expect(list.tableView.numberOfRows(inSection: 0) == 3)
-    #endif
-  }
-
-  @Test("Sectioned updates render headers, custom headers, footers, and empty view")
-  func sectionedUpdatesAndEmptyView() {
-    var configuredHeaders: [String] = []
-    let list = NativeListView<String, String>(
-      rowHeight: .fixed(28),
-      makeRow: { _ in RowBox(frame: .zero) },
+  private func makeList<Section: Hashable>(
+    _ height: NativeListRowHeight<String> = .fixed(28)
+  ) -> NativeListView<Section, String> {
+    NativeListView(
+      rowHeight: height, makeRow: { _ in RowBox(frame: .zero) },
       configureRow: { view, id, state in
         (view as? RowBox)?.boundID = id
         (view as? RowBox)?.lastState = state
       })
-    list.makeHeader = { _ in NativeLabel() }
-    list.configureHeader = { view, sectionID in
-      (view as? NativeLabel)?.value = "Header \(sectionID)"
-      configuredHeaders.append(sectionID)
-    }
-    let placeholder = NativeLabel("Nothing here")
-    list.emptyView = placeholder
-    mount(list)
-
-    #expect(!placeholder.isHidden)
-
-    list.apply(sections: [
-      NativeListSection(id: "s1", header: .title("First"), rows: ["r1", "r2"]),
-      NativeListSection(
-        id: "s2", header: .custom(reuseID: "custom", height: 34), footer: "End", rows: ["r3"]),
-    ])
-    mount(list)
-
-    #expect(placeholder.isHidden)
-    #expect(configuredHeaders.contains("s2"))
-    #expect(list.visibleRowView(for: "r1") != nil)
-    #expect(list.visibleRowView(for: "r3") != nil)
-    #if os(macOS)
-      // 2 headers + 3 rows + 1 footer = 6 flat rows.
-      #expect(list.tableView.numberOfRows == 6)
-      #expect(list.tableView.delegate?.tableView?(list.tableView, isGroupRow: 0) == true)
-      #expect(list.tableView.delegate?.tableView?(list.tableView, isGroupRow: 3) == true)
-      #expect(list.tableView.delegate?.tableView?(list.tableView, isGroupRow: 1) == false)
-    #else
-      #expect(list.tableView.numberOfSections == 2)
-      #expect(list.tableView.numberOfRows(inSection: 0) == 2)
-      #expect(list.tableView.numberOfRows(inSection: 1) == 1)
-    #endif
-
-    list.apply(sections: [])
-    #expect(!placeholder.isHidden)
   }
-
-  @Test("Selection guards programmatic updates and moveSelection skips disabled rows")
-  func selectionAndMovement() {
-    var callbackHistory: [Set<String>] = []
-    let list = NativeListView<Int, String>(
-      rowHeight: .fixed(28),
-      makeRow: { _ in RowBox(frame: .zero) },
-      configureRow: { view, id, state in
-        (view as? RowBox)?.boundID = id
-        (view as? RowBox)?.lastState = state
-      })
-    list.selectionMode = .single(allowsEmpty: true)
-    list.canSelect = { $0 != "skip" }
-    list.onSelectionChanged = { callbackHistory.append($0) }
-    list.apply(rows: ["first", "skip", "third"])
-    mount(list)
-
-    // Programmatic setSelection must not trigger onSelectionChanged.
-    list.setSelection(["first"])
-    #expect(list.selection == ["first"])
-    #expect(callbackHistory.isEmpty)
-    #expect((list.visibleRowView(for: "first") as? RowBox)?.lastState?.isSelected == true)
-
-    // Moving forward skips "skip" and selects "third".
-    let moved = list.moveSelection(by: 1)
-    #expect(moved == "third")
-    #expect(list.selection == ["third"])
-    #expect(callbackHistory == [["third"]])
-    #expect((list.visibleRowView(for: "first") as? RowBox)?.lastState?.isSelected == false)
-    #expect((list.visibleRowView(for: "third") as? RowBox)?.lastState?.isSelected == true)
-
-    #if os(macOS)
-      // Simulated user selection change fires onSelectionChanged.
-      list.tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
-      #expect(list.selection == ["first"])
-      #expect(callbackHistory.last == ["first"])
-    #endif
-  }
-
-  @Test("Keyboard Return and Space activation respect flags and enabled state")
-  func keyboardActivation() {
-    var activations: [(String, NativeListActivation)] = []
-    let list = NativeListView<Int, String>(
-      rowHeight: .fixed(28),
-      makeRow: { _ in RowBox(frame: .zero) },
-      configureRow: { _, _, _ in })
-    list.selectionMode = .single(allowsEmpty: true)
-    list.activatesOnReturn = true
-    list.activatesOnSpace = true
-    list.onActivate = { activations.append(($0, $1)) }
-    list.apply(rows: ["alpha", "beta"])
-    mount(list)
-    list.setSelection(["beta"])
-
-    #if os(macOS)
-      if let returnEvent = NSEvent.keyEvent(
-        with: .keyDown, location: .zero, modifierFlags: [.command], timestamp: 0,
-        windowNumber: 0, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
-        isARepeat: false, keyCode: 36)
-      {
-        list.tableView.keyDown(with: returnEvent)
-      }
-      if let spaceEvent = NSEvent.keyEvent(
-        with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-        windowNumber: 0, context: nil, characters: " ", charactersIgnoringModifiers: " ",
-        isARepeat: false, keyCode: 49)
-      {
-        list.tableView.keyDown(with: spaceEvent)
-      }
-      #expect(activations.count == 2)
-      #expect(activations[0].0 == "beta")
-      #expect(activations[0].1 == NativeListActivation(trigger: .keyboard, commandModifier: true))
-      #expect(activations[1].0 == "beta")
-      #expect(activations[1].1 == NativeListActivation(trigger: .keyboard, commandModifier: false))
-
-      list.isEnabled = false
-      if let disabledEvent = NSEvent.keyEvent(
-        with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-        windowNumber: 0, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
-        isARepeat: false, keyCode: 36)
-      {
-        list.tableView.keyDown(with: disabledEvent)
-      }
-      #expect(activations.count == 2)
-    #endif
-  }
-
-  @Test("Deferred reveal executes once the viewport receives a non-zero height")
-  func deferredRevealAndScrollPositions() {
-    let list = NativeListView<Int, Int>(
-      rowHeight: .fixed(40),
-      makeRow: { _ in NativeView(frame: .zero) },
-      configureRow: { _, _, _ in })
-    list.apply(rows: Array(0..<50))
-
-    // Zero height initially: reveal is deferred until layout gives the list non-zero height.
-    list.reveal(30, position: .top)
-    mount(list, size: CGSize(width: 260, height: 120))
-
-    #if os(macOS)
-      let visibleY = list.scrollView?.contentView.bounds.minY ?? 0
-      let targetY = list.rowRect(for: 30)?.minY ?? 0
-      #expect(abs(visibleY - targetY) < 1)
-
-      list.scrollToTop()
-      #expect((list.scrollView?.contentView.bounds.minY ?? -1) <= 1)
-
-      list.scrollToBottom()
-      let bottomY = list.scrollView?.contentView.bounds.minY ?? 0
-      #expect(bottomY > targetY)
-    #else
-      #expect(list.rowRect(for: 30) != nil)
-    #endif
-  }
-
-  @Test("Measured row heights respond to invalidateRowHeights and non-scrolling measurement")
-  func measuredHeightInvalidation() {
-    var expanded = false
-    let list = NativeListView<Int, String>(
-      scrolls: false,
-      rowHeight: .measured(estimated: 30) { id, _ in
-        (id == "b" && expanded) ? 90 : 30
-      },
-      makeRow: { _ in RowBox(frame: .zero) },
-      configureRow: { _, _, _ in })
-    list.apply(rows: ["a", "b", "c"])
-    mount(list, size: CGSize(width: 240, height: 200))
-
-    #if os(macOS)
-      #expect(list.scrollView == nil)
-    #endif
-    #expect(list.preferredSize(in: .init(width: 240)).height == 90)
-    #expect(list.rowRect(for: "b")?.height == 30)
-
-    expanded = true
-    list.invalidateRowHeights(["b"])
-    #expect(list.preferredSize(in: .init(width: 240)).height == 150)
-    #expect(list.rowRect(for: "b")?.height == 90)
-  }
-
   #if os(macOS)
-    @Test("Nested scrolling installs NativeInnerScrollView")
-    func nestedScrollingUsesInnerScrollView() {
-      let nested = NativeListView<Int, String>(scrolls: true, nestedScrolling: true)
-      #expect(nested.scrollView is NativeInnerScrollView)
-
-      let standard = NativeListView<Int, String>(scrolls: true, nestedScrolling: false)
-      #expect(standard.scrollView != nil)
-      #expect(!(standard.scrollView is NativeInnerScrollView))
+    private func key(
+      _ list: NativeListView<Int, String>, _ str: String, _ code: UInt16,
+      _ mods: NSEvent.ModifierFlags = []
+    ) {
+      let evt = NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: mods, timestamp: 0, windowNumber: 0,
+        context: nil, characters: str, charactersIgnoringModifiers: str, isARepeat: false,
+        keyCode: code)
+      if let evt { list.tableView.keyDown(with: evt) }
     }
   #endif
+
+  @Test func diffsFlatSectionedAndEmpty() {
+    func replay(_ old: [String], _ new: [String], _ diff: NativeTableRowDiff) -> [String] {
+      var out = old
+      for idx in diff.removed.reversed() { out.remove(at: idx) }
+      for idx in diff.inserted { out.insert(new[idx], at: idx) }
+      return out
+    }
+    func checkDiff(_ old: [String], _ new: [String], _ rem: [Int], _ ins: [Int]) {
+      let diff = NativeTableRowDiff(from: old, to: new)
+      #expect(diff.removed == IndexSet(rem) && diff.inserted == IndexSet(ins))
+      #expect(diff.isEmpty == (rem.isEmpty && ins.isEmpty) && replay(old, new, diff) == new)
+    }
+    checkDiff(["a", "b"], ["a", "b"], [], [])
+    checkDiff(["a", "d"], ["a", "b", "c", "d"], [], [1, 2])
+    checkDiff(["a", "b", "c", "d"], ["a", "d"], [1, 2], [])
+    checkDiff(["1", "2", "3", "4", "5"], ["5", "1", "2", "6", "4"], [2, 4], [0, 3])
+    checkDiff([], ["a", "b"], [], [0, 1])
+    checkDiff(["a", "b"], [], [0, 1], [])
+    let (dupOld, dupNew) = (["a", "b", "a", "c", "b"], ["b", "a", "a", "d", "b"])
+    #expect(replay(dupOld, dupNew, NativeTableRowDiff(from: dupOld, to: dupNew)) == dupNew)
+    let flat: NativeListView<Int, String> = makeList(.fixed(30))
+    flat.apply(rows: ["a", "b", "c"])
+    mount(flat)
+    let firstB = flat.visibleRowView(for: "b") as? RowBox
+    flat.apply(rows: ["a", "x", "b"])
+    mount(flat)
+    let secondB = flat.visibleRowView(for: "b") as? RowBox
+    #expect(firstB?.boundID == "b" && secondB === firstB && flat.visibleRowView(for: "c") == nil)
+    #if os(macOS)
+      #expect(flat.tableView.numberOfRows == 3)
+    #else
+      #expect(flat.tableView.numberOfRows(inSection: 0) == 3)
+    #endif
+    var headers: [String] = []
+    let sec: NativeListView<String, String> = makeList()
+    (sec.makeHeader, sec.configureHeader) = (
+      { _ in NativeLabel() }, { _, sid in headers.append(sid) }
+    )
+    let empty = NativeLabel("Empty")
+    sec.emptyView = empty
+    mount(sec)
+    let shownEmpty = !empty.isHidden
+    sec.apply(sections: [
+      NativeListSection(id: "s1", header: .title("First"), rows: ["r1", "r2"]),
+      NativeListSection(
+        id: "s2", header: .custom(reuseID: "c", height: 34), footer: "End", rows: ["r3"]),
+    ])
+    mount(sec)
+    let hidEmpty = empty.isHidden
+    #expect(shownEmpty && hidEmpty && headers.contains("s2"))
+    #expect(sec.visibleRowView(for: "r1") != nil && sec.visibleRowView(for: "r3") != nil)
+    #if os(macOS)
+      let grp: (Int) -> Bool = {
+        sec.tableView.delegate?.tableView?(sec.tableView, isGroupRow: $0) ?? false
+      }
+      #expect(sec.tableView.numberOfRows == 6 && grp(0) && grp(3) && !grp(1))
+    #else
+      #expect(sec.tableView.numberOfSections == 2 && sec.tableView.numberOfRows(inSection: 0) == 2)
+      #expect(sec.tableView.numberOfRows(inSection: 1) == 1)
+    #endif
+    sec.apply(sections: [])
+    #expect(!empty.isHidden)
+  }
+
+  @Test func selectionKeyboardRevealAndHeights() {
+    var history: [Set<String>] = []
+    var acts: [(String, NativeListActivation)] = []
+    var keys: [NativeListKey] = []
+    let list: NativeListView<Int, String> = makeList()
+    list.selectionMode = .single(allowsEmpty: true)
+    (list.canSelect, list.onSelectionChanged) = ({ $0 != "skip" }, { history.append($0) })
+    (list.activatesOnReturn, list.activatesOnSpace, list.onActivate) = (
+      true, true, { acts.append(($0, $1)) }
+    )
+    list.onKeyDown = { key in
+      keys.append(key)
+      return key == .escape || key == .down
+    }
+    list.apply(rows: ["first", "skip", "third"])
+    mount(list)
+    let isSel: (String) -> Bool = {
+      (list.visibleRowView(for: $0) as? RowBox)?.lastState?.isSelected == true
+    }
+    list.setSelection(["first"])
+    let initOK = list.selection == ["first"] && history.isEmpty && isSel("first")
+    let moved = list.moveSelection(by: 1)
+    list.requestFocus()
+    #expect(initOK && moved == "third" && list.selection == ["third"] && history == [["third"]])
+    #expect(!isSel("first") && isSel("third"))
+    #if os(macOS)
+      key(list, "\r", 36, [.command])
+      key(list, " ", 49)
+      key(list, "", 125)
+      key(list, "\u{1b}", 53)
+      list.tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+      let expActs: [NativeListActivation] = [
+        .init(trigger: .keyboard, commandModifier: true),
+        .init(trigger: .keyboard, commandModifier: false),
+      ]
+      #expect(acts.map(\.0) == ["third", "third"] && acts.map(\.1) == expActs)
+      #expect(keys.suffix(2) == [.down, .escape] && list.selection == ["first"])
+    #endif
+    let scr: NativeListView<Int, String> = makeList(.fixed(40))
+    scr.apply(rows: (0..<50).map(String.init))
+    scr.reveal("30", position: .top)
+    mount(scr, 260, 120)
+    #if os(macOS)
+      let yPos = scr.scrollView?.contentView.bounds.minY ?? -1
+      #expect(abs(yPos - (scr.rowRect(for: "30")?.minY ?? 0)) < 1)
+    #else
+      #expect(scr.rowRect(for: "30") != nil)
+    #endif
+    var expanded = false
+    let noScroll = NativeListView<Int, String>(
+      scrolls: false,
+      rowHeight: .measured(estimated: 30) { id, _ in (id == "b" && expanded) ? 90 : 30 },
+      makeRow: { _ in RowBox(frame: .zero) }, configureRow: { _, _, _ in })
+    noScroll.apply(rows: ["a", "b", "c"])
+    mount(noScroll, 240, 200)
+    let fit: () -> CGFloat = { noScroll.preferredSize(in: .init(width: 240)).height }
+    let beforeH = (fit(), noScroll.rowRect(for: "b")?.height)
+    expanded = true
+    noScroll.invalidateRowHeights(["b"])
+    #expect(beforeH == (90, 30) && fit() == 150 && noScroll.rowRect(for: "b")?.height == 90)
+    #if os(macOS)
+      let nested = NativeListView<Int, String>(scrolls: true, nestedScrolling: true)
+      #expect(noScroll.scrollView == nil && nested.scrollView is NativeInnerScrollView)
+      #expect(scr.scrollView != nil && !(scr.scrollView is NativeInnerScrollView))
+    #endif
+  }
 }

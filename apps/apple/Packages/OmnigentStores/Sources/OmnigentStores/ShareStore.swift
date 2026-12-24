@@ -2,8 +2,7 @@ import Foundation
 public import Observation
 public import OmnigentCoreFFI
 
-/// One session's sharing: its grants, and granting, changing and revoking access through the
-/// core. Writes are never retried; a failure is kept for the sheet to show.
+/// One session's sharing: its grants, and granting, changing and revoking access through the core.
 @Observable
 public final class ShareStore {
   /// The session.
@@ -36,34 +35,27 @@ public final class ShareStore {
   public var isPublic: Bool { publicLevel != nil }
 
   /// What anyone with the link may do: 1 read, 2 edit; `nil` when the link opens nothing.
-  public var publicLevel: UInt8? {
-    grants.value?.first { $0.userId == publicGrantee() }?.level
-  }
+  public var publicLevel: UInt8? { grants.value?.first { $0.userId == publicGrantee() }?.level }
 
-  /// Reads the grants, the automation that keeps them, and whether read access includes the
-  /// session's files.
+  /// Reads the grants, the automation that keeps them.
   public func load() async {
-    grants = .loading
-    do {
+    await loadSlot(on: self, \.grants) {
       let permissions = try await core.sessionPermissions(sessionId: sessionID)
-      grants = .loaded(permissions.grants)
       managedBy = permissions.managedBy
-    } catch {
-      grants = .failed(coreError(error))
+      return permissions.grants
     }
     do {
       workspaceFiles = try await core.workspaceSharing(sessionId: sessionID)
       workspaceFilesError = nil
     } catch {
-      // The sheet works without it: the files toggle stays hidden.
       workspaceFilesError = coreError(error)
     }
   }
 
   /// Lets people with read access browse the session's files, or stops it.
   public func setWorkspaceFiles(_ enabled: Bool) async {
-    await change { core in
-      workspaceFiles = try await core.setWorkspaceSharing(sessionId: sessionID, enabled: enabled)
+    await change {
+      workspaceFiles = try await $0.setWorkspaceSharing(sessionId: sessionID, enabled: enabled)
     }
   }
 
@@ -80,9 +72,7 @@ public final class ShareStore {
   }
 
   /// Lets anyone with the link read the session, or stops it.
-  public func setPublic(_ isPublic: Bool) async {
-    await setPublicLevel(isPublic ? 1 : nil)
-  }
+  public func setPublic(_ isPublic: Bool) async { await setPublicLevel(isPublic ? 1 : nil) }
 
   /// Lets anyone with the link read (1) or edit (2) the session, or stops it (`nil`).
   public func setPublicLevel(_ level: UInt8?) async {
@@ -94,14 +84,9 @@ public final class ShareStore {
   }
 
   private func change(_ write: (ClientCore) async throws -> Void) async {
-    isSaving = true
-    error = nil
-    do {
+    await performSaving(on: self, busy: \.isSaving, error: \.error) {
       try await write(core)
-    } catch {
-      self.error = coreError(error)
+      await load()
     }
-    isSaving = false
-    await load()
   }
 }

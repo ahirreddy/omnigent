@@ -2,25 +2,20 @@ import Foundation
 public import Observation
 public import OmnigentCoreFFI
 
-/// Where an unfinished sandbox launch stands, for the lines that would otherwise call its
-/// session disconnected (the core's `SandboxLaunch`).
+/// Progress of an unfinished sandbox launch.
 public typealias SandboxLaunchNote = OmnigentCoreFFI.SandboxLaunch
-
+/// Sandbox repository/branch validation problem.
+public typealias HostMoveRepoProblem = OmnigentCoreFFI.SandboxRepoProblem
 nonisolated extension SandboxLaunch {
-  /// Whether the launch moves, waits or stopped.
+  /// Whether the launch is progressing, waiting on the user, or failed.
   public enum Standing: Hashable, Sendable {
-    /// A stage is under way.
     case progress
-    /// The launch waits on the user.
     case waiting
-    /// The launch failed.
     case failed
   }
-
-  /// The stage in words, for example "Cloning repository" or "Sandbox launch failed".
+  /// Human-readable stage label.
   public var label: String { sandboxLaunchLabel(stage: stage) }
-
-  /// Whether it moves, waits or stopped.
+  /// Launch standing derived from ``stage``.
   public var standing: Standing {
     switch stage {
     case .failed: .failed
@@ -28,8 +23,7 @@ nonisolated extension SandboxLaunch {
     default: .progress
     }
   }
-
-  /// What the user must do, or why it failed.
+  /// Action details or failure reason.
   public var note: String? {
     switch stage {
     case .failed: error
@@ -37,79 +31,48 @@ nonisolated extension SandboxLaunch {
     default: nil
     }
   }
-
-  /// The label, followed by an ellipsis while it moves or by the note when there is one.
+  /// Stage label with ellipsis while progressing, or note when waiting/failed.
   public var line: String {
     if standing == .progress { return "\(label)\u{2026}" }
     guard let note, !note.isEmpty else { return label }
     return "\(label): \(note)"
   }
 }
-
-/// Whether the open session's agent can take a message now, from the runner and host signals
-/// (the web's `useSessionLiveness`). Each case has one affordance: nothing, a passive
-/// "Connecting…", a quiet asleep line, or a reconnect row with the reconnect sheet.
+/// Session liveness derived from runner, host, and sandbox signals.
 nonisolated public enum SessionLiveness: Hashable, Sendable {
-  /// The session's managed sandbox is launching or waits on the user: there is nothing to
-  /// reconnect yet, and the line says where the launch stands.
   case launching(SandboxLaunchNote)
-  /// The runner is connected.
   case online
-  /// A just-sent turn is waking the runner or a resumable host.
   case starting
-  /// The runner is down but its host (or resumable managed host) wakes it on the next message.
   case asleep
-  /// The session's host is offline and only its owner can bring it back.
   case hostOffline(isOwner: Bool)
-  /// No host is bound and the runner is down: it is restarted from the machine that ran it.
   case stranded
-  /// Liveness is not reported yet; treated as online.
   case unknown
-
-  /// What liveness is derived from, backed by the core's ``SandboxSignals``.
+  /// Signals feeding liveness derivation, backed by ``SandboxSignals``.
   @dynamicMemberLookup
-  public struct Signals: Hashable, Sendable {
-    /// Core runner, host and launch signals.
+  public struct Signals: Hashable, Sendable, CoreRecordWrapping {
+    /// Core runner, host, and launch signals.
     public var sandbox: SandboxSignals
-    /// A sub-agent session, which recovers through its parent.
+    /// Whether this is a sub-agent session.
     public var isSubagent = false
-
-    /// The bound host.
-    public var hostID: String? {
-      get { sandbox.hostId }
-      set { sandbox.hostId = newValue }
-    }
-    /// The host is a managed host the server wakes on the next message.
+    /// Core key path for dynamic member lookup.
+    public static var coreKeyPath: WritableKeyPath<Self, SandboxSignals> { \.sandbox }
+    /// Bound host id.
+    public var hostID: String? { sandbox.hostId }
+    /// Whether the host is a resumable managed host.
     public var hostResumable: Bool {
       get { sandbox.hostResumable ?? false }
       set { sandbox.hostResumable = newValue }
     }
-    /// A turn is running or waiting to start.
-    public var isTurnActive: Bool {
+    var isTurnActive: Bool {
       get { sandbox.turnActive }
       set { sandbox.turnActive = newValue }
     }
-
-    /// Forwards mutable core sandbox signal properties.
-    public subscript<Value>(dynamicMember keyPath: WritableKeyPath<SandboxSignals, Value>) -> Value
-    {
-      get { sandbox[keyPath: keyPath] }
-      set { sandbox[keyPath: keyPath] = newValue }
-    }
-
-    /// Forwards read-only core sandbox signal properties.
-    public subscript<Value>(dynamicMember keyPath: KeyPath<SandboxSignals, Value>) -> Value {
-      sandbox[keyPath: keyPath]
-    }
-
-    /// Creates signals from the core's ``SandboxSignals``.
+    /// Creates signals from ``SandboxSignals``.
     public init(sandbox: SandboxSignals, isSubagent: Bool = false) {
-      self.sandbox = sandbox
-      self.isSubagent = isSubagent
+      (self.sandbox, self.isSubagent) = (sandbox, isSubagent)
     }
   }
-
-  /// The session's liveness, the first matching rule of the web's truth table.
+  /// Derives liveness using the first matching rule of the truth table.
   public static func derive(_ signals: Signals) -> Self {
     if let launch = signals.launch, launch.stage != .ready, launch.standing != .failed {
       return .launching(launch)
@@ -126,45 +89,38 @@ nonisolated public enum SessionLiveness: Hashable, Sendable {
     }
     return hasHost ? .unknown : .stranded
   }
-
-  /// The host is gone or the agent is stranded: the user has to act.
-  public var isUnreachable: Bool {
+  var isUnreachable: Bool {
     switch self {
     case .hostOffline, .stranded: true
     default: false
     }
   }
 }
-
-/// The liveness line under the composer and, for an unreachable session, what the reconnect
-/// sheet shows (the web's `ReconnectSessionDialog`).
+/// Composer liveness line and reconnect sheet copy.
 nonisolated public struct SessionLivenessNotice: Hashable, Sendable {
-  /// The session's liveness.
+  /// Session liveness state.
   public var liveness: SessionLiveness
-  /// The command the user runs on the machine, `nil` when they cannot reach it.
+  /// CLI command to reconnect from the host machine, if applicable.
   public var command: String?
-  /// The sandbox launch that failed: the title and the line name it instead of a disconnect.
+  /// Failed sandbox launch overriding the disconnect title and message.
   public var failedLaunch: SandboxLaunchNote?
-
-  /// Creates the notice.
+  /// Creates a liveness notice.
   public init(
     liveness: SessionLiveness, sessionID: String, serverURL: String, wrapper: String?,
     harness: String?
   ) {
     self.liveness = liveness
-    switch liveness {
-    case .hostOffline(let isOwner):
-      command = isOwner ? Self.hostCommand(serverURL: serverURL) : nil
-    case .stranded:
-      command = Self.resumeCommand(
-        sessionID: sessionID, serverURL: serverURL,
-        agent: Self.nativeAgent(wrapper: wrapper, harness: harness))
-    default:
-      command = nil
-    }
+    command =
+      switch liveness {
+      case .hostOffline(let isOwner): isOwner ? Self.hostCommand(serverURL: serverURL) : nil
+      case .stranded:
+        Self.resumeCommand(
+          sessionID: sessionID, serverURL: serverURL,
+          agent: Self.nativeAgent(wrapper: wrapper, harness: harness))
+      default: nil
+      }
   }
-
-  /// The launch, asleep or starting line, `nil` when the session is unreachable or online.
+  /// Passive status line under the composer, or `nil` when online or unreachable.
   public var line: String? {
     if let failedLaunch, !liveness.isUnreachable { return failedLaunch.line }
     return switch liveness {
@@ -174,39 +130,29 @@ nonisolated public struct SessionLivenessNotice: Hashable, Sendable {
     default: nil
     }
   }
-
-  /// "Host is offline" or "Agent disconnected", the web's titles, or the failed launch.
+  /// Reconnect sheet title.
   public var title: String {
     if let failedLaunch { return failedLaunch.label }
     if case .hostOffline = liveness { return "Host is offline" }
     return "Agent disconnected"
   }
-
-  /// What to do, in the user's terms, after why the launch failed when it did.
+  /// User-facing recovery advice, prefixed by any failed sandbox launch.
   public var message: String {
-    guard let failedLaunch else { return advice }
-    return "\(failedLaunch.line). \(advice)"
+    let advice =
+      switch liveness {
+      case .hostOffline(isOwner: true):
+        "This session\u{2019}s host is offline. Run the command below from the host machine to reconnect."
+      case .hostOffline(isOwner: false):
+        "This session\u{2019}s host is offline. Only its owner can reconnect it. Fork the session to continue in a copy you own."
+      default:
+        "Run the command below from the machine where you started this session to reconnect."
+      }
+    return failedLaunch.map { "\($0.line). \(advice)" } ?? advice
   }
-
-  private var advice: String {
-    switch liveness {
-    case .hostOffline(isOwner: true):
-      "This session\u{2019}s host is offline. Run the command below from the host machine to reconnect."
-    case .hostOffline(isOwner: false):
-      "This session\u{2019}s host is offline. Only its owner can reconnect it. Fork the session to continue in a copy you own."
-    default:
-      "Run the command below from the machine where you started this session to reconnect."
-    }
-  }
-
-  /// The CLI verbs of the native terminal harnesses, which resume through their own verb.
   static let nativeAgents = [
     "claude", "codex", "opencode", "devin", "cursor", "pi", "kiro", "antigravity", "goose",
     "qwen", "kimi", "hermes",
   ]
-
-  /// The native agent verb for a wrapper label (`codex-native-ui`, `claude-code-native-ui`)
-  /// or, without one, a harness (`codex-native`, `native-pi`, `agy-native`).
   static func nativeAgent(wrapper: String?, harness: String?) -> String? {
     if let wrapper {
       if wrapper == "claude-code-native-ui" { return "claude" }
@@ -216,208 +162,157 @@ nonisolated public struct SessionLivenessNotice: Hashable, Sendable {
     if harness == "agy-native" || harness == "native-agy" { return "antigravity" }
     return nativeAgents.first { harness == "\($0)-native" || harness == "native-\($0)" }
   }
-
   static func hostCommand(serverURL: String) -> String {
     "omnigent host \\\n  --server \(quoted(serverURL))"
   }
-
   static func resumeCommand(sessionID: String, serverURL: String, agent: String?) -> String {
     let verb = agent.map { "omnigent \($0)" } ?? "omnigent run path/to/agent.yaml"
     return "\(verb) \\\n  --resume \(quoted(sessionID)) \\\n  --server \(quoted(serverURL))"
   }
-
-  /// Single-quotes a shell argument unless it is plainly safe.
   static func quoted(_ argument: String) -> String {
     let safe = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_./:@%+=,"))
     if !argument.isEmpty, argument.unicodeScalars.allSatisfy(safe.contains) { return argument }
     return "'\(argument.replacingOccurrences(of: "'", with: "'\\''"))'"
   }
 }
-
-/// What the reconnect sheet can do.
+/// Actions offered by the reconnect sheet and liveness row.
 public struct SessionLivenessActions {
-  /// Re-reads the session's liveness.
+  /// Re-check session liveness.
   public var checkAgain: (@MainActor () -> Void)?
-  /// Opens the fork sheet, to continue in a copy.
+  /// Open the fork sheet.
   public var fork: (@MainActor () -> Void)?
-  /// Moves the session to another online host (owners of a session whose host is offline).
+  /// Switch Host sheet route.
   public var switchHost: HostMoveRoute?
-  /// Starts a session bound to no host on one of the user's machines.
+  /// Resume on a Machine sheet route.
   public var resume: HostMoveRoute?
-  /// Reconnects this Mac's own host, when the offline host is this Mac; returns a status line.
+  /// Reconnect this Mac's host, returning an optional status message.
   public var reconnectThisMachine: (@MainActor () async -> String?)?
-  /// Which sheet shows, kept by the conversation so a send can open Resume on a Machine;
-  /// `nil` keeps it in the row.
+  /// Shared sheet presenter owned by the conversation.
   public var sheets: SessionLivenessSheets?
-
-  /// Creates the actions.
+  /// Creates liveness actions.
   public init(checkAgain: (@MainActor () -> Void)? = nil, fork: (@MainActor () -> Void)? = nil) {
-    self.checkAgain = checkAgain
-    self.fork = fork
+    (self.checkAgain, self.fork) = (checkAgain, fork)
   }
 }
-
-/// A Switch Host or Resume on a Machine sheet the liveness row can open.
+/// Route opening a Switch Host or Resume on a Machine sheet.
 public struct HostMoveRoute {
-  /// The sheet.
+  /// Sheet mode.
   public var kind: HostMoveKind
-  /// What it reads and does.
+  /// Sheet data and submit actions.
   public var actions: HostMoveActions
-
-  /// Creates a route.
+  /// Creates a host-move route.
   public init(kind: HostMoveKind, actions: HostMoveActions) {
-    self.kind = kind
-    self.actions = actions
+    (self.kind, self.actions) = (kind, actions)
   }
 }
-
-/// A sheet over the liveness row.
+/// Active sheet presented from the liveness row.
 nonisolated public enum SessionLivenessSheet: String, Hashable, Sendable, Identifiable {
-  /// How to reconnect.
   case reconnect
-  /// Move to another host.
   case switchHost
-  /// Start on one of the user's machines.
   case resume
-
-  /// The case.
+  /// Stable identifier.
   public var id: String { rawValue }
 }
-
-/// The liveness row's open sheet.
+/// Observable presenter tracking which liveness sheet is open.
 @MainActor
 @Observable
 public final class SessionLivenessSheets {
-  /// The sheet showing, if any.
+  /// Currently shown sheet, if any.
   public var shown: SessionLivenessSheet? {
     didSet { if shown == nil { sendsDraftOnResume = false } }
   }
-  /// A send opened Resume on a Machine: the draft goes once the session starts; closing the
-  /// sheet keeps the draft unsent.
+  /// Whether sending should proceed once Resume on a Machine succeeds.
   @ObservationIgnored public var sendsDraftOnResume = false
-
-  /// Creates the presenter with nothing showing.
+  /// Creates a presenter with no sheet open.
   public init() {}
 }
 
 // MARK: - HostMove
-
-/// A host the Switch Host and Resume on a Machine sheets list, or a new sandbox Switch Host can
-/// move the session into.
+/// Host or new-sandbox destination offered in Switch Host and Resume sheets.
 nonisolated public struct HostMoveTarget: Hashable, Sendable, Identifiable {
-  /// Host id; for a sandbox row, unique among the rows.
+  /// Host id or synthetic sandbox row id.
   public var id: String
-  /// Display name: the host's, or "Modal Sandbox".
+  /// Display name.
   public var name: String
-  /// The host's tunnel is up; only online hosts take a runner. A sandbox row is always offered.
+  /// Whether the target is online and available.
   public var isOnline: Bool
-  /// The provider of a new sandbox; `nil` for a host.
+  /// Sandbox provider id; `nil` for a host machine.
   public var sandboxProvider: String?
-
-  /// Creates a target.
+  /// Creates a host move target.
   public init(id: String, name: String, isOnline: Bool, sandboxProvider: String? = nil) {
-    self.id = id
-    self.name = name
-    self.isOnline = isOnline
+    (self.id, self.name, self.isOnline) = (id, name, isOnline)
     self.sandboxProvider = sandboxProvider
   }
-
-  /// A new sandbox of `provider`, as the web's `__sandbox__:<provider>` row.
+  /// Creates a new-sandbox destination row.
   public static func sandbox(_ provider: String, name: String) -> Self {
     Self(id: "__sandbox__:\(provider)", name: name, isOnline: true, sandboxProvider: provider)
   }
 }
-
-/// A new sandbox chosen in Switch Host: its provider and the repository it clones.
+/// New sandbox parameters selected in Switch Host.
 nonisolated public struct HostMoveSandbox: Hashable, Sendable {
-  /// The provider.
+  /// Sandbox provider id.
   public var provider: String
-  /// The repository URL; blank starts an empty sandbox.
+  /// Repository URL to clone, or blank.
   public var repository: String
-  /// Its branch; blank for the default branch.
+  /// Branch name, or blank for default.
   public var branch: String
-
-  /// Creates a choice.
+  /// Creates a sandbox selection.
   public init(provider: String, repository: String, branch: String) {
-    self.provider = provider
-    self.repository = repository
-    self.branch = branch
+    (self.provider, self.repository, self.branch) = (provider, repository, branch)
   }
 }
-
-/// Why a sandbox's repository and branch can't be sent, under the field it belongs to.
-public typealias HostMoveRepoProblem = OmnigentCoreFFI.SandboxRepoProblem
-
 nonisolated extension SandboxRepoProblem {
-  /// It belongs under Branch, else under Repository.
+  /// Whether the problem applies to the Branch field rather than Repository.
   public var isBranch: Bool { field == .branch }
-
-  /// Creates a problem.
+  /// Creates a problem targeting either Branch or Repository.
   public init(isBranch: Bool, message: String) {
     self.init(field: isBranch ? .branch : .repository, message: message)
   }
 }
-
-/// Which sheet: moving a bound session to another host (the web's `SwitchHostDialog`), or
-/// starting a session bound to no host (`ResumeWithDirectoryDialog`).
+/// Mode for the host-move sheet.
 nonisolated public enum HostMoveKind: Hashable, Sendable {
-  /// Switch Host, away from `currentHostID`.
   case switchHost(currentHostID: String?)
-  /// Resume on a Machine, preferring the session's recorded host and directory.
   case resume(preferredHostID: String?, workspace: String?)
 }
-
-/// What the user chose in the sheet.
+/// User selection submitted from the host-move sheet.
 nonisolated public struct HostMoveChoice: Hashable, Sendable {
-  /// The host.
+  /// Chosen host id.
   public var hostID: String
-  /// The absolute directory.
+  /// Absolute workspace directory path.
   public var workspace: String
-  /// A new worktree branch (Resume only); blank starts in the directory.
+  /// Optional new worktree branch name (Resume only).
   public var branch = ""
-  /// The new worktree's base branch; blank takes the current one.
+  /// Optional base branch for the new worktree.
   public var baseBranch = ""
-  /// A new sandbox to move into instead of a host (Switch Host only).
+  /// New sandbox choice replacing host selection (Switch Host only).
   public var sandbox: HostMoveSandbox?
-
-  /// Creates a choice.
+  /// Creates a host move choice.
   public init(hostID: String, workspace: String) {
-    self.hostID = hostID
-    self.workspace = workspace
+    (self.hostID, self.workspace) = (hostID, workspace)
   }
 }
-
-/// How a move went.
+/// Outcome of a Switch Host or Resume request.
 nonisolated public enum HostMoveOutcome: Hashable, Sendable {
-  /// The runner is starting on the chosen host; the sheet closes.
   case moved
-  /// Nothing moved; the message says why.
   case failed(String)
-  /// The session left its old host but did not start on the new one, so it runs nowhere.
   case stranded(String)
-  /// The session left its old host and the sandbox request failed, so whether it moved is not
-  /// known.
   case unconfirmed(String)
 }
-
-/// What the sheets read and do. Each runs on the main actor.
+/// Main-actor callbacks powering Switch Host and Resume sheets.
 public struct HostMoveActions {
-  /// The server's hosts.
+  /// Load available host targets.
   public var loadHosts: @MainActor () async -> Result<[HostMoveTarget], FolderBrowseError>
-  /// A host's home directory, the default when nothing better is known.
+  /// Fetch a host's home directory.
   public var home: @MainActor (_ hostID: String) async -> String?
-  /// Reads a folder on a host for the folder browser (`nil` path: its home).
+  /// Browse a directory on a host (`nil` for home).
   public var browse:
-    @MainActor (_ hostID: String, _ path: String?) async -> Result<
-      FolderListing, FolderBrowseError
-    >
-  /// Moves or starts the session.
+    @MainActor (_ hostID: String, _ path: String?) async -> Result<FolderListing, FolderBrowseError>
+  /// Submit the move or resume choice.
   public var submit: @MainActor (HostMoveChoice) async -> HostMoveOutcome
-  /// Why a sandbox's repository and branch can't be sent; `nil` when they can.
+  /// Validate sandbox repository and branch fields.
   public var sandboxProblem:
     @MainActor (_ repository: String, _ branch: String) -> HostMoveRepoProblem?
-
-  /// Creates actions.
+  /// Creates host move actions.
   public init(
     loadHosts: @escaping @MainActor () async -> Result<[HostMoveTarget], FolderBrowseError>,
     home: @escaping @MainActor (String) async -> String?,
@@ -426,19 +321,13 @@ public struct HostMoveActions {
     submit: @escaping @MainActor (HostMoveChoice) async -> HostMoveOutcome,
     sandboxProblem: @escaping @MainActor (String, String) -> HostMoveRepoProblem? = { _, _ in nil }
   ) {
-    self.loadHosts = loadHosts
-    self.home = home
-    self.browse = browse
-    self.submit = submit
+    (self.loadHosts, self.home, self.browse, self.submit) = (loadHosts, home, browse, submit)
     self.sandboxProblem = sandboxProblem
   }
 }
-
-/// The sheets' rules, as the web's dialogs apply them.
+/// Filtering, defaulting, copy, and path-resolution rules for Switch Host and Resume sheets.
 nonisolated public enum HostMoveRules {
-  /// The hosts the sheet offers: online ones, and for Switch Host not the session's own host,
-  /// unless a half-finished switch left the session on none (`stranded`). Switch Host's new
-  /// sandboxes come first, as on the web; Resume offers none.
+  /// Filters eligible online targets, placing new sandboxes first for Switch Host.
   public static func targets(_ hosts: [HostMoveTarget], kind: HostMoveKind, stranded: Bool)
     -> [HostMoveTarget]
   {
@@ -450,17 +339,13 @@ nonisolated public enum HostMoveRules {
     return offered.filter { $0.sandboxProvider != nil }
       + offered.filter { $0.sandboxProvider == nil }
   }
-
-  /// The host selected on open: for Resume the session's own host when it is online, else the
-  /// first host; a sandbox only when no host is online, as the web never defaults to one.
-  public static func defaultHost(_ targets: [HostMoveTarget], kind: HostMoveKind) -> String? {
+  static func defaultHost(_ targets: [HostMoveTarget], kind: HostMoveKind) -> String? {
     if case .resume(let preferred?, _) = kind, targets.contains(where: { $0.id == preferred }) {
       return preferred
     }
     return (targets.first { $0.sandboxProvider == nil } ?? targets.first)?.id
   }
-
-  /// What the sheet says it does.
+  /// Sheet subtitle describing the operation.
   public static func description(_ kind: HostMoveKind, offersSandbox: Bool) -> String {
     guard case .switchHost = kind else {
       return "This session isn\u{2019}t running on any machine. Pick one of your machines and a "
@@ -470,29 +355,22 @@ nonisolated public enum HostMoveRules {
       ? "Move this session to another connected machine or a new sandbox."
       : "Move this session to another connected machine."
   }
-
-  /// What the sheet says when nothing can take the session.
-  public static func noTargets(_ kind: HostMoveKind) -> String {
+  static func noTargets(_ kind: HostMoveKind) -> String {
     guard case .switchHost = kind else {
       return "None of your machines are online. Start one with `omnigent host` from your "
         + "terminal, then reopen this sheet."
     }
     return "No other hosts are online. Connect one with `omnigent host` and try again."
   }
-
-  /// A typed directory as an absolute path: `/…` without trailing slashes, `~` and `~/…`
-  /// against the host's `home`; `nil` for anything else or before the home is known (the
-  /// server never expands `~`).
+  /// Resolves an absolute or `~`-prefixed path against `home`, stripping trailing slashes.
   public static func resolvedWorkspace(_ typed: String, home: String?) -> String? {
-    let trimmed = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let trimmed = typed.trimmedNonEmpty else { return nil }
     if trimmed.hasPrefix("/") { return stripped(trimmed) }
     guard let home, trimmed == "~" || trimmed.hasPrefix("~/") else { return nil }
     let rest = trimmed.dropFirst(trimmed == "~" ? 1 : 2)
     let base = stripped(home)
-    if rest.isEmpty { return base }
-    return stripped(base == "/" ? "/\(rest)" : "\(base)/\(rest)")
+    return rest.isEmpty ? base : stripped(base == "/" ? "/\(rest)" : "\(base)/\(rest)")
   }
-
   private static func stripped(_ path: String) -> String {
     var path = path
     while path.count > 1, path.hasSuffix("/") { path.removeLast() }
@@ -501,102 +379,73 @@ nonisolated public enum HostMoveRules {
 }
 
 // MARK: - ExecutionContext
-
-// `isHostOnline` mirrors the core's tri-state liveness: `nil` is "not reported", never offline.
 // swiftlint:disable discouraged_optional_boolean
-
-/// Where a session runs, for the composer's execution-context row:
-/// `Codex · Mac Studio · omnigent / auth-refresh`, with the server, host, sandbox and directory
-/// on demand.
+/// Execution context displayed in the composer footer row.
 nonisolated public struct ExecutionContext: Hashable, Sendable {
-  /// The agent (harness) name, for example "Codex".
+  /// Agent display name.
   public var agent: String?
-  /// The harness id, for its glyph.
+  /// Harness identifier for glyph rendering.
   public var harness: String?
-  /// The execution host's display name.
+  /// Execution host display name.
   public var host: String?
-  /// Cloud sandbox or one of the user's machines.
+  /// Cloud sandbox or local/remote machine.
   public var hostKind: ComposerHost.Kind
-  /// The host is online; `nil` when not reported.
+  /// Tri-state host reachability (`nil` means unreported).
   public var isHostOnline: Bool?
-  /// The server's display name (see ``serverDisplayName(name:baseURL:)``).
+  /// Server display name.
   public var server: String?
-  /// The working directory.
+  /// Working directory path.
   public var directory: String?
-  /// The git branch.
+  /// Git branch name.
   public var branch: String?
-  /// The sandbox the agent runs in, for example "None (runs on the host)".
+  /// Sandbox description line.
   public var sandbox: String?
-  /// Why nothing can run there now, shown before the first send.
+  /// Reason execution is currently unavailable.
   public var unavailableReason: String?
-
-  /// Creates a context.
+  /// Creates an execution context.
   public init(
     agent: String? = nil, harness: String? = nil, host: String? = nil,
     hostKind: ComposerHost.Kind = .machine, isHostOnline: Bool? = nil, server: String? = nil,
     directory: String? = nil, branch: String? = nil, sandbox: String? = nil,
     unavailableReason: String? = nil
   ) {
-    self.agent = agent
-    self.harness = harness
-    self.host = host
-    self.hostKind = hostKind
-    self.isHostOnline = isHostOnline
-    self.server = server
-    self.directory = directory
-    self.branch = branch
-    self.sandbox = sandbox
-    self.unavailableReason = unavailableReason
+    (self.agent, self.harness, self.host, self.hostKind) = (agent, harness, host, hostKind)
+    (self.isHostOnline, self.server, self.directory) = (isHostOnline, server, directory)
+    (self.branch, self.sandbox, self.unavailableReason) = (branch, sandbox, unavailableReason)
   }
-
-  /// The directory's last path component.
+  /// Last path component of ``directory``.
   public var repository: String? {
-    guard let directory = Self.nonEmpty(directory) else { return nil }
+    guard let directory = directory?.trimmedNonEmpty else { return nil }
     let name = URL(filePath: directory).lastPathComponent
     return name.isEmpty || name == "/" ? directory : name
   }
-
-  /// `repository / branch`, either alone, or `nil`.
+  /// Formatted `repository / branch` label, or either component alone.
   public var workspace: String? {
-    switch (repository, Self.nonEmpty(branch)) {
-    case (let repository?, let branch?): "\(repository) / \(branch)"
-    case (let repository?, nil): repository
-    case (nil, let branch?): branch
-    case (nil, nil): nil
-    }
+    let parts = [repository, branch?.trimmedNonEmpty].compactMap(\.self)
+    return parts.isEmpty ? nil : parts.joined(separator: " / ")
   }
-
-  /// `agent · host · repository / branch`, skipping what is unknown.
+  /// Joined `agent · host · workspace` summary line.
   public func summary() -> String {
-    let parts = [Self.nonEmpty(agent), Self.nonEmpty(host), workspace].compactMap(\.self)
+    let parts = [agent?.trimmedNonEmpty, host?.trimmedNonEmpty, workspace].compactMap(\.self)
     return parts.isEmpty ? "Execution context" : parts.joined(separator: " \u{00B7} ")
   }
-
-  /// The server's name to show: the manifest's `server_name`, else the URL's host, and on the
-  /// Mac never a loopback address ("This Mac").
+  /// Server display name, showing "This Mac" for loopback addresses on macOS.
   public static func serverDisplayName(name: String?, baseURL: String?) -> String {
     serverDisplayName(name: name, baseURL: baseURL, loopbackName: thisMachine)
   }
-
-  /// ``serverDisplayName(name:baseURL:)`` with this device's name for a loopback server, or
-  /// `nil` to show its address.
   static func serverDisplayName(name: String?, baseURL: String?, loopbackName: String?) -> String {
-    if let name = nonEmpty(name), !isLoopback(name) { return name }
+    if let name = name?.trimmedNonEmpty, !isLoopback(name) { return name }
     guard let baseURL, let components = URLComponents(string: baseURL),
-      let host = nonEmpty(components.host)
-    else { return nonEmpty(name).map { loopbackName ?? $0 } ?? "Connected server" }
+      let host = components.host?.trimmedNonEmpty
+    else { return name?.trimmedNonEmpty.map { loopbackName ?? $0 } ?? "Connected server" }
     if isLoopback(host), let loopbackName { return loopbackName }
     return components.port.map { "\(host):\($0)" } ?? host
   }
-
-  /// A host's name to show; on the Mac a loopback address reads "This Mac".
+  /// Host display name, showing "This Mac" for loopback addresses on macOS.
   public static func hostDisplayName(_ name: String?) -> String? {
-    guard let name = nonEmpty(name) else { return nil }
-    if isLoopback(name), let thisMachine { return thisMachine }
-    return name
+    guard let name = name?.trimmedNonEmpty else { return nil }
+    return isLoopback(name) ? (thisMachine ?? name) : name
   }
-
-  /// `localhost`, `127.0.0.0/8`, `::1` or `0.0.0.0`, bracketed or not.
   static func isLoopback(_ host: String) -> Bool {
     let bare = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
     if bare == "localhost" || bare.hasSuffix(".localhost") || bare == "::1" || bare == "0.0.0.0" {
@@ -606,9 +455,6 @@ nonisolated public struct ExecutionContext: Hashable, Sendable {
     return octets.count == 4 && octets.first == "127"
       && octets.allSatisfy { !$0.isEmpty && $0.allSatisfy(\.isNumber) }
   }
-
-  /// What a loopback address means here: this Mac. On iPhone and iPad a loopback server is
-  /// rarely the device itself (the simulator reaches the Mac's), so its address shows instead.
   private static var thisMachine: String? {
     #if os(macOS)
       "This Mac"
@@ -616,12 +462,5 @@ nonisolated public struct ExecutionContext: Hashable, Sendable {
       nil
     #endif
   }
-
-  private static func nonEmpty(_ value: String?) -> String? {
-    guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty
-    else { return nil }
-    return value
-  }
 }
-
 // swiftlint:enable discouraged_optional_boolean

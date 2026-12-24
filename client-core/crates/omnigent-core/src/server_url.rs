@@ -222,7 +222,9 @@ mod tests {
     #[test]
     fn normalize_endpoint_host_label_and_origin() {
         use ServerUrlError as E;
-        for (raw, http, expected) in [
+
+        let trimmed = "  https://h.example.com/omni/?o=1#c\n";
+        for (raw, http, exp) in [
             ("example.com", false, "https://example.com"),
             ("localhost:6767", false, "https://localhost:6767"),
             ("LOCALHOST:6767", true, "http://localhost:6767"),
@@ -230,14 +232,10 @@ mod tests {
             ("[::1]:6767", true, "http://[::1]:6767"),
             ("ws.example.com", true, "https://ws.example.com"),
             ("http://example.com", true, "http://example.com"),
-            (
-                "  https://h.example.com/omni/?o=1#c\n",
-                false,
-                "https://h.example.com/omni/?o=1#c",
-            ),
+            (trimmed, false, "https://h.example.com/omni/?o=1#c"),
             ("https://example.com/", false, "https://example.com"),
         ] {
-            assert_eq!(display(&normalize(raw, http).unwrap()), expected, "{raw}");
+            assert_eq!(display(&normalize(raw, http).unwrap()), exp, "{raw}");
         }
         assert_eq!(
             normalize("http://example.com", false),
@@ -251,8 +249,7 @@ mod tests {
         for bad in ["https://", "exa mple.com"] {
             assert!(matches!(normalize(bad, true), Err(E::Invalid(_))));
         }
-
-        for (server, route, expected) in [
+        for (srv, route, exp) in [
             ("https://h/omni///", "/v1/me", "https://h/omni/v1/me"),
             (
                 "https://h:8443/a/b?o=1#f",
@@ -265,7 +262,7 @@ mod tests {
                 "https://h/my%20mount/v1/me",
             ),
         ] {
-            assert_eq!(endpoint(&url(server), route).unwrap().as_str(), expected);
+            assert_eq!(endpoint(&url(srv), route).unwrap().as_str(), exp);
         }
         assert_eq!(endpoint(&url("https://h/omni"), "login"), None);
         assert_eq!(
@@ -273,58 +270,49 @@ mod tests {
             "h.example.com"
         );
         assert_eq!(host_label(&url("http://[::1]:6767")), "[::1]:6767");
-        let norm = normalize("http://localhost:6767/omni/?o=1#chat", true).unwrap();
-        assert_eq!(origin(&norm), "http://localhost:6767");
+        let loc = normalize("http://localhost:6767/omni/?o=1#chat", true).unwrap();
+        assert_eq!(origin(&loc), "http://localhost:6767");
     }
 
     #[test]
     fn workspace_api_root_and_ui_mount_rewriting() {
         let host = format!("dbc-1234.cloud.{WORKSPACE_DOMAIN}");
         let ws = format!("https://{host}");
-        let azure = format!("https://adb-99.{AZURE_WORKSPACE_DOMAIN}");
+        let az = format!("https://adb-99.{AZURE_WORKSPACE_DOMAIN}");
         let app = format!("https://my-app.aws.{APPS_DOMAIN}/");
-        for (raw, expected) in [
-            (format!("{ws}/?o=42"), format!("{ws}/api/2.0/omnigent?o=42")),
-            (
-                format!("{azure}/omnigent/#c/abc"),
-                format!("{azure}/api/2.0/omnigent"),
-            ),
-            (
-                format!("{ws}/api/2.0/omnigent?o=42"),
-                format!("{ws}/api/2.0/omnigent?o=42"),
-            ),
-            (format!("{ws}/custom/mount"), format!("{ws}/custom/mount")),
-            (app.clone(), app),
+        for (base, raw, exp) in [
+            (&ws, "/?o=42", "/api/2.0/omnigent?o=42"),
+            (&az, "/omnigent/#c/abc", "/api/2.0/omnigent"),
+            (&ws, "/api/2.0/omnigent?o=42", "/api/2.0/omnigent?o=42"),
+            (&ws, "/custom/mount", "/custom/mount"),
+            (&app, "", ""),
         ] {
+            let full = format!("{base}{raw}");
             assert_eq!(
-                databricks_api_root(&url(&raw)).to_string(),
-                expected,
-                "{raw}"
+                databricks_api_root(&url(&full)).as_str(),
+                format!("{base}{exp}"),
+                "{full}"
             );
         }
         assert!(is_databricks_workspace(&url(&ws)));
         assert!(!is_databricks_workspace(&url(&format!("http://{host}"))));
 
         let mount = |raw: &str| workspace_ui_url_for_bare_root(&url(raw)).map(|u| u.to_string());
-        for (raw, expected) in [
+        let up = format!("https://{}/", host.to_ascii_uppercase());
+        let db = "https://databricks.com/".to_owned();
+        for (raw, exp) in [
             (ws.clone(), format!("{ws}/omnigent")),
-            (format!("{azure}/"), format!("{azure}/omnigent")),
-            (
-                "https://databricks.com/".into(),
-                "https://databricks.com/omnigent".into(),
-            ),
+            (format!("{az}/"), format!("{az}/omnigent")),
+            (db, "https://databricks.com/omnigent".into()),
             (
                 format!("{ws}:8443/?o=1#f"),
                 format!("{ws}:8443/omnigent?o=1#f"),
             ),
-            (
-                format!("https://{}/", host.to_ascii_uppercase()),
-                format!("{ws}/omnigent"),
-            ),
+            (up, format!("{ws}/omnigent")),
         ] {
-            assert_eq!(mount(&raw), Some(expected), "{raw}");
+            assert_eq!(mount(&raw), Some(exp), "{raw}");
         }
-        for untouched in [
+        for skip in [
             format!("{ws}/omnigent"),
             format!("https://my-app.{APPS_DOMAIN}/"),
             format!("omnigent://{host}/"),
@@ -332,7 +320,7 @@ mod tests {
             "https://notdatabricks.com/".into(),
             "file:///tmp".into(),
         ] {
-            assert_eq!(mount(&untouched), None, "{untouched}");
+            assert_eq!(mount(&skip), None, "{skip}");
         }
     }
 }

@@ -7,7 +7,6 @@ public import OmnigentPlatform
 #endif
 
 extension TerminalThemeMode {
-  /// Settings can show the current palette before any terminal has been opened.
   @MainActor static func current(in view: NativeView) -> TerminalColorScheme {
     Self(stored: UserDefaults.standard.string(forKey: key))
       .resolved(app: NativeViewContext(view: view).isDark ? .dark : .light)
@@ -22,7 +21,6 @@ public struct TerminalLinkOpener {
   public init(_ open: @escaping @MainActor (URL) async -> Bool) { self.open = open }
 }
 
-/// Owned by the mounted view so a cached surface doesn't retain its window.
 final class TerminalLinkHandler {
   var open: (@MainActor (URL) async -> Bool)?
 
@@ -52,7 +50,6 @@ extension TerminalSearch {
   }
 }
 
-/// The failure text and retry choice for a closed terminal on either platform.
 struct TerminalStatusCard: Equatable {
   let title: String
   let detail: String
@@ -82,7 +79,6 @@ struct TerminalStatusCard: Equatable {
     }
   }
 
-  /// The host had no shell to attach to.
   static func shellIsGone(_ message: String) -> Bool {
     message.contains("runner attach factory failed")
   }
@@ -110,11 +106,9 @@ struct TerminalStatusCard: Equatable {
   }
 }
 
-/// Creates the surface controller for a connection.
 typealias TerminalControllerMaker =
   (any TerminalConnection) throws(GhosttyError) -> TerminalSurfaceController
 
-/// Creates a surface controller once per view identity.
 @MainActor
 final class TerminalControllerHolder {
   var result: Result<TerminalSurfaceController, GhosttyError>?
@@ -135,10 +129,7 @@ final class TerminalControllerHolder {
 }
 
 /// A terminal surface with connection status, find, read-only state and clipboard consent.
-///
-/// A controller owned by the session store retains its grid and scrollback across tab changes.
-/// When given a connection directly, the view creates its own controller on first attachment.
-public final class SessionTerminalView: NativeView {
+public final class SessionTerminalView: NativeLayoutView {
   private let page = AttachedTerminalView(frame: .zero)
   private let holder = TerminalControllerHolder()
   private let observation = NativeObservation()
@@ -185,15 +176,9 @@ public final class SessionTerminalView: NativeView {
   private override init(frame: CGRect) {
     super.init(frame: frame)
     addSubview(page)
-    #if os(iOS)
-      registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: Self, _) in
-        view.applyAppearance()
-      }
-    #endif
+    attachmentDidChange = { [weak self] in self?.movedToWindow($0) }
+    onAppearanceChange { [weak self] in self?.applyAppearance() }
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   /// Reuses this pane when the active session changes.
   public func show(_ controller: TerminalSurfaceController) {
@@ -211,7 +196,7 @@ public final class SessionTerminalView: NativeView {
     if mounted { attach() }
   }
 
-  /// Whether this pane is visible and is the active pane. A phone never raises the keyboard on show.
+  /// Whether this pane is visible and is the active pane.
   public func updateFocus(isShown: Bool, isActive: Bool) {
     #if os(macOS)
       shown = isShown
@@ -277,12 +262,7 @@ public final class SessionTerminalView: NativeView {
   }
 
   private func applyAppearance() {
-    guard mounted, let current else { return }
-    #if os(macOS)
-      guard unsafe current.view.superview === page else { return }
-    #else
-      guard current.view.superview === page else { return }
-    #endif
+    guard mounted, let current, current.view.parentView === page else { return }
     let scheme = TerminalThemeMode.current(in: self)
     var appearance = current.runtime.appearance
     appearance.colorScheme = scheme
@@ -296,38 +276,12 @@ public final class SessionTerminalView: NativeView {
     }
   }
 
-  #if os(macOS)
-    public override var isFlipped: Bool { true }
-    public override func viewDidMoveToWindow() {
-      super.viewDidMoveToWindow()
-      movedToWindow(unsafe window != nil)
-    }
-
-    public override func viewDidChangeEffectiveAppearance() {
-      super.viewDidChangeEffectiveAppearance()
-      applyAppearance()
-    }
-
-    public override func layout() {
-      super.layout()
-      if page.frame != bounds { page.frame = bounds }
-      unavailable?.frame = bounds
-    }
-  #else
-    public override func didMoveToWindow() {
-      super.didMoveToWindow()
-      movedToWindow(window != nil)
-    }
-
-    public override func layoutSubviews() {
-      super.layoutSubviews()
-      if page.frame != bounds { page.frame = bounds }
-      unavailable?.frame = bounds
-    }
-  #endif
+  public override func arrange(in rect: CGRect) {
+    page.place(in: rect)
+    unavailable?.place(in: rect)
+  }
 }
 
-/// Renderer failure remains visible even if no surface could be attached.
 final class TerminalUnavailableView: NativeLayoutView {
   private let stack: NativeStack
 
@@ -365,37 +319,26 @@ final class TerminalUnavailableView: NativeLayoutView {
     }
   }
 
-  /// Whether a terminal that came on screen still takes the keyboard once it is ready. It does
-  /// unless a list key showed it, a sheet is up, or the user has since moved into another place
-  /// that takes typing (a text field, a page, another terminal).
   final class TerminalFocusRequest {
-    /// How long a request waits, so the click or key that showed the terminal finishes and the
-    /// tab it hid gives the keyboard up first.
     static let settleDelay = Duration.milliseconds(100)
 
-    /// The window the terminal's page is in, once it is.
     weak var window: NSWindow? {
       didSet { recordBaseline() }
     }
-    /// Whether the terminal takes the keyboard when it is ready.
     private(set) var isPending = false
-    /// What had the keyboard when the terminal came on screen.
     private weak var baseline: AnyObject?
     private var needsBaseline = false
 
-    /// The terminal came on screen in the focused pane, after `event`.
     func begin(after event: NSEvent?) {
       isPending = !Self.movesThroughList(event)
       needsBaseline = isPending
       recordBaseline()
     }
 
-    /// The terminal left the screen or the focused pane.
     func cancel() {
       isPending = false
     }
 
-    /// Gives `view` the keyboard if the request still holds.
     @discardableResult
     func complete(_ view: NSView) -> Bool {
       guard isPending, let window, unsafe view.window === window else { return false }
@@ -406,24 +349,19 @@ final class TerminalUnavailableView: NativeLayoutView {
       return window.makeFirstResponder(view)
     }
 
-    /// A hidden terminal gives the keyboard up, so typing reaches what is shown.
     static func release(_ view: NSView) {
       guard let window = unsafe view.window, window.firstResponder === view else { return }
       window.makeFirstResponder(nil)
     }
 
-    /// Return, keypad Enter and Space, which press the focused control.
     private static let activationKeys: Set<UInt16> = [0x24, 0x4C, 0x31]
 
-    /// A plain key such as an arrow moving through the sidebar keeps that list's focus; a
-    /// shortcut such as Control-Tab, or a key pressing a control that opens a terminal, does not.
     static func movesThroughList(_ event: NSEvent?) -> Bool {
       guard let event, event.type == .keyDown else { return false }
       return event.modifierFlags.isDisjoint(with: [.command, .control])
         && !activationKeys.contains(event.keyCode)
     }
 
-    /// The text field a shared field editor is editing, else `responder` itself.
     static func owner(of responder: NSResponder?) -> AnyObject? {
       if let editor = responder as? NSTextView, editor.isFieldEditor, let field = editor.delegate {
         return field

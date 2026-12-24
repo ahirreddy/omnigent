@@ -1,51 +1,42 @@
 public import Foundation
 public import OmnigentCoreFFI
 
-/// One automation in the Automations list, backed directly by ``Automation``.
+/// One automation row in the Automations list, backed by ``Automation``.
 @dynamicMemberLookup
-nonisolated public struct AutomationRow: Hashable, Sendable, Identifiable {
-  /// The core automation record.
+nonisolated public struct AutomationRow: Hashable, Sendable, Identifiable, CoreRecordWrapping {
+  /// Core automation record.
   public var automation: Automation
-  /// "in 8 mins", or `nil` when paused or unknown.
+  /// Formatted next run text (e.g. `"in 8 mins"`), or `nil`.
   public var nextRunText: String?
-  /// A write for it is in flight.
+  /// Whether a write is in flight.
   public var isBusy: Bool
-  /// Share is offered.
+  /// Whether Share is offered.
   public var canShare: Bool
-  /// Why Share shows disabled, e.g. while the server turns sharing off.
+  /// Reason Share shows disabled, if any.
   public var shareDisabledReason: String?
-
-  /// Id.
+  /// Core key path for dynamic member lookup.
+  public static var coreKeyPath: WritableKeyPath<Self, Automation> { \.automation }
+  /// Automation id.
   public var id: String {
     get { automation.id }
     set { automation.id = newValue }
   }
-  /// The schedule as text ("Weekdays at 8:00 AM"), with any unknown state appended.
+  /// Schedule description with any unknown state appended.
   public var scheduleText: String {
-    get {
-      if case .unknown(let value) = automation.state {
-        return "\(automation.scheduleText) \u{00B7} \(value.capitalized)"
-      }
-      return automation.scheduleText
+    if case .unknown(let value) = automation.state {
+      return "\(automation.scheduleText) \u{00B7} \(value.capitalized)"
     }
-    set { automation.scheduleText = newValue }
+    return automation.scheduleText
   }
-  /// Paused automations do not fire.
-  public var isPaused: Bool {
-    get { automation.state == .paused }
-    set { automation.state = newValue ? .paused : .active }
-  }
-  /// The latest run's session, to open it.
-  public var lastRunSessionID: String? {
+  /// Whether the automation is paused.
+  public var isPaused: Bool { automation.state == .paused }
+  var lastRunSessionID: String? {
     get { automation.lastRunSessionId }
     set { automation.lastRunSessionId = newValue }
   }
-  /// Its latest run failed, so the card shows a warning.
-  public var lastRunFailed: Bool {
-    get { automation.lastRunStatus == "failed" }
-    set { automation.lastRunStatus = newValue ? "failed" : nil }
-  }
-  /// Whose it is, when someone shared it with the caller; every action is then theirs.
+  /// Whether the latest run failed.
+  public var lastRunFailed: Bool { automation.lastRunStatus == "failed" }
+  /// Owner name when shared with the caller.
   public var sharedBy: String? {
     get { automation.sharedWithMe ? automation.ownerName : nil }
     set {
@@ -53,26 +44,11 @@ nonisolated public struct AutomationRow: Hashable, Sendable, Identifiable {
       automation.ownerName = newValue ?? ""
     }
   }
-
-  /// Forwards mutable core automation properties.
-  public subscript<Value>(dynamicMember keyPath: WritableKeyPath<Automation, Value>) -> Value {
-    get { automation[keyPath: keyPath] }
-    set { automation[keyPath: keyPath] = newValue }
-  }
-
-  /// Forwards read-only core automation properties.
-  public subscript<Value>(dynamicMember keyPath: KeyPath<Automation, Value>) -> Value {
-    automation[keyPath: keyPath]
-  }
-
-  /// The caller only reads it.
+  /// Whether the caller has read-only access.
   public var isReadOnly: Bool { automation.sharedWithMe }
-
-  /// The line under the name: whose it is, then the schedule and next run, or that a trigger
-  /// runs when new items match.
+  /// Secondary line showing owner, schedule, and next run or trigger description.
   public var subtitle: String {
-    var parts: [String] = []
-    if let owner = sharedBy { parts.append("Shared by \(owner)") }
+    var parts = sharedBy.map { ["Shared by \($0)"] } ?? []
     if automation.isTrigger {
       parts.append("Runs when new items match")
     } else {
@@ -81,142 +57,93 @@ nonisolated public struct AutomationRow: Hashable, Sendable, Identifiable {
     }
     return parts.joined(separator: " \u{00B7} ")
   }
-
   /// Creates a row from a core automation record.
   public init(
     _ automation: Automation, now: Date, isBusy: Bool = false, canShare: Bool = false,
     shareDisabledReason: String? = nil
   ) {
-    let seconds = Int64(now.timeIntervalSince1970)
+    let seconds = now.unixSeconds
     self.automation = automation
     self.nextRunText = automation.nextRunAt.map { formatNextRun(nextRunAt: $0, now: seconds) }
-    self.isBusy = isBusy
-    self.canShare = canShare
+    (self.isBusy, self.canShare) = (isBusy, canShare)
     self.shareDisabledReason = shareDisabledReason
   }
 }
-
-/// The Automations page filter.
+/// Automations list filter.
 public typealias AutomationsFilter = AutomationFilter
-
+/// Automations list sort order.
+public typealias AutomationsSort = AutomationSort
+/// Shared automations paginated tab state.
+public typealias SharedAutomationsState = PagedListViewState<AutomationRow>
+/// Integration template card backed by ``TriggerTemplate``.
+public typealias AutomationTemplateCard = TriggerTemplate
+/// Schedule editor model backed by ``ScheduleModel``.
+public typealias ScheduleChoice = ScheduleModel
+/// Trigger worker settings backed by ``TriggerWorker``.
+public typealias AutomationTriggerWorker = TriggerWorker
 nonisolated extension AutomationFilter {
-  /// Every filter choice, in display order.
+  /// All filter choices in display order.
   public static let allCases: [Self] = [.all, .active, .paused]
-
   /// The filter itself.
   public var id: Self { self }
-
-  /// Stable string value.
-  public var rawValue: String {
+  /// Stable wire string.
+  public var rawValue: String { metadata.raw }
+  /// Display label.
+  public var title: String { metadata.title }
+  private var metadata: (raw: String, title: String) {
     switch self {
-    case .all: "all"
-    case .active: "active"
-    case .paused: "paused"
-    }
-  }
-
-  /// The label.
-  public var title: String {
-    switch self {
-    case .all: "All"
-    case .active: "Active"
-    case .paused: "Paused"
+    case .all: ("all", "All")
+    case .active: ("active", "Active")
+    case .paused: ("paused", "Paused")
     }
   }
 }
-
-/// The Automations page order.
-public typealias AutomationsSort = AutomationSort
-
 nonisolated extension AutomationSort {
-  /// Every sort choice, in display order.
+  /// All sort choices in display order.
   public static let allCases: [Self] = [.nextRun, .name]
-
-  /// The order itself.
+  /// The sort itself.
   public var id: Self { self }
-
-  /// Stable string value.
-  public var rawValue: String {
-    switch self {
-    case .nextRun: "nextRun"
-    case .name: "name"
-    }
-  }
-
-  /// The label.
-  public var title: String {
-    switch self {
-    case .nextRun: "Next run"
-    case .name: "Name"
-    }
-  }
+  /// Stable wire string.
+  public var rawValue: String { self == .nextRun ? "nextRun" : "name" }
+  /// Display label.
+  public var title: String { self == .nextRun ? "Next run" : "Name" }
 }
-
-/// The Automations page.
+/// Automations page view state.
 nonisolated public struct AutomationsViewState: Hashable, Sendable {
-  /// The rows for the current filter and search, in the page's order.
+  /// Filtered and sorted automation rows.
   public var rows: [AutomationRow]
   /// Whether the caller has any automation at all.
   public var hasAny: Bool
-  /// The first read is in flight.
+  /// Whether the first load is in flight.
   public var isLoading: Bool
-  /// Why the list could not be read.
+  /// Load failure message.
   public var loadError: String?
-  /// Why the last change failed.
+  /// Last action failure message.
   public var actionError: String?
-  /// The integration templates offered; empty when the server can't keep a trigger's session.
+  /// Available integration template cards.
   public var templates: [AutomationTemplateCard] = []
-  /// What the Templates tab says while the server offers none.
+  /// Empty-state message when templates are unavailable.
   public var templatesUnavailable =
     "Automation templates are not available on this server. You can still create an automation from scratch."
-  /// The Shared with me tab; `nil` where the server doesn't list shared automations.
+  /// Shared-with-me tab state; `nil` when unsupported.
   public var shared: SharedAutomationsState?
-
-  /// Creates the state.
+  /// Creates Automations page state.
   public init(
     rows: [AutomationRow], hasAny: Bool, isLoading: Bool = false,
     loadError: String? = nil, actionError: String? = nil
   ) {
-    self.rows = rows
-    self.hasAny = hasAny
-    self.isLoading = isLoading
-    self.loadError = loadError
-    self.actionError = actionError
+    (self.rows, self.hasAny, self.isLoading) = (rows, hasAny, isLoading)
+    (self.loadError, self.actionError) = (loadError, actionError)
   }
 }
-
-/// The Shared with me tab: other users' automations, read-only, a page at a time.
-nonisolated public struct SharedAutomationsState: Hashable, Sendable {
-  /// The rows for the current filter and search.
-  public var rows: [AutomationRow] = []
-  /// Anything is shared with the caller at all.
-  public var hasAny = false
-  /// The first page is being read.
-  public var isLoading = false
-  /// Why the list could not be read.
-  public var loadError: String?
-  /// More pages remain.
-  public var hasMore = false
-  /// A further page is being read.
-  public var isLoadingMore = false
-
-  /// Creates the state.
-  public init() {}
-}
-
-/// The Automations page's tabs (the web's `?view=`).
+/// Tabs on the Automations page.
 nonisolated public enum AutomationsTab: String, Hashable, Sendable, CaseIterable, Identifiable {
-  /// The caller's own automations.
   case yours
-  /// Other users' automations shared with the caller.
   case shared
-  /// The integration templates.
   case templates
-
   /// The tab itself.
   public var id: Self { self }
-
-  /// The label.
+  /// Display title.
   public var title: String {
     switch self {
     case .yours: "Your automations"
@@ -225,112 +152,87 @@ nonisolated public enum AutomationsTab: String, Hashable, Sendable, CaseIterable
     }
   }
 }
-
-/// An integration template card, directly backed by ``TriggerTemplate``.
-public typealias AutomationTemplateCard = TriggerTemplate
-
 nonisolated extension TriggerSource {
-  /// Stable source identifier (`jira`, `slack`, `github`, `linear`, `pagerduty`).
-  public var id: String {
+  private var metadata: (id: String, symbol: String) {
     switch self {
-    case .jira: "jira"
-    case .slack: "slack"
-    case .github: "github"
-    case .linear: "linear"
-    case .pagerDuty: "pagerduty"
+    case .jira: ("jira", "ticket")
+    case .slack: ("slack", "number")
+    case .github: ("github", "smallcircle.filled.circle")
+    case .linear: ("linear", "line.3.horizontal.decrease.circle")
+    case .pagerDuty: ("pagerduty", "bell.badge")
     }
   }
-
+  /// Stable source identifier.
+  public var id: String { metadata.id }
+  /// SF Symbol for this source.
+  public var systemImage: String { metadata.symbol }
   /// Resolves a source from its stable identifier.
   public init?(id: String) {
     guard let match = triggerSources().first(where: { $0.id == id }) else { return nil }
     self = match
   }
-
-  /// SF Symbol for this source.
-  public var systemImage: String {
-    switch self {
-    case .jira: "ticket"
-    case .slack: "number"
-    case .github: "smallcircle.filled.circle"
-    case .linear: "line.3.horizontal.decrease.circle"
-    case .pagerDuty: "bell.badge"
-    }
-  }
 }
-
 nonisolated extension TriggerTemplate {
-  /// The source's id (`jira`, `slack`, `github`, `linear`, `pagerduty`).
+  /// Source identifier.
   public var id: String { source.id }
-  /// "Requires a Jira MCP server."
+  /// Requirement line (e.g. `"Requires a Jira MCP server."`).
   public var requirement: String { "Requires \(toolsExample)." }
-  /// SF Symbol.
+  /// SF Symbol for this source.
   public var systemImage: String { source.systemImage }
-
-  /// Every integration template offered by the core, in display order.
+  /// All integration templates offered by the core, in display order.
   public static var allCards: [TriggerTemplate] {
     triggerSources().map { triggerTemplate(source: $0) }
   }
-
-  /// The SF Symbol standing in for a source's mark (`jira`, `slack`, `github`, `linear`,
-  /// `pagerduty`).
+  /// SF Symbol for a source identifier string.
   public static func symbol(forSource source: String) -> String {
     TriggerSource(id: source)?.systemImage ?? "bolt"
   }
 }
-
-/// What the Automations page can do. Missing actions hide their controls.
+/// Actions for the Automations page; `nil` hides the corresponding control.
 public struct AutomationsActions {
-  /// Narrow the list.
+  /// Update filter and search query.
   public var filter: (@MainActor (AutomationsFilter, String) -> Void)?
-  /// Order the list.
+  /// Update sort order.
   public var sort: (@MainActor (AutomationsSort) -> Void)?
   /// Open the editor for a new automation.
   public var create: (@MainActor () -> Void)?
-  /// Open the editor on an integration template, by its card id.
+  /// Open the editor for an integration template by id.
   public var createTrigger: (@MainActor (String) -> Void)?
-  /// Share an automation the caller owns.
+  /// Share an owned automation by id.
   public var share: (@MainActor (String) -> Void)?
-  /// Read the Shared with me tab, as it opens.
+  /// Load the Shared with me tab.
   public var loadShared: (@MainActor () -> Void)?
-  /// Read the next page of shared automations.
+  /// Load next page of shared automations.
   public var loadMoreShared: (@MainActor () -> Void)?
-  /// Open an automation's page with its run history.
+  /// Open an automation's detail page.
   public var openDetail: (@MainActor (String) -> Void)?
-  /// Open the editor for an automation.
+  /// Open the editor for an automation by id.
   public var edit: (@MainActor (String) -> Void)?
-  /// Pause or resume.
+  /// Pause or resume an automation.
   public var setPaused: (@MainActor (String, Bool) -> Void)?
-  /// Copy an automation under a new id ("Clone"); shown where the server clones.
+  /// Clone an automation by id.
   public var clone: (@MainActor (String) -> Void)?
-  /// Run now.
+  /// Trigger an immediate run by id.
   public var runNow: (@MainActor (String) -> Void)?
-  /// Delete.
+  /// Delete an automation by id.
   public var delete: (@MainActor (String) -> Void)?
   /// Open the latest run's session.
   public var openSession: (@MainActor (String) -> Void)?
-  /// Read the list again.
+  /// Retry loading automations.
   public var retry: (@MainActor () -> Void)?
   /// Dismiss the last action error.
   public var dismissError: (@MainActor () -> Void)?
-  /// Open the guide to automations again.
+  /// Reopen the Automations intro guide.
   public var showIntro: (@MainActor () -> Void)?
-
-  /// Creates actions.
+  /// Creates empty actions.
   public init() {}
 }
-
-/// The schedule editor's model, directly backed by ``ScheduleModel``.
-public typealias ScheduleChoice = ScheduleModel
-
 nonisolated extension SchedulePreset {
-  /// Every preset in display order.
+  /// All presets in display order.
   public static let allCases: [Self] = [.hourly, .daily, .weekdays, .weekly, .custom]
-
   /// The preset itself.
   public var id: Self { self }
-
-  /// The label.
+  /// Display title.
   public var title: String {
     switch self {
     case .hourly: "Every hour"
@@ -341,17 +243,14 @@ nonisolated extension SchedulePreset {
     }
   }
 }
-
 nonisolated extension ScheduleFrequency {
-  /// Every frequency unit in display order.
+  /// All frequency units in display order.
   public static let allCases: [Self] = [
     .minutely, .hourly, .daily, .weekly, .monthly, .yearly, .rule,
   ]
-
-  /// The unit itself.
+  /// The frequency itself.
   public var id: Self { self }
-
-  /// The label.
+  /// Display title.
   public var title: String {
     switch self {
     case .minutely: "Minutes"
@@ -364,47 +263,38 @@ nonisolated extension ScheduleFrequency {
     }
   }
 }
-
 nonisolated extension Weekday {
   /// Monday through Sunday.
   public static let ordered: [Weekday] = [
     .monday, .tuesday, .wednesday, .thursday, .friday, .saturday, .sunday,
   ]
-
-  /// Monday = 0, as the schedule editor counts.
+  /// Creates a weekday from a 0-based Monday index.
   public init?(index: Int) {
     guard Self.ordered.indices.contains(index) else { return nil }
     self = Self.ordered[index]
   }
-
-  /// Monday = 0.
+  /// 0-based Monday index.
   public var index: Int { Self.ordered.firstIndex(of: self) ?? 0 }
 }
-
 nonisolated extension ScheduleEnd {
   /// Ends after `value` runs.
   public static func count(_ value: Int) -> Self { .count(count: UInt32(clamping: value)) }
-
   /// Ends at `date`.
   public static func until(_ date: Date) -> Self {
     .until(at: Int64(min(max(date.timeIntervalSince1970, -0x1p62), 0x1p62)))
   }
-
-  /// The end date, when ``ScheduleEnd/until(at:)``.
-  public var untilDate: Date? {
-    if case .until(let seconds) = self { return Date(timeIntervalSince1970: TimeInterval(seconds)) }
+  var untilDate: Date? {
+    if case .until(let seconds) = self { return seconds.unixDate }
     return nil
   }
 }
-
 nonisolated extension ScheduleModel {
-  /// The picker's preset.
+  /// Schedule preset alias.
   public typealias Preset = SchedulePreset
-  /// A custom schedule's unit.
+  /// Custom frequency unit alias.
   public typealias Frequency = ScheduleFrequency
-  /// When the schedule ends.
+  /// Schedule ending alias.
   public typealias End = ScheduleEnd
-
   /// Creates a schedule model; defaults to every day at 9:00 AM.
   public init(
     preset: SchedulePreset = .daily, hour: Int = 9, minute: Int = 0,
@@ -417,35 +307,24 @@ nonisolated extension ScheduleModel {
       monthDays: monthDays.map { UInt16(clamping: $0) }, month: UInt8(clamping: month),
       rule: rule, end: end)
   }
-
-  /// The schedule is RRULE text rather than the visual controls' choices.
-  public var isRule: Bool { preset == .custom && frequency == .rule }
-
-  /// The schedule repeats every N minutes.
+  var isRule: Bool { preset == .custom && frequency == .rule }
+  /// Whether the schedule repeats every N minutes.
   public var isInterval: Bool { preset == .custom && frequency == .minutely }
-
-  /// The built RFC 5545 rule.
+  /// Built RFC 5545 rule.
   public var rrule: String { buildScheduleRrule(model: self) }
-
-  /// The rule's plain-language description.
+  /// Plain-language schedule summary.
   public var summary: String { describeSchedule(rrule: buildScheduleRrule(model: self)) }
-
-  /// The recurring portion of the rule without `COUNT` or `UNTIL`.
-  public var recurringRrule: String { recurringScheduleRrule(model: self) }
-
-  /// Why this schedule cannot be saved under `limits`, or `nil` when valid.
+  var recurringRrule: String { recurringScheduleRrule(model: self) }
+  /// Validation error under `limits`, or `nil` when valid.
   public func validationProblem(now: Date, allowPastEnd: Bool, limits: ScheduleLimits) -> String? {
     validateSchedule(
-      model: self, now: Int64(now.timeIntervalSince1970), allowPastEnd: allowPastEnd, limits: limits
-    )
+      model: self, now: now.unixSeconds, allowPastEnd: allowPastEnd, limits: limits)
   }
-
-  /// Parses an RFC 5545 RRULE string into a visual or custom model.
+  /// Parses an RFC 5545 RRULE string into a model.
   public static func parsed(from rrule: String) -> ScheduleModel? {
     parseScheduleRrule(rrule: rrule)
   }
-
-  /// Moves between visual schedule controls and RRULE text using the core.
+  /// Default conversion between visual controls and RRULE text.
   @MainActor
   public static let defaultRuleConversion = ScheduleRuleConversion(
     text: { $0.recurringRrule },
@@ -459,100 +338,66 @@ nonisolated extension ScheduleModel {
       return summary == rule ? nil : summary
     })
 }
-
-/// Moves a schedule between the visual controls and RRULE text, from the core.
+/// Conversions between visual schedule controls and RRULE text.
 public struct ScheduleRuleConversion {
-  /// A visual schedule's rule without its ending, which the RRULE editor starts from.
+  /// Convert a visual schedule into its recurring RRULE text.
   public var text: @MainActor (ScheduleModel) -> String
-  /// The visual schedule RRULE text reads as, or `nil` when the controls can't show it.
+  /// Parse RRULE text back into a visual schedule, if representable.
   public var visual: @MainActor (String) -> ScheduleModel?
-  /// The text's plain-language summary, or `nil` when no phrase states it exactly.
+  /// Plain-language summary of RRULE text, if available.
   public var summary: @MainActor (String) -> String?
-
-  /// Creates a conversion.
+  /// Creates a schedule rule conversion.
   public init(
     text: @escaping @MainActor (ScheduleModel) -> String,
     visual: @escaping @MainActor (String) -> ScheduleModel?,
     summary: @escaping @MainActor (String) -> String?
-  ) {
-    self.text = text
-    self.visual = visual
-    self.summary = summary
-  }
+  ) { (self.text, self.visual, self.summary) = (text, visual, summary) }
 }
 
 // MARK: - AutomationTriggerState
-
-/// A trigger's worker settings, directly backed by ``TriggerWorker``.
-public typealias AutomationTriggerWorker = TriggerWorker
-
 nonisolated extension TriggerWorker {
-  /// Workers start in their own sandboxes.
-  public var inSandboxes: Bool {
-    get { placement == .managed }
-    set { placement = newValue ? .managed : .sameHost }
-  }
-
-  /// Their agent; `nil` is the polling session's.
+  /// Whether workers run in their own managed sandboxes.
+  public var inSandboxes: Bool { placement == .managed }
+  /// Worker agent id; `nil` follows the polling session.
   public var agentID: String? {
     get { agentId }
     set { agentId = newValue }
   }
 }
-
-/// A trigger's editable fields, directly backed by ``TriggerSource``, ``TriggerFields`` and
-/// ``TriggerWorker``.
+/// Editable trigger fields backed by ``TriggerSource``, ``TriggerFields``, and ``TriggerWorker``.
 @dynamicMemberLookup
-nonisolated public struct AutomationTriggerDraft: Hashable, Sendable {
-  /// The integration watched.
+nonisolated public struct AutomationTriggerDraft: Hashable, Sendable, CoreRecordWrapping {
+  /// Integration watched.
   public var source: TriggerSource
-  /// The core trigger fields (event, scope, conditions, target, instructions, link-back).
-  public var fields: TriggerFields {
-    didSet { syncConditionIDs() }
-  }
+  /// Core trigger fields.
+  public var fields: TriggerFields { didSet { syncConditionIDs() } }
   /// Stable editing identities parallel to `fields.conditions`.
   public var conditionIDs: [UUID]
-  /// Every match goes to one task session (kept from a saved trigger).
+  /// Whether every match routes into one shared task session.
   public var taskSession = false
-  /// A saved trigger's workers, or a new trigger's customized worker settings; `nil` follows the
-  /// automation.
+  /// Custom worker settings; `nil` follows the automation.
   public var worker: TriggerWorker?
-  /// A new trigger's workers run where the automation does, whatever `worker?.placement` says.
+  /// Whether a new trigger's workers track the automation's host/sandbox target.
   public var workerFollowsTarget = false
-
-  /// The owner set link-back, so switching events keeps it.
-  public var linkBackTouched: Bool {
+  /// Core key path for dynamic member lookup.
+  public static var coreKeyPath: WritableKeyPath<Self, TriggerFields> { \.fields }
+  var linkBackTouched: Bool {
     get { fields.linkBackTouched == true }
     set { fields.linkBackTouched = newValue ? true : nil }
   }
-
-  /// Forwards mutable core trigger fields.
-  public subscript<Value>(dynamicMember keyPath: WritableKeyPath<TriggerFields, Value>) -> Value {
-    get { fields[keyPath: keyPath] }
-    set { fields[keyPath: keyPath] = newValue }
-  }
-
-  /// Forwards read-only core trigger fields.
-  public subscript<Value>(dynamicMember keyPath: KeyPath<TriggerFields, Value>) -> Value {
-    fields[keyPath: keyPath]
-  }
-
-  /// Creates the fields for `source`, starting from ``emptyTriggerFields(source:)`` when `fields`
-  /// is omitted.
+  /// Creates trigger fields for `source`.
   public init(source: TriggerSource, fields: TriggerFields? = nil) {
     let resolved = fields ?? emptyTriggerFields(source: source)
     self.source = source
     self.fields = resolved
     self.conditionIDs = resolved.conditions.map { _ in UUID() }
   }
-
-  /// Creates the fields from a saved ``TriggerConfig``.
+  /// Creates trigger fields from a saved ``TriggerConfig``.
   public init(_ config: TriggerConfig) {
     self.init(source: config.source, fields: config.fields)
-    self.taskSession = config.taskSession
-    self.worker = config.worker
+    taskSession = config.taskSession
+    worker = config.worker
   }
-
   /// Appends a condition and returns its stable editing id.
   @discardableResult
   public mutating func appendCondition(_ condition: TriggerCondition) -> UUID {
@@ -561,7 +406,6 @@ nonisolated public struct AutomationTriggerDraft: Hashable, Sendable {
     fields.conditions.append(condition)
     return id
   }
-
   /// Removes the condition identified by `id`.
   public mutating func removeCondition(id: UUID) {
     guard let index = conditionIDs.firstIndex(of: id), fields.conditions.indices.contains(index)
@@ -569,8 +413,7 @@ nonisolated public struct AutomationTriggerDraft: Hashable, Sendable {
     conditionIDs.remove(at: index)
     fields.conditions.remove(at: index)
   }
-
-  /// Switches to `eventID`, letting the core clear fields the new event reads differently.
+  /// Switches to `eventID`, letting the core clear incompatible fields.
   public func switched(toEvent eventID: String) -> Self {
     var next = Self(
       source: source,
@@ -580,46 +423,32 @@ nonisolated public struct AutomationTriggerDraft: Hashable, Sendable {
     next.workerFollowsTarget = workerFollowsTarget
     return next
   }
-
   private mutating func syncConditionIDs() {
     let count = fields.conditions.count
     if conditionIDs.count < count {
-      conditionIDs.append(contentsOf: (conditionIDs.count..<count).map { _ in UUID() })
+      conditionIDs += (conditionIDs.count..<count).map { _ in UUID() }
     } else if conditionIDs.count > count {
       conditionIDs.removeLast(conditionIDs.count - count)
     }
   }
 }
-
-/// A source's trigger template paired with its server/host message budget.
+/// Trigger template paired with its active message budget.
 @dynamicMemberLookup
-nonisolated public struct AutomationTriggerTemplate: Hashable, Sendable {
-  /// The core trigger template.
+nonisolated public struct AutomationTriggerTemplate: Hashable, Sendable, CoreRecordWrapping {
+  /// Core trigger template.
   public var template: TriggerTemplate
-  /// The active message and instruction character budget.
+  /// Active message and instruction character budget.
   public var budget: TriggerMessageBudget
-
-  /// The longest instructions, in characters.
-  public var maxInstructions: Int { Int(budget.instructionsMaxChars) }
-  /// What to update for the full instruction budget; `nil` when it applies.
-  public var budgetHint: String? { budget.upgradeHint }
-
-  /// Forwards read-only core trigger template properties.
-  public subscript<Value>(dynamicMember keyPath: KeyPath<TriggerTemplate, Value>) -> Value {
-    template[keyPath: keyPath]
-  }
-
-  /// Looks up an event by id.
-  public func event(_ id: String) -> TriggerEvent? {
-    template.events.first { $0.id == id }
-  }
-
-  /// Creates a template view from a core template and message budget.
+  /// Core key path for dynamic member lookup.
+  public static var coreKeyPath: WritableKeyPath<Self, TriggerTemplate> { \.template }
+  var maxInstructions: Int { Int(budget.instructionsMaxChars) }
+  var budgetHint: String? { budget.upgradeHint }
+  /// Looks up a trigger event by id.
+  public func event(_ id: String) -> TriggerEvent? { template.events.first { $0.id == id } }
+  /// Creates a template view from a core template and budget.
   public init(template: TriggerTemplate, budget: TriggerMessageBudget) {
-    self.template = template
-    self.budget = budget
+    (self.template, self.budget) = (template, budget)
   }
-
   /// Creates a template view for `source` with `budget`.
   public init(source: TriggerSource, budget: TriggerMessageBudget) {
     self.init(template: triggerTemplate(source: source), budget: budget)

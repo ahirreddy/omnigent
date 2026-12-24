@@ -257,13 +257,10 @@ mod tests {
 
     #[test]
     fn media_classification_and_webvtt_chapters() {
+        let oct = Some("application/octet-stream");
         for (p, ct, exp) in [
             ("part.STL", None, Some(M::Stl)),
-            (
-                "a/b.3mf",
-                Some("application/octet-stream"),
-                Some(M::ThreeMf),
-            ),
+            ("a/b.3mf", oct, Some(M::ThreeMf)),
             ("mesh.txt", Some("model/obj"), Some(M::Obj)),
             ("notes.md", None, None),
         ] {
@@ -276,13 +273,13 @@ mod tests {
         for (ct, p, exp) in [
             (Some("Video/QuickTime; x=1"), "x", Some("video/quicktime")),
             (Some("video/x-matroska"), "a.mp4", None),
-            (Some("application/octet-stream"), "a.ogv", Some("video/ogg")),
+            (oct, "a.ogv", Some("video/ogg")),
             (None, "a.mp4?x", None),
         ] {
             assert_eq!(allowed_video_type(ct, p), exp);
         }
         assert!(is_pdf_file("Report.PDF", None) && is_pdf_file("r", Some("application/pdf")));
-        assert!(!is_pdf_file("r.pdf", Some("application/octet-stream")));
+        assert!(!is_pdf_file("r.pdf", oct));
 
         let vtt = "WEBVTT\r\n\r\nNOTE skip\r\n\r\n2\r\n00:05.250 --> 00:09.000 align:start\r\n  Open  \r\n\r\n1\r\n00:00.000 --> 00:05.250\r\nSign in\r\n\r\n01:00:00.000 --> 01:00:01.500\r\nLast\r\n\r\n00:00.000 --> 00:05.250\r\nSign in\r\n";
         let ch = parse_video_chapters(vtt);

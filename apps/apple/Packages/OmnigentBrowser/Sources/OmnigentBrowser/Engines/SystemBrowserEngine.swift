@@ -1,6 +1,6 @@
 public import Foundation
-internal import os
 internal import WebKit
+internal import os
 
 #if os(macOS)
   internal import AppKit
@@ -8,8 +8,7 @@ internal import WebKit
   internal import UIKit
 #endif
 
-/// The OS-provided web engine, currently WKWebView. Persistent profiles map to
-/// `WKWebsiteDataStore(forIdentifier:)`, so each server gets its own cookies and storage.
+/// The OS-provided web engine, currently WKWebView.
 public final class SystemBrowserEngine: BrowserEngine {
   /// Always `.system`.
   public let kind = BrowserEngineKind.system
@@ -25,24 +24,17 @@ public final class SystemBrowserEngine: BrowserEngine {
     -> any BrowserTab
   {
     let tab = SystemBrowserTab(profile: profile, dataStore: dataStore(for: profile))
-    if let initialURL {
-      tab.load(initialURL)
-    }
+    if let initialURL { tab.load(initialURL) }
     return tab
   }
 
-  func forgetEphemeralStore(_ profile: BrowserProfile) {
-    ephemeralStores[profile.identifier] = nil
-  }
+  func forgetEphemeralStore(_ profile: BrowserProfile) { ephemeralStores[profile.identifier] = nil }
 
   func dataStore(for profile: BrowserProfile) -> WKWebsiteDataStore {
     switch profile.persistence {
-    case .persistent:
-      return WKWebsiteDataStore(forIdentifier: profile.dataStoreIdentifier)
+    case .persistent: return WKWebsiteDataStore(forIdentifier: profile.dataStoreIdentifier)
     case .ephemeral:
-      if let store = ephemeralStores[profile.identifier] {
-        return store
-      }
+      if let store = ephemeralStores[profile.identifier] { return store }
       let store = WKWebsiteDataStore.nonPersistent()
       ephemeralStores[profile.identifier] = store
       return store
@@ -57,13 +49,9 @@ final class SystemBrowserTab: NSObject, BrowserTab {
   let webView: WKWebView
   private var observations: [NSKeyValueObservation] = []
   weak var delegate: (any BrowserTabDelegate)?
-  /// Hosts whose certificate error the user chose to proceed past, for this tab's session.
   var certificateExceptions: Set<String> = []
-  /// Downloads in flight, retained until they finish.
   var downloadTrackers: [ObjectIdentifier: SystemDownloadTracker] = [:]
-  /// Frames the bridge script runs in, by the script's frame ID.
   var bridgeFrames: [String: WKFrameInfo] = [:]
-  /// Whether each frame has audible media.
   var audibleFrames: [String: Bool] = [:]
   private(set) lazy var agentInput: any BrowserAgentInput = SystemAgentInput(tab: self)
 
@@ -71,7 +59,6 @@ final class SystemBrowserTab: NSObject, BrowserTab {
     didSet { applyPopupPolicy() }
   }
 
-  /// Checked for every navigation in `decidePolicyFor navigationAction`, redirects included.
   var urlPolicy: (any BrowserURLPolicy)?
 
   var platformView: BrowserPlatformView { webView }
@@ -85,8 +72,6 @@ final class SystemBrowserTab: NSObject, BrowserTab {
     self.init(profile: profile, configuration: configuration)
   }
 
-  /// `configuration` must be the one WebKit passes for a popup, so the opener link holds.
-  /// `makeWebView` lets a test answer what a healthy web view never fails at.
   init(
     profile: BrowserProfile, configuration: WKWebViewConfiguration,
     makeWebView: (WKWebViewConfiguration) -> WKWebView = {
@@ -109,28 +94,16 @@ final class SystemBrowserTab: NSObject, BrowserTab {
   }
 
   private func observeWebView() {
+    func watch<Value>(
+      _ keyPath: KeyPath<WKWebView, Value>, options: NSKeyValueObservingOptions = [.new]
+    ) -> NSKeyValueObservation {
+      webView.observe(keyPath, options: options) { [weak self] _, _ in
+        MainActor.assumeIsolated { self?.syncState() }
+      }
+    }
     observations = [
-      webView.observe(\.url, options: [.initial, .new]) { [weak self] _, _ in
-        MainActor.assumeIsolated { self?.syncState() }
-      },
-      webView.observe(\.title, options: [.new]) { [weak self] _, _ in
-        MainActor.assumeIsolated { self?.syncState() }
-      },
-      webView.observe(\.isLoading, options: [.new]) { [weak self] _, _ in
-        MainActor.assumeIsolated { self?.syncState() }
-      },
-      webView.observe(\.estimatedProgress, options: [.new]) { [weak self] _, _ in
-        MainActor.assumeIsolated { self?.syncState() }
-      },
-      webView.observe(\.canGoBack, options: [.new]) { [weak self] _, _ in
-        MainActor.assumeIsolated { self?.syncState() }
-      },
-      webView.observe(\.canGoForward, options: [.new]) { [weak self] _, _ in
-        MainActor.assumeIsolated { self?.syncState() }
-      },
-      webView.observe(\.pageZoom, options: [.new]) { [weak self] _, _ in
-        MainActor.assumeIsolated { self?.syncState() }
-      },
+      watch(\.url, options: [.initial, .new]), watch(\.title), watch(\.isLoading),
+      watch(\.estimatedProgress), watch(\.canGoBack), watch(\.canGoForward), watch(\.pageZoom),
     ]
   }
 
@@ -158,25 +131,10 @@ final class SystemBrowserTab: NSObject, BrowserTab {
     }
   }
 
-  func goBack() {
-    guard !state.isClosed else { return }
-    webView.goBack()
-  }
-
-  func goForward() {
-    guard !state.isClosed else { return }
-    webView.goForward()
-  }
-
-  func reload() {
-    guard !state.isClosed else { return }
-    webView.reload()
-  }
-
-  func stopLoading() {
-    guard !state.isClosed else { return }
-    webView.stopLoading()
-  }
+  func goBack() { if !state.isClosed { webView.goBack() } }
+  func goForward() { if !state.isClosed { webView.goForward() } }
+  func reload() { if !state.isClosed { webView.reload() } }
+  func stopLoading() { if !state.isClosed { webView.stopLoading() } }
 
   func evaluateJavaScript(_ script: String) async throws(BrowserError) -> BrowserScriptValue {
     guard !state.isClosed else { throw .tabClosed }
@@ -212,9 +170,7 @@ final class SystemBrowserTab: NSObject, BrowserTab {
     } catch {
       throw .snapshotFailed(error.localizedDescription)
     }
-    guard let data = image.browserPNGData() else {
-      throw .snapshotFailed("PNG encoding failed.")
-    }
+    guard let data = image.browserPNGData() else { throw .snapshotFailed("PNG encoding failed.") }
     return data
   }
 
@@ -264,8 +220,6 @@ final class SystemBrowserTab: NSObject, BrowserTab {
       url: url, code: nsError.code, message: nsError.localizedDescription)
   }
 
-  /// WebKitErrorFrameLoadInterruptedByPolicyChange: a navigation the tab turned into a download
-  /// or blocked by policy.
   static let frameLoadInterruptedByPolicyChange = 102
 
   private func applyPopupPolicy() {
@@ -290,14 +244,10 @@ final class SystemBrowserTab: NSObject, BrowserTab {
   typealias BrowserPlatformImage = UIImage
 
   extension UIImage {
-    fileprivate func browserPNGData() -> Data? {
-      pngData()
-    }
+    fileprivate func browserPNGData() -> Data? { pngData() }
   }
 #endif
 
-/// Browsing state on WebKit: favicons and audible state from a content-world bridge script,
-/// mute, zoom, hard reload, history and `interactionState` restore, print and source.
 extension SystemBrowserTab {
   func reload(ignoringCache: Bool) {
     guard !state.isClosed else { return }
@@ -358,9 +308,7 @@ extension SystemBrowserTab {
       currentIndex: max(0, index))
   }
 
-  var engineRestoreData: Data? {
-    webView.interactionState as? Data
-  }
+  var engineRestoreData: Data? { webView.interactionState as? Data }
 
   func restoreEngineState(_ data: Data) -> Bool {
     guard !state.isClosed else { return false }
@@ -371,9 +319,7 @@ extension SystemBrowserTab {
   func printPage() throws(BrowserError) {
     guard !state.isClosed else { throw .tabClosed }
     #if os(macOS)
-      guard let window = webView.window else {
-        throw .printFailed("The page is not in a window.")
-      }
+      guard let window = webView.window else { throw .printFailed("The page is not in a window.") }
       // coverage:off the print sheet; on a Mac the flow testPrintShowsThePrintSheetOnWebKit
       let operation = webView.printOperation(with: NSPrintInfo.shared)
       operation.view?.frame = webView.bounds
@@ -398,7 +344,6 @@ extension SystemBrowserTab {
     return url
   }
 
-  /// A message from the bridge script in one frame.
   func bridgeMessage(_ body: [String: Any], frame: WKFrameInfo) {
     guard let type = body["type"] as? String, let frameID = body["frame"] as? String else {
       Logger.systemEngine.error("Bridge message without a type or frame.")
@@ -423,7 +368,6 @@ extension SystemBrowserTab {
     }
   }
 
-  /// A new main-frame document: frames and their state start over.
   func mainFrameCommitted() {
     bridgeFrames.removeAll()
     audibleFrames.removeAll()
@@ -431,8 +375,6 @@ extension SystemBrowserTab {
     state.faviconURL = nil
   }
 
-  /// The world isolated scripts run in, apart from the page's scripts and from the browser's
-  /// bridge.
   static let isolatedWorld = WKContentWorld.world(name: "omnigent-design-tools")
 
   var evaluatesInIsolatedWorld: Bool { true }
@@ -450,8 +392,7 @@ extension SystemBrowserTab {
             returning: Result { () throws(BrowserError) in
               try BrowserScriptValue(foundationObject: value)
             })
-        case .failure(let error):
-          continuation.resume(returning: .failure(Self.scriptError(error)))
+        case .failure(let error): continuation.resume(returning: .failure(Self.scriptError(error)))
         }
       }
     }
@@ -459,8 +400,6 @@ extension SystemBrowserTab {
   }
 }
 
-/// Routes bridge messages to the tab whose web view sent them. One instance serves every
-/// content controller, which keeps it alive; tabs are held weakly.
 final class SystemPageBridge: NSObject, WKScriptMessageHandler {
   static let shared = SystemPageBridge()
   static let world = WKContentWorld.world(name: "omnigent-browser")
@@ -469,7 +408,6 @@ final class SystemPageBridge: NSObject, WKScriptMessageHandler {
   private let tabs = NSMapTable<WKWebView, SystemBrowserTab>.weakToWeakObjects()
   private let installed = NSHashTable<WKUserContentController>.weakObjects()
 
-  /// Adds the script and handler to `controller` once. Popups share their opener's controller.
   func install(in controller: WKUserContentController) {
     guard !installed.contains(controller) else { return }
     installed.add(controller)
@@ -480,9 +418,7 @@ final class SystemPageBridge: NSObject, WKScriptMessageHandler {
     controller.add(self, contentWorld: Self.world, name: Self.handlerName)
   }
 
-  func register(_ tab: SystemBrowserTab) {
-    tabs.setObject(tab, forKey: tab.webView)
-  }
+  func register(_ tab: SystemBrowserTab) { tabs.setObject(tab, forKey: tab.webView) }
 
   func userContentController(
     _ userContentController: WKUserContentController, didReceive message: WKScriptMessage
@@ -495,8 +431,6 @@ final class SystemPageBridge: NSObject, WKScriptMessageHandler {
     tab.bridgeMessage(body, frame: message.frameInfo)
   }
 
-  /// Reports the page icon (main frame) and whether media plays with sound, and mutes media on
-  /// request. Media the browser muted counts as audible, so the tab still shows a muted speaker.
   static let source = """
     (() => {
       if (globalThis.__omnigentBrowser) return;
@@ -572,7 +506,6 @@ extension Logger {
   static let systemEngine = Logger(subsystem: "ai.omnigent.browser", category: "webkit")
 }
 
-/// Profile data on WebKit: one `WKWebsiteDataStore` per persistent profile.
 extension SystemBrowserEngine {
   /// See `BrowserEngine.removeData(_:for:since:origins:)`. WebKit clears every site.
   public func removeData(
@@ -596,15 +529,11 @@ extension SystemBrowserEngine {
   public func deleteProfileData(_ profile: BrowserProfile) async throws(BrowserError) {
     try await removeData(.engineData, for: profile, since: nil, origins: [])
     switch profile.persistence {
-    case .ephemeral:
-      forgetEphemeralStore(profile)
-    case .persistent:
-      await Self.removeStore(profile.dataStoreIdentifier)
+    case .ephemeral: forgetEphemeralStore(profile)
+    case .persistent: await Self.removeStore(profile.dataStoreIdentifier)
     }
   }
 
-  /// The network process lets go of a store shortly after its last web view; the data is already
-  /// cleared, so a store still in use is removed at the next launch instead.
   static func removeStore(
     _ identifier: UUID, remove: StoreRemoval = WKWebsiteDataStore.remove(forIdentifier:),
     retryDelay: Duration = .milliseconds(300), defaults: UserDefaults = .standard
@@ -626,7 +555,6 @@ extension SystemBrowserEngine {
     queueStoreRemoval(identifier, defaults: defaults)
   }
 
-  /// Removes a persistent profile's WebKit data store, or says why it couldn't.
   typealias StoreRemoval = @MainActor (UUID) async throws -> Void
 
   static let pendingRemovalKey = "ai.omnigent.browser.webkit.pendingStoreRemovals"
@@ -637,8 +565,6 @@ extension SystemBrowserEngine {
     defaults.set(pending, forKey: pendingRemovalKey)
   }
 
-  /// Removes data stores of profiles deleted while their store was in use. Called before any
-  /// tab exists.
   static func removeQueuedStores(
     remove: StoreRemoval = WKWebsiteDataStore.remove(forIdentifier:),
     defaults: UserDefaults = .standard

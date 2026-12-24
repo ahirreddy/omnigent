@@ -5,20 +5,15 @@ public import Observation
 
 #if os(macOS)
   public import AppKit
-#else
-  public import UIKit
-#endif
-
-#if os(macOS)
   /// The native view type engines render into.
   public typealias BrowserPlatformView = NSView
 #else
+  public import UIKit
   /// The native view type engines render into.
   public typealias BrowserPlatformView = UIView
 #endif
 
-/// Observable navigation state of one tab. Engines write it (setters are `package` so engine
-/// targets in this package can); UI reads it.
+/// Observable navigation state of one tab.
 @Observable
 public final class BrowserTabState {
   /// Current main-frame URL.
@@ -53,25 +48,16 @@ public final class BrowserTabState {
   /// Creates empty state.
   public init() {}
 
-  /// Adds a prompt to the queue.
-  package func enqueue(_ prompt: BrowserPrompt) {
-    pendingPrompts.append(prompt)
-  }
+  package func enqueue(_ prompt: BrowserPrompt) { pendingPrompts.append(prompt) }
 
-  /// Removes a finished or withdrawn prompt.
   package func remove(_ prompt: BrowserPromptBase) {
     pendingPrompts.removeAll { $0.base === prompt }
   }
 
   /// Clears the blocked-popup notice.
-  public func dismissBlockedPopup() {
-    lastBlockedPopup = nil
-  }
+  public func dismissBlockedPopup() { lastBlockedPopup = nil }
 
-  /// Records an error for the UI's banner.
-  package func report(_ error: BrowserError) {
-    lastError = error
-  }
+  package func report(_ error: BrowserError) { lastError = error }
 }
 
 /// Result of a find-in-page request.
@@ -116,12 +102,9 @@ public protocol BrowserTab: AnyObject {
   func reload(ignoringCache: Bool)
   /// Stops the current load.
   func stopLoading()
-  /// Evaluates a script in the main frame and returns its completion value. Promises are not
-  /// awaited.
+  /// Evaluates a script in the main frame and returns its completion value.
   func evaluateJavaScript(_ script: String) async throws(BrowserError) -> BrowserScriptValue
-  /// Evaluates a script in the main frame in a world of its own, where the page's scripts can
-  /// neither see its globals nor change the built-ins it calls. Engines without one evaluate in
-  /// the page's world (see `evaluatesInIsolatedWorld`).
+  /// Evaluates a script in the main frame's isolated world, hidden from page scripts.
   func evaluateIsolatedJavaScript(_ script: String) async throws(BrowserError)
     -> BrowserScriptValue
   /// Whether `evaluateIsolatedJavaScript` runs apart from the page's scripts.
@@ -141,12 +124,9 @@ public protocol BrowserTab: AnyObject {
   func setAudioMuted(_ muted: Bool)
   /// The back/forward list, for session restore.
   var navigationHistory: BrowserNavigationHistory { get }
-  /// Opaque engine state that restores history more completely (WebKit's `interactionState`);
-  /// nil when the engine has none.
+  /// Opaque engine history state (e.g. WebKit `interactionState`), or `nil`.
   var engineRestoreData: Data? { get }
   /// Applies `engineRestoreData` from an earlier tab of the same engine, before anything loads.
-  /// Returns false when the engine cannot use the data; the caller then restores the history
-  /// itself.
   func restoreEngineState(_ data: Data) -> Bool
   /// Shows the print panel for the page.
   func printPage() async throws(BrowserError)
@@ -155,8 +135,7 @@ public protocol BrowserTab: AnyObject {
   /// Tears down the engine view. Idempotent.
   func close()
 
-  /// Receives prompts, popups and downloads. Without one, prompts are denied and reported in
-  /// `state.lastError`. Engines hold it weakly.
+  /// Receives prompts, popups and downloads.
   var delegate: (any BrowserTabDelegate)? { get set }
   /// Which page-opened windows are allowed.
   var popupPolicy: BrowserPopupPolicy { get set }
@@ -181,11 +160,9 @@ extension BrowserTab {
   public var evaluatesInIsolatedWorld: Bool { false }
 }
 
-/// Receives the browser UI a tab's page asks for, from any engine. `BrowserPromptPresenter` is
-/// the app's implementation; `AgentBrowserController` installs its own for agent tabs.
+/// Receives the browser UI a tab's page asks for, from any engine.
 public protocol BrowserTabDelegate: AnyObject {
-  /// The page needs an answer. The prompt also sits in `tab.state.pendingPrompts` until it is
-  /// answered or withdrawn.
+  /// The page needs an answer.
   func tab(_ tab: any BrowserTab, didRequest prompt: BrowserPrompt)
   /// The engine withdrew a prompt (the page navigated, the tab closed). Dismiss its UI.
   func tab(_ tab: any BrowserTab, didCancel prompt: BrowserPrompt)
@@ -195,8 +172,7 @@ public protocol BrowserTabDelegate: AnyObject {
   func tab(_ tab: any BrowserTab, didBlock popup: BrowserBlockedPopup)
   /// A download started after its prompt was answered.
   func tab(_ tab: any BrowserTab, didStart download: BrowserDownload)
-  /// Items the app adds to a page's context menu. Engines with fully native menus (WebKit) do
-  /// not ask.
+  /// Items the app adds to a page's context menu.
   func tab(_ tab: any BrowserTab, contextMenuItemsFor context: BrowserContextMenuContext)
     -> [BrowserContextMenuItem]
 }
@@ -266,8 +242,7 @@ nonisolated public enum BrowserPopupPolicy: String, Sendable, Hashable, CaseIter
   case block
 }
 
-/// A tab a page opened. It shares the opener's profile; `window.opener` works when the engine
-/// created it for window.open or target=_blank.
+/// A tab a page opened.
 public struct BrowserPopup {
   /// The new tab.
   public let tab: any BrowserTab
@@ -341,25 +316,17 @@ extension BrowserAgentInput {
   }
 }
 
-/// Input an agent sends to a tab's page. It never reaches the app's menus, responders or
-/// browser UI. On Chromium it goes straight to the page's renderer (`WebContentRenderer`'s
-/// agent path, tagged agent-originated on the wire); on WebKit it is dispatched as DOM events
-/// from script, which pages can tell apart from user input (`isTrusted` is false).
+/// Input an agent sends to a tab's page.
 public protocol BrowserAgentInput: AnyObject {
   /// Whether input reaches the renderer as trusted input events (Chromium).
   var isRendererDirect: Bool { get }
-  /// Whether the page needs its view in a window to render and take input. WebKit does; the
-  /// out-of-process Chromium page renders on its own.
+  /// Whether the page needs its view in a window to render and take input.
   var needsHostWindow: Bool { get }
-  /// Makes the tab an agent page: it renders at `viewport` (points) and takes input while no
-  /// app window shows it.
+  /// Configures an offscreen agent page at `viewport` (points) for direct input.
   func prepareForAgent(viewport: CGSize)
-  /// Keeps a user's tab rendering, running timers and taking input while it is hidden (another
-  /// tab, another session's tabs, a minimized or background window), at its own size, while an
-  /// agent drives it over DevTools. Releasing returns it to its on-screen visibility.
+  /// Keeps a hidden user tab rendering and responsive while an agent drives it via CDP.
   func holdForAgent(_ held: Bool)
-  /// The page's Chrome DevTools target id, which an agent's CDP connection addresses it by;
-  /// `nil` on engines without DevTools.
+  /// Chrome DevTools target ID for agent CDP connections, or `nil` if unsupported.
   func devToolsTargetID() async throws(BrowserError) -> String?
   /// Clicks at `point` in page coordinates (CSS pixels from the viewport's top-left).
   func click(at point: CGPoint, clickCount: Int) async throws(BrowserError)
@@ -481,12 +448,6 @@ nonisolated public struct BrowserAgentModifiers: OptionSet, Sendable, Hashable {
 }
 
 /// A URL policy hook for tabs, used by `AgentBrowserController`: where an agent may navigate.
-///
-/// Engines enforce `rules` for every navigation in the tab, including redirects and navigations
-/// the page starts (Chromium in the web host's `OnBeforeBrowse`, WebKit in
-/// `decidePolicyFor navigationAction`). `evaluate(_:)` is the final word for navigations the
-/// agent requests and, on WebKit, for every navigation; override it for checks rules cannot
-/// express. See OmnigentWebLayer/DESIGN.md, "Agent browser actions".
 nonisolated public protocol BrowserURLPolicy: Sendable {
   /// Declarative rules the engine enforces itself.
   var rules: BrowserURLRules { get }
@@ -496,9 +457,7 @@ nonisolated public protocol BrowserURLPolicy: Sendable {
 
 nonisolated extension BrowserURLPolicy {
   /// The rules' decision.
-  public func evaluate(_ url: URL) -> BrowserURLDecision {
-    rules.evaluate(url)
-  }
+  public func evaluate(_ url: URL) -> BrowserURLDecision { rules.evaluate(url) }
 }
 
 /// A policy decision.
@@ -509,15 +468,7 @@ nonisolated public enum BrowserURLDecision: Sendable, Hashable {
   case deny(String)
 }
 
-/// Allow and deny lists plus scheme and address checks. Matches the web host's
-/// `NavigationRules` (WebHost/Sources/OWLNavigationRules.mm) rule for rule:
-/// - `about:blank` and `about:srcdoc` always load.
-/// - The scheme must be in `schemes` (when not empty).
-/// - A host on `deny` is blocked; a pattern matches the host and its subdomains.
-/// - Loopback hosts are blocked when `blockPrivateAddresses` is set and `allowLoopback` is not.
-/// - Other IP literals outside public unicast space are blocked when `blockPrivateAddresses` is
-///   set. Names are not resolved.
-/// - When `allow` is not empty, the host must match it (loopback passes with `allowLoopback`).
+/// Allow and deny lists plus scheme and address checks.
 nonisolated public struct BrowserURLRules: BrowserURLPolicy, Codable, Hashable {
   /// Allowed schemes, lowercase.
   public var schemes: [String]
@@ -551,9 +502,7 @@ nonisolated public struct BrowserURLRules: BrowserURLPolicy, Codable, Hashable {
   /// See the type documentation for the order of checks.
   public func evaluate(_ url: URL) -> BrowserURLDecision {
     let text = url.absoluteString
-    if text == "about:blank" || text == "about:srcdoc" {
-      return .allow
-    }
+    if text == "about:blank" || text == "about:srcdoc" { return .allow }
     let scheme = url.scheme?.lowercased() ?? ""
     if !schemes.isEmpty, !schemes.contains(scheme) {
       return .deny("The scheme \"\(scheme)\" is not allowed.")
@@ -593,13 +542,9 @@ nonisolated public struct BrowserURLRules: BrowserURLPolicy, Codable, Hashable {
   /// "localhost", its subdomains, 127.0.0.0/8 and ::1.
   public static func isLoopback(_ host: String) -> Bool {
     let lower = unbracketed(host.lowercased())
-    if lower == "localhost" || lower.hasSuffix(".localhost") {
-      return true
-    }
+    if lower == "localhost" || lower.hasSuffix(".localhost") { return true }
     let octets = ipv4(lower)
-    if !octets.isEmpty {
-      return octets[0] == 127
-    }
+    if !octets.isEmpty { return octets[0] == 127 }
     let bytes = ipv6(lower)
     return !bytes.isEmpty && bytes.dropLast().allSatisfy { $0 == 0 } && bytes[15] == 1
   }
@@ -608,9 +553,7 @@ nonisolated public struct BrowserURLRules: BrowserURLPolicy, Codable, Hashable {
   public static func isPrivateAddressLiteral(_ host: String) -> Bool {
     let lower = unbracketed(host.lowercased())
     let octets = ipv4(lower)
-    if !octets.isEmpty {
-      return isPrivate(octets)
-    }
+    if !octets.isEmpty { return isPrivate(octets) }
     let bytes = ipv6(lower)
     guard !bytes.isEmpty else { return false }
     if bytes[0..<10].allSatisfy({ $0 == 0 }), bytes[10] == 0xFF, bytes[11] == 0xFF {
@@ -640,14 +583,12 @@ nonisolated public struct BrowserURLRules: BrowserURLPolicy, Codable, Hashable {
     host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
   }
 
-  /// The address bytes, or empty when `host` is not an IPv4 literal.
   private static func ipv4(_ host: String) -> [UInt8] {
     var address = in_addr()
     guard inet_pton(AF_INET, host, &address) == 1 else { return [] }
     return withUnsafeBytes(of: address.s_addr) { Array($0) }
   }
 
-  /// The address bytes, or empty when `host` is not an IPv6 literal.
   private static func ipv6(_ host: String) -> [UInt8] {
     var address = in6_addr()
     guard inet_pton(AF_INET6, host, &address) == 1 else { return [] }

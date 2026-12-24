@@ -5,20 +5,11 @@ import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
 
-#if os(macOS)
-  import AppKit
-#else
-  import UIKit
-#endif
-
-/// Where a visible form opens the fork and reports a separate start failure.
 struct ForkResultRoute {
   let open: @MainActor (String) -> Void
   let report: @MainActor (String) -> Void
 }
 
-/// One conversation's fork sheet: what it copies, the request through a ``ForkStore``, and
-/// opening the fork once it exists.
 @Observable
 final class ForkFlow {
   private(set) var requests = ForkRequests()
@@ -30,15 +21,11 @@ final class ForkFlow {
   private var rejectedDirectory: String?
   private var modelSelection: ForkSelection?
 
-  /// What the open sheet copies; `nil` when no sheet shows.
   private(set) var context: ForkContext?
   private(set) var store: ForkStore?
-  /// A new sandbox's provider, repositories and profile.
   var sandbox = SandboxChoices()
-  /// The new sandbox's repositories start from the original's, once read.
   var isSandboxSeeded = false
 
-  /// The sheet's state, while one shows.
   var viewState: ForkViewState? {
     guard let context, let store, owner == requests.owner() else { return nil }
     // An unacknowledged uncertain fork blocks another until the sheet is dismissed.
@@ -66,7 +53,6 @@ final class ForkFlow {
     return state
   }
 
-  /// A directly opened child may have no sidebar row. Resolve its own source and read grant.
   func resolveRecoverySource(
     _ sessionID: String, isCurrent: () -> Bool,
     load: @MainActor (String) async -> Result<OmnigentCoreFFI.SessionSummary, CoreError>,
@@ -92,7 +78,6 @@ final class ForkFlow {
     }
   }
 
-  /// Opens the sheet for `context` and loads the agents and hosts it offers.
   func begin(
     _ context: ForkContext, requests: ForkRequests? = nil,
     route: ForkResultRoute? = nil, makeStore: () -> ForkStore?
@@ -119,18 +104,14 @@ final class ForkFlow {
     await store.loadCatalog(for: context.source)
   }
 
-  /// Forks with the sheet's choices. Once the fork exists the sheet closes and `open` shows it;
-  /// a start that failed is passed to `report`. Other failures stay in the sheet.
   func fork(
     agentID: String, directory: String, start: Bool, open: @escaping @MainActor (String) -> Void,
     report: @escaping @MainActor (String) -> Void
   ) async {
     await fork(
-      ForkChoices(agentID: agentID, directory: directory, start: start), open: open,
-      report: report)
+      ForkChoices(agentID: agentID, directory: directory, start: start), open: open, report: report)
   }
 
-  /// Each provider and host advertises a separate catalog, even for the same agent.
   func selectionChanged(_ selection: ForkSelection) async {
     guard context != nil, let store, owner == requests.owner() else { return }
     if modelSelection?.hostID != selection.hostID {
@@ -143,16 +124,13 @@ final class ForkFlow {
       provider: selection.provider)
   }
 
-  /// Forks with every choice in the sheet; otherwise as ``fork(agentID:directory:start:open:report:)``.
   func fork(
     _ choices: ForkChoices, open: @escaping @MainActor (String) -> Void,
     report: @escaping @MainActor (String) -> Void
   ) async {
     guard let context, let store, store.canFork, directoryCheck == nil,
       let owner, owner == requests.owner()
-    else {
-      return
-    }
+    else { return }
     let plan = store.plan(for: context.source)
     var choices = choices
     if context.kind == .anotherDirectory { choices.start = true }
@@ -169,8 +147,7 @@ final class ForkFlow {
       else { return }
       choices.directory = path
     }
-    let coordinator = requests
-    let route = ForkResultRoute(open: open, report: report)
+    let (coordinator, route) = (requests, ForkResultRoute(open: open, report: report))
     if let running = coordinator.attach(context, owner: owner, to: self) {
       self.store = running
       reattachedRoute = route
@@ -179,8 +156,8 @@ final class ForkFlow {
     let pending = coordinator.start(context, owner: owner, store: store, flow: self)
     var request = ForkAdapter.request(context: context, plan: plan, choices: choices)
     if choices.isSandbox { request.sandbox = sandboxRequest(choices, store: store) }
-    let sessionID = await store.fork(request) { id in
-      coordinator.created(pending, sessionID: id, route: route)
+    let sessionID = await store.fork(request) {
+      coordinator.created(pending, sessionID: $0, route: route)
     }
     coordinator.finish(pending, sessionID: sessionID)
   }
@@ -201,7 +178,6 @@ final class ForkFlow {
     }
   }
 
-  /// Resolve the path on the selected host and check that it is listable before creating the copy.
   private func verifiedDirectory(_ typed: String, on host: String, store: ForkStore, check: UUID)
     async
     -> Result<String, FolderBrowseError>
@@ -210,7 +186,7 @@ final class ForkFlow {
     if path == nil {
       switch await store.probeDirectory(hostID: host, path: nil) {
       case .success(let home): path = HostMoveRules.resolvedWorkspace(typed, home: home)
-      case .failure(let error): return .failure(FolderBrowseError(message: error.message))
+      case .failure(let error): return .failure(FolderBrowseError(error))
       }
     }
     guard directoryCheck == check, owner == requests.owner() else {
@@ -235,26 +211,21 @@ final class ForkFlow {
     return destination
   }
 
-  /// The sheet's actions. The fork opens through `open`; a start that failed goes to `report`.
   func actions(
     open: @escaping @MainActor (String) -> Void, report: @escaping @MainActor (String) -> Void
   ) -> ForkActions {
     let sheetStore = store
-    var actions = withSandboxActions(
-      ForkActions(
-        forkWith: { choices in
-          Task {
-            guard self.store === sheetStore else { return }
-            await self.fork(choices, open: open, report: report)
-          }
-        },
-        selectionChanged: { selection in
-          Task {
-            guard self.store === sheetStore else { return }
-            await self.selectionChanged(selection)
-          }
-        },
-        cancel: { if sheetStore == nil || self.store === sheetStore { self.cancel() } }))
+    var actions = ForkActions(
+      forkWith: { choices in
+        Task {
+          if self.store === sheetStore { await self.fork(choices, open: open, report: report) }
+        }
+      },
+      selectionChanged: { selection in
+        Task { if self.store === sheetStore { await self.selectionChanged(selection) } }
+      },
+      cancel: { if sheetStore == nil || self.store === sheetStore { self.cancel() } })
+    sandboxActions(into: &actions)
     actions.disappeared = {
       if self.store === sheetStore, self.directoryCheck != nil || sheetStore?.phase == .forking {
         self.cancel()
@@ -263,9 +234,6 @@ final class ForkFlow {
     return actions
   }
 
-  /// Closes the sheet. An uncertain fork's warning has been seen, so another may start.
-  /// The sheet, for a key-path binding (`$flow.sheet`): dismissing it cancels. Unlike a closure
-  /// binding it compares equal across updates, so it does not re-render the screen on its own.
   var sheet: ForkViewState? {
     get { viewState }
     set { if newValue == nil { cancel() } }
@@ -282,16 +250,9 @@ final class ForkFlow {
     if acknowledgeUncertain { store?.acknowledgeUncertain() }
     store?.reset()
   }
-}
 
-// MARK: - Sandbox
+  // MARK: Sandbox
 
-/// The fork sheet's new sandbox, as the web's ForkSessionDialog offers it: one row per
-/// provider, the original's repositories moved to their current pushed branches, and the
-/// profile (the original's when it launched with one).
-extension ForkFlow {
-  /// A provider was chosen: read its profiles, the caller's GitHub repositories, and once the
-  /// original's repositories on their current branches.
   func sandboxSelected(_ provider: String?) async {
     guard let context, let store else { return }
     if sandbox.provider != provider { sandbox.profile = nil }
@@ -327,7 +288,6 @@ extension ForkFlow {
     }
   }
 
-  /// Fills the sheet's sandbox rows, repositories and profile.
   func applySandboxOptions(to options: inout ForkOptions, store: ForkStore, sourceID: String) {
     let catalog = store.catalog.value
     options.sandboxes = (catalog.map { sandboxProviderOptions(catalog: $0) } ?? []).map {
@@ -348,8 +308,6 @@ extension ForkFlow {
     options.sandboxProblem = sandbox.problem(catalog, sandboxes: store.sandboxes)
   }
 
-  /// The sandbox part of the request: the chosen provider, the repositories (the original's
-  /// unchanged when they could not be read) and the profile.
   func sandboxRequest(_ choices: ForkChoices, store: ForkStore) -> ForkSandbox {
     let catalog = store.catalog.value
     let readOriginal = store.sandboxes.forkDefaults[context?.source.id ?? ""]?.value != nil
@@ -359,14 +317,6 @@ extension ForkFlow {
       profile: sandbox.chosenProfile(catalog))
   }
 
-  /// `actions` with the sandbox pickers' and the folder browser's, editing this sheet.
-  func withSandboxActions(_ actions: ForkActions) -> ForkActions {
-    var actions = actions
-    sandboxActions(into: &actions)
-    return actions
-  }
-
-  /// The sandbox pickers' actions, editing this sheet's choices.
   func sandboxActions(into actions: inout ForkActions) {
     guard let store else { return }
     actions.repositories = SandboxChoices.repositoryActions(store.sandboxes) { [self] in
@@ -376,24 +326,19 @@ extension ForkFlow {
       sandbox.profileProvider(store.catalog.value), sandboxes: store.sandboxes
     ) { [self] in sandbox.profile = $0 }
     actions.sandboxSelected = { [self] provider in
-      Task {
-        guard self.store === store else { return }
-        await sandboxSelected(provider)
-      }
+      Task { if self.store === store { await sandboxSelected(provider) } }
     }
     actions.browse = { [self] hostID, path in
       guard let hostID = hostID ?? context.flatMap({ store.plan(for: $0.source).hostId }) else {
         return .failure(FolderBrowseError(message: "Choose a host first."))
       }
-      return await store.directory(hostID: hostID, path: path)
-        .mapError { FolderBrowseError(message: $0.message) }
+      return await store.directory(hostID: hostID, path: path).mapError(FolderBrowseError.init)
     }
   }
 }
 
 // MARK: - Fork Requests
 
-/// Submitted forks belong to the window and account even when their sheets disappear.
 @Observable
 final class ForkRequests {
   struct Key: Hashable {
@@ -481,7 +426,6 @@ final class ForkRequests {
         banner: TransientBanner(message: "Creating session…"), destination: nil))
   }
 
-  /// An acknowledged copy can open even while the host is creating a worktree.
   func created(_ request: Pending, sessionID: String, route: ForkResultRoute) {
     forget(request)
     notices.removeAll { $0.request === request }
@@ -510,13 +454,12 @@ final class ForkRequests {
     forget(request)
     notices.removeAll { $0.request === request }
     guard attachedForm(request) == nil else { return }
-    let message: String
-    if case .uncertain(let error) = request.store.phase {
-      message = error.message
-    } else {
-      message =
+    let message =
+      if case .uncertain(let error) = request.store.phase {
+        error.message
+      } else {
         "Couldn’t create the session: \(request.store.errorMessage ?? "The host did not confirm the request.")"
-    }
+      }
     releaseForm(request)
     publish(request, kind: .failed, message: message, destination: nil)
   }
@@ -563,12 +506,7 @@ final class ForkRequests {
   private func forget(_ request: Pending) {
     if pending[request.key] === request { pending[request.key] = nil }
   }
-}
 
-/// Reads only while drawing the notice, leaving the window's other views untouched.
-extension ForkSheet: PageContent {}
-
-extension ForkRequests {
   var currentBanner: NativeValue<TransientBanner?> {
     NativeValue(
       get: { [weak self] in
@@ -587,3 +525,5 @@ extension ForkRequests {
       })
   }
 }
+
+extension ForkSheet: PageContent {}

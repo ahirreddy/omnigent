@@ -1,13 +1,9 @@
-//! Remote agent browser.
-//!
-//! Records mirroring `omnigent_core::remote_browser`, the tab REST calls, the key and viewport
-//! helpers, and [`RemoteBrowserDriver`], which runs the core's `RemoteBrowserAttach` machine
-//! over the host's WebSocket and timer traits. Video goes to the listener through a bounded,
-//! latest-wins queue, so a slow renderer skips to the next keyframe instead of growing a
-//! backlog.
+//! Remote agent browser records, tab REST calls, browser actions, and attach driver exports.
 
 use std::sync::Arc;
 
+pub use omnigent_core::browser::{BrowserActionClaim, BrowserActionDelivery};
+pub use omnigent_core::browser_target::BrowserTarget;
 use omnigent_core::remote_browser as core;
 pub use omnigent_core::remote_browser::viewport::match_view as remote_viewport_mobile;
 pub use omnigent_core::remote_browser::{
@@ -26,36 +22,25 @@ pub use omnigent_protocol::remote_browser::{
     Stats as RemoteBrowserStats, TabClosedReason as RemoteTabClosedReason, TextRange as ImeRange,
     Viewport as RemoteViewport,
 };
+use serde_json::Value;
 
 use crate::client::ClientCore;
 use crate::errors::{CoreError, error_kind_map};
-use crate::macros::{mirror_enum, session_methods};
+use crate::host::{HttpRequest, MessageSink, TransportError, WebSocketHandle};
+use crate::macros::{export_fns, ffi_records, mirror_enum, session_methods};
+
+#[path = "remote_browser_driver.rs"]
+pub(crate) mod driver;
+pub use driver::RemoteBrowserDriver;
 
 error_kind_map! {
-    /// [`core::RemoteBrowserError`]'s variants, plus `InvalidInput` for input rejected before
-    /// sending.
+    /// `RemoteBrowserError` variants plus client-side `InvalidInput`.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-    #[allow(
-        missing_docs,
-        reason = "each variant mirrors the RemoteBrowserError variant of the same name"
-    )]
     pub enum RemoteBrowserErrorKind => remote_browser_kind(&core::RemoteBrowserError) {
-        InvalidIdentifier { .. },
-        InvalidProfile { .. },
-        InvalidUrl { .. },
-        InvalidRequest { .. },
-        InvalidInput = _,
-        NotConnected,
-        Unauthorized { .. },
-        Forbidden { .. },
-        NotFound { .. },
-        BrowserUnavailable { .. },
-        RunnerUnavailable { .. },
-        Rejected { .. },
-        Redirected { .. },
-        HttpStatus { .. },
-        Transport(_),
-        MalformedResponse { .. },
+        InvalidIdentifier { .. }, InvalidProfile { .. }, InvalidUrl { .. }, InvalidRequest { .. },
+        InvalidInput = _, NotConnected, Unauthorized { .. }, Forbidden { .. }, NotFound { .. },
+        BrowserUnavailable { .. }, RunnerUnavailable { .. }, Rejected { .. }, Redirected { .. },
+        HttpStatus { .. }, Transport(_), MalformedResponse { .. },
     }
 }
 
@@ -79,6 +64,60 @@ mirror_enum! {
     /// How an attach connects.
     pub enum RemoteBrowserMode => wire::AttachMode { View, Control }
 }
+mirror_enum! {
+    /// Focused field keyboard mode.
+    pub enum TextInputKind <= wire::TextInputMode {
+        None, Text, Tel, Url, Email, Numeric, Decimal, Search; fallback: Text
+    }
+}
+mirror_enum! {
+    /// Mobile emulation mode.
+    pub enum RemoteMobileEmulation <=> wire::MobileEmulation { Off, Layout, Site; fallback: Off }
+}
+mirror_enum! {
+    /// Remote edit command.
+    pub enum RemoteEditOp => wire::EditOp { Copy, Cut, Paste, SelectAll, Undo, Redo, Delete }
+}
+mirror_enum! {
+    /// Touch point phase.
+    pub enum TouchKind => wire::TouchKind { Start, Move, End, Cancel }
+}
+mirror_enum! {
+    /// Stream encode quality.
+    pub enum StreamQuality <=> wire::Quality { Low, Medium, High; fallback: Medium }
+}
+mirror_enum! {
+    /// Stream codec preference.
+    pub enum StreamCodec <=> wire::CodecPreference { Auto, H264, Jpeg; fallback: Auto }
+}
+mirror_enum! {
+    /// Still JPEG kind.
+    pub enum StillKind => wire::StillKind { Still, Thumbnail }
+}
+mirror_enum! {
+    /// Keyframe request reason.
+    pub enum KeyframeReason => wire::KeyframeReason { DecoderError, Flush, Gap, User }
+}
+mirror_enum! {
+    /// Mouse event kind.
+    pub enum MouseKind => wire::MouseKind { Move, Down, Up, Wheel, Leave }
+}
+mirror_enum! {
+    /// Mouse button.
+    pub enum MouseButton => wire::MouseButton { Left, Middle, Right }
+}
+mirror_enum! {
+    /// Keyboard event kind.
+    pub enum KeyKind => wire::KeyKind { RawKeyDown, KeyUp, Char }
+}
+mirror_enum! {
+    /// IME operation kind.
+    pub enum ImeOp => wire::ImeOp { SetComposition, Commit, Finish, Cancel }
+}
+mirror_enum! {
+    /// Navigation command kind.
+    pub enum NavOp => wire::NavOp { Navigate, Back, Forward, Reload, Stop }
+}
 
 fn mode_of(mode: &wire::AttachMode) -> RemoteBrowserMode {
     if *mode == wire::AttachMode::Control {
@@ -88,52 +127,207 @@ fn mode_of(mode: &wire::AttachMode) -> RemoteBrowserMode {
     }
 }
 
-/// The mode a caller with `permission_level` attaches with: `Control` for the owner (or with
-/// permissions disabled), `View` otherwise.
-#[must_use]
-#[uniffi::export]
-pub const fn remote_browser_mode(permission_level: Option<i64>) -> RemoteBrowserMode {
-    if omnigent_core::terminal::can_type(permission_level) {
-        RemoteBrowserMode::Control
-    } else {
-        RemoteBrowserMode::View
-    }
-}
-
-/// Which connection holds the user's control, from this attach's point of view.
+/// Which connection holds user control relative to this attach.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+#[allow(
+    missing_docs,
+    reason = "variants mirror remote browser control holder states"
+)]
 pub enum ControlHolder {
-    /// No connection (the agent owns the tab, or the grace period after the holder left).
     Nobody,
-    /// This attach: input is accepted.
     This,
-    /// Another connection (for example the same user on another device).
     Other,
 }
 
-/// Control ownership.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct RemoteBrowserControl {
-    /// Who owns the tab.
-    pub owner: ControlOwner,
-    /// Which connection holds the user's control.
-    pub holder: ControlHolder,
-    /// The controlling user.
-    pub user_id: Option<String>,
-    /// A pending handoff.
-    pub handoff: Option<RemoteBrowserHandoff>,
-    /// What an agent driving the tab does; `None` when none holds it.
-    #[uniffi(default)]
-    pub agent: Option<RemoteBrowserAgentActivity>,
+/// Activity state of an agent driving a remote tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+#[allow(missing_docs, reason = "variants mirror remote browser agent activity")]
+pub enum RemoteBrowserAgentActivity {
+    Active,
+    Idle,
 }
 
-/// What an agent driving a remote tab over Chrome's debugging protocol does.
+/// Whose viewport is currently applied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum RemoteBrowserAgentActivity {
-    /// It acted in the last few seconds.
-    Active,
-    /// It holds the tab but has not acted recently.
+#[allow(missing_docs, reason = "variants mirror viewport scope")]
+pub enum RemoteViewportScope {
+    Tab,
+    Control,
+}
+
+/// Fatal failure stopping a remote browser attach until restarted.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+#[allow(missing_docs, reason = "variants mirror core AttachFailure")]
+pub enum RemoteBrowserFailure {
+    AuthenticationRequired {
+        detail: String,
+    },
+    AccessDenied {
+        detail: String,
+        mode: RemoteBrowserMode,
+    },
+    ServerError {
+        reason: String,
+    },
+    WrongReplica,
+    ProtocolUnsupported {
+        detail: String,
+    },
+    ProtocolViolation {
+        code: u16,
+        reason: String,
+    },
+    ReconnectBudgetExhausted {
+        last: CoreError,
+        attempts: u32,
+    },
+    Unrecoverable {
+        error: CoreError,
+    },
+}
+
+/// Remote browser attach connection state.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+#[allow(missing_docs, reason = "variants mirror core ConnectionState")]
+pub enum RemoteBrowserConnection {
     Idle,
+    Connecting,
+    Attached {
+        mode: RemoteBrowserMode,
+    },
+    Reconnecting {
+        reason: CoreError,
+        failures: u32,
+        delay_ms: u64,
+    },
+    Closed {
+        reason: RemoteBrowserClosedReason,
+    },
+    Stopped,
+    Failed {
+        failure: RemoteBrowserFailure,
+        message: String,
+        requires_sign_in: bool,
+    },
+}
+
+ffi_records! {
+    /// Control ownership state for a remote browser tab.
+    pub struct RemoteBrowserControl {
+        owner: ControlOwner, holder: ControlHolder, user_id: Option<String>,
+        handoff: Option<RemoteBrowserHandoff>,
+        #[uniffi(default)] agent: Option<RemoteBrowserAgentActivity>,
+    }
+    /// Cursor keyword and optional custom cursor image.
+    [Clone, PartialEq]
+    pub struct RemoteBrowserCursor { keyword: String, custom: Option<RemoteCursorImage> }
+    /// Focused text-input state and caret rectangle.
+    [Clone, Copy, PartialEq]
+    pub struct RemoteBrowserTextInput { mode: TextInputKind, caret: Option<RemoteRect> }
+    /// Desired control-scoped viewport and mobile emulation settings.
+    [Clone, Copy, PartialEq]
+    pub struct RemoteViewportRequest { viewport: RemoteViewport, mobile: RemoteMobileEmulation }
+    /// Protocol v1.1 capabilities advertised by the host.
+    [Clone, Copy, PartialEq, Eq, Hash]
+    pub struct RemoteBrowserCapabilities {
+        viewport_scope: bool, mobile_emulation: bool, edit: bool,
+        selection: bool, scroll_metrics: bool, touch: bool,
+    }
+    /// One touch point in viewport CSS pixels.
+    [Clone, Copy, PartialEq]
+    pub struct TouchInput {
+        kind: TouchKind, id: u32, x: f64, y: f64,
+        radius: Option<f64>, pressure: Option<f64>, modifiers: u32,
+    }
+    /// Effective remote stream encoding settings.
+    [Clone, Copy, PartialEq]
+    pub struct RemoteBrowserSettings {
+        max_fps: u32, quality: StreamQuality, scale: f64, codec: StreamCodec,
+    }
+    /// Partial update to remote stream settings.
+    [Clone, Copy, PartialEq]
+    pub struct RemoteBrowserSettingsUpdate {
+        max_fps: Option<u32>, quality: Option<StreamQuality>, scale: Option<f64>,
+        codec: Option<StreamCodec>, stats: Option<bool>,
+    }
+    /// One JPEG frame from headless Chrome.
+    [Clone, PartialEq, Eq]
+    pub struct ChromeBrowserFrame { width: u32, height: u32, jpeg: Vec<u8> }
+    /// Full tab view snapshot delivered on every state change.
+    [Clone, PartialEq]
+    pub struct RemoteBrowserSnapshot {
+        chrome: Option<ChromeBrowserState>, connection: RemoteBrowserConnection,
+        mode: Option<RemoteBrowserMode>, profile: Option<String>, host_version: Option<String>,
+        nav: Option<RemoteBrowserNav>, control: Option<RemoteBrowserControl>, wants_control: bool,
+        cursor: RemoteBrowserCursor, text_input: RemoteBrowserTextInput,
+        viewport: Option<RemoteViewport>, viewport_scope: RemoteViewportScope,
+        mobile: RemoteMobileEmulation, agent_viewport: Option<RemoteViewport>,
+        selection: Option<RemoteSelection>, scroll: Option<RemoteScrollMetrics>,
+        capabilities: RemoteBrowserCapabilities, codecs: Vec<String>,
+        settings: Option<RemoteBrowserSettings>, stats: Option<RemoteBrowserStats>,
+        dialogs: Vec<RemoteBrowserDialog>,
+    }
+    /// A JPEG still or thumbnail frame from the host.
+    [Clone, PartialEq, Eq]
+    pub struct StillImage { kind: StillKind, pts_us: u64, jpeg: Vec<u8> }
+    /// Mouse input in viewport CSS pixels.
+    [Clone, Copy, PartialEq]
+    pub struct MouseInput {
+        kind: MouseKind, x: f64, y: f64, button: Option<MouseButton>,
+        clicks: u8, modifiers: u32, dx: f64, dy: f64,
+    }
+    /// Keyboard input resolved to DOM `code` and `key`.
+    [Clone, PartialEq, Eq]
+    pub struct KeyInput {
+        kind: KeyKind, mac_key_code: Option<u16>, hid_usage: Option<u32>, code: Option<String>,
+        key: String, text: Option<String>, modifiers: u32, repeat: bool,
+    }
+    /// IME composition or commit input.
+    [Clone, PartialEq, Eq]
+    pub struct ImeInput {
+        op: ImeOp, text: Option<String>, selection: Option<ImeRange>, replacement: Option<ImeRange>,
+    }
+    /// User-facing or diagnostic notice from an attach.
+    pub struct RemoteBrowserNotice { message: String, user_facing: bool }
+    /// One agent browser action requested by the server.
+    pub struct BrowserActionRequest {
+        session_id: String, action_id: String, action: String, args_json: String,
+    }
+}
+
+/// Direct transport for opening a session-scoped Sandbox Chrome stream.
+#[uniffi::export(with_foreign)]
+pub trait SandboxChromeTransport: Send + Sync {
+    /// Opens the private Chrome stream for `session_id` under `account_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransportError`] if unavailable.
+    fn open_sandbox_chrome(
+        &self,
+        session_id: String,
+        account_id: String,
+        sink: Arc<MessageSink>,
+    ) -> Result<Arc<dyn WebSocketHandle>, TransportError>;
+}
+
+/// Receives state snapshots, frames, stills, notices, and clipboard events for one attach.
+#[uniffi::export(with_foreign)]
+pub trait RemoteBrowserListener: Send + Sync {
+    /// Delivers an updated tab snapshot.
+    fn on_state(&self, snapshot: RemoteBrowserSnapshot);
+    /// Delivers a video frame to decode.
+    fn on_video(&self, frame: VideoFrame);
+    /// Delivers a headless Chrome JPEG frame.
+    fn on_chrome_frame(&self, frame: ChromeBrowserFrame);
+    /// Delivers a JPEG still or thumbnail.
+    fn on_still(&self, still: StillImage);
+    /// Reports that the remote tab ended.
+    fn on_closed(&self, reason: Option<RemoteTabClosedReason>);
+    /// Delivers a user-facing or diagnostic notice.
+    fn on_notice(&self, notice: RemoteBrowserNotice);
+    /// Delivers copied or cut page text for the local clipboard.
+    fn on_clipboard(&self, op: RemoteEditOp, text: String);
 }
 
 impl From<wire::ControlState> for RemoteBrowserControl {
@@ -143,7 +337,6 @@ impl From<wire::ControlState> for RemoteBrowserControl {
             holder: match control.holder {
                 None => ControlHolder::Nobody,
                 Some(wire::Holder::This) => ControlHolder::This,
-                // An unknown holder is never this connection.
                 Some(wire::Holder::Other | wire::Holder::Unknown { .. }) => ControlHolder::Other,
             },
             user_id: control.user_id,
@@ -151,37 +344,10 @@ impl From<wire::ControlState> for RemoteBrowserControl {
             agent: control.agent.and_then(|agent| match agent {
                 wire::AgentActivity::Active => Some(RemoteBrowserAgentActivity::Active),
                 wire::AgentActivity::Idle => Some(RemoteBrowserAgentActivity::Idle),
-                // A newer host's activity this client does not know shows no badge.
                 wire::AgentActivity::Unknown { .. } => None,
             }),
         }
     }
-}
-
-/// The cursor to draw locally.
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct RemoteBrowserCursor {
-    /// A CSS `cursor` keyword; unknown ones are already mapped to `default`.
-    pub keyword: String,
-    /// The image when `keyword` is `custom`.
-    pub custom: Option<RemoteCursorImage>,
-}
-
-mirror_enum! {
-    /// The focused field's keyboard mode.
-    pub enum TextInputKind <= wire::TextInputMode {
-        None, Text, Tel, Url, Email, Numeric, Decimal, Search;
-        fallback: Text
-    }
-}
-
-/// Text input state.
-#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
-pub struct RemoteBrowserTextInput {
-    /// Keyboard mode.
-    pub mode: TextInputKind,
-    /// Caret position.
-    pub caret: Option<RemoteRect>,
 }
 
 impl From<wire::TextInputUpdate> for RemoteBrowserTextInput {
@@ -191,105 +357,6 @@ impl From<wire::TextInputUpdate> for RemoteBrowserTextInput {
             caret: input.caret_rect,
         }
     }
-}
-
-/// Whose viewport is applied (protocol v1.1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum RemoteViewportScope {
-    /// The tab's own, the agent's (also any value newer than this client).
-    Tab,
-    /// The controlling user's; the agent's comes back when control does.
-    Control,
-}
-
-mirror_enum! {
-    /// Mobile emulation (protocol v1.1).
-    pub enum RemoteMobileEmulation <=> wire::MobileEmulation {
-        Off, Layout, Site;
-        fallback: Off
-    }
-}
-
-/// The viewport this client wants while it holds control (protocol v1.1).
-#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
-pub struct RemoteViewportRequest {
-    /// The viewport.
-    pub viewport: RemoteViewport,
-    /// Mobile emulation.
-    pub mobile: RemoteMobileEmulation,
-}
-
-/// The protocol v1.1 features the host announced.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Record)]
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "one flag per independent protocol feature"
-)]
-pub struct RemoteBrowserCapabilities {
-    /// Control-scoped viewports that the agent gets back.
-    pub viewport_scope: bool,
-    /// Mobile layout and user agent.
-    pub mobile_emulation: bool,
-    /// Copy, cut, paste and the other edit commands.
-    pub edit: bool,
-    /// Selection reports.
-    pub selection: bool,
-    /// Scroll reports.
-    pub scroll_metrics: bool,
-    /// Touch events.
-    pub touch: bool,
-}
-
-mirror_enum! {
-    /// An edit command (protocol v1.1).
-    pub enum RemoteEditOp => wire::EditOp { Copy, Cut, Paste, SelectAll, Undo, Redo, Delete }
-}
-
-mirror_enum! {
-    /// A touch point's phase (protocol v1.1).
-    pub enum TouchKind => wire::TouchKind { Start, Move, End, Cancel }
-}
-
-/// One touch point in viewport CSS px (protocol v1.1).
-#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
-pub struct TouchInput {
-    /// Phase.
-    pub kind: TouchKind,
-    /// Stable per finger.
-    pub id: u32,
-    /// X.
-    pub x: f64,
-    /// Y.
-    pub y: f64,
-    /// Contact radius, CSS px.
-    pub radius: Option<f64>,
-    /// Pressure, 0–1.
-    pub pressure: Option<f64>,
-    /// Modifier bits.
-    pub modifiers: u32,
-}
-
-mirror_enum! {
-    /// Encode quality.
-    pub enum StreamQuality <=> wire::Quality { Low, Medium, High; fallback: Medium }
-}
-
-mirror_enum! {
-    /// Stream codec preference.
-    pub enum StreamCodec <=> wire::CodecPreference { Auto, H264, Jpeg; fallback: Auto }
-}
-
-/// Effective stream settings.
-#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
-pub struct RemoteBrowserSettings {
-    /// Frame-rate cap.
-    pub max_fps: u32,
-    /// Quality.
-    pub quality: StreamQuality,
-    /// Encode scale, 0.25–1.
-    pub scale: f64,
-    /// Codec.
-    pub codec: StreamCodec,
 }
 
 impl From<wire::Settings> for RemoteBrowserSettings {
@@ -303,21 +370,6 @@ impl From<wire::Settings> for RemoteBrowserSettings {
     }
 }
 
-/// Settings to change; `None` fields stay as they are.
-#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
-pub struct RemoteBrowserSettingsUpdate {
-    /// Frame-rate cap (control mode).
-    pub max_fps: Option<u32>,
-    /// Quality (control mode).
-    pub quality: Option<StreamQuality>,
-    /// Encode scale (control mode).
-    pub scale: Option<f64>,
-    /// Codec (control mode).
-    pub codec: Option<StreamCodec>,
-    /// Per-connection stats for a debug HUD (any mode).
-    pub stats: Option<bool>,
-}
-
 impl From<RemoteBrowserSettingsUpdate> for wire::SettingsUpdate {
     fn from(update: RemoteBrowserSettingsUpdate) -> Self {
         Self {
@@ -328,93 +380,6 @@ impl From<RemoteBrowserSettingsUpdate> for wire::SettingsUpdate {
             stats: update.stats,
         }
     }
-}
-
-/// A failure that stops the attach until it is started again.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum RemoteBrowserFailure {
-    /// Sign in again.
-    AuthenticationRequired {
-        /// Detail.
-        detail: String,
-    },
-    /// Not allowed to attach in `mode`; after a denied `Control`, a `View` attach may work.
-    AccessDenied {
-        /// Detail.
-        detail: String,
-        /// The denied mode.
-        mode: RemoteBrowserMode,
-    },
-    /// The server's relay failed.
-    ServerError {
-        /// The reason.
-        reason: String,
-    },
-    /// No server replica could reach the tab's host.
-    WrongReplica,
-    /// The host speaks another protocol version: update the app or the host.
-    ProtocolUnsupported {
-        /// Detail.
-        detail: String,
-    },
-    /// One side broke the protocol.
-    ProtocolViolation {
-        /// The close code.
-        code: u16,
-        /// The reason.
-        reason: String,
-    },
-    /// The reconnect budget ran out; foreground or start again to retry.
-    ReconnectBudgetExhausted {
-        /// Why the last attempt ended.
-        last: CoreError,
-        /// Attempts made.
-        attempts: u32,
-    },
-    /// A failure retrying cannot fix.
-    Unrecoverable {
-        /// Why.
-        error: CoreError,
-    },
-}
-
-/// The attach connection state.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum RemoteBrowserConnection {
-    /// Never started.
-    Idle,
-    /// The first attempt is in flight.
-    Connecting,
-    /// Streaming.
-    Attached {
-        /// The mode the host granted.
-        mode: RemoteBrowserMode,
-    },
-    /// The connection was lost; another attempt is pending or in flight.
-    Reconnecting {
-        /// Why the last attempt ended.
-        reason: CoreError,
-        /// Consecutive failed attempts.
-        failures: u32,
-        /// The wait before the next attempt, in ms.
-        delay_ms: u64,
-    },
-    /// Ended on purpose.
-    Closed {
-        /// Why.
-        reason: RemoteBrowserClosedReason,
-    },
-    /// Stopped by the app.
-    Stopped,
-    /// A failure.
-    Failed {
-        /// The failure.
-        failure: RemoteBrowserFailure,
-        /// For display.
-        message: String,
-        /// The user must sign in again.
-        requires_sign_in: bool,
-    },
 }
 
 impl From<core::ConnectionState> for RemoteBrowserConnection {
@@ -474,271 +439,75 @@ fn failure(error: core::AttachFailure) -> RemoteBrowserFailure {
     }
 }
 
-/// A direct Sandbox viewer. Only a session identifier crosses the phone relay.
-#[uniffi::export(with_foreign)]
-pub trait SandboxChromeTransport: Send + Sync {
-    /// Starts resolving the authenticated session and opening its private Chrome stream.
-    ///
-    /// # Errors
-    ///
-    /// The host transport is unavailable.
-    fn open_sandbox_chrome(
-        &self,
-        session_id: String,
-        account_id: String,
-        sink: Arc<crate::host::MessageSink>,
-    ) -> Result<Arc<dyn crate::host::WebSocketHandle>, crate::http::TransportError>;
+impl From<omnigent_core::reducer::BrowserActionRequest> for BrowserActionRequest {
+    fn from(request: omnigent_core::reducer::BrowserActionRequest) -> Self {
+        Self {
+            args_json: Value::Object(request.args).to_string(),
+            session_id: request.session_id,
+            action_id: request.action_id,
+            action: request.action,
+        }
+    }
 }
 
-/// A self-contained frame from headless Chrome.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ChromeBrowserFrame {
-    /// CSS width.
-    pub width: u32,
-    /// CSS height.
-    pub height: u32,
-    /// Encoded JPEG.
-    pub jpeg: Vec<u8>,
+export_fns! {
+    /// Returns the attach mode allowed for `permission_level`.
+    const fn remote_browser_mode(permission_level: Option<i64>) -> RemoteBrowserMode => {
+        if omnigent_core::terminal::can_type(permission_level) {
+            RemoteBrowserMode::Control
+        } else {
+            RemoteBrowserMode::View
+        }
+    };
+    /// Maps a macOS virtual key code to its DOM `code`.
+    fn dom_code_for_mac_key_code(key_code: u16) -> Option<String>
+        => core::keymap::dom_code_for_mac(key_code).map(str::to_owned);
+    /// Maps a USB HID keyboard usage to its DOM `code`.
+    fn dom_code_for_hid_usage(usage: u32) -> Option<String>
+        => core::keymap::dom_code_for_hid(usage).map(str::to_owned);
 }
-
-/// Everything the tab view shows, sent whole on every change.
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct RemoteBrowserSnapshot {
-    /// Page controls on the session-scoped Chrome stream.
-    pub chrome: Option<ChromeBrowserState>,
-    /// The connection.
-    pub connection: RemoteBrowserConnection,
-    /// The mode the host granted, once attached.
-    pub mode: Option<RemoteBrowserMode>,
-    /// The tab's profile.
-    pub profile: Option<String>,
-    /// The host build.
-    pub host_version: Option<String>,
-    /// Navigation.
-    pub nav: Option<RemoteBrowserNav>,
-    /// Control ownership.
-    pub control: Option<RemoteBrowserControl>,
-    /// The user asked for control and has not handed it back (it is re-taken after a
-    /// reconnect during the host's grace period).
-    pub wants_control: bool,
-    /// The cursor.
-    pub cursor: RemoteBrowserCursor,
-    /// Text input.
-    pub text_input: RemoteBrowserTextInput,
-    /// The viewport.
-    pub viewport: Option<RemoteViewport>,
-    /// Whose viewport is applied.
-    pub viewport_scope: RemoteViewportScope,
-    /// Mobile emulation.
-    pub mobile: RemoteMobileEmulation,
-    /// The agent's viewport while the controlling user's is applied.
-    pub agent_viewport: Option<RemoteViewport>,
-    /// The page's selection or caret, while reported.
-    pub selection: Option<RemoteSelection>,
-    /// The page's scroll metrics, while reported.
-    pub scroll: Option<RemoteScrollMetrics>,
-    /// The protocol v1.1 features the host announced.
-    pub capabilities: RemoteBrowserCapabilities,
-    /// Stream codecs the current host advertised.
-    pub codecs: Vec<String>,
-    /// Effective settings.
-    pub settings: Option<RemoteBrowserSettings>,
-    /// The latest stats, while requested.
-    pub stats: Option<RemoteBrowserStats>,
-    /// Open JS dialogs, oldest first.
-    pub dialogs: Vec<RemoteBrowserDialog>,
-}
-
-mirror_enum! {
-    /// Which JPEG.
-    pub enum StillKind => wire::StillKind { Still, Thumbnail }
-}
-
-/// A JPEG from the host.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct StillImage {
-    /// Still or thumbnail.
-    pub kind: StillKind,
-    /// Host capture time, µs.
-    pub pts_us: u64,
-    /// The JPEG.
-    pub jpeg: Vec<u8>,
-}
-
-mirror_enum! {
-    /// Why the renderer asks for a keyframe.
-    pub enum KeyframeReason => wire::KeyframeReason { DecoderError, Flush, Gap, User }
-}
-
-mirror_enum! {
-    /// A mouse event's kind.
-    pub enum MouseKind => wire::MouseKind { Move, Down, Up, Wheel, Leave }
-}
-
-mirror_enum! {
-    /// A mouse button.
-    pub enum MouseButton => wire::MouseButton { Left, Middle, Right }
-}
-
-/// Mouse input in viewport CSS px. `modifiers` uses the protocol bits: 1 shift, 2 ctrl, 4 alt,
-/// 8 meta, 16 caps lock, 32 num lock, 64/128/256 left/middle/right button down.
-#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
-pub struct MouseInput {
-    /// Kind.
-    pub kind: MouseKind,
-    /// X.
-    pub x: f64,
-    /// Y.
-    pub y: f64,
-    /// Button, required for `Down` and `Up`.
-    pub button: Option<MouseButton>,
-    /// Click count 1–3 for `Down` and `Up`; ignored otherwise.
-    pub clicks: u8,
-    /// Modifier and button bits.
-    pub modifiers: u32,
-    /// Wheel x delta, CSS px.
-    pub dx: f64,
-    /// Wheel y delta, CSS px; positive scrolls the content down.
-    pub dy: f64,
-}
-
-mirror_enum! {
-    /// A key event's kind.
-    pub enum KeyKind => wire::KeyKind { RawKeyDown, KeyUp, Char }
-}
-
-/// Key input. Rust resolves the DOM `code` from `code`, else `mac_key_code`, else `hid_usage`,
-/// and replaces an unusable `key` (empty, a control or function-key character) with the named
-/// key.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KeyInput {
-    /// Kind.
-    pub kind: KeyKind,
-    /// `NSEvent.keyCode` (macOS).
-    pub mac_key_code: Option<u16>,
-    /// `UIKey.keyCode` HID usage (iOS hardware keyboards).
-    pub hid_usage: Option<u32>,
-    /// A DOM `code`, when already known.
-    pub code: Option<String>,
-    /// DOM `key` (for example `charactersIgnoringModifiers`).
-    pub key: String,
-    /// Text to insert, required for `Char`.
-    pub text: Option<String>,
-    /// Modifier bits.
-    pub modifiers: u32,
-    /// Auto-repeat.
-    pub repeat: bool,
-}
-
-mirror_enum! {
-    /// An IME operation.
-    pub enum ImeOp => wire::ImeOp { SetComposition, Commit, Finish, Cancel }
-}
-
-/// IME input.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ImeInput {
-    /// Operation.
-    pub op: ImeOp,
-    /// Marked or committed text (required for `SetComposition` and `Commit`).
-    pub text: Option<String>,
-    /// Selection within `text`.
-    pub selection: Option<ImeRange>,
-    /// Range of the field to replace.
-    pub replacement: Option<ImeRange>,
-}
-
-mirror_enum! {
-    /// A navigation command.
-    pub enum NavOp => wire::NavOp { Navigate, Back, Forward, Reload, Stop }
-}
-
-/// The DOM `code` of a macOS virtual key code.
-#[must_use]
-#[uniffi::export]
-pub fn dom_code_for_mac_key_code(key_code: u16) -> Option<String> {
-    core::keymap::dom_code_for_mac(key_code).map(str::to_owned)
-}
-
-/// The DOM `code` of a USB HID keyboard usage (bare id or `0x0007_xxxx`).
-#[must_use]
-#[uniffi::export]
-pub fn dom_code_for_hid_usage(usage: u32) -> Option<String> {
-    core::keymap::dom_code_for_hid(usage).map(str::to_owned)
-}
-
-/// A notice from an attach.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct RemoteBrowserNotice {
-    /// Plain-language text when `user_facing`, else a diagnostic for the log.
-    pub message: String,
-    /// Something the user can act on (a page that failed to load, a read-only view, an
-    /// unsupported action); everything else belongs in the log only.
-    pub user_facing: bool,
-}
-
-/// Receives one attach's output on background threads. `on_state`, `on_still`, `on_closed`
-/// and `on_notice` arrive in order; `on_video` runs on its own task, in order among video
-/// frames. Implementations must return quickly and hop to their own executor.
-#[uniffi::export(with_foreign)]
-pub trait RemoteBrowserListener: Send + Sync {
-    /// The connection or tab state changed.
-    fn on_state(&self, snapshot: RemoteBrowserSnapshot);
-    /// A video frame to decode.
-    fn on_video(&self, frame: VideoFrame);
-    /// A Chrome frame. A slow decoder may skip directly to the newest one.
-    fn on_chrome_frame(&self, frame: ChromeBrowserFrame);
-    /// A JPEG still or thumbnail.
-    fn on_still(&self, still: StillImage);
-    /// The tab ended (after `on_state` reports `Closed`).
-    fn on_closed(&self, reason: Option<RemoteTabClosedReason>);
-    /// Something to show or log: unknown or malformed frames, host errors, dropped input.
-    fn on_notice(&self, notice: RemoteBrowserNotice);
-    /// Text the page copied or cut, for the local pasteboard (protocol v1.1).
-    fn on_clipboard(&self, op: RemoteEditOp, text: String);
-}
-
-#[path = "remote_browser_driver.rs"]
-mod driver;
-
-pub use driver::RemoteBrowserDriver;
 
 session_methods! {
-    /// Every remote browser tab of `session_id`, oldest first.
-    async fn list_remote_browsers(session_id: String) -> Vec<RemoteBrowserTab>
-        => err(remote_browser_error) |s| s.list_remote_browsers(&session_id);
-    /// Opens a remote browser tab at `url` (or a blank page) in `profile` (or `default`).
-    async fn create_remote_browser(
-        session_id: String,
-        url: Option<String>,
-        profile: Option<String>,
-    ) -> RemoteBrowserTab
-        => err(remote_browser_error) |s| s.create_remote_browser(&session_id, url.as_deref(), profile.as_deref());
-    /// The browser profiles on `session_id`'s machine (`default` only on older servers).
-    async fn list_remote_browser_profiles(session_id: String) -> Vec<RemoteBrowserProfile>
-        => err(remote_browser_error) |s| s.list_remote_browser_profiles(&session_id);
-    /// Whether the server offers remote browser tabs.
-    async fn remote_browsers_offered() -> bool => |s| s.remote_browsers_offered();
-    /// The server's preferred remote browser protocol, if supported.
-    async fn remote_browser_backend() -> Option<RemoteBrowserBackend> => |s| s.remote_browser_backend();
-    /// Online managed hosts, for the Sandbox browser option.
-    async fn sandbox_chrome_host_ids(provider: String) -> Vec<String>
-        => |s| s.sandbox_chrome_host_ids(&provider);
-    /// Check the session and resolve its Sandbox on the authenticated Mac before each launch.
-    async fn sandbox_chrome_host(
-        session_id: String,
-        account_id: String,
-        provider: String,
-    ) -> Option<String> => |s| s.sandbox_chrome_host(&session_id, &account_id, &provider);
+    /// Lists remote browser tabs for `session_id`.
+    fwd list_remote_browsers(session_id: String = r) -> Vec<RemoteBrowserTab> => err(remote_browser_error);
+    /// Opens a remote browser tab in `session_id`.
+    fwd create_remote_browser(
+        session_id: String = r,
+        url: Option<String> = d,
+        profile: Option<String> = d,
+    ) -> RemoteBrowserTab => err(remote_browser_error);
+    /// Lists browser profiles available on `session_id`'s host.
+    fwd list_remote_browser_profiles(session_id: String = r) -> Vec<RemoteBrowserProfile>
+        => err(remote_browser_error);
+    /// Returns whether the server offers remote browser tabs.
+    fwd remote_browsers_offered() -> bool;
+    /// Returns the server's preferred remote browser backend.
+    fwd remote_browser_backend() -> Option<RemoteBrowserBackend>;
+    /// Lists online managed host ids for Sandbox Chrome.
+    fwd sandbox_chrome_host_ids(provider: String = r) -> Vec<String>;
+    /// Resolves the Sandbox Chrome host for `session_id`.
+    fwd sandbox_chrome_host(
+        session_id: String = r,
+        account_id: String = r,
+        provider: String = r,
+    ) -> Option<String>;
+    /// Claims an agent browser action for `session_id`.
+    fwd claim_browser_action(session_id: String = r, action_id: String = r) -> BrowserActionClaim;
+    /// Configures legacy native browser relay advertisement.
+    fn set_native_browser_relay(advanced: bool) -> () => |s| s.set_native_browser_relay(advanced);
+    /// Reads the browser target label of `session_id`.
+    fwd browser_target(session_id: String = r) -> BrowserTarget;
+    /// Sets the browser target of `session_id`.
+    fwd set_browser_target(session_id: String = r, target: BrowserTarget) -> ();
 }
 
 #[uniffi::export]
 impl ClientCore {
-    /// Closes a remote browser tab. Returns `false` when it was already gone.
+    /// Closes a remote browser tab; returns `false` if already gone.
     ///
     /// # Errors
     ///
-    /// [`CoreError::RemoteBrowser`].
+    /// Returns [`CoreError::RemoteBrowser`].
     pub async fn delete_remote_browser(
         &self,
         session_id: String,
@@ -751,7 +520,7 @@ impl ClientCore {
             .map_err(remote_browser_error)
     }
 
-    /// A private, session-scoped Sandbox Chrome viewer.
+    /// Creates a private Sandbox Chrome attach driver.
     pub fn sandbox_chrome_attach(
         &self,
         session_id: String,
@@ -768,7 +537,7 @@ impl ClientCore {
         )
     }
 
-    /// A session's Chrome viewer, idle until `start`.
+    /// Creates a session-scoped Chrome attach driver.
     pub fn chrome_browser_attach(
         &self,
         session_id: String,
@@ -779,8 +548,7 @@ impl ClientCore {
         self.browser_driver(session_id, None, mode, host_id, None, listener)
     }
 
-    /// An attach driver for `tab_id` of `session_id`, idle until `start`. `host_id` routes the
-    /// socket on sharded deployments.
+    /// Creates a tab-scoped remote browser attach driver.
     pub fn remote_browser_attach(
         &self,
         session_id: String,
@@ -790,6 +558,69 @@ impl ClientCore {
         listener: Arc<dyn RemoteBrowserListener>,
     ) -> Arc<RemoteBrowserDriver> {
         self.browser_driver(session_id, Some(tab_id), mode, host_id, None, listener)
+    }
+
+    /// Returns why an advanced browser relay tool is refused, if blocked.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Decode`] or [`CoreError::Session`].
+    pub async fn browser_relay_refusal(
+        &self,
+        session_id: String,
+        action: String,
+        args_json: String,
+        advanced_enabled: bool,
+    ) -> Result<Option<String>, CoreError> {
+        let args = serde_json::from_str(&args_json).map_err(|error| CoreError::Decode {
+            message: error.to_string(),
+        })?;
+        self.sessions()
+            .browser_relay_refusal(&session_id, &action, &args, advanced_enabled)
+            .await
+            .map_err(CoreError::from)
+    }
+
+    /// Posts the JSON result object for a claimed browser action.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Decode`] or [`CoreError::Session`].
+    pub async fn post_browser_action_result(
+        &self,
+        session_id: String,
+        action_id: String,
+        claim_token: String,
+        result_json: String,
+    ) -> Result<BrowserActionDelivery, CoreError> {
+        let result: Value =
+            serde_json::from_str(&result_json).map_err(|error| CoreError::Decode {
+                message: format!("browser action result: {error}"),
+            })?;
+        if !result.is_object() {
+            return Err(CoreError::Decode {
+                message: "browser action result: not a JSON object".to_owned(),
+            });
+        }
+        self.sessions()
+            .post_browser_action_result(&session_id, &action_id, &claim_token, result)
+            .await
+            .map_err(CoreError::from)
+    }
+
+    /// Builds the WebSocket upgrade request for the agent `DevTools` tunnel.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::RemoteBrowser`].
+    pub fn browser_devtools_tunnel_request(
+        &self,
+        session_id: String,
+        ticket: String,
+    ) -> Result<HttpRequest, CoreError> {
+        self.sessions()
+            .browser_devtools_tunnel_request(&session_id, &ticket)
+            .map_err(remote_browser_error)
     }
 }
 

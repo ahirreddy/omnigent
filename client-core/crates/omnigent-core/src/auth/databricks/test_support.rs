@@ -64,30 +64,24 @@ pub(super) fn tokens(
     }
 }
 
-/// A discovery document that confirms `issuer`.
 pub(super) fn discovery_body(issuer: &str) -> String {
-    serde_json::json!({"issuer": issuer, "token_endpoint": format!("{issuer}/v1/token")})
-        .to_string()
+    format!(r#"{{"issuer":"{issuer}","token_endpoint":"{issuer}/v1/token"}}"#)
 }
 
-/// The decoded form fields of a token request.
 pub(super) fn form_fields(request: &HttpRequest) -> BTreeMap<String, String> {
-    query::items(&body_text(request))
-        .unwrap()
-        .into_iter()
-        .map(|item| (item.name, item.value.unwrap()))
-        .collect()
+    let mut out = BTreeMap::new();
+    for item in query::items(&body_text(request)).unwrap() {
+        out.insert(item.name, item.value.unwrap());
+    }
+    out
 }
 
-/// Where a driven lookup stopped.
 #[derive(Debug)]
 pub(super) enum Driven {
     Ready(Option<DatabricksTokens>),
     Waiting(WaiterId),
 }
 
-/// Drives a [`TokenManager`] the way a host would, against an in-memory store, with refreshes
-/// answered explicitly by the test (or automatically from `auto_refresh`).
 #[derive(Debug)]
 pub(super) struct TokenHarness {
     pub(super) manager: TokenManager,
@@ -114,22 +108,18 @@ impl TokenHarness {
         }
     }
 
-    /// A fresh manager over the same store, as after an app restart.
     pub(super) fn with_new_manager(&self) -> Self {
         Self::with_store(Rc::clone(&self.store), self.now_ms)
     }
 
-    /// Writes a record directly, bypassing the manager.
     pub(super) fn put(&self, scope: &CredentialScope, tokens: &DatabricksTokens) {
-        self.store
-            .insert(&scope.store_key(), &encode_record(tokens).unwrap());
+        let bytes = encode_record(tokens).unwrap();
+        self.store.insert(&scope.store_key(), &bytes);
     }
 
-    /// The decoded record in the store.
     pub(super) fn stored(&self, scope: &CredentialScope) -> Option<DatabricksTokens> {
-        self.store
-            .value(&scope.store_key())
-            .map(|bytes| decode_record(&bytes).unwrap())
+        let bytes = self.store.value(&scope.store_key())?;
+        Some(decode_record(&bytes).unwrap())
     }
 
     pub(super) fn perform(&self, write: &StoreWrite) -> Result<(), SecureStoreError> {
@@ -140,17 +130,18 @@ impl TokenHarness {
     }
 
     fn record(&mut self, completions: Vec<WaiterCompletion>) {
-        for completion in completions {
-            assert!(
-                self.completions
-                    .insert(completion.waiter, completion.result)
-                    .is_none(),
-                "a waiter is answered once"
-            );
+        for item in completions {
+            let prev = self.completions.insert(item.waiter, item.result);
+            assert!(prev.is_none(), "waiter answered once");
         }
     }
 
-    /// Runs a lookup until it has an answer or must wait.
+    fn finish_write(&mut self, write: &StoreWrite) -> Result<(), DatabricksError> {
+        let outcome = self.manager.write_finished(write.id, self.perform(write));
+        self.record(outcome.completions);
+        outcome.result
+    }
+
     pub(super) fn drive(
         &mut self,
         scope: &CredentialScope,
@@ -160,10 +151,7 @@ impl TokenHarness {
         loop {
             step = match step {
                 LookupStep::Write(write) => {
-                    let result = self.perform(&write);
-                    let outcome = self.manager.write_finished(write.id, result);
-                    self.record(outcome.completions);
-                    outcome.result?;
+                    self.finish_write(&write)?;
                     self.manager.lookup(scope, mode.clone())
                 }
                 LookupStep::Load(ticket) => {
@@ -180,7 +168,6 @@ impl TokenHarness {
         }
     }
 
-    /// A lookup that must stop at a shared refresh; returns the caller's waiter.
     pub(super) fn begin(&mut self, scope: &CredentialScope) -> WaiterId {
         match self.drive(scope, &LookupMode::Cached) {
             Ok(Driven::Waiting(waiter)) => waiter,
@@ -188,19 +175,6 @@ impl TokenHarness {
         }
     }
 
-    fn complete(
-        &mut self,
-        scope: &CredentialScope,
-        mode: &LookupMode,
-    ) -> Result<Option<DatabricksTokens>, DatabricksError> {
-        let auto = self.auto_refresh.clone();
-        self.complete_with(scope, mode, |_| {
-            auto.clone()
-                .unwrap_or_else(|| panic!("lookup needs a refresh but none is scripted"))
-        })
-    }
-
-    /// Runs a lookup to its answer, sending any refresh it starts through `refresh`.
     pub(super) fn complete_with(
         &mut self,
         scope: &CredentialScope,
@@ -210,33 +184,32 @@ impl TokenHarness {
         match self.drive(scope, mode)? {
             Driven::Ready(tokens) => Ok(tokens),
             Driven::Waiting(waiter) => {
-                let index = self.refreshes.len() - 1;
-                let result = refresh(&self.refreshes[index]);
-                self.finish_refresh(index, result);
-                self.result(waiter)
-                    .unwrap_or_else(|| panic!("waiter {waiter:?} was not answered"))
+                let idx = self.refreshes.len() - 1;
+                let res = refresh(&self.refreshes[idx]);
+                self.finish_refresh(idx, res);
+                self.result(waiter).expect("waiter was not answered")
             }
         }
     }
 
-    /// `tokens(for:)`.
     pub(super) fn tokens(
         &mut self,
         scope: &CredentialScope,
     ) -> Result<Option<DatabricksTokens>, DatabricksError> {
-        self.complete(scope, &LookupMode::Cached)
+        let auto = self.auto_refresh.clone();
+        self.complete_with(scope, &LookupMode::Cached, |_| auto.expect("no auto"))
     }
 
-    /// `refresh(rejected:for:)`.
     pub(super) fn refresh_rejected(
         &mut self,
         scope: &CredentialScope,
         rejected: &DatabricksTokens,
     ) -> Result<Option<DatabricksTokens>, DatabricksError> {
-        self.complete(scope, &LookupMode::Rejected(rejected.clone()))
+        let auto = self.auto_refresh.clone();
+        let mode = LookupMode::Rejected(rejected.clone());
+        self.complete_with(scope, &mode, |_| auto.expect("no auto"))
     }
 
-    /// Answers the `index`th refresh the harness saw.
     pub(super) fn finish_refresh(
         &mut self,
         index: usize,
@@ -245,8 +218,7 @@ impl TokenHarness {
         let id = self.refreshes[index].id;
         match self.manager.refresh_finished(id, result) {
             RefreshStep::Persist(write) => {
-                let result = self.perform(&write);
-                let outcome = self.manager.write_finished(write.id, result);
+                let outcome = self.manager.write_finished(write.id, self.perform(&write));
                 self.record(outcome.completions);
             }
             RefreshStep::Completed(completions) => self.record(completions),
@@ -263,10 +235,7 @@ impl TokenHarness {
 
     fn apply(&mut self, mutation: super::token_manager::Mutation) -> Result<(), DatabricksError> {
         self.record(mutation.cancelled);
-        let result = self.perform(&mutation.write);
-        let outcome = self.manager.write_finished(mutation.write.id, result);
-        self.record(outcome.completions);
-        outcome.result
+        self.finish_write(&mutation.write)
     }
 
     pub(super) fn save(
@@ -292,7 +261,6 @@ impl TokenHarness {
         self.apply(mutation)
     }
 
-    /// `isCurrent(_:for:)`.
     pub(super) fn is_current(
         &self,
         scope: &CredentialScope,

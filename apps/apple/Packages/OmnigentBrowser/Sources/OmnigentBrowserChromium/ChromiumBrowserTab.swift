@@ -5,8 +5,6 @@
   internal import OmnigentWebLayer
   internal import PDFKit
 
-  /// A `BrowserTab` over one `WebView`. Prompts, popups and downloads from the web layer are
-  /// mapped to the engine-neutral types in `ChromiumBrowserTab+Prompts.swift`.
   final class ChromiumBrowserTab: BrowserTab {
     let engineKind = BrowserEngineKind.chromium
     let profile: BrowserProfile
@@ -16,9 +14,7 @@
     let keyboardView: BrowserPlatformView
     weak var delegate: (any BrowserTabDelegate)?
     private(set) weak var engine: ChromiumBrowserEngine?
-    /// Web-layer prompt ID to the engine-neutral prompt handed to the delegate.
     var prompts: [UInt64: BrowserPrompt] = [:]
-    /// The web view's error that `state.lastError` last took.
     private var syncedWebViewError: WebLayerError?
     private(set) lazy var agentInput: any BrowserAgentInput = ChromiumAgentInput(webView: webView)
 
@@ -55,41 +51,54 @@
     func reload() { webView.reload() }
     func stopLoading() { webView.stopLoading() }
 
-    func evaluateJavaScript(_ script: String) async throws(BrowserError) -> BrowserScriptValue {
+    static func mappingErrors<Value>(_ body: () throws -> Value) throws(BrowserError) -> Value {
       do {
-        return Self.convert(try await webView.evaluateJavaScript(script))
+        return try body()
+      } catch let error as WebLayerError {
+        throw convert(error)
+      } catch let error as BrowserError {
+        throw error
       } catch {
-        throw Self.convert(error)
+        throw .notAllowed(error.localizedDescription)
       }
     }
 
-    func takeSnapshotPNG() async throws(BrowserError) -> Data {
+    static func mappingAsyncErrors<Value>(_ body: () async throws -> Value)
+      async throws(BrowserError) -> Value
+    {
       do {
-        return try await webView.snapshotPNG()
+        return try await body()
+      } catch let error as WebLayerError {
+        throw convert(error)
+      } catch let error as BrowserError {
+        throw error
       } catch {
-        throw Self.convert(error)
+        throw .notAllowed(error.localizedDescription)
       }
+    }
+
+    func evaluateJavaScript(_ script: String) async throws(BrowserError) -> BrowserScriptValue {
+      Self.convert(
+        try await Self.mappingAsyncErrors { try await webView.evaluateJavaScript(script) })
+    }
+
+    func takeSnapshotPNG() async throws(BrowserError) -> Data {
+      try await Self.mappingAsyncErrors { try await webView.snapshotPNG() }
     }
 
     func find(_ text: String, forward: Bool, caseSensitive: Bool) async throws(BrowserError)
       -> BrowserFindResult
     {
-      do {
-        let result = try await webView.find(text, forward: forward, caseSensitive: caseSensitive)
-        return BrowserFindResult(
-          matchFound: result.matchFound, matchCount: result.matchCount,
-          activeMatch: result.activeMatch)
-      } catch {
-        throw Self.convert(error)
+      let result = try await Self.mappingAsyncErrors {
+        try await webView.find(text, forward: forward, caseSensitive: caseSensitive)
       }
+      return BrowserFindResult(
+        matchFound: result.matchFound, matchCount: result.matchCount,
+        activeMatch: result.activeMatch)
     }
 
     func showDevTools() throws(BrowserError) {
-      do {
-        try webView.showDevTools()
-      } catch {
-        throw Self.convert(error)
-      }
+      try Self.mappingErrors { try webView.showDevTools() }
     }
 
     func close() {
@@ -150,7 +159,6 @@
       engineError(error) ?? policyError(error) ?? pageError(error)
     }
 
-    /// Blocks by the tab's policies and answers to finished prompts; nil for anything else.
     private static func policyError(_ error: WebLayerError) -> BrowserError? {
       switch error {
       case .navigationBlocked(let url, let reason): .navigationBlocked(url: url, reason: reason)
@@ -160,23 +168,17 @@
       }
     }
 
-    /// Host and engine lifecycle failures; nil for page-level errors.
     private static func engineError(_ error: WebLayerError) -> BrowserError? {
       let reason = error.localizedDescription
       switch error {
-      case .hostNotBundled:
-        return .engineNotBundled(.chromium, reason: reason)
+      case .hostNotBundled: return .engineNotBundled(.chromium, reason: reason)
       case .launchFailed, .channelFailed, .handshakeFailed, .protocolMismatch,
         .hostInitializationFailed, .hostTimedOut, .renderingUnavailable:
         return .engineFailedToStart(.chromium, reason: reason)
-      case .hostExited, .hostUnresponsive:
-        return .engineStopped(.chromium, reason: reason)
-      case .hostError, .invalidArgument:
-        return .engineError(.chromium, message: reason)
-      case .notReady:
-        return .tabNotReady
-      case .viewClosed:
-        return .tabClosed
+      case .hostExited, .hostUnresponsive: return .engineStopped(.chromium, reason: reason)
+      case .hostError, .invalidArgument: return .engineError(.chromium, message: reason)
+      case .notReady: return .tabNotReady
+      case .viewClosed: return .tabClosed
       default:
         return nil
       }
@@ -186,20 +188,14 @@
       switch error {
       case .navigationFailed(let url, let code, let message):
         .navigationFailed(url: url, code: code, message: message)
-      case .navigationCancelled(let url):
-        .navigationCancelled(url: url)
-      case .rendererTerminated(let message):
-        .contentProcessTerminated(reason: message)
-      case .scriptFailed(let message):
-        .scriptFailed(message: message)
-      case .unsupportedScriptResult(let type):
-        .unsupportedScriptResult(type)
+      case .navigationCancelled(let url): .navigationCancelled(url: url)
+      case .rendererTerminated(let message): .contentProcessTerminated(reason: message)
+      case .scriptFailed(let message): .scriptFailed(message: message)
+      case .unsupportedScriptResult(let type): .unsupportedScriptResult(type)
       case .devToolsFailed(let method, let message):
         .devToolsFailed(method: method, message: message)
-      case .snapshotFailed(let message):
-        .snapshotFailed(message)
-      case .downloadBlocked(let url):
-        .downloadsUnsupported(url: url)
+      case .snapshotFailed(let message): .snapshotFailed(message)
+      case .downloadBlocked(let url): .downloadsUnsupported(url: url)
       case .featureBlocked(let feature, let detail):
         .featureUnsupported(feature: "\(feature) (\(detail))", engine: .chromium)
       default:
@@ -208,8 +204,6 @@
     }
   }
 
-  /// Browsing state on Chromium, from protocol 1.2 hosts: favicons, audible state and mute,
-  /// history, hard reload. Print goes through a PDF, so no print UI opens in the host.
   extension ChromiumBrowserTab {
     func reload(ignoringCache: Bool) { webView.reload(ignoringCache: ignoringCache) }
 
@@ -246,12 +240,9 @@
       guard let window = platformView.window else {
         throw .printFailed("The page is not in a window.")
       }
-      let json: String
-      do {
-        json = try await webView.callDevToolsMethod(
+      let json = try await Self.mappingAsyncErrors {
+        try await webView.callDevToolsMethod(
           "Page.printToPDF", paramsJSON: #"{"printBackground":true}"#)
-      } catch {
-        throw Self.convert(error)
       }
       struct Result: Decodable { let data: String }
       let pdf: Data
@@ -269,9 +260,7 @@
       guard let document = PDFDocument(data: pdf),
         let operation = document.printOperation(
           for: NSPrintInfo.shared, scalingMode: .pageScaleNone, autoRotate: true)
-      else {
-        throw .printFailed("The page's PDF could not be prepared for printing.")
-      }
+      else { throw .printFailed("The page's PDF could not be prepared for printing.") }
       // coverage:off the print sheet; the flow testPrintShowsThePrintSheet prints with Chromium
       operation.jobTitle = webView.title
       operation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
@@ -280,31 +269,24 @@
 
     func viewSourceURL() throws(BrowserError) -> URL {
       guard let url = webView.url, let source = URL(string: "view-source:\(url.absoluteString)")
-      else {
-        throw .invalidURL("view-source")
-      }
+      else { throw .invalidURL("view-source") }
       return source
     }
 
-    /// The world isolated scripts run in, apart from the page's scripts.
     static let isolatedWorldName = "omnigent-design-tools"
 
     var evaluatesInIsolatedWorld: Bool { true }
 
-    /// Runs `script` in an isolated world DevTools makes for the page's document.
     func evaluateIsolatedJavaScript(_ script: String) async throws(BrowserError)
       -> BrowserScriptValue
     {
-      do {
-        return Self.convert(
-          try await webView.evaluateIsolatedJavaScript(script, worldName: Self.isolatedWorldName))
-      } catch {
-        throw Self.convert(error)
-      }
+      Self.convert(
+        try await Self.mappingAsyncErrors {
+          try await webView.evaluateIsolatedJavaScript(script, worldName: Self.isolatedWorldName)
+        })
     }
   }
 
-  /// Maps web-layer prompts, popups and downloads to the engine-neutral API.
   extension ChromiumBrowserTab: WebViewUIDelegate {
     func webView(_ webView: WebView, didRequest prompt: WebPrompt) {
       if case .contextMenu(let menu) = prompt {
@@ -316,7 +298,7 @@
       prompts[prompt.id] = mapped
       state.enqueue(mapped)
       guard let delegate else {
-        deny(mapped)
+        mapped.cancelOrDeny()
         state.report(
           .featureUnsupported(feature: "\(mapped.kindName) (no tab delegate)", engine: .chromium))
         return
@@ -357,23 +339,8 @@
         request.url, origin: request.origin, from: self, delegate: delegate)
     }
 
-    /// Finishes a prompt locally once it is answered.
     private func finished(_ id: UInt64) {
-      if let mapped = prompts.removeValue(forKey: id) {
-        state.remove(mapped.base)
-      }
-    }
-
-    private func deny(_ prompt: BrowserPrompt) {
-      switch prompt {
-      case .dialog(let dialog): dialog.cancel()
-      case .permission(let permission): permission.deny()
-      case .fileChooser(let chooser): chooser.cancel()
-      case .download(let download): download.cancel()
-      case .authentication(let auth): auth.cancel()
-      case .certificateError(let certificate): certificate.cancel()
-      case .color(let color): color.cancel()
-      }
+      if let mapped = prompts.removeValue(forKey: id) { state.remove(mapped.base) }
     }
 
     private func map(_ prompt: WebPrompt) -> BrowserPrompt? {
@@ -470,11 +437,7 @@
           url: request.url, suggestedName: request.suggestedName, destination: destination,
           engine: .chromium, totalBytes: request.totalBytes
         ) { () throws(BrowserError) in
-          do throws(WebLayerError) {
-            try webDownload.cancel()
-          } catch {
-            throw Self.convert(error)
-          }
+          try Self.mappingErrors { try webDownload.cancel() }
         }
         engine?.track(download, as: webDownload)
         delegate?.tab(self, didStart: download)
@@ -540,8 +503,6 @@
       ]
     }
 
-    /// Opens `url` in a new tab of this profile, without an opener. As in Chrome, the tab opens
-    /// in the background: this tab stays selected and keeps the keyboard.
     func openInNewTab(_ url: URL) {
       guard let engine else { return }
       let tab = engine.makeTab(profile: profile, initialURL: url)
@@ -572,7 +533,6 @@
     }
   }
 
-  /// `Target.getTargetInfo`'s reply, as far as the agent's DevTools proxy needs it.
   private struct TargetInfoReply: Decodable {
     let targetInfo: TargetInfo
   }
@@ -581,28 +541,20 @@
     let targetId: String
   }
 
-  /// Agent input on Chromium: the web layer's renderer-direct path.
   final class ChromiumAgentInput: BrowserAgentInput {
     weak var webView: WebView?
 
-    init(webView: WebView) {
-      self.webView = webView
-    }
+    init(webView: WebView) { self.webView = webView }
 
     var isRendererDirect: Bool { true }
     var needsHostWindow: Bool { false }
 
-    func holdForAgent(_ held: Bool) {
-      webView?.rendersOffscreen = held
-    }
+    func holdForAgent(_ held: Bool) { webView?.rendersOffscreen = held }
 
     func devToolsTargetID() async throws(BrowserError) -> String? {
       guard let webView else { throw .tabClosed }
-      let json: String
-      do {
-        json = try await webView.callDevToolsMethod("Target.getTargetInfo")
-      } catch {
-        throw ChromiumBrowserTab.convert(error)
+      let json = try await ChromiumBrowserTab.mappingAsyncErrors {
+        try await webView.callDevToolsMethod("Target.getTargetInfo")
       }
       do {
         return try JSONDecoder().decode(TargetInfoReply.self, from: Data(json.utf8)).targetInfo
@@ -624,32 +576,24 @@
       return webView.renderer
     }
 
+    private func withRenderer(_ body: (WebContentRenderer) throws -> Void)
+      throws(BrowserError)
+    {
+      let target = try renderer()
+      try ChromiumBrowserTab.mappingErrors { try body(target) }
+    }
+
     func click(at point: CGPoint, clickCount: Int) throws(BrowserError) {
-      let renderer = try renderer()
-      do {
-        try renderer.agentClick(at: point, clickCount: clickCount)
-      } catch {
-        throw ChromiumBrowserTab.convert(error)
-      }
+      try withRenderer { try $0.agentClick(at: point, clickCount: clickCount) }
     }
 
     func scroll(at point: CGPoint, deltaX: Double, deltaY: Double) throws(BrowserError) {
-      let renderer = try renderer()
-      do {
-        // Chromium wheel deltas are positive for scrolling up and left.
-        try renderer.agentScroll(at: point, deltaX: -deltaX, deltaY: -deltaY)
-      } catch {
-        throw ChromiumBrowserTab.convert(error)
-      }
+      // Chromium wheel deltas are positive for scrolling up and left.
+      try withRenderer { try $0.agentScroll(at: point, deltaX: -deltaX, deltaY: -deltaY) }
     }
 
     func insertText(_ text: String) throws(BrowserError) {
-      let renderer = try renderer()
-      do {
-        try renderer.agentInsertText(text)
-      } catch {
-        throw ChromiumBrowserTab.convert(error)
-      }
+      try withRenderer { try $0.agentInsertText(text) }
     }
 
     func press(_ key: BrowserAgentKey, modifiers: BrowserAgentModifiers) throws(BrowserError) {
@@ -658,12 +602,7 @@
       if modifiers.contains(.control) { agentModifiers.insert(.control) }
       if modifiers.contains(.option) { agentModifiers.insert(.option) }
       if modifiers.contains(.command) { agentModifiers.insert(.command) }
-      let renderer = try renderer()
-      do {
-        try renderer.agentPress(Self.agentKey(key), modifiers: agentModifiers)
-      } catch {
-        throw ChromiumBrowserTab.convert(error)
-      }
+      try withRenderer { try $0.agentPress(Self.agentKey(key), modifiers: agentModifiers) }
     }
 
     // swiftlint:disable:next cyclomatic_complexity
@@ -695,25 +634,24 @@
         case .right: .right
         case .middle: .middle
         }
-      let renderer = try renderer()
-      do {
+      try withRenderer { renderer in
         for index in 1...count {
           try renderer.agentClick(at: point, button: native, clickCount: index)
         }
-      } catch { throw ChromiumBrowserTab.convert(error) }
+      }
     }
+
     func hover(at point: CGPoint) throws(BrowserError) {
-      let renderer = try renderer()
-      do { try renderer.agentMove(to: point) } catch { throw ChromiumBrowserTab.convert(error) }
+      try withRenderer { try $0.agentMove(to: point) }
     }
+
     func drag(from start: CGPoint, to end: CGPoint, remeasure: () async throws -> CGPoint)
       async throws(BrowserError) -> Bool
     {
       guard let webView else { throw .tabClosed }
-      do { return try await webView.agentDrag(from: start, to: end, remeasure: remeasure) } catch {
-        throw ChromiumBrowserTab.convert(error)
+      return try await ChromiumBrowserTab.mappingAsyncErrors {
+        try await webView.agentDrag(from: start, to: end, remeasure: remeasure)
       }
     }
-
   }
 #endif

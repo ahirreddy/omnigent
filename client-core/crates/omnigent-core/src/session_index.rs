@@ -264,56 +264,17 @@ mod tests {
     use crate::client::sessions::SummaryStatus;
     use crate::session_attention::AttentionState;
 
+    fn mk(id: &str, updated_at: i64, f: impl FnOnce(&mut SessionSummary)) -> SessionSummary {
+        let mut s = SessionSummary::new(id, id, "");
+        s.updated_at = updated_at;
+        f(&mut s);
+        s
+    }
+
     fn session(id: &str, updated_at: i64) -> SessionSummary {
-        SessionSummary {
-            updated_at,
-            ..SessionSummary::new(id, id, "")
-        }
+        mk(id, updated_at, |_| {})
     }
 
-    fn ids(sessions: &[SessionSummary]) -> Vec<String> {
-        sessions.iter().map(|session| session.id.clone()).collect()
-    }
-
-    fn unread(ids: &[&str]) -> HashSet<String> {
-        ids.iter().map(|id| (*id).to_owned()).collect()
-    }
-
-    /// The index agrees with a filter, sort and count of `sessions` from scratch.
-    fn assert_agrees(
-        index: &SessionIndex,
-        sessions: &HashMap<String, SessionSummary>,
-        read: &HashSet<String>,
-        text: &str,
-        filter: SessionFilter,
-    ) {
-        let all: Vec<SessionSummary> = sessions.values().cloned().collect();
-        assert_eq!(
-            index.visible(),
-            ids(&session_query::matching(&all, text, filter))
-        );
-        assert_eq!(
-            index.needs_response(),
-            ids(&session_query::matching(
-                &all,
-                "",
-                SessionFilter::NeedsResponse
-            ))
-        );
-        assert_eq!(
-            index.totals(),
-            AttentionTotals::of(&all, |id| read.contains(id))
-        );
-        for (id, session) in sessions {
-            assert_eq!(
-                index.attention.get(id),
-                Some(&SessionAttention::of(session, read.contains(id)))
-            );
-        }
-        assert_eq!(index.attention.len(), sessions.len());
-    }
-
-    /// The next of a fixed pseudo-random sequence, so the walk below is the same every run.
     fn next(seed: &mut u64) -> usize {
         *seed = seed
             .wrapping_mul(6_364_136_223_846_793_005)
@@ -322,46 +283,50 @@ mod tests {
     }
 
     fn varied(id: &str, seed: &mut u64) -> SessionSummary {
-        let roll = next(seed);
-        SessionSummary {
-            status: [
-                SummaryStatus::Idle,
-                SummaryStatus::Running,
-                SummaryStatus::NeedsResponse,
-            ][roll % 3],
-            pending_requests: u32::from(roll.is_multiple_of(5)),
-            is_pinned: roll.is_multiple_of(7),
-            pin_stamp: roll.is_multiple_of(7).then(|| format!("{:04}", roll % 11)),
-            is_archived: roll.is_multiple_of(6),
-            failure_message: roll.is_multiple_of(13).then(|| "failed".to_owned()),
-            updated_at: i64::try_from(roll % 9).unwrap(),
-            ..SessionSummary::new(
-                id,
-                ["Café notes", "Build", "Review"][roll % 3],
-                ["keyboard", "", "tests"][(roll / 3) % 3],
-            )
-        }
+        let r = next(seed);
+        let status = [
+            SummaryStatus::Idle,
+            SummaryStatus::Running,
+            SummaryStatus::NeedsResponse,
+        ][r % 3];
+        let mut s = SessionSummary::new(
+            id,
+            ["Café notes", "Build", "Review"][r % 3],
+            ["keyboard", "", "tests"][(r / 3) % 3],
+        );
+        (s.status, s.pending_requests, s.is_pinned) =
+            (status, u32::from(r.is_multiple_of(5)), r.is_multiple_of(7));
+        s.pin_stamp = s.is_pinned.then(|| format!("{:04}", r % 11));
+        s.is_archived = r.is_multiple_of(6);
+        s.failure_message = r.is_multiple_of(13).then(|| "failed".into());
+        s.updated_at = i64::try_from(r % 9).unwrap();
+        s
+    }
+
+    fn sv(xs: &[&str]) -> Vec<String> {
+        xs.iter().map(|&s| s.to_owned()).collect()
     }
 
     #[test]
-    fn every_change_leaves_what_a_filter_from_scratch_gives() {
+    fn randomized_walk_matches_full_recomputation() {
+        use SessionFilter as F;
         let queries = [
-            ("", SessionFilter::All),
-            (" cafe ", SessionFilter::All),
-            ("", SessionFilter::Running),
-            ("build", SessionFilter::NeedsResponse),
-            ("", SessionFilter::Archived),
+            ("", F::All),
+            (" cafe ", F::All),
+            ("", F::Running),
+            ("build", F::NeedsResponse),
+            ("", F::Archived),
         ];
-        let mut seed = 7;
-        let mut index = SessionIndex::new();
-        let mut sessions: HashMap<String, SessionSummary> = HashMap::new();
-        let mut read: HashSet<String> = HashSet::new();
+        let (mut seed, mut index) = (7_u64, SessionIndex::new());
+        let (mut rows, mut read): (HashMap<String, SessionSummary>, HashSet<String>) =
+            (HashMap::new(), HashSet::new());
         let (mut text, mut filter) = queries[0];
+        let ids = |xs: &[SessionSummary]| xs.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
         for step in 0..600 {
             let id = format!("s{}", next(&mut seed) % 24);
             match next(&mut seed) % 10 {
                 0 => {
-                    sessions.remove(&id);
+                    rows.remove(&id);
                     index.update(Vec::new(), std::slice::from_ref(&id));
                 }
                 1 => {
@@ -375,147 +340,125 @@ mod tests {
                     index.set_query(text, filter);
                 }
                 3 if step % 50 == 3 => {
-                    let kept: Vec<SessionSummary> = sessions.values().take(5).cloned().collect();
-                    sessions = kept
-                        .iter()
-                        .map(|session| (session.id.clone(), session.clone()))
-                        .collect();
+                    let kept: Vec<_> = rows.values().take(5).cloned().collect();
+                    rows = kept.iter().map(|s| (s.id.clone(), s.clone())).collect();
                     index.reset(kept, read.clone());
                 }
                 _ => {
                     let other = format!("s{}", next(&mut seed) % 24);
                     let batch = vec![varied(&id, &mut seed), varied(&other, &mut seed)];
-                    for session in &batch {
-                        sessions.insert(session.id.clone(), session.clone());
+                    for s in &batch {
+                        rows.insert(s.id.clone(), s.clone());
                     }
                     index.update(batch, &[]);
                 }
             }
-            assert_agrees(&index, &sessions, &read, text, filter);
+            let all: Vec<_> = rows.values().cloned().collect();
+            assert_eq!(
+                index.visible(),
+                ids(&session_query::matching(&all, text, filter))
+            );
+            assert_eq!(
+                index.needs_response(),
+                ids(&session_query::matching(&all, "", F::NeedsResponse))
+            );
+            assert_eq!(
+                index.totals(),
+                AttentionTotals::of(&all, |k| read.contains(k))
+            );
+            assert_eq!(index.attention.len(), rows.len());
+            for (k, s) in &rows {
+                assert_eq!(
+                    index.attention.get(k),
+                    Some(&SessionAttention::of(s, read.contains(k)))
+                );
+            }
         }
     }
 
     #[test]
-    fn a_change_that_keeps_a_row_in_place_reports_no_order() {
-        let mut index = SessionIndex::new();
-        let first = index.reset(
+    fn order_and_search_deltas() {
+        let mut idx = SessionIndex::new();
+        let first = idx.reset(
             vec![session("a", 3), session("b", 2), session("c", 1)],
             HashSet::new(),
         );
-        assert_eq!(
-            first.visible,
-            Some(vec!["a".to_owned(), "b".to_owned(), "c".to_owned()])
+        assert_eq!(first.visible, Some(sv(&["a", "b", "c"])));
+        assert_eq!((first.needs_response, first.attention.len()), (None, 3));
+        let quiet = idx.update(
+            vec![
+                mk("b", 2, |s| s.preview = "Reading".into()),
+                session("a", 5),
+            ],
+            &[],
         );
-        assert_eq!(first.needs_response, None);
-        assert_eq!(first.attention.len(), 3);
-
-        // A new preview, and a time that still sorts between its neighbours.
-        let preview = SessionSummary {
-            preview: "Reading the file".into(),
-            ..session("b", 2)
-        };
-        let quiet = index.update(vec![preview, session("a", 5)], &[]);
         assert_eq!(quiet, SessionIndexChange::default());
-
-        let moved = index.update(vec![session("c", 9)], &[]);
+        let moved = idx.update(vec![session("c", 9)], &[]);
         assert_eq!(
-            moved.visible,
-            Some(vec!["c".to_owned(), "a".to_owned(), "b".to_owned()])
+            (moved.visible, moved.attention),
+            (Some(sv(&["c", "a", "b"])), vec![])
         );
-        assert_eq!(moved.attention, []);
-    }
 
-    #[test]
-    fn attention_is_reported_for_the_sessions_it_changed() {
-        let mut index = SessionIndex::new();
-        index.reset(vec![session("a", 2), session("b", 1)], HashSet::new());
-
-        let running = SessionSummary {
-            status: SummaryStatus::Running,
-            ..session("a", 2)
-        };
-        let change = index.update(vec![running], &[]);
-        let working = SessionAttention {
-            state: AttentionState::Working,
-            requests: 0,
-        };
-        assert_eq!(
-            change.attention,
-            [SessionAttentionChange {
-                session_id: "a".to_owned(),
-                attention: Some(working),
-            }]
-        );
-        assert_eq!(change.visible, None);
-        assert_eq!(change.totals.working, 1);
-
-        // A working session stays working when it is unread; an idle one becomes unread, and an
-        // id the index does not hold is ignored.
-        let change = index.set_unread(unread(&["a", "b", "elsewhere"]));
-        let unseen = SessionAttention {
-            state: AttentionState::Unread,
-            requests: 0,
-        };
-        assert_eq!(
-            change.attention,
-            [SessionAttentionChange {
-                session_id: "b".to_owned(),
-                attention: Some(unseen),
-            }]
-        );
-        assert_eq!(change.totals.unread, 1);
-        let change = index.set_unread(HashSet::new());
-        assert_eq!(change.attention.len(), 1);
-        assert_eq!(change.totals.unread, 0);
-
-        let waiting = SessionSummary {
-            status: SummaryStatus::NeedsResponse,
-            pending_requests: 2,
-            ..session("b", 1)
-        };
-        let change = index.update(vec![waiting], &[]);
-        assert_eq!(change.needs_response, Some(vec!["b".to_owned()]));
-        assert_eq!(change.totals.requests, 2);
-
-        let change = index.update(Vec::new(), &["b".to_owned(), "unknown".to_owned()]);
-        assert_eq!(
-            change.attention,
-            [SessionAttentionChange {
-                session_id: "b".to_owned(),
-                attention: None,
-            }]
-        );
-        assert_eq!(change.visible, Some(vec!["a".to_owned()]));
-        assert_eq!(change.needs_response, Some(Vec::new()));
-        assert_eq!(change.totals.sessions_needing_you, 0);
-    }
-
-    #[test]
-    fn a_search_reports_the_rows_that_leave_and_arrive() {
-        let mut index = SessionIndex::new();
-        let titled = |id: &str, title: &str| SessionSummary {
-            title: title.into(),
-            ..session(id, 1)
-        };
-        index.reset(
+        let titled = |id: &str, t: &str| mk(id, 1, |s| s.title = t.into());
+        idx.reset(
             vec![titled("a", "Café design"), titled("b", "Build")],
             HashSet::new(),
         );
-        let change = index.set_query(" cafe ", SessionFilter::All);
-        assert_eq!(change.visible, Some(vec!["a".to_owned()]));
-        assert_eq!(index.set_query("CAFE", SessionFilter::All).visible, None);
-
-        // A row that stops matching leaves; one that starts matching arrives.
-        let change = index.update(vec![titled("a", "Design"), titled("b", "Cafe")], &[]);
-        assert_eq!(change.visible, Some(vec!["b".to_owned()]));
-        let change = index.reset(vec![titled("b", "Cafe")], HashSet::new());
-        assert_eq!(change.visible, None);
         assert_eq!(
-            change.attention,
+            idx.set_query(" cafe ", SessionFilter::All).visible,
+            Some(sv(&["a"]))
+        );
+        assert_eq!(idx.set_query("CAFE", SessionFilter::All).visible, None);
+        assert_eq!(
+            idx.update(vec![titled("a", "Design"), titled("b", "Cafe")], &[])
+                .visible,
+            Some(sv(&["b"]))
+        );
+        let res = idx.reset(vec![titled("b", "Cafe")], HashSet::new());
+        assert_eq!(res.visible, None);
+        assert_eq!(
+            res.attention,
             [SessionAttentionChange {
-                session_id: "a".to_owned(),
-                attention: None,
+                session_id: "a".into(),
+                attention: None
             }]
         );
+    }
+
+    #[test]
+    fn attention_unread_and_removal_deltas() {
+        let mut idx = SessionIndex::new();
+        let att = |id: &str, state: Option<AttentionState>| SessionAttentionChange {
+            session_id: id.into(),
+            attention: state.map(|state| SessionAttention { state, requests: 0 }),
+        };
+        idx.reset(vec![session("a", 2), session("b", 1)], HashSet::new());
+        let run = idx.update(vec![mk("a", 2, |s| s.status = SummaryStatus::Running)], &[]);
+        assert_eq!((run.visible, run.totals.working), (None, 1));
+        assert_eq!(run.attention, [att("a", Some(AttentionState::Working))]);
+
+        let un = idx.set_unread(sv(&["a", "b", "elsewhere"]).into_iter().collect());
+        assert_eq!(un.totals.unread, 1);
+        assert_eq!(un.attention, [att("b", Some(AttentionState::Unread))]);
+        let cleared = idx.set_unread(HashSet::new());
+        assert_eq!((cleared.attention.len(), cleared.totals.unread), (1, 0));
+
+        let wait = idx.update(
+            vec![mk("b", 1, |s| {
+                (s.status, s.pending_requests) = (SummaryStatus::NeedsResponse, 2);
+            })],
+            &[],
+        );
+        assert_eq!(
+            (wait.needs_response, wait.totals.requests),
+            (Some(sv(&["b"])), 2)
+        );
+        let rem = idx.update(Vec::new(), &sv(&["b", "unknown"]));
+        assert_eq!(rem.visible, Some(sv(&["a"])));
+        assert_eq!(
+            (rem.needs_response, rem.totals.sessions_needing_you),
+            (Some(vec![]), 0)
+        );
+        assert_eq!(rem.attention, [att("b", None)]);
     }
 }

@@ -2,9 +2,7 @@ import Foundation
 public import Observation
 public import OmnigentCoreFFI
 
-/// Saved workflows (the web's `useSavedWorkflows` and `useWorkflow`): the caller's list and those
-/// shared with them, a page at a time, each workflow with its steps, and their writes. Where runs
-/// stand, what a proposal offers and the messages that run them are the core's.
+/// Saved workflows (the web's `useSavedWorkflows` and `useWorkflow`).
 @Observable
 public final class WorkflowsStore {
   /// The caller's workflows, drafts included, as far as paged.
@@ -63,22 +61,16 @@ public final class WorkflowsStore {
   public internal(set) var grantError: CoreError?
 
   let core: ClientCore
-  /// The server and account what was read belongs to.
   @ObservationIgnored private var owner: String?
 
-  init(core: ClientCore) {
-    self.core = core
-  }
+  init(core: ClientCore) { self.core = core }
 
-  /// Ties what is read to `owner`, one server and account; another one's workflows are
-  /// forgotten.
   func belong(to owner: String) {
     guard owner != self.owner else { return }
     self.owner = owner
     reset()
   }
 
-  /// Forgets everything read, for another server or account.
   func reset() {
     owned = .idle
     ownedCursor = nil
@@ -106,8 +98,17 @@ public final class WorkflowsStore {
 
   // MARK: Lists
 
-  /// Reads the first page of the caller's workflows and, where workflows are shared, of those
-  /// shared with them. A reload keeps the lists on screen until it lands.
+  private var ownedSlot: PagedSlot<WorkflowsStore, SavedWorkflow> {
+    PagedSlot(
+      items: \.owned, cursor: \.ownedCursor, loading: \.isLoadingMoreOwned, error: \.actionError)
+  }
+
+  private var sharedSlot: PagedSlot<WorkflowsStore, SavedWorkflow> {
+    PagedSlot(
+      items: \.shared, cursor: \.sharedCursor, loading: \.isLoadingMoreShared, error: \.actionError)
+  }
+
+  /// Reads the first page of the caller's workflows and.
   public func loadLists(sharing: Bool) async {
     await loadOwned()
     if sharing { await loadShared() }
@@ -115,68 +116,34 @@ public final class WorkflowsStore {
 
   /// Reads the first page of the caller's workflows.
   public func loadOwned() async {
-    await loadWorkflowPage(\.owned, cursor: \.ownedCursor) { try await core.workflows(after: nil) }
+    await loadFirstPage(on: self, ownedSlot) {
+      let page = try await core.workflows(after: nil)
+      return (page.workflows, page.nextCursor)
+    }
   }
 
   /// Reads the next page of the caller's workflows; a failure keeps the rows read.
   public func loadMoreOwned() async {
-    await loadMoreWorkflowPage(\.owned, cursor: \.ownedCursor, loading: \.isLoadingMoreOwned) {
-      try await core.workflows(after: $0)
+    await loadNextPage(on: self, ownedSlot, id: \.id) {
+      let page = try await core.workflows(after: $0)
+      return (page.workflows, page.nextCursor)
     }
   }
 
   /// Reads the first page of the workflows shared with the caller.
   public func loadShared() async {
-    await loadWorkflowPage(\.shared, cursor: \.sharedCursor) {
-      try await core.sharedWorkflows(after: nil)
+    await loadFirstPage(on: self, sharedSlot) {
+      let page = try await core.sharedWorkflows(after: nil)
+      return (page.workflows, page.nextCursor)
     }
   }
 
   /// Reads the next page of shared workflows; a failure keeps the rows read.
   public func loadMoreShared() async {
-    await loadMoreWorkflowPage(\.shared, cursor: \.sharedCursor, loading: \.isLoadingMoreShared) {
-      try await core.sharedWorkflows(after: $0)
+    await loadNextPage(on: self, sharedSlot, id: \.id) {
+      let page = try await core.sharedWorkflows(after: $0)
+      return (page.workflows, page.nextCursor)
     }
-  }
-
-  private func loadWorkflowPage(
-    _ list: ReferenceWritableKeyPath<WorkflowsStore, CreationLoad<[SavedWorkflow]>>,
-    cursor: ReferenceWritableKeyPath<WorkflowsStore, String?>,
-    _ fetch: () async throws -> WorkflowPage
-  ) async {
-    if self[keyPath: list].value == nil { self[keyPath: list] = .loading }
-    do {
-      let page = try await fetch()
-      self[keyPath: list] = .loaded(page.workflows)
-      self[keyPath: cursor] = page.nextCursor
-    } catch {
-      self[keyPath: list] = .failed(coreError(error))
-    }
-  }
-
-  private func loadMoreWorkflowPage(
-    _ list: ReferenceWritableKeyPath<WorkflowsStore, CreationLoad<[SavedWorkflow]>>,
-    cursor: ReferenceWritableKeyPath<WorkflowsStore, String?>,
-    loading: ReferenceWritableKeyPath<WorkflowsStore, Bool>,
-    _ fetch: (String) async throws -> WorkflowPage
-  ) async {
-    guard let token = self[keyPath: cursor], !self[keyPath: loading] else { return }
-    self[keyPath: loading] = true
-    defer { self[keyPath: loading] = false }
-    do {
-      let page = try await fetch(token)
-      let merged = Self.appending(page.workflows, to: self[keyPath: list].value ?? [])
-      self[keyPath: list] = .loaded(merged)
-      self[keyPath: cursor] = page.nextCursor == token ? nil : page.nextCursor
-    } catch {
-      actionError = coreError(error)
-    }
-  }
-
-  /// `page` after `known`, each workflow once.
-  static func appending(_ page: [SavedWorkflow], to known: [SavedWorkflow]) -> [SavedWorkflow] {
-    let ids = Set(known.map(\.id))
-    return known + page.filter { !ids.contains($0.id) }
   }
 
   // MARK: A workflow
@@ -200,8 +167,7 @@ public final class WorkflowsStore {
     }
   }
 
-  /// Copies a workflow's saved plan into a new one and asks the page to open it; a failure is in
-  /// ``actionError``.
+  /// Copies a workflow's saved plan into a new one and asks the page to open it.
   @discardableResult
   public func clone(_ id: String) async -> WorkflowDetail? {
     guard !isCloning else { return nil }
@@ -234,17 +200,16 @@ public final class WorkflowsStore {
   public func savePlan(_ id: String, steps: [PlanStep], description: DescriptionWrite?) async
     -> Bool
   {
-    planErrors[id] = nil
-    guard !busyIDs.contains(id) else { return false }
-    busyIDs.insert(id)
-    defer { busyIDs.remove(id) }
-    do {
-      saved(try await core.saveWorkflowPlan(id: id, steps: steps, description: description))
-      return true
-    } catch {
-      planErrors[id] = coreError(error)
-      return false
-    }
+    await withBusyKey(on: self, \.busyIDs, key: id) {
+      planErrors[id] = nil
+      do {
+        saved(try await core.saveWorkflowPlan(id: id, steps: steps, description: description))
+        return true
+      } catch {
+        planErrors[id] = coreError(error)
+        return false
+      }
+    } ?? false
   }
 
   /// Replaces the description with the user's wording.
@@ -262,8 +227,8 @@ public final class WorkflowsStore {
   /// Keeps `sessionID` as the workflow's planning chat, so it reopens on any device.
   @discardableResult
   public func setPlanningSession(_ id: String, sessionID: String) async -> Bool {
-    await write(id) { core in
-      self.saved(try await core.setWorkflowPlanningSession(id: id, sessionId: sessionID))
+    await write(id) {
+      self.saved(try await $0.setWorkflowPlanningSession(id: id, sessionId: sessionID))
     }
   }
 
@@ -273,84 +238,56 @@ public final class WorkflowsStore {
     do {
       let position = try await core.journalEntryPosition(sessionId: sessionID, entryId: entryID)
       sourcePositions[entryID] = position.map { .at(position: $0) } ?? .elsewhere
-    } catch {
-      // Unplaced, the page offers no description: an edit made since must stand.
-      sourcePositions[entryID] = nil
-    }
+    } catch {}
   }
 
-  /// A write's answer: the workflow as saved, and the lists read again for its name and state.
   func saved(_ detail: WorkflowDetail) {
     details[detail.workflow.id] = .loaded(detail)
     let summary = detail.workflow
-    if case .loaded(var rows) = owned {
-      if let index = rows.firstIndex(where: { $0.id == summary.id }) {
-        rows[index] = summary
-      } else {
-        rows.append(summary)
-        rows.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-      }
-      owned = .loaded(rows)
+    guard case .loaded(var rows) = owned else { return }
+    if let index = rows.firstIndex(where: { $0.id == summary.id }) {
+      rows[index] = summary
+    } else {
+      rows.append(summary)
+      rows.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
+    owned = .loaded(rows)
   }
 
-  /// Runs a write for workflow `id`; a failure is in ``actionError``.
   func write(_ id: String, _ body: (ClientCore) async throws -> Void) async -> Bool {
-    guard !busyIDs.contains(id) else { return false }
-    busyIDs.insert(id)
-    defer { busyIDs.remove(id) }
-    do {
-      try await body(core)
-      return true
-    } catch {
-      actionError = coreError(error)
-      return false
-    }
+    await withBusyKey(on: self, \.busyIDs, key: id, error: \.actionError) { try await body(core) }
+      != nil
   }
-}
 
-extension WorkflowsStore {
   // MARK: - Runs
 
-  // A workflow's runs (web `useWorkflowRuns` and `useWorkflowRunDescendants`), Stop and Continue
-  // on a run's row, and who a workflow is shared with.
-  /// How often an open workflow page reads its runs again: other sessions and automations start
-  /// runs while it shows.
+  /// How often an open workflow page reads its runs again.
   public static let runsRefresh: Duration = .seconds(10)
 
-  /// Reads the newest page of a workflow's runs, keeping the older pages read; a reload keeps
-  /// the runs on screen until it lands.
+  /// Reads the newest page of a workflow's runs, keeping the older pages read.
   public func loadRuns(_ workflowID: String) async {
-    if runs[workflowID]?.value == nil { runs[workflowID] = .loading }
-    do {
+    await loadEntry(on: self, \.runs, for: workflowID, options: .keepExisting) {
       let page = try await core.workflowRuns(id: workflowID, before: nil, sessionId: nil)
-      let older = (runs[workflowID]?.value ?? []).filter { known in
-        !page.runs.contains { $0.id == known.id }
-      }
-      let kept = runCursors[workflowID] == nil ? [] : older
-      runs[workflowID] = .loaded(page.runs + kept)
+      let kept =
+        runCursors[workflowID] == nil
+        ? []
+        : (runs[workflowID]?.value ?? []).filter { known in
+          !page.runs.contains { $0.id == known.id }
+        }
       if kept.isEmpty { runCursors[workflowID] = page.nextCursor }
       settleStops(page.runs)
-    } catch {
-      runs[workflowID] = .failed(coreError(error))
+      return page.runs + kept
     }
   }
 
   /// Reads the next page of a workflow's runs; a failure keeps the runs read.
   public func loadMoreRuns(_ workflowID: String) async {
-    guard let cursor = runCursors[workflowID], !loadingMoreRuns.contains(workflowID) else {
-      return
-    }
-    loadingMoreRuns.insert(workflowID)
-    defer { loadingMoreRuns.remove(workflowID) }
-    do {
+    guard let cursor = runCursors[workflowID] else { return }
+    await withBusyKey(on: self, \.loadingMoreRuns, key: workflowID, error: \.actionError) {
       let page = try await core.workflowRuns(id: workflowID, before: cursor, sessionId: nil)
       let known = runs[workflowID]?.value ?? []
-      let ids = Set(known.map(\.id))
-      runs[workflowID] = .loaded(known + page.runs.filter { !ids.contains($0.id) })
+      runs[workflowID] = .loaded(known.appendingUnseen(page.runs, by: \.id))
       runCursors[workflowID] = page.nextCursor == cursor ? nil : page.nextCursor
-    } catch {
-      actionError = coreError(error)
     }
   }
 
@@ -359,8 +296,7 @@ extension WorkflowsStore {
     "\(workflowID)\n\(sessionID)"
   }
 
-  /// Reads `sessionID`'s current run of `workflowID`, for the runs it started below it (web
-  /// `SessionDescendantRuns`). A failed read keeps the run last read.
+  /// Reads `sessionID`'s current run of `workflowID`.
   public func loadSessionRun(workflowID: String, sessionID: String) async {
     let key = Self.sessionRunKey(workflowID: workflowID, sessionID: sessionID)
     guard
@@ -383,24 +319,17 @@ extension WorkflowsStore {
 
   /// Reads the next page of the runs below `run` of `workflowID`; a failure keeps those read.
   public func loadMoreDescendants(of run: WorkflowRun, workflowID: String) async {
-    let cursor = descendantCursors[run.id] ?? run.descendantRunsCursor
-    guard let cursor, !loadingDescendants.contains(run.id) else { return }
-    loadingDescendants.insert(run.id)
-    defer { loadingDescendants.remove(run.id) }
-    do {
+    guard let cursor = descendantCursors[run.id] ?? run.descendantRunsCursor else { return }
+    await withBusyKey(on: self, \.loadingDescendants, key: run.id, error: \.actionError) {
       let page = try await core.workflowRunDescendants(
         workflowId: run.workflowId.isEmpty ? workflowID : run.workflowId, runId: run.id,
         sessionId: run.sessionId, after: cursor)
       moreDescendants[run.id, default: []].append(contentsOf: page.runs)
       descendantCursors[run.id] = page.nextCursor == cursor ? .some(nil) : .some(page.nextCursor)
-    } catch {
-      actionError = coreError(error)
     }
   }
 
-  /// Asks a run's main agent to stop the plan and its workers; the row shows "Stopping…" until
-  /// the session is seen idle. A failure is in ``actionError``. `workflowID` names the workflow
-  /// whose runs are read again; `nil` for a run another page lists, such as an automation's.
+  /// Asks a run's main agent to stop the plan and its workers.
   @discardableResult
   public func stop(_ run: WorkflowRun, planName: String?, workflowID: String?) async -> Bool {
     let sent = await message(run, stopPlanMessage(planName: planName), workflowID: workflowID)
@@ -428,22 +357,17 @@ extension WorkflowsStore {
   }
 
   private func message(_ run: WorkflowRun, _ text: String, workflowID: String?) async -> Bool {
-    guard !runActions.contains(run.id) else { return false }
-    runActions.insert(run.id)
-    defer { runActions.remove(run.id) }
-    var sent = true
-    do {
-      try await core.sendWorkflowRunMessage(
-        sessionId: run.sessionId, workflowRunId: run.id, text: text)
-    } catch {
-      actionError = coreError(error)
-      sent = false
-    }
-    if let workflowID { await loadRuns(workflowID) }
-    return sent
+    await withBusyKey(on: self, \.runActions, key: run.id) {
+      let result = await coreResult {
+        try await core.sendWorkflowRunMessage(
+          sessionId: run.sessionId, workflowRunId: run.id, text: text)
+      }
+      if case .failure(let error) = result { actionError = error }
+      if let workflowID { await loadRuns(workflowID) }
+      return (try? result.get()) != nil
+    } ?? false
   }
 
-  /// A Stop ends once its run's session is seen not working.
   private func settleStops(_ listed: [WorkflowRun]) {
     for run in listed where stoppingRuns.contains(run.id) && !isWorkflowRunWorking(run: run) {
       stoppingRuns.remove(run.id)
@@ -462,33 +386,26 @@ extension WorkflowsStore {
   /// Shares a workflow with `userID` at read access; a failure is in ``grantError``.
   @discardableResult
   public func grant(_ id: String, to userID: String) async -> Bool {
-    await changeGrant(id) { core in try await core.grantWorkflowAccess(id: id, userId: userID) }
+    await changeGrant(id) { try await $0.grantWorkflowAccess(id: id, userId: userID) }
   }
 
   /// Stops sharing a workflow with `userID`; a failure is in ``grantError``.
   @discardableResult
   public func revoke(_ id: String, from userID: String) async -> Bool {
-    await changeGrant(id) { core in try await core.revokeWorkflowAccess(id: id, userId: userID) }
+    await changeGrant(id) { try await $0.revokeWorkflowAccess(id: id, userId: userID) }
   }
 
   /// Forgets the last share failure, as the sheet closes.
-  public func dismissGrantError() {
-    grantError = nil
-  }
+  public func dismissGrantError() { grantError = nil }
 
   private func changeGrant(_ id: String, _ body: (ClientCore) async throws -> Void) async -> Bool {
-    guard !isSavingGrant else { return false }
-    isSavingGrant = true
-    grantError = nil
-    defer { isSavingGrant = false }
-    do {
+    await performSaving(
+      on: self, busy: \.isSavingGrant, error: \.grantError, rejectIfBusy: true
+    ) {
       try await body(core)
-    } catch {
-      grantError = coreError(error)
-      return false
-    }
-    await loadGrants(id)
-    return true
+      await loadGrants(id)
+      return true
+    } == true
   }
 }
 
@@ -511,12 +428,9 @@ public struct WorkflowLaunchTarget: Hashable, Sendable {
   }
 }
 
-/// What the new-session page starts for a saved workflow (web `WorkflowSessionRequest`): a run
-/// of it, or the planning chat beside its page.
+/// What the new-session page starts for a saved workflow (web `WorkflowSessionRequest`).
 public enum WorkflowLaunch: Hashable, Sendable {
-  /// A run: the draft holds the run's additional instructions.
   case run(WorkflowLaunchTarget)
-  /// Its planning chat, which starts with `prompt`.
   case plan(WorkflowLaunchTarget, prompt: String)
 
   /// The workflow.

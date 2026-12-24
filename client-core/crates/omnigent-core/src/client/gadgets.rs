@@ -166,6 +166,7 @@ mod tests {
     #[test]
     fn gadget_directory_uses_viewer_scoped_routes_and_requires_read_access() {
         let core = connected(RouteTransport::local());
+        let page_json = r#"{"items":[{"id":"readable","name":"Tasks","permissions":{"read":true,"write_data":false}},{"id":"private","name":"Private","permissions":{"read":false,"write_data":true}}],"next_cursor":"more"}"#;
         for (scope, path, limit) in [
             (GadgetDirectory::Owned, "/v1/gadgets", "100"),
             (GadgetDirectory::Shared, "/v1/gadgets/shared", "100"),
@@ -175,32 +176,30 @@ mod tests {
                 "20",
             ),
         ] {
-            core.transport().ok(path, r#"{"items":[{"id":"readable","name":"Tasks","permissions":{"read":true,"write_data":false}},{"id":"private","name":"Private","permissions":{"read":false,"write_data":true}}],"next_cursor":"more"}"#);
+            core.transport().ok(path, page_json);
             let page = block_on(core.gadget_directory(scope, Some("next page"))).unwrap();
             assert_eq!(page.next_cursor.as_deref(), Some("more"));
-            assert_eq!(
-                page.entries,
-                [GadgetEntry {
-                    id: "readable".into(),
-                    name: "Tasks".into(),
-                    write_data: Some(false),
-                    shared_subtitle: matches!(scope, GadgetDirectory::Shared)
-                        .then(|| "Shared by someone".to_owned()),
-                }]
-            );
-            let requests = core.transport().requests.borrow();
-            let request = requests.last().unwrap();
-            assert_eq!(path_of(request), path);
-            assert_eq!(query_value(request, "cursor").as_deref(), Some("next page"));
-            assert_eq!(query_value(request, "limit").as_deref(), Some(limit));
+            let sub = matches!(scope, GadgetDirectory::Shared).then(|| "Shared by someone".into());
+            let want = GadgetEntry {
+                id: "readable".into(),
+                name: "Tasks".into(),
+                write_data: Some(false),
+                shared_subtitle: sub,
+            };
+            assert_eq!(page.entries, [want]);
+            let reqs = core.transport().requests.borrow();
+            let req = reqs.last().unwrap();
+            assert_eq!(path_of(req), path);
+            assert_eq!(query_value(req, "cursor").as_deref(), Some("next page"));
+            assert_eq!(query_value(req, "limit").as_deref(), Some(limit));
         }
-        core.transport().ok(
-            "/v1/gadgets/shelf",
-            r#"{"pinned":[{"id":"keep","name":"Pinned"}],"next_cursor":null}"#,
-        );
+        let shelf_json = r#"{"pinned":[{"id":"keep","name":"Pinned"}],"next_cursor":null}"#;
+        core.transport().ok("/v1/gadgets/shelf", shelf_json);
         let shelf = block_on(core.gadget_directory(GadgetDirectory::Pinned, None)).unwrap();
-        assert_eq!(shelf.entries[0].id, "keep");
-        assert_eq!(shelf.entries[0].write_data, None);
+        assert_eq!(
+            (shelf.entries[0].id.as_str(), shelf.entries[0].write_data),
+            ("keep", None)
+        );
         assert!(
             block_on(core.gadget_directory(GadgetDirectory::Session("../sample"), None)).is_err()
         );

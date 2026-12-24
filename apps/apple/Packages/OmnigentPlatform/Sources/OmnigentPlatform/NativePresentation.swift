@@ -35,6 +35,23 @@ public struct NativeChoice {
 }
 
 extension NativeViewContext {
+  #if os(macOS)
+    private var sheetHostWindow: NSWindow? {
+      guard let window = unsafe presentationAnchor?.window, window.attachedSheet == nil else {
+        return nil
+      }
+      return window
+    }
+  #else
+    private var modalPresenter: UIViewController? {
+      guard let anchor = presentationAnchor, let window = anchor.window,
+        let presenter = anchor.containingController ?? window.rootViewController,
+        presenter.presentedViewController == nil, !presenter.isBeingDismissed
+      else { return nil }
+      return presenter
+    }
+  #endif
+
   /// Presents a multi-button alert in the originating window.
   @discardableResult
   public func choose(
@@ -42,9 +59,7 @@ extension NativeViewContext {
   ) -> Bool {
     guard !choices.isEmpty else { return false }
     #if os(macOS)
-      guard let window = unsafe presentationAnchor?.window, window.attachedSheet == nil else {
-        return false
-      }
+      guard let window = sheetHostWindow else { return false }
       let alert = NSAlert()
       alert.messageText = title
       if let message { alert.informativeText = message }
@@ -63,10 +78,7 @@ extension NativeViewContext {
         }
       }
     #else
-      guard let anchor = presentationAnchor, let window = anchor.window,
-        let presenter = anchor.containingController ?? window.rootViewController,
-        presenter.presentedViewController == nil, !presenter.isBeingDismissed
-      else { return false }
+      guard let presenter = modalPresenter else { return false }
       let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
       for choice in choices {
         let style: UIAlertAction.Style =
@@ -118,9 +130,7 @@ extension NativeViewContext {
     onCancel: @escaping @MainActor () -> Void = {}, action: @escaping @MainActor () -> Void
   ) -> Bool {
     #if os(macOS)
-      guard let window = unsafe presentationAnchor?.window, window.attachedSheet == nil else {
-        return false
-      }
+      guard let window = sheetHostWindow else { return false }
       let alert = NSAlert()
       alert.messageText = title
       alert.informativeText = message
@@ -134,22 +144,17 @@ extension NativeViewContext {
       alert.beginSheetModal(for: window) { response in
         if response == .alertSecondButtonReturn { action() } else { onCancel() }
       }
+      return true
     #else
-      guard let anchor = presentationAnchor, let window = anchor.window,
-        let presenter = anchor.containingController ?? window.rootViewController,
-        presenter.presentedViewController == nil, !presenter.isBeingDismissed
-      else { return false }
-      let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
-      alert.addAction(UIAlertAction(title: cancel, style: .cancel) { _ in onCancel() })
+      var choices = [NativeChoice(cancel, role: .cancel, perform: onCancel)]
       if let accept {
-        let style: UIAlertAction.Style = destructive ? .destructive : .default
-        let confirm = UIAlertAction(title: accept, style: style) { _ in action() }
-        confirm.accessibilityIdentifier = identifier
-        alert.addAction(confirm)
+        choices.append(
+          NativeChoice(
+            accept, role: destructive ? .destructive : .standard, identifier: identifier,
+            perform: action))
       }
-      presenter.present(alert, animated: true)
+      return choose(title, message: message, choices: choices)
     #endif
-    return true
   }
 
   /// Presents in the originating window, even when another scene has keyboard focus.
@@ -161,9 +166,7 @@ extension NativeViewContext {
     content: @MainActor (NativeViewContext) -> NativeView
   ) -> NativeSheet? {
     #if os(macOS)
-      guard let parent = unsafe presentationAnchor?.window, parent.attachedSheet == nil else {
-        return nil
-      }
+      guard let parent = sheetHostWindow else { return nil }
       let panel = ContentPanel(
         contentRect: CGRect(origin: .zero, size: size),
         styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
@@ -183,10 +186,7 @@ extension NativeViewContext {
       root.addSubview(showsDone ? panel.wrappingWithFooter(body) : body)
       parent.beginSheet(panel) { [handle] _ in handle.finish() }
     #else
-      guard let anchor = presentationAnchor, let window = anchor.window,
-        let presenter = anchor.containingController ?? window.rootViewController,
-        presenter.presentedViewController == nil, !presenter.isBeingDismissed
-      else { return nil }
+      guard let presenter = modalPresenter else { return nil }
       let controller = SheetContentController()
       let root = controller.body
       controller.title = title

@@ -1,86 +1,64 @@
-//! Host connection policy and server resolution: URL policy, the manifest, `/v1/info`, the
-//! authentication mode and the sign-in methods this app can offer for it.
+//! Host connection policy, server resolution, deep links, and local host alias parsing.
 
 use omnigent_core as core;
 use omnigent_core::auth::endpoint::ServerEndpoint;
 use omnigent_core::auth::mode::{self, AuthenticationMode, ServerInfo};
+use omnigent_core::deeplink as deeplink_core;
+pub use omnigent_core::deeplink::{DeepLinkPolicy, DeepLinkRoute};
 use omnigent_core::http::HttpTransport as _;
 use omnigent_core::server_url;
 use omnigent_protocol::manifest::ManifestAuth;
 use url::Url;
 
-use crate::errors::CoreError;
+use crate::errors::{CoreError, core_error};
 use crate::events::SignInMethod;
 use crate::host::Clock;
+use crate::macros::{export_fns, ffi_records};
 use crate::runtime::CoreTransport;
 
 /// Which server URLs a build accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[allow(missing_docs, reason = "build URL policy variants")]
 pub enum UrlPolicy {
-    /// Debug builds: `http://` to any host is allowed, and schemeless loopback input means http.
     Development,
-    /// Release builds: `https://` only, except loopback servers (`localhost`, `127.0.0.1`,
-    /// `[::1]`).
     Release,
 }
 
 /// How this app receives the native OIDC callback.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+#[allow(missing_docs, reason = "OIDC redirect strategy variants")]
 pub enum OidcRedirect {
-    /// A private-use scheme registered by the app, for example `ai.omnigent.ios:/oauth/callback`.
-    /// Used only when the server's manifest lists it.
-    PrivateScheme {
-        /// The redirect URI.
-        redirect_uri: String,
-    },
-    /// An RFC 8252 loopback listener the host starts per sign-in (macOS), at `path` on an
-    /// ephemeral `127.0.0.1` port. Servers accept any loopback redirect.
-    Loopback {
-        /// The callback path, for example `/oauth/callback`.
-        path: String,
-    },
-    /// No native redirect: only the browser-ticket fallback.
+    PrivateScheme { redirect_uri: String },
+    Loopback { path: String },
     None,
 }
 
-/// This build's public Databricks OAuth client (there is never a client secret).
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct DatabricksOAuthSettings {
-    /// The OAuth client id registered for the app.
-    pub client_id: String,
-    /// The exact HTTPS redirect registered with that client, for example
-    /// `https://login.databricks.com/mobile-redirect`.
-    pub redirect_url: String,
-}
-
-/// What the host build allows and supports.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct HostConfig {
-    /// Which server URLs are accepted.
-    pub url_policy: UrlPolicy,
-    /// How native OIDC sign-in returns to the app.
-    pub oidc_redirect: OidcRedirect,
-    /// The Databricks OAuth client, for servers in a Databricks workspace. Without it those
-    /// servers offer no sign-in method.
-    #[uniffi(default)]
-    pub databricks: Option<DatabricksOAuthSettings>,
-    /// The folder for this device's saved copy of sessions (the app's Caches), so sessions
-    /// seen before open without network. Without it nothing is saved.
-    #[uniffi(default)]
-    pub cache_directory: Option<String>,
-    /// The device's IANA time zone (`Europe/Paris`), which session creates send so schedules
-    /// the server makes for the user follow it. Without it the server uses UTC.
-    #[uniffi(default)]
-    pub timezone: Option<String>,
+ffi_records! {
+    /// Public Databricks OAuth client settings.
+    [Clone, PartialEq, Eq]
+    pub struct DatabricksOAuthSettings { client_id: String, redirect_url: String }
+    /// Host build configuration and feature paths.
+    [Clone, PartialEq, Eq]
+    pub struct HostConfig {
+        url_policy: UrlPolicy,
+        oidc_redirect: OidcRedirect,
+        #[uniffi(default)] databricks: Option<DatabricksOAuthSettings>,
+        #[uniffi(default)] cache_directory: Option<String>,
+        #[uniffi(default)] timezone: Option<String>,
+    }
+    /// A desktop launcher's acknowledgment request.
+    [Clone, PartialEq, Eq]
+    pub struct DeepLinkAcknowledgment { port: u16, nonce: String, callback_path: String }
+    /// A parsed `omnigent://` link.
+    [Clone, PartialEq, Eq]
+    pub struct DeepLink {
+        origin: String, host: String, port: Option<u16>, is_loopback: bool,
+        route: DeepLinkRoute, path: String, acknowledgment: Option<DeepLinkAcknowledgment>,
+    }
 }
 
 const LOOPBACK_HOSTS: [&str; 4] = ["localhost", "127.0.0.1", "[::1]", "::1"];
 
-/// Normalizes a typed server URL under `policy`.
-///
-/// # Errors
-///
-/// [`CoreError::InvalidUrl`] with a displayable reason.
 pub(crate) fn normalize(raw: &str, policy: UrlPolicy) -> Result<Url, CoreError> {
     let invalid = |message: String| CoreError::InvalidUrl { message };
     let url = server_url::normalize(raw, true).map_err(|error| invalid(error.to_string()))?;
@@ -95,40 +73,64 @@ pub(crate) fn normalize(raw: &str, policy: UrlPolicy) -> Result<Url, CoreError> 
     Ok(url)
 }
 
-/// Normalizes `server_url` the way connecting does, without any request: the canonical text, or
-/// why it is rejected.
-///
-/// # Errors
-///
-/// [`CoreError::InvalidUrl`].
-#[uniffi::export]
-pub fn normalize_server_url(server_url: String, policy: UrlPolicy) -> Result<String, CoreError> {
-    normalize(&server_url, policy).map(|url| server_url::display(&url))
+export_fns! {
+    /// Normalizes `server_url` without making a network request.
+    fn normalize_server_url(server_url: String, policy: UrlPolicy) -> Result<String, CoreError>
+        => normalize(&server_url, policy).map(|url| server_url::display(&url));
+    /// Reads host alias keys from the local provider's TOML configuration.
+    fn configured_host_aliases(document: String) -> Option<Vec<String>> => {
+        let root = document.parse::<toml::Table>().ok()?;
+        let Some(instances) = root.get("instance") else {
+            return Some(Vec::new());
+        };
+        instances
+            .as_table()?
+            .iter()
+            .map(|(name, settings)| settings.as_table().map(|_| name.clone()))
+            .collect()
+    };
+    /// Parses an `omnigent://` link with `policy`.
+    fn parse_deep_link(raw: String, policy: DeepLinkPolicy) -> Result<DeepLink, CoreError> => {
+        let link = deeplink_core::OmnigentDeepLink::parse_with(&raw, policy).map_err(core_error)?;
+        Ok(DeepLink {
+            origin: link.origin.serialized(),
+            host: link.origin.host().to_owned(),
+            port: link.origin.port(),
+            is_loopback: link.origin.is_loopback(),
+            path: link.route.path(),
+            route: link.route,
+            acknowledgment: link.acknowledgment.map(|ack| DeepLinkAcknowledgment {
+                port: ack.port(),
+                nonce: ack.nonce().to_owned(),
+                callback_path: ack.callback_path(),
+            }),
+        })
+    };
+    /// Builds the web URL that opens `route` on `server_url`.
+    fn conversation_url(server_url: String, route: DeepLinkRoute) -> Result<String, CoreError> => {
+        let url = Url::parse(&server_url).map_err(|error| CoreError::InvalidUrl {
+            message: format!("{server_url}: {error}"),
+        })?;
+        deeplink_core::conversation_url(&url, &route)
+            .map(String::from)
+            .map_err(|error| CoreError::InvalidUrl { message: error.to_string() })
+    };
 }
 
-/// How long a manifest or `/v1/info` read stands in for reading it again: the connect that
-/// follows a discovery reuses its manifest, and the identity check the mode's `/v1/info`.
 pub(crate) const RECENT_READ_MS: u64 = 30_000;
 
-/// A server whose manifest and `/v1/info` were read.
 #[derive(Debug, Clone)]
 pub(crate) struct Resolved {
     pub(crate) discovery: core::ServerDiscovery,
     pub(crate) endpoint: ServerEndpoint,
     pub(crate) mode: AuthenticationMode,
     pub(crate) manifest_auth: Option<ManifestAuth>,
-    /// For a server inside a Databricks workspace: the workspace URL (origin plus `?o=`) its
-    /// credential is scoped to.
     pub(crate) databricks_workspace: Option<Url>,
-    /// Accounts mode with no administrator yet (`/v1/info` `needs_setup`).
     pub(crate) needs_setup: bool,
-    /// The `/v1/info` the mode came from and when it was read (monotonic ms).
     pub(crate) info: Option<(ServerInfo, u64)>,
 }
 
 impl Resolved {
-    /// The `/v1/info` read less than [`RECENT_READ_MS`] before `now_ms`, for the identity check
-    /// to reuse.
     pub(crate) fn recent_info(&self, now_ms: u64) -> Option<ServerInfo> {
         self.info
             .as_ref()
@@ -137,7 +139,6 @@ impl Resolved {
     }
 }
 
-/// A manifest [`discover`] read, kept for the connect that follows it.
 #[derive(Debug, Clone)]
 pub(crate) struct RecentManifest {
     pub(crate) url: Url,
@@ -146,17 +147,13 @@ pub(crate) struct RecentManifest {
 }
 
 impl RecentManifest {
-    /// The manifest, when it was read for `url` less than [`RECENT_READ_MS`] before `now_ms`.
     fn reusable(self, url: &Url, now_ms: u64) -> Option<core::ServerDiscovery> {
         (self.url == *url && now_ms.saturating_sub(self.read_at_ms) < RECENT_READ_MS)
             .then_some(self.discovery)
     }
 }
 
-/// A discovery for a server inside a Databricks workspace. Its routes (the manifest and
-/// `/v1/info` included) answer only signed-in requests, so nothing is read before sign-in; the
-/// typed workspace or UI URL becomes the API root.
-fn databricks_discovery(url: &Url) -> core::ServerDiscovery {
+pub(crate) fn databricks_discovery(url: &Url) -> core::ServerDiscovery {
     core::ServerDiscovery {
         base_url: server_url::display(&server_url::databricks_api_root(url)),
         server_name: None,
@@ -167,14 +164,13 @@ fn databricks_discovery(url: &Url) -> core::ServerDiscovery {
     }
 }
 
-fn invalid_origin(error: url::ParseError) -> CoreError {
+pub(crate) fn invalid_origin(error: url::ParseError) -> CoreError {
     CoreError::InvalidUrl {
         message: error.to_string(),
     }
 }
 
-/// The workspace URL a Databricks credential is scoped to: the endpoint's origin and its `o=`.
-fn databricks_workspace(endpoint: &ServerEndpoint) -> Result<Url, CoreError> {
+pub(crate) fn databricks_workspace(endpoint: &ServerEndpoint) -> Result<Url, CoreError> {
     let mut workspace = Url::parse(endpoint.origin()).map_err(invalid_origin)?;
     if let Some(org) = endpoint.databricks_org_id() {
         workspace.set_query(Some(&format!("o={org}")));
@@ -182,7 +178,6 @@ fn databricks_workspace(endpoint: &ServerEndpoint) -> Result<Url, CoreError> {
     Ok(workspace)
 }
 
-/// The manifest only.
 pub(crate) async fn discover(
     transport: &CoreTransport,
     raw: &str,
@@ -200,8 +195,6 @@ pub(crate) async fn discover(
     Ok((url, discovery))
 }
 
-/// Resolves the manifest and auth mode. Public info can be read at the normalized API mount
-/// during discovery. Only a matching, successful discovery can use the response.
 pub(crate) async fn resolve(
     transport: &CoreTransport,
     raw: &str,
@@ -224,7 +217,6 @@ pub(crate) async fn resolve(
         (Some(discovery), _) => (url, discovery, None),
         (None, Some(endpoint)) => {
             let info_request = mode::info_request(&endpoint).map_err(CoreError::from)?;
-            // A rejected manifest ends discovery immediately, even when public info is still pending.
             let ((url, discovery), info) =
                 futures::future::try_join(discover(transport, raw, policy), async {
                     Ok(read_info(info_request).await)
@@ -273,7 +265,6 @@ pub(crate) async fn resolve(
     })
 }
 
-/// The sign-in methods to offer, best first.
 pub(crate) fn sign_in_methods(resolved: &Resolved, config: &HostConfig) -> Vec<SignInMethod> {
     let redirect = &config.oidc_redirect;
     if let Some(workspace) = &resolved.databricks_workspace {
@@ -312,12 +303,12 @@ pub(crate) fn sign_in_methods(resolved: &Resolved, config: &HostConfig) -> Vec<S
                         redirect_uri: redirect_uri.clone(),
                     });
                 }
-                OidcRedirect::Loopback { path } => {
-                    if resolved.manifest_auth.is_some() {
-                        methods.push(SignInMethod::LoopbackBrowser { path: path.clone() });
-                    }
+                OidcRedirect::Loopback { path } if resolved.manifest_auth.is_some() => {
+                    methods.push(SignInMethod::LoopbackBrowser { path: path.clone() });
                 }
-                OidcRedirect::PrivateScheme { .. } | OidcRedirect::None => {}
+                OidcRedirect::PrivateScheme { .. }
+                | OidcRedirect::Loopback { .. }
+                | OidcRedirect::None => {}
             }
             methods.push(SignInMethod::BrowserTicket);
             methods
@@ -325,73 +316,5 @@ pub(crate) fn sign_in_methods(resolved: &Resolved, config: &HostConfig) -> Vec<S
         AuthenticationMode::LocalSingleUser
         | AuthenticationMode::Proxy
         | AuthenticationMode::Unsupported { .. } => Vec::new(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn release_builds_require_https_except_loopback() {
-        assert!(normalize("http://omnigent.example.com", UrlPolicy::Release).is_err());
-        assert_eq!(
-            normalize_server_url("127.0.0.1:6767".into(), UrlPolicy::Release).unwrap(),
-            "http://127.0.0.1:6767"
-        );
-        assert_eq!(
-            normalize_server_url("http://localhost:6767".into(), UrlPolicy::Release).unwrap(),
-            "http://localhost:6767"
-        );
-        assert_eq!(
-            normalize_server_url("omnigent.example.com".into(), UrlPolicy::Release).unwrap(),
-            "https://omnigent.example.com"
-        );
-    }
-
-    #[test]
-    fn development_builds_allow_http_anywhere() {
-        assert_eq!(
-            normalize_server_url("http://devbox.lan:8000".into(), UrlPolicy::Development).unwrap(),
-            "http://devbox.lan:8000"
-        );
-        assert!(matches!(
-            normalize("ftp://x", UrlPolicy::Development),
-            Err(CoreError::InvalidUrl { .. })
-        ));
-    }
-}
-
-#[cfg(test)]
-mod databricks_tests {
-    use super::*;
-    use crate::test_support::workspace_host;
-
-    #[test]
-    fn databricks_workspaces_skip_unauthenticated_discovery() {
-        let workspace = workspace_host();
-        let url = normalize(&format!("{workspace}/?o=42"), UrlPolicy::Release).unwrap();
-        let discovery = databricks_discovery(&url);
-        assert_eq!(
-            discovery.base_url,
-            format!("{workspace}/api/2.0/omnigent?o=42")
-        );
-        let endpoint = ServerEndpoint::new(&discovery.base_url).unwrap();
-        assert_eq!(endpoint.databricks_org_id(), Some("42"));
-        assert_eq!(
-            databricks_workspace(&endpoint).unwrap().as_str(),
-            format!("{workspace}/?o=42")
-        );
-    }
-
-    #[test]
-    fn an_origin_that_does_not_parse_is_an_invalid_url() {
-        let error = invalid_origin(url::ParseError::EmptyHost);
-        assert_eq!(
-            error,
-            CoreError::InvalidUrl {
-                message: url::ParseError::EmptyHost.to_string()
-            }
-        );
     }
 }

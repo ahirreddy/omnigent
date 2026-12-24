@@ -47,7 +47,6 @@ public final class BrowserDownload: Identifiable {
   public package(set) var profileIdentifier: String?
   @ObservationIgnored private let cancelAction: () throws(BrowserError) -> Void
 
-  /// Creates a download; `cancel` asks the engine to stop it.
   package init(
     url: URL?, suggestedName: String, destination: URL, engine: BrowserEngineKind,
     totalBytes: Int64?, cancel: @escaping () throws(BrowserError) -> Void
@@ -113,8 +112,7 @@ public final class BrowserDownloadCenter {
   }
 }
 
-/// Download preferences: the save folder and whether to ask each time. Persisted in
-/// `UserDefaults`.
+/// Download preferences: the save folder and whether to ask each time.
 @Observable
 public final class BrowserDownloadSettings {
   /// Key for the folder path.
@@ -174,8 +172,7 @@ public final class BrowserDownloadSettings {
   }
 }
 
-/// Where HTTP authentication credentials are kept when the user opts in. Nothing is stored
-/// unless the user ticks "Remember in Keychain", and never for ephemeral profiles.
+/// Where HTTP authentication credentials are kept when the user opts in.
 public protocol BrowserCredentialStore: AnyObject {
   /// The stored credential for `space`, if any.
   func credential(for space: BrowserProtectionSpace) throws(BrowserError) -> BrowserCredential?
@@ -186,14 +183,9 @@ public protocol BrowserCredentialStore: AnyObject {
   func removeCredential(for space: BrowserProtectionSpace) throws(BrowserError)
 }
 
-/// The Security calls behind the Keychain store, separate so its handling of each answer can be
-/// tested without touching the login Keychain.
 struct KeychainItemCalls {
-  /// `SecItemCopyMatching`: its status and the item it found.
   var copyMatching: ([String: Any]) -> (status: OSStatus, item: CFTypeRef?)
-  /// `SecItemAdd`.
   var add: ([String: Any]) -> OSStatus
-  /// `SecItemDelete`.
   var delete: ([String: Any]) -> OSStatus
 
   // coverage:off the login Keychain; KeychainCredentialStoreTests, run only in the VM
@@ -248,17 +240,13 @@ public final class KeychainBrowserCredentialStore: BrowserCredentialStore {
     request[kSecReturnData as String] = true
     request[kSecMatchLimit as String] = kSecMatchLimitOne
     let (status, result) = calls.copyMatching(request)
-    if status == errSecItemNotFound {
-      return nil
-    }
+    if status == errSecItemNotFound { return nil }
     guard status == errSecSuccess else { throw Self.failure("reading", status) }
     guard let item = result as? [String: Any],
       let account = item[kSecAttrAccount as String] as? String,
       let data = item[kSecValueData as String] as? Data,
       let password = String(bytes: data, encoding: .utf8)
-    else {
-      throw .credentialStoreFailed("The Keychain item for \(space.host) is malformed.")
-    }
+    else { throw .credentialStoreFailed("The Keychain item for \(space.host) is malformed.") }
     return BrowserCredential(username: account, password: password)
   }
 
@@ -320,9 +308,7 @@ nonisolated public enum BrowserPermissionDecision: String, Sendable, Hashable, C
   case deny
 }
 
-/// Permission decisions per profile and origin. Persistent profiles keep them in
-/// `UserDefaults` (one dictionary per profile storage key); ephemeral profiles keep them in
-/// memory for the life of the store, so an agent run never leaves decisions behind.
+/// Permission decisions per profile and origin.
 public final class BrowserPermissionStore {
   /// Prefix of the per-profile `UserDefaults` keys.
   public static let defaultsKeyPrefix = "ai.omnigent.browser.permissions."
@@ -334,12 +320,9 @@ public final class BrowserPermissionStore {
   private var ephemeral: [String: [String: BrowserPermissionDecision]] = [:]
 
   /// Creates a store over `defaults`.
-  public init(defaults: UserDefaults = .standard) {
-    self.defaults = defaults
-  }
+  public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
 
-  /// The remembered decision covering every permission in `permissions`, or nil when any of
-  /// them is undecided. A deny for any of them denies the request.
+  /// Remembered decision covering all bits in `permissions`, or `nil` if any is unset.
   public func decision(
     for permissions: BrowserPermissions, origin: String, profile: BrowserProfile
   ) -> BrowserPermissionDecision? {
@@ -370,8 +353,7 @@ public final class BrowserPermissionStore {
   /// Every remembered decision for a profile, keyed "origin|permission bit".
   public func decisions(for profile: BrowserProfile) -> [String: BrowserPermissionDecision] {
     switch profile.persistence {
-    case .ephemeral:
-      return ephemeral[profile.identifier] ?? [:]
+    case .ephemeral: return ephemeral[profile.identifier] ?? [:]
     case .persistent:
       let raw = defaults.dictionary(forKey: Self.defaultsKey(profile)) as? [String: String] ?? [:]
       return raw.compactMapValues(BrowserPermissionDecision.init(rawValue:))
@@ -403,10 +385,8 @@ public final class BrowserPermissionStore {
 
   private func save(_ stored: [String: BrowserPermissionDecision], for profile: BrowserProfile) {
     switch profile.persistence {
-    case .ephemeral:
-      ephemeral[profile.identifier] = stored
-    case .persistent:
-      defaults.set(stored.mapValues(\.rawValue), forKey: Self.defaultsKey(profile))
+    case .ephemeral: ephemeral[profile.identifier] = stored
+    case .persistent: defaults.set(stored.mapValues(\.rawValue), forKey: Self.defaultsKey(profile))
     }
   }
 

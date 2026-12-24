@@ -868,15 +868,14 @@ mod tests {
 
     #[test]
     fn valid_links_normalize_origins_and_routes() {
-        let hex_url = format!("omnigent://localhost:8000/c/{HEX}/");
-        let hex_path = format!("/c/{HEX}");
+        let hex_u = format!("omnigent://localhost:8000/c/{HEX}/");
+        let hex_p = format!("/c/{HEX}");
+        let u2 = "omnigent://127.0.0.1:8000/c/e4f5a6b7-c8d9-e0f1-a2b3-c4d5e6f7a8b9";
+        let p2 = "/c/e4f5a6b7-c8d9-e0f1-a2b3-c4d5e6f7a8b9";
+        let u5 = "  OMNIGENT://Example.COM:443/c/conv%5Fabc?q=1#f\n";
         for (raw, origin, path) in [
-            (hex_url.as_str(), "http://localhost:8000", hex_path.as_str()),
-            (
-                "omnigent://127.0.0.1:8000/c/e4f5a6b7-c8d9-e0f1-a2b3-c4d5e6f7a8b9",
-                "http://127.0.0.1:8000",
-                "/c/e4f5a6b7-c8d9-e0f1-a2b3-c4d5e6f7a8b9",
-            ),
+            (hex_u.as_str(), "http://localhost:8000", hex_p.as_str()),
+            (u2, "http://127.0.0.1:8000", p2),
             (
                 "omnigent://[::1]:8000/c/conv_abc",
                 "http://[::1]:8000",
@@ -887,11 +886,7 @@ mod tests {
                 "https://example.com:8443",
                 "/c/ag_1",
             ),
-            (
-                "  OMNIGENT://Example.COM:443/c/conv%5Fabc?q=1#f\n",
-                "https://example.com",
-                "/c/conv_abc",
-            ),
+            (u5, "https://example.com", "/c/conv_abc"),
             ("omnigent://[fe80::1]/c/x", "https://[fe80::1]", "/c/x"),
         ] {
             let link = desktop(raw).unwrap();
@@ -919,6 +914,7 @@ mod tests {
     fn rejects_invalid_schemes_paths_and_origins() {
         use DeepLinkError as E;
         use ServerOriginError as O;
+
         for (raw, err) in [
             ("https://localhost:8000/c/x", E::UnsupportedScheme),
             ("1bad:omnigent", E::UnsupportedScheme),
@@ -931,28 +927,23 @@ mod tests {
         ] {
             assert_eq!(desktop(raw), Err(err), "{raw}");
         }
-        let bad_paths = "/inbox /c/ /c// /c/a/b /c/id%3Fq=1 /c/id%23f /c/id%2Fx /c/.. /c/%2e%2e /c/id%00x /c/id%0Ax /c/id%zz /c/%FF";
+        let bad_paths = "/inbox /c/ /c// /c/a/b /c/id%3Fq=1 /c/id%23f /c/id%2Fx \
+            /c/.. /c/%2e%2e /c/id%00x /c/id%0Ax /c/id%zz /c/%FF";
         for p in bad_paths.split(' ') {
-            assert!(
-                matches!(
-                    desktop(&format!("omnigent://localhost{p}")),
-                    Err(E::UnsupportedPath(_))
-                ),
-                "{p}"
-            );
+            let res = desktop(&format!("omnigent://localhost{p}"));
+            assert!(matches!(res, Err(E::UnsupportedPath(_))), "{p}");
         }
+        let bad_h = |s: &str| O::InvalidHost(s.into());
+        let bad_p = |s: &str| O::InvalidPort(s.into());
         for (h, err) in [
             ("u@evil.example", O::CredentialsNotAllowed),
-            ("0x7f000001", O::InvalidHost("0x7f000001".into())),
-            ("127.0.0.01", O::InvalidHost("127.0.0.01".into())),
-            ("exa%6Dple.com", O::InvalidHost("exa%6Dple.com".into())),
-            (
-                "caf\u{E9}.example",
-                O::InvalidHost("caf\u{E9}.example".into()),
-            ),
-            ("[::1", O::InvalidHost("[::1".into())),
-            ("localhost:99999", O::InvalidPort("99999".into())),
-            ("localhost:80a", O::InvalidPort("80a".into())),
+            ("0x7f000001", bad_h("0x7f000001")),
+            ("127.0.0.01", bad_h("127.0.0.01")),
+            ("exa%6Dple.com", bad_h("exa%6Dple.com")),
+            ("caf\u{E9}.example", bad_h("caf\u{E9}.example")),
+            ("[::1", bad_h("[::1")),
+            ("localhost:99999", bad_p("99999")),
+            ("localhost:80a", bad_p("80a")),
         ] {
             let raw = format!("omnigent://{h}/c/x");
             assert_eq!(desktop(&raw), Err(E::InvalidOrigin(err.clone())), "{h}");
@@ -961,11 +952,13 @@ mod tests {
     }
 
     #[test]
-    fn desktop_acknowledgment_parsing_and_rejection() {
+    fn desktop_acknowledgment_and_building() {
+        use DeepLinkBuildError as B;
         use DeepLinkError as E;
+
         let tok = "a".repeat(64);
-        let url = format!("omnigent://localhost/?desktop_ack=1234:{tok}");
-        let ack = desktop(&url).unwrap().acknowledgment.unwrap();
+        let u = format!("omnigent://localhost/?desktop_ack=1234:{tok}");
+        let ack = desktop(&u).unwrap().acknowledgment.unwrap();
         assert_eq!(ack, DeepLinkAcknowledgment::new(1234, &tok).unwrap());
         assert_eq!(ack.callback_path(), format!("/desktop-open/{tok}"));
         let enc = format!("omnigent://localhost/?desktop_ack=1234%3A{tok}");
@@ -979,30 +972,24 @@ mod tests {
                 .acknowledgment,
             None
         );
+        let up = format!("1234:{}", tok.to_uppercase());
         for bad in [
             String::new(),
             format!("0:{tok}"),
             format!("65536:{tok}"),
             "123:bad".into(),
-            format!("1234:{}", tok.to_uppercase()),
+            up,
         ] {
-            let raw = format!("omnigent://localhost/?desktop_ack={bad}");
-            assert!(matches!(desktop(&raw), Err(E::InvalidAcknowledgment(_))));
+            let res = desktop(&format!("omnigent://localhost/?desktop_ack={bad}"));
+            assert!(matches!(res, Err(E::InvalidAcknowledgment(_))));
         }
         let dup = format!("omnigent://localhost/?desktop_ack=123:{tok}&desktop_ack=123:{tok}");
         assert!(matches!(desktop(&dup), Err(E::InvalidAcknowledgment(_))));
         let bad_r = format!("omnigent://localhost/settings?desktop_ack=123:{tok}");
         assert!(matches!(desktop(&bad_r), Err(E::UnsupportedPath(_))));
-    }
 
-    #[test]
-    fn building_round_trips_and_rejects_unrepresentable_links() {
-        use DeepLinkBuildError as B;
-        let tok = "a".repeat(64);
-        let link = desktop(&format!(
-            "omnigent://LOCALHOST:8000/c/a%20b?desktop_ack=9:{tok}"
-        ))
-        .unwrap();
+        let u2 = format!("omnigent://LOCALHOST:8000/c/a%20b?desktop_ack=9:{tok}");
+        let link = desktop(&u2).unwrap();
         assert_eq!(
             desktop(&link.to_link(DeepLinkPolicy::Desktop).unwrap()).unwrap(),
             link
@@ -1013,40 +1000,37 @@ mod tests {
             "omnigent://example.com:8443/"
         );
         assert!(home.to_link(DeepLinkPolicy::Ios).is_err());
-        let local = ServerOrigin::new(OriginScheme::Https, "localhost", None).unwrap();
-        let bad_local = OmnigentDeepLink {
-            origin: local,
-            route: DeepLinkRoute::Home,
-            acknowledgment: None,
+        let mk = |origin, route, acknowledgment| OmnigentDeepLink {
+            origin,
+            route,
+            acknowledgment,
         };
+        let local = ServerOrigin::new(OriginScheme::Https, "localhost", None).unwrap();
+        let bad_l = mk(local, DeepLinkRoute::Home, None);
         assert!(matches!(
-            bad_local.to_link(DeepLinkPolicy::Desktop),
+            bad_l.to_link(DeepLinkPolicy::Desktop),
             Err(B::SchemeNotInferable(_))
         ));
         let remote = ServerOrigin::new(OriginScheme::Https, "example.com", None).unwrap();
         for id in ["a/b", "a.b"] {
-            let bad = OmnigentDeepLink {
-                origin: remote.clone(),
-                route: conv(id),
-                acknowledgment: None,
-            };
-            assert!(bad.to_link(DeepLinkPolicy::Desktop).is_err());
+            assert!(
+                mk(remote.clone(), conv(id), None)
+                    .to_link(DeepLinkPolicy::Desktop)
+                    .is_err()
+            );
         }
-        let ack = DeepLinkAcknowledgment::new(1234, &tok).unwrap();
-        let with_ack = OmnigentDeepLink {
-            origin: remote,
-            route: conv("abc"),
-            acknowledgment: Some(ack),
-        };
+        let with_ack = mk(remote, conv("abc"), Some(ack));
         assert_eq!(with_ack.to_link(DeepLinkPolicy::Ios), Err(B::Mismatch));
     }
 
     #[test]
     fn conversation_url_and_server_origin_grammar() {
         use ServerOriginError as O;
+
         let base = Url::parse("https://workspace.example.com/omnigent/?o=123#view").unwrap();
+        let got = conversation_url(&base, &conv("abc")).unwrap();
         assert_eq!(
-            conversation_url(&base, &conv("abc")).unwrap().as_str(),
+            got.as_str(),
             "https://workspace.example.com/omnigent/c/abc?o=123#view"
         );
         let mount = Url::parse("https://h.example.com/m").unwrap();
@@ -1057,10 +1041,8 @@ mod tests {
         );
         assert!(enc.query().is_none() && enc.fragment().is_none());
         let mail = Url::parse("mailto:a@b.c").unwrap();
-        assert!(matches!(
-            conversation_url(&mail, &DeepLinkRoute::Home),
-            Err(ConversationUrlError::NotHierarchical(_))
-        ));
+        let err = conversation_url(&mail, &DeepLinkRoute::Home);
+        assert!(matches!(err, Err(ConversationUrlError::NotHierarchical(_))));
 
         let o = ServerOrigin::parse("HTTPS://Example.com:443/").unwrap();
         assert_eq!(

@@ -323,11 +323,11 @@ mod tests {
     const TOKEN: &str = "fixture-token-not-a-real-credential";
     const NOW: u64 = 1_700_000_000_000;
 
-    fn endpoint() -> ServerEndpoint {
+    fn ep() -> ServerEndpoint {
         ServerEndpoint::new(&format!("https://127.0.0.1:8443{MOUNT}")).unwrap()
     }
 
-    fn credential(token: &str, user: &str, expires_at_ms: u64) -> AccountCredential {
+    fn cred(token: &str, user: &str, expires_at_ms: u64) -> AccountCredential {
         AccountCredential {
             token: SecretString::new(token),
             user_id: user.into(),
@@ -338,191 +338,122 @@ mod tests {
 
     #[test]
     fn login_posts_credentials_supports_refresh_and_rejects_errors() {
-        let transport = ScriptedTransport::new();
-        transport
-            .json(200, r#"{"single_user":false,"accounts_enabled":true,"login_url":"/login"}"#)
-            .json(200, &format!(r#"{{"token":"{TOKEN}","expires_in":3600,"user":{{"id":"alice"}},"refresh_token":"r1"}}"#));
-        let cred = block_on(login(
-            &transport,
-            &endpoint(),
-            "alice",
-            &SecretString::new("pw"),
+        use HostedAuthError as E;
+
+        let t = ScriptedTransport::new();
+        let go = |pw, opts| block_on(login(&t, &ep(), "alice", &SecretString::new(pw), opts, NOW));
+        let ok_body = format!(
+            r#"{{"token":"{TOKEN}","expires_in":3600,"user":{{"id":"alice"}},"refresh_token":"r1"}}"#
+        );
+        t.json(
+            200,
+            r#"{"single_user":false,"accounts_enabled":true,"login_url":"/login"}"#,
+        )
+        .json(200, &ok_body);
+        let got = go(
+            "pw",
             AccountLoginOptions {
                 issue_refresh: true,
             },
-            NOW,
-        ))
+        )
         .unwrap();
+        assert_eq!(got.user_id, "alice");
         assert_eq!(
-            (
-                cred.user_id.as_str(),
-                cred.token.expose(),
-                cred.expires_at_ms
-            ),
-            ("alice", TOKEN, NOW + 3_600_000)
+            (got.token.expose(), got.expires_at_ms),
+            (TOKEN, NOW + 3_600_000)
         );
-        assert_eq!(cred.refresh_token, Some(SecretString::new("r1")));
-        assert_eq!(format!("{cred:?}"), "AccountCredential(redacted)");
-        let reqs = transport.take();
+        assert_eq!(got.refresh_token, Some(SecretString::new("r1")));
+        assert_eq!(format!("{got:?}"), "AccountCredential(redacted)");
+        let reqs = t.take();
         assert_eq!(
             reqs[1].url,
             format!("https://127.0.0.1:8443{MOUNT}/auth/login")
         );
         assert_eq!(header(&reqs[1], "Authorization"), None);
+        let sent: Value = serde_json::from_str(&body_text(&reqs[1])).unwrap();
         assert_eq!(
-            serde_json::from_str::<Value>(&body_text(&reqs[1])).unwrap(),
+            sent,
             json!({"username": "alice", "password": "pw", "issue_refresh": true})
         );
 
-        transport
-            .json(200, r#"{"single_user":false,"accounts_enabled":true}"#)
+        t.json(200, r#"{"single_user":false,"accounts_enabled":true}"#)
             .json(401, r#"{"error":"invalid username or password"}"#);
+        let fail = go("bad", AccountLoginOptions::default());
         assert_eq!(
-            block_on(login(
-                &transport,
-                &endpoint(),
-                "alice",
-                &SecretString::new("bad"),
-                AccountLoginOptions::default(),
-                NOW
-            )),
-            Err(HostedAuthError::Unauthorized {
+            fail,
+            Err(E::Unauthorized {
                 reason: Some("invalid username or password".into())
             })
         );
-
         for body in [
             r#"{"expires_in":3600,"user":{"id":"alice"}}"#,
             r#"{"token":"t","expires_in":0,"user":{"id":"alice"}}"#,
         ] {
-            assert!(matches!(
-                credential_from_login(body.as_bytes(), NOW),
-                Err(HostedAuthError::MalformedResponse { .. })
-            ));
+            let parsed = credential_from_login(body.as_bytes(), NOW);
+            assert!(matches!(parsed, Err(E::MalformedResponse { .. })));
         }
+        let bad_tok = br#"{"token":"a b","expires_in":1,"user":{"id":"alice"}}"#;
         assert_eq!(
-            credential_from_login(
-                br#"{"token":"a b","expires_in":1,"user":{"id":"alice"}}"#,
-                NOW
-            ),
-            Err(HostedAuthError::Unauthorized { reason: None })
+            credential_from_login(bad_tok, NOW),
+            Err(E::Unauthorized { reason: None })
         );
     }
 
     #[test]
-    #[allow(clippy::too_many_lines, reason = "consolidated scenario test")]
-    fn keychain_isolates_mounts_accounts_orgs_and_validates_records() {
+    fn keychain_isolates_mounts_accounts_orgs_and_records() {
+        use HostedAuthError as E;
+
         let store = MemoryStore::default();
-        let mount_a = ServerEndpoint::new("https://omni.example/api/a").unwrap();
-        let mount_b = ServerEndpoint::new("https://omni.example/api/b").unwrap();
-        let expiry = NOW + 60_000;
-
-        // Invalid/expired/unsafe credentials are never written.
-        for bad in [
-            credential("t", "alice", NOW),
-            credential("t", "  ", expiry),
-            credential("bad\r\ntoken", "alice", expiry),
-        ] {
-            assert!(block_on(save_credential(&store, &mount_a, &bad, NOW)).is_err());
-        }
-        assert!(store.items.borrow().is_empty());
-
-        let alice_a = block_on(save_credential(
-            &store,
-            &mount_a,
-            &credential("t1", "alice", expiry),
-            NOW,
-        ))
-        .unwrap();
-        let bob_a = block_on(save_credential(
-            &store,
-            &mount_a,
-            &credential("t2", "bob", u64::MAX),
-            NOW,
-        ))
-        .unwrap();
-        let alice_b = block_on(save_credential(
-            &store,
-            &mount_b,
-            &credential("t3", "alice", u64::MAX),
-            NOW,
-        ))
-        .unwrap();
-        assert_eq!(
-            block_on(load_credential(&store, &alice_a, NOW))
-                .unwrap()
-                .unwrap()
-                .token
-                .expose(),
-            "t1"
-        );
-        assert_eq!(
-            block_on(load_credential(&store, &alice_a, expiry + 1)),
-            Err(HostedAuthError::CredentialExpired)
-        );
-        block_on(remove_credential(&store, &alice_a)).unwrap();
-        assert_eq!(block_on(load_credential(&store, &alice_a, NOW)), Ok(None));
-        assert_eq!(
-            block_on(load_credential(&store, &bob_a, NOW))
-                .unwrap()
-                .unwrap()
-                .token
-                .expose(),
-            "t2"
-        );
-        assert_eq!(
-            block_on(load_credential(&store, &alice_b, NOW))
-                .unwrap()
-                .unwrap()
-                .token
-                .expose(),
-            "t3"
-        );
-
-        // Orgs on the same Databricks workspace are isolated.
-        let root = format!("https://example.cloud.{WORKSPACE_DOMAIN}/api/2.0/omnigent");
-        let org1 = block_on(save_credential(
-            &store,
-            &ServerEndpoint::new(&format!("{root}?o=123")).unwrap(),
-            &credential("w1", "alice", u64::MAX),
-            NOW,
-        ))
-        .unwrap();
-        let org2 = block_on(save_credential(
-            &store,
-            &ServerEndpoint::new(&format!("{root}?o=456")).unwrap(),
-            &credential("w2", "alice", u64::MAX),
-            NOW,
-        ))
-        .unwrap();
-        assert_ne!(org1, org2);
-
-        // Record round-trip, corrupt record rejection, and account-mismatch rejection.
-        let original = AccountCredential {
-            refresh_token: Some(SecretString::new("r1")),
-            ..credential("tok", "alice", 42)
+        let ma = ServerEndpoint::new("https://omni.example/api/a").unwrap();
+        let mb = ServerEndpoint::new("https://omni.example/api/b").unwrap();
+        let exp = NOW + 60_000;
+        let save = |e: &ServerEndpoint, c: &AccountCredential| {
+            block_on(save_credential(&store, e, c, NOW))
         };
+        let load = |k, at| block_on(load_credential(&store, k, at));
+
+        for bad in [
+            cred("t", "alice", NOW),
+            cred("t", "  ", exp),
+            cred("bad\r\ntoken", "alice", exp),
+        ] {
+            assert!(save(&ma, &bad).is_err());
+        }
+        assert!(store.items.borrow().keys().next().is_none());
+
+        let aa = save(&ma, &cred("t1", "alice", exp)).unwrap();
+        let ba = save(&ma, &cred("t2", "bob", u64::MAX)).unwrap();
+        let ab = save(&mb, &cred("t3", "alice", u64::MAX)).unwrap();
+        assert_eq!(load(&aa, NOW).unwrap().unwrap().token.expose(), "t1");
+        assert_eq!(load(&aa, exp + 1), Err(E::CredentialExpired));
+        block_on(remove_credential(&store, &aa)).unwrap();
+        assert_eq!(load(&aa, NOW), Ok(None));
+        assert_eq!(load(&ba, NOW).unwrap().unwrap().token.expose(), "t2");
+        assert_eq!(load(&ab, NOW).unwrap().unwrap().token.expose(), "t3");
+
+        let root = format!("https://example.cloud.{WORKSPACE_DOMAIN}/api/2.0/omnigent");
+        let e1 = ServerEndpoint::new(&format!("{root}?o=123")).unwrap();
+        let e2 = ServerEndpoint::new(&format!("{root}?o=456")).unwrap();
+        let o1 = save(&e1, &cred("w1", "alice", u64::MAX)).unwrap();
+        let o2 = save(&e2, &cred("w2", "alice", u64::MAX)).unwrap();
+        assert_ne!(o1, o2);
+
+        let mut orig = cred("tok", "alice", 42);
+        orig.refresh_token = Some(SecretString::new("r1"));
+        assert_eq!(AccountCredential::from_record(&orig.to_record()), Ok(orig));
+        let v2 = br#"{"version":2,"token":"t","userID":"a","expiresAtMs":1}"#;
         assert_eq!(
-            AccountCredential::from_record(&original.to_record()),
-            Ok(original)
+            AccountCredential::from_record(v2),
+            Err(E::InvalidCredentialRecord)
         );
-        assert_eq!(
-            AccountCredential::from_record(
-                br#"{"version":2,"token":"t","userID":"a","expiresAtMs":1}"#
-            ),
-            Err(HostedAuthError::InvalidCredentialRecord)
-        );
-        let wrong_scope = ServerEndpoint::new("https://h.example.com")
+        let wrong = ServerEndpoint::new("https://h.example.com")
             .unwrap()
             .identity_scope("bob");
         store.insert(
-            &store_key(&wrong_scope),
-            &credential("t", "alice", u64::MAX).to_record(),
+            &store_key(&wrong),
+            &cred("t", "alice", u64::MAX).to_record(),
         );
-        assert_eq!(
-            block_on(load_credential(&store, &wrong_scope, NOW)),
-            Err(HostedAuthError::InvalidCredentialRecord)
-        );
+        assert_eq!(load(&wrong, NOW), Err(E::InvalidCredentialRecord));
         assert_eq!(seconds_to_ms(1e30), u64::MAX);
     }
 }

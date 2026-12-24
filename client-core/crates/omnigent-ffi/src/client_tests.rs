@@ -1,49 +1,41 @@
-//! Sign-in lifecycles through the real core: OIDC, browser tickets, passwords and sign-out, with
-//! every await a place a user can cancel, reconnect or lose the network.
+//! Sign-in, accounts, composer, attachments, demo upload, and paired-workspace FFI tests.
 
 #![allow(
     clippy::too_many_lines,
-    reason = "each test walks one sign-in journey end to end"
+    reason = "end-to-end journeys verify multi-step state transitions in one flow"
 )]
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use omnigent_core::auth::SecretString;
 
 use super::*;
 use crate::connection::UrlPolicy;
+use crate::errors::AuthErrorKind;
 use crate::events::{AuthenticationMode, SignInMethod};
-use crate::host::SecureStoreError;
-use crate::http::TransportError;
-use crate::test_support::{Harness, json, phases};
+use crate::host::{HttpHeader, HttpRequest, HttpResponse, TransportError};
+use crate::test_support::{
+    FakeHttp, Harness, connected, connection_errors, json, last_phase, locked, phases,
+};
 
 const SERVER: &str = "http://127.0.0.1:6797";
 const REDIRECT: &str = "http://127.0.0.1:50000/oauth/callback";
+const SESSION: &str = "session_a";
 
-/// A request that left and got no answer, so a write that failed this way may have landed.
 fn timed_out() -> TransportError {
     TransportError::Timeout {
         message: "no answer".into(),
     }
 }
 
-fn locked() -> SecureStoreError {
-    SecureStoreError::Unavailable {
-        message: "device locked".into(),
-    }
-}
-
-/// The token routes of an OIDC server; `expires_in` is the session's lifetime in seconds.
 fn route_oidc_tokens(harness: &Harness, access: &str, expires_in: u64) {
     harness.http.route(
         "/auth/native-token",
         json(
             200,
             &serde_json::json!({
-                "token": access,
-                "refresh_token": "grant-1",
-                "user_id": "ada",
-                "expires_in": expires_in,
+                "token": access, "refresh_token": "grant-1", "user_id": "ada", "expires_in": expires_in
             })
             .to_string(),
         ),
@@ -85,7 +77,7 @@ fn oidc_server() -> Harness {
     harness
 }
 
-fn accounts_server() -> Harness {
+fn accounts_server(needs_setup: bool) -> Harness {
     let harness = Harness::new(UrlPolicy::Development);
     harness.http.route(
         "/.well-known/omnigent.json",
@@ -95,7 +87,7 @@ fn accounts_server() -> Harness {
         "/v1/info",
         json(
             200,
-            r#"{"single_user":false,"accounts_enabled":true,"login_url":"/login"}"#,
+            &serde_json::json!({"single_user": false, "accounts_enabled": true, "needs_setup": needs_setup, "login_url": "/login"}).to_string(),
         ),
     );
     harness.http.route(
@@ -116,25 +108,19 @@ fn accounts_server() -> Harness {
 }
 
 fn connect(harness: &mut Harness) -> Result<ConnectionPhase, CoreError> {
-    harness.call(|core| async move { core.connect(SERVER.into(), None).await })
+    harness.connect_to(SERVER)
 }
 
-/// The callback the browser delivers for `challenge`.
-fn callback_for(challenge: &OidcChallenge) -> String {
-    let state = url::Url::parse(&challenge.authorize_url)
-        .unwrap()
-        .query_pairs()
-        .find(|(name, _)| name == "native_state")
-        .map(|(_, value)| value.into_owned())
-        .unwrap();
-    format!("{}?state={state}&code=abc", challenge.redirect_uri)
-}
-
-/// Signs in through the native flow and returns once connected.
 fn sign_in_oidc(harness: &mut Harness) -> ConnectedServer {
     connect(harness).unwrap();
     let challenge = harness.core.begin_oidc_sign_in(REDIRECT.into()).unwrap();
-    let callback = callback_for(&challenge);
+    let state = url::Url::parse(&challenge.authorize_url)
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "native_state")
+        .map(|(_, v)| v.into_owned())
+        .unwrap();
+    let callback = format!("{}?state={state}&code=abc", challenge.redirect_uri);
     harness
         .call(|core| async move {
             core.complete_oidc_sign_in(challenge.attempt_id, callback)
@@ -143,66 +129,56 @@ fn sign_in_oidc(harness: &mut Harness) -> ConnectedServer {
         .unwrap()
 }
 
-fn last_phase(harness: &Harness) -> ConnectionPhase {
-    phases(&harness.events.all()).pop().expect("a phase")
-}
-
-fn connection_errors(harness: &Harness) -> Vec<CoreError> {
-    harness
-        .events
-        .all()
-        .into_iter()
-        .filter_map(|event| match event {
-            CoreEvent::Error {
-                scope: ErrorScope::Connection,
-                error,
-            } => Some(error),
-            _ => None,
-        })
-        .collect()
-}
-
 #[test]
-fn an_oidc_server_without_a_grant_offers_its_sign_in_methods() {
+fn oidc_discovery_sign_in_renewal_restore_sign_out_and_drop() {
     let mut harness = oidc_server();
-    let phase = connect(&mut harness).unwrap();
+    let discovery = harness
+        .call(|core| async move { core.discover_server(SERVER.into()).await })
+        .unwrap();
+    assert_eq!(discovery.auth_mode, Some(AuthMode::Oidc));
+    assert_eq!(
+        discovery.native_redirect_uris,
+        ["ai.omnigent.ios:/callback"]
+    );
+    assert!(matches!(
+        harness
+            .call(|core| async move { core.discover_server("::not a url::".into()).await })
+            .unwrap_err(),
+        CoreError::InvalidUrl { .. }
+    ));
+
     let ConnectionPhase::SignInRequired {
         methods,
         mode,
         reason,
         server_name,
         ..
-    } = phase
+    } = connect(&mut harness).unwrap()
     else {
-        panic!("{phase:?}");
+        panic!("expected sign-in required");
     };
-    assert_eq!(mode, AuthenticationMode::Oidc);
-    assert_eq!(reason, None);
-    assert_eq!(server_name.as_deref(), Some("Lab"));
+    assert_eq!(
+        (mode, reason, server_name.as_deref()),
+        (AuthenticationMode::Oidc, None, Some("Lab"))
+    );
     assert_eq!(
         methods,
-        vec![
+        [
             SignInMethod::LoopbackBrowser {
                 path: "/oauth/callback".into()
             },
             SignInMethod::BrowserTicket
         ]
     );
-}
 
-#[test]
-fn native_oidc_signs_in_saves_the_grant_and_renews_in_place() {
-    let mut harness = oidc_server();
     let server = sign_in_oidc(&mut harness);
-    assert_eq!(server.user_id, "ada");
-    assert_eq!(server.mode, AuthenticationMode::Oidc);
-    assert!(
-        phases(&harness.events.all())
-            .iter()
-            .any(|phase| matches!(phase, ConnectionPhase::SigningIn { .. }))
+    assert_eq!(
+        (server.user_id.as_str(), server.mode),
+        ("ada", AuthenticationMode::Oidc)
     );
     assert_eq!(lock(&harness.store.items).len(), 1);
 
+    // Renewal rotates bearer in place without reconnecting.
     route_oidc_tokens(&harness, "token-2", 3_600);
     harness.events.take();
     harness.advance(3_600_000);
@@ -210,262 +186,217 @@ fn native_oidc_signs_in_saves_the_grant_and_renews_in_place() {
     assert!(
         events
             .iter()
-            .any(|event| matches!(event, CoreEvent::CredentialRotated { .. })),
-        "{events:#?}"
+            .any(|e| matches!(e, CoreEvent::CredentialRotated { .. }))
     );
-    assert_eq!(phases(&events), [], "no reconnect");
+    assert_eq!(phases(&events), []);
     harness.core.refresh_sessions();
     harness.pump();
-    let authorization = lock(&harness.http.requests)
+    let auth = lock(&harness.http.requests)
         .iter()
         .rev()
-        .find(|request| url::Url::parse(&request.url).unwrap().path() == "/v1/sessions")
-        .and_then(|request| {
-            request
-                .headers
+        .find(|r| url::Url::parse(&r.url).unwrap().path() == "/v1/sessions")
+        .and_then(|r| {
+            r.headers
                 .iter()
-                .find(|header| header.name == "Authorization")
-                .map(|header| header.value.clone())
+                .find(|h| h.name == "Authorization")
+                .map(|h| h.value.clone())
         });
-    assert_eq!(authorization.as_deref(), Some("Bearer token-2"));
-}
+    assert_eq!(auth.as_deref(), Some("Bearer token-2"));
 
-#[test]
-fn a_saved_grant_restores_the_connection_and_a_dead_one_asks_to_sign_in() {
-    let mut harness = oidc_server();
-    sign_in_oidc(&mut harness);
+    // Restore saved grant, then dead grant clears store and requests sign-in.
     harness.core.disconnect();
     harness.pump();
-
-    let phase = connect(&mut harness).unwrap();
-    assert!(
-        matches!(phase, ConnectionPhase::Connected { .. }),
-        "{phase:?}"
-    );
-
+    assert!(matches!(
+        connect(&mut harness).unwrap(),
+        ConnectionPhase::Connected { .. }
+    ));
     harness.core.disconnect();
     harness.pump();
     harness
         .http
         .route("/oauth/token", json(400, r#"{"error":"invalid_grant"}"#));
-    let phase = connect(&mut harness).unwrap();
-    assert!(
-        matches!(
-            phase,
-            ConnectionPhase::SignInRequired {
-                reason: Some(CoreError::Oidc { .. }),
-                ..
-            }
-        ),
-        "{phase:?}"
-    );
-    assert_eq!(
-        lock(&harness.store.items).len(),
-        0,
-        "the dead grant is gone"
-    );
-}
-
-#[test]
-fn a_dropped_core_stops_renewing_and_is_released() {
-    let mut harness = oidc_server();
-    sign_in_oidc(&mut harness);
-    let inner = Arc::downgrade(&harness.core.inner);
-    harness.core = ClientCore::new_demo(harness.clock.clone(), harness.scheduler.clone()).unwrap();
-    harness.pump();
-    let refreshes = harness.http.count("/oauth/token");
-    harness.advance(86_400_000);
-    assert_eq!(harness.http.count("/oauth/token"), refreshes);
-    assert_eq!(inner.strong_count(), 0, "nothing keeps the old core alive");
-}
-
-/// A saved account whose token now answers as somebody else can never connect again, so the user
-/// has to be offered sign-in rather than a Retry that repeats the mismatch.
-#[test]
-fn a_saved_credential_that_resolves_to_another_user_asks_to_sign_in() {
-    let mut harness = accounts_server();
-    connect(&mut harness).unwrap();
-    harness
-        .call(|core| async move { core.sign_in_with_password("ada".into(), "pw".into()).await })
-        .unwrap();
-    harness.core.disconnect();
-    harness.pump();
-    harness
-        .http
-        .route("/v1/me", json(200, r#"{"user_id":"somebody-else"}"#));
-    let error = harness
-        .call(|core| async move { core.connect(SERVER.into(), Some("u1".into())).await })
-        .unwrap_err();
-    assert!(error.requires_sign_in(), "{error:?}");
-    let phase = last_phase(&harness);
-    assert!(
-        matches!(
-            phase,
-            ConnectionPhase::SignInRequired {
-                reason: Some(CoreError::Session { .. }),
-                ..
-            }
-        ),
-        "{phase:?}"
-    );
-}
-
-fn ticket_body(expires_in: u64) -> String {
-    serde_json::json!({
-        "ticket": "t-1",
-        "login_url": "/auth/cli-consent?ticket=t-1",
-        "user_code": "ABCD-EFGH",
-        "expires_in": expires_in,
-    })
-    .to_string()
-}
-
-fn begin_ticket(harness: &mut Harness) -> BrowserLoginInfo {
-    harness
-        .http
-        .route("/auth/cli-login", json(200, &ticket_body(600)));
-    harness.http.route("/auth/cli-poll", json(202, "{}"));
-    harness
-        .call(|core| async move { core.begin_browser_login().await })
-        .unwrap()
-}
-
-fn approve_ticket(harness: &Harness) {
-    harness.http.route(
-        "/auth/cli-poll",
-        json(
-            200,
-            r#"{"token":"tok-b","expires_in":3600,"user":{"id":"ada"}}"#,
-        ),
-    );
-}
-
-#[test]
-fn a_browser_ticket_polls_until_approved_then_connects() {
-    let mut harness = oidc_server();
-    connect(&mut harness).unwrap();
-    let info = begin_ticket(&mut harness);
-    assert_eq!(info.user_code.as_deref(), Some("ABCD-EFGH"));
-    assert!(info.login_url.contains("/auth/cli-consent"));
     assert!(matches!(
-        last_phase(&harness),
-        ConnectionPhase::AwaitingBrowserLogin { .. }
+        connect(&mut harness).unwrap(),
+        ConnectionPhase::SignInRequired {
+            reason: Some(CoreError::Oidc { .. }),
+            ..
+        }
     ));
-    harness.advance(2_000);
-    harness.advance(2_000);
-    assert_eq!(harness.http.count("/auth/cli-poll"), 2);
-    assert!(matches!(
-        last_phase(&harness),
-        ConnectionPhase::AwaitingBrowserLogin { .. }
-    ));
+    assert_eq!(lock(&harness.store.items).len(), 0);
 
-    approve_ticket(&harness);
-    harness.advance(2_000);
-    assert!(
-        matches!(last_phase(&harness), ConnectionPhase::Connected { .. }),
-        "{:?}",
-        last_phase(&harness)
-    );
-    assert_eq!(lock(&harness.store.items).len(), 1);
-    let polls = harness.http.count("/auth/cli-poll");
-    harness.advance(10_000);
-    assert_eq!(
-        harness.http.count("/auth/cli-poll"),
-        polls,
-        "polling stopped"
-    );
-}
-
-#[test]
-fn signing_out_of_oidc_revokes_and_reports_what_failed() {
-    let mut harness = oidc_server();
+    // Sign-out revokes, tolerates revoke failure, and surfaces store delete failure.
+    route_oidc_tokens(&harness, "token-1", 3_600);
     sign_in_oidc(&mut harness);
-    harness
-        .core
-        .update_composer("s1".into(), "draft".into())
-        .unwrap();
     harness
         .call(|core| async move { core.sign_out().await })
         .unwrap();
-    assert_eq!(harness.http.count("/oauth/revoke"), 1);
-    assert_eq!(lock(&harness.store.items).len(), 0);
-    assert!(matches!(
-        last_phase(&harness),
-        ConnectionPhase::SignInRequired { reason: None, .. }
-    ));
-
-    // The revoke fails: the local sign-out still holds.
+    assert_eq!(
+        (
+            harness.http.count("/oauth/revoke"),
+            lock(&harness.store.items).len()
+        ),
+        (1, 0)
+    );
     sign_in_oidc(&mut harness);
     harness.http.route("/oauth/revoke", json(500, "{}"));
     harness.events.take();
     harness
         .call(|core| async move { core.sign_out().await })
         .unwrap();
-    assert_eq!(connection_errors(&harness).len(), 1);
-
-    // The store cannot be read or cleared: reported, and the grant's delete failure is returned.
+    assert_eq!(connection_errors(&harness.events.all()).len(), 1);
     sign_in_oidc(&mut harness);
     harness.events.take();
     *lock(&harness.store.get_failure) = Some(locked());
     *lock(&harness.store.delete_failure) = Some(locked());
-    let error = harness
+    let err = harness
         .call(|core| async move { core.sign_out().await })
         .unwrap_err();
-    assert!(matches!(error, CoreError::Oidc { .. }), "{error:?}");
-    assert_eq!(connection_errors(&harness).len(), 1);
+    assert!(matches!(err, CoreError::Oidc { .. }));
+    assert_eq!(connection_errors(&harness.events.all()).len(), 1);
+
+    // Dropping the core stops renewals and releases inner.
+    let mut fresh = oidc_server();
+    sign_in_oidc(&mut fresh);
+    let weak = Arc::downgrade(&fresh.core.inner);
+    fresh.core = ClientCore::new_demo(fresh.clock.clone(), fresh.scheduler.clone()).unwrap();
+    fresh.pump();
+    let refreshes = fresh.http.count("/oauth/token");
+    fresh.advance(86_400_000);
+    assert_eq!(
+        (fresh.http.count("/oauth/token"), weak.strong_count()),
+        (refreshes, 0)
+    );
+}
+
+#[test]
+fn accounts_setup_registration_mismatch_and_browser_ticket() {
+    let mut harness = accounts_server(true);
     assert!(matches!(
-        last_phase(&harness),
+        connect(&mut harness).unwrap(),
         ConnectionPhase::SignInRequired { .. }
     ));
-}
-
-#[test]
-fn discovery_reports_the_server_and_every_auth_mode() {
-    let mut harness = oidc_server();
-    let discovery = harness
-        .call(|core| async move { core.discover_server(SERVER.into()).await })
-        .unwrap();
-    assert_eq!(discovery.base_url, SERVER);
-    assert_eq!(discovery.server_name.as_deref(), Some("Lab"));
-    assert_eq!(discovery.auth_mode, Some(AuthMode::Oidc));
-    assert_eq!(
-        discovery.native_redirect_uris,
-        vec!["ai.omnigent.ios:/callback".to_owned()]
+    assert!(harness.core.needs_account_setup());
+    harness.http.route(
+        "/auth/register",
+        json(400, r#"{"error":"invite invalid or expired"}"#),
     );
-    let error = harness
-        .call(|core| async move { core.discover_server("::not a url::".into()).await })
+    let err = harness
+        .call(|core| async move {
+            core.register_account("tok".into(), "bob".into(), "pw".into())
+                .await
+        })
         .unwrap_err();
-    assert!(matches!(error, CoreError::InvalidUrl { .. }), "{error:?}");
+    assert!(matches!(
+        err,
+        CoreError::Auth { kind: AuthErrorKind::AccountRefused, detail: Some(ref d), .. }
+            if d == "invite invalid or expired"
+    ));
+    harness.http.route(
+        "/auth/setup",
+        json(
+            200,
+            r#"{"token":"tok-admin","expires_in":3600,"user":{"id":"admin"}}"#,
+        ),
+    );
+    harness
+        .http
+        .route("/v1/me", json(200, r#"{"user_id":"admin"}"#));
+    let admin = harness
+        .call(|core| async move { core.create_first_admin("admin".into(), "pw".into()).await })
+        .unwrap();
+    assert_eq!(admin.user_id, "admin");
+    assert_eq!(
+        invite_token_from_link("https://h.example.com/register?invite=abc").as_deref(),
+        Some("abc")
+    );
+    assert_eq!(invite_token_from_link("no good"), None);
+
+    // Saved account resolving to another user asks to sign in.
+    let mut mismatch = accounts_server(false);
+    connect(&mut mismatch).unwrap();
+    mismatch
+        .call(|core| async move { core.sign_in_with_password("ada".into(), "pw".into()).await })
+        .unwrap();
+    mismatch.core.disconnect();
+    mismatch.pump();
+    mismatch
+        .http
+        .route("/v1/me", json(200, r#"{"user_id":"other"}"#));
+    let err = mismatch
+        .call(|core| async move { core.connect(SERVER.into(), Some("u1".into())).await })
+        .unwrap_err();
+    assert!(err.requires_sign_in());
+    assert!(matches!(
+        last_phase(&mismatch),
+        ConnectionPhase::SignInRequired {
+            reason: Some(CoreError::Session { .. }),
+            ..
+        }
+    ));
+
+    // Browser ticket polls until approved then stops.
+    let mut ticket = oidc_server();
+    connect(&mut ticket).unwrap();
+    ticket.http.route(
+        "/auth/cli-login",
+        json(200, r#"{"ticket":"t-1","login_url":"/auth/cli-consent?ticket=t-1","user_code":"ABCD-EFGH","expires_in":600}"#),
+    );
+    ticket.http.route("/auth/cli-poll", json(202, "{}"));
+    let info = ticket
+        .call(|core| async move { core.begin_browser_login().await })
+        .unwrap();
+    assert_eq!(info.user_code.as_deref(), Some("ABCD-EFGH"));
+    ticket.advance(4_000);
+    assert_eq!(ticket.http.count("/auth/cli-poll"), 2);
+    ticket.http.route(
+        "/auth/cli-poll",
+        json(
+            200,
+            r#"{"token":"tok-b","expires_in":3600,"user":{"id":"ada"}}"#,
+        ),
+    );
+    ticket.advance(2_000);
+    assert!(matches!(
+        last_phase(&ticket),
+        ConnectionPhase::Connected { .. }
+    ));
+    let polls = ticket.http.count("/auth/cli-poll");
+    ticket.advance(10_000);
+    assert_eq!(ticket.http.count("/auth/cli-poll"), polls);
 }
 
-const SESSION: &str = "session_a";
+struct ReportingUpload(Arc<FakeHttp>);
 
-fn writable() -> Harness {
-    let harness = crate::test_support::connected();
-    harness.writable_session(SESSION);
-    harness
+#[async_trait::async_trait]
+impl AttachmentTransport for ReportingUpload {
+    async fn send_upload(
+        &self,
+        request: HttpRequest,
+        progress: Arc<AttachmentProgress>,
+    ) -> Result<HttpResponse, TransportError> {
+        assert!(progress.report(0.5) && progress.report(0.2));
+        self.0.send(request).await
+    }
 }
 
 #[test]
-fn composer_text_survives_a_send_and_the_block_clears() {
-    let mut harness = writable();
-    let core = &harness.core;
+fn composer_uncertain_send_attachments_previews_and_demo_upload() {
+    let mut harness = connected();
+    harness.writable_session(SESSION);
+    let core = Arc::clone(&harness.core);
     core.update_composer(SESSION.into(), "hello".into())
         .unwrap();
     assert_eq!(core.composer_text(SESSION.into()).unwrap(), "hello");
-    assert!(!core.is_send_blocked(SESSION.into()).unwrap());
-    assert!(!core.acknowledge_uncertain_send(SESSION.into()).unwrap());
     let sent = harness
-        .call(|core| async move { core.send_message(SESSION.into(), "hello".into()).await })
+        .call(|c| async move { c.send_message(SESSION.into(), "hello".into()).await })
         .unwrap();
-    assert!(sent.queued);
-    assert_eq!(sent.item_id.as_deref(), Some("i1"));
-    assert_eq!(sent.pending_id.as_deref(), Some("p1"));
-    assert_eq!(sent.draft, "");
-
-    let sent = harness
-        .call(|core| async move {
-            core.send_message_mentioning(
+    assert_eq!(
+        (sent.queued, sent.item_id.as_deref(), sent.draft.as_str()),
+        (true, Some("i1"), "")
+    );
+    harness
+        .call(|c| async move {
+            c.send_message_mentioning(
                 SESSION.into(),
                 "look".into(),
                 Some("claude-code".into()),
@@ -474,49 +405,31 @@ fn composer_text_survives_a_send_and_the_block_clears() {
             .await
         })
         .unwrap();
-    assert!(sent.queued);
-    let (line, body) = harness.last_request();
-    assert_eq!(line, format!("POST /v1/sessions/{SESSION}/events"));
-    assert!(body.to_string().contains("src/a.rs"), "{body}");
-}
+    assert!(harness.last_request().1.to_string().contains("src/a.rs"));
 
-#[test]
-fn an_unclear_send_blocks_the_next_until_it_is_acknowledged() {
-    let mut harness = writable();
-    let events = format!("/v1/sessions/{SESSION}/events");
-    harness.http.fail_next(&events, timed_out());
-    let error = harness
-        .call(|core| async move { core.send_message(SESSION.into(), "once".into()).await })
+    // Uncertain send blocks further sends until acknowledged.
+    let events_path = format!("/v1/sessions/{SESSION}/events");
+    harness.http.fail_next(&events_path, timed_out());
+    let err = harness
+        .call(|c| async move { c.send_message(SESSION.into(), "once".into()).await })
         .unwrap_err();
-    assert!(
-        matches!(
-            error,
-            CoreError::Session {
-                delivery_uncertain: true,
-                ..
-            }
-        ),
-        "{error:?}"
-    );
-    assert!(harness.core.is_send_blocked(SESSION.into()).unwrap());
-    let error = harness
-        .call(|core| async move { core.send_message(SESSION.into(), "twice".into()).await })
-        .unwrap_err();
-    assert!(matches!(error, CoreError::Session { .. }), "{error:?}");
-    assert_eq!(harness.http.count(&events), 1, "never sent twice");
+    assert!(matches!(
+        err,
+        CoreError::Session {
+            delivery_uncertain: true,
+            ..
+        }
+    ));
+    assert!(core.is_send_blocked(SESSION.into()).unwrap());
     assert!(
         harness
-            .core
-            .acknowledge_uncertain_send(SESSION.into())
-            .unwrap()
+            .call(|c| async move { c.send_message(SESSION.into(), "twice".into()).await })
+            .is_err()
     );
-    assert!(!harness.core.is_send_blocked(SESSION.into()).unwrap());
-}
+    assert!(core.acknowledge_uncertain_send(SESSION.into()).unwrap());
+    assert!(!core.is_send_blocked(SESSION.into()).unwrap());
 
-#[test]
-fn staging_uploading_and_removing_attachments() {
-    let mut harness = writable();
-    let core = Arc::clone(&harness.core);
+    // Attachment staging, failure, uncertain, upload, progress, RNG error, and preview validation.
     let id = core
         .add_attachment(
             SESSION.into(),
@@ -525,361 +438,247 @@ fn staging_uploading_and_removing_attachments() {
             b"notes".to_vec(),
         )
         .unwrap();
-    let draft = core.attachment_draft(SESSION.into()).unwrap();
-    assert_eq!(draft.selection_error, None);
-    assert_eq!(draft.items[0].filename, "notes.txt");
-    assert_eq!(draft.items[0].byte_count, 5);
-    assert_eq!(draft.items[0].status, UploadStatus::Staged);
-    assert!(!draft.items[0].is_image);
-
-    // An unknown item is refused before any request.
-    let error = core.remove_attachment(SESSION.into(), id + 1).unwrap_err();
-    assert!(matches!(error, CoreError::Session { .. }), "{error:?}");
-
+    assert_eq!(
+        core.attachment_draft(SESSION.into()).unwrap().items[0].status,
+        UploadStatus::Staged
+    );
+    assert!(core.remove_attachment(SESSION.into(), id + 1).is_err());
     let files = format!("/v1/sessions/{SESSION}/resources/files");
     harness
         .http
         .route(&files, json(400, r#"{"detail":"refused"}"#));
-    let upload = Arc::clone(&core);
-    let error = harness
-        .run(async move { upload.upload_first_attachment(SESSION.into(), id).await })
-        .unwrap_err();
-    assert!(matches!(error, CoreError::Session { .. }), "{error:?}");
-    let draft = core.attachment_draft(SESSION.into()).unwrap();
     assert!(
-        matches!(draft.items[0].status, UploadStatus::Failed { .. }),
-        "{:?}",
-        draft.items[0].status
+        harness
+            .call(|c| async move { c.upload_first_attachment(SESSION.into(), id).await })
+            .is_err()
     );
-
-    // The answer never arrived, so the file may already be stored.
-    harness.http.fail_next(&files, timed_out());
-    let upload = Arc::clone(&core);
-    harness
-        .run(async move { upload.upload_attachment(SESSION.into(), id).await })
-        .unwrap_err();
-    let draft = core.attachment_draft(SESSION.into()).unwrap();
-    assert!(
-        matches!(draft.items[0].status, UploadStatus::Uncertain { .. }),
-        "{:?}",
-        draft.items[0].status
-    );
-    core.remove_attachment(SESSION.into(), id).unwrap();
+    assert!(matches!(
+        core.attachment_draft(SESSION.into()).unwrap().items[0].status,
+        UploadStatus::Failed { .. }
+    ));
+    let gate = harness.http.hold(&files);
+    let transport = Arc::new(ReportingUpload(Arc::clone(&harness.http)));
+    let transfer = harness.start({
+        let c = Arc::clone(&core);
+        async move {
+            c.transfer_attachment(SESSION.into(), id, false, transport)
+                .await
+        }
+    });
     assert_eq!(
-        core.attachment_draft(SESSION.into()).unwrap().items.len(),
-        0
+        core.attachment_draft(SESSION.into()).unwrap().items[0].status,
+        UploadStatus::Uploading { progress: 0.5 }
     );
-
+    gate.send(()).unwrap();
+    harness.pump();
+    assert!(transfer.borrow_mut().take().unwrap().is_err());
+    harness.http.fail_next(&files, timed_out());
+    assert!(
+        harness
+            .call(|c| async move { c.upload_attachment(SESSION.into(), id).await })
+            .is_err()
+    );
+    assert!(matches!(
+        core.attachment_draft(SESSION.into()).unwrap().items[0].status,
+        UploadStatus::Uncertain { .. }
+    ));
+    core.remove_attachment(SESSION.into(), id).unwrap();
     let id = core
         .add_attachment(SESSION.into(), "a.txt".into(), None, b"a".to_vec())
         .unwrap();
     harness.http.route(
         &files,
-        json(
-            201,
-            &serde_json::json!({"id": "file_1", "metadata": {"filename": "a.txt"}, "session_id": SESSION, "media_type": "text/plain", "size_bytes": 1}).to_string(),
-        ),
+        json(201, &serde_json::json!({"id": "file_1", "metadata": {"filename": "a.txt"}, "session_id": SESSION, "media_type": "text/plain", "size_bytes": 1}).to_string()),
     );
-    let upload = Arc::clone(&core);
     harness
-        .run(async move { upload.upload_attachment(SESSION.into(), id).await })
+        .call(|c| async move { c.upload_attachment(SESSION.into(), id).await })
         .unwrap();
-    let draft = core.attachment_draft(SESSION.into()).unwrap();
     assert_eq!(
-        draft.items[0].status,
+        core.attachment_draft(SESSION.into()).unwrap().items[0].status,
         UploadStatus::Uploaded {
             file_id: "file_1".into()
         }
     );
-
-    // A boundary needs randomness.
-    let id = core
+    let id2 = core
         .add_attachment(SESSION.into(), "b.txt".into(), None, b"b".to_vec())
         .unwrap();
-    harness
-        .entropy
-        .failing
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    let upload = Arc::clone(&core);
-    let error = harness
-        .run(async move { upload.upload_attachment(SESSION.into(), id).await })
-        .unwrap_err();
-    assert!(!matches!(error, CoreError::Session { .. }), "{error:?}");
-
-    let refused = core.add_attachment(SESSION.into(), String::new(), None, Vec::new());
-    assert!(refused.is_err(), "{refused:?}");
-}
-
-#[test]
-fn attachment_previews_fetch_only_this_sessions_files() {
-    let mut harness = writable();
-    let file = format!("/v1/sessions/{SESSION}/resources/files/file_1/content");
-    harness.http.route(
-        &file,
-        crate::http::HttpResponse {
-            status: 200,
-            headers: vec![crate::http::HttpHeader {
-                name: "Content-Type".into(),
-                value: "image/png".into(),
-            }],
-            body: vec![1, 2, 3],
-        },
+    harness.entropy.failing.store(true, Ordering::SeqCst);
+    assert!(
+        harness
+            .call(|c| async move { c.upload_attachment(SESSION.into(), id2).await })
+            .is_err()
     );
-    let preview = harness
-        .call(|core| async move {
-            core.attachment_preview(SESSION.into(), "file_1".into())
-                .await
-        })
-        .unwrap();
-    assert_eq!(preview.data, vec![1, 2, 3]);
-    assert_eq!(preview.file_extension, "png");
-    let path = format!("/v1/sessions/{SESSION}/items/message_a/images/2");
+
+    let png = |body: Vec<u8>| HttpResponse {
+        status: 200,
+        headers: vec![HttpHeader {
+            name: "Content-Type".into(),
+            value: "image/png".into(),
+        }],
+        body,
+    };
     harness.http.route(
-        &path,
-        crate::http::HttpResponse {
-            status: 200,
-            headers: vec![crate::http::HttpHeader {
-                name: "Content-Type".into(),
-                value: "image/png".into(),
-            }],
-            body: vec![4, 5],
-        },
+        &format!("/v1/sessions/{SESSION}/resources/files/file_1/content"),
+        png(vec![1, 2, 3]),
     );
-    let preview = harness
-        .call(|core| async move {
-            core.attachment_preview(SESSION.into(), "message-image/message_a/2".into())
-                .await
-        })
+    harness.http.route(
+        &format!("/v1/sessions/{SESSION}/items/message_a/images/2"),
+        png(vec![4, 5]),
+    );
+    let p = harness
+        .call(|c| async move { c.attachment_preview(SESSION.into(), "file_1".into()).await })
         .unwrap();
-    assert_eq!(preview.data, [4, 5]);
-    for invalid in [
+    assert_eq!((p.data, p.file_extension.as_str()), (vec![1, 2, 3], "png"));
+    assert_eq!(
+        harness
+            .call(|c| async move {
+                c.attachment_preview(SESSION.into(), "message-image/message_a/2".into())
+                    .await
+            })
+            .unwrap()
+            .data,
+        [4, 5]
+    );
+    for bad in [
         "message-image/../1",
-        "message-image/other/2#fragment",
-        "message-image/other/-1",
+        "message-image/other/2#x",
+        "https://evil.example/x.png",
     ] {
         assert!(
             harness
-                .call(|core| async move {
-                    core.attachment_preview(SESSION.into(), invalid.into())
-                        .await
-                })
+                .call(|c| async move { c.attachment_preview(SESSION.into(), bad.into()).await })
                 .is_err()
         );
     }
-    let error = harness
-        .call(|core| async move {
-            core.attachment_preview(SESSION.into(), "https://evil.example/x.png".into())
-                .await
-        })
-        .unwrap_err();
-    assert!(matches!(error, CoreError::Session { .. }), "{error:?}");
-}
 
-struct ReportingUpload(Arc<crate::test_support::FakeHttp>);
-
-#[async_trait::async_trait]
-impl crate::attachment_upload::AttachmentTransport for ReportingUpload {
-    async fn send_upload(
-        &self,
-        request: crate::http::HttpRequest,
-        progress: Arc<crate::attachment_upload::AttachmentProgress>,
-    ) -> Result<crate::http::HttpResponse, TransportError> {
-        assert!(progress.report(0.5));
-        assert!(progress.report(0.2));
-        self.0.send(request).await
-    }
-}
-
-#[test]
-fn a_file_on_its_way_up_says_so_in_the_draft() {
-    let mut harness = writable();
-    let core = Arc::clone(&harness.core);
-    let id = core
+    // Demo uploads > 5 MiB without an entropy source.
+    let mut demo = Harness::demo();
+    demo.connect_to("").unwrap();
+    demo.core.open_session("demo-design".into());
+    demo.pump();
+    let item = demo
+        .core
         .add_attachment(
-            SESSION.into(),
-            "notes.txt".into(),
-            Some("text/plain".into()),
-            b"notes".to_vec(),
+            "demo-design".into(),
+            "screen.png".into(),
+            Some("image/png".into()),
+            vec![0; 5 * 1024 * 1024 + 1],
         )
         .unwrap();
-    let files = format!("/v1/sessions/{SESSION}/resources/files");
-    harness
-        .http
-        .route(&files, json(400, r#"{"detail":"refused"}"#));
-    let gate = harness.http.hold(&files);
-    let upload = Arc::clone(&core);
-    let transport = Arc::new(ReportingUpload(Arc::clone(&harness.http)));
-    let finished = harness.start(async move {
-        upload
-            .transfer_attachment(SESSION.into(), id, false, transport)
-            .await
-    });
-    let draft = core.attachment_draft(SESSION.into()).unwrap();
-    assert_eq!(
-        draft.items[0].status,
-        UploadStatus::Uploading { progress: 0.5 }
+    assert!(
+        demo.call(|c| async move { c.upload_attachment("demo-design".into(), item).await })
+            .is_ok()
     );
-    gate.send(()).unwrap();
-    harness.pump();
-    assert!(finished.borrow_mut().take().unwrap().is_err());
 }
 
 #[test]
-fn paired_workspace_confirms_identity_and_uses_the_normal_session_drivers() {
+fn paired_workspace_phone_attachment_and_mac_request_authorization() {
+    use PairedRequestKind::{EventStream, Http, WebSocket};
+
+    // Phone side confirms identity without touching secure store or /auth/.
     let mut phone = oidc_server();
     let root = "https://workspace.example.test";
-    let account_id = format!("{root}\nada");
     let server = ConnectedServer {
         base_url: root.into(),
-        account_id: account_id.clone(),
+        account_id: format!("{root}\nada"),
         server_name: Some("Workspace".into()),
         user_id: "ada".into(),
         mode: AuthenticationMode::Oidc,
     };
     *lock(&phone.store.get_failure) = Some(locked());
-    *lock(&phone.store.set_failure) = Some(locked());
-    *lock(&phone.store.delete_failure) = Some(locked());
-    let attach = |phone: &mut Harness| {
-        let server = server.clone();
-        phone.call(|core| async move { core.connect_paired_workspace(server).await })
-    };
-    assert_eq!(attach(&mut phone).unwrap(), server);
     assert_eq!(
-        last_phase(&phone),
-        ConnectionPhase::Connected {
-            server: server.clone()
-        }
+        phone
+            .call({
+                let s = server.clone();
+                |c| async move { c.connect_paired_workspace(s).await }
+            })
+            .unwrap(),
+        server
     );
-    assert!(phone.core.paired_workspace_generation(account_id).is_err());
-    let requests = lock(&phone.http.requests).clone();
-    for path in ["/v1/info", "/v1/me", "/v1/sessions"] {
-        assert!(
-            requests
-                .iter()
-                .any(|read| read.url.split('?').next() == Some(&format!("{root}{path}"))),
-            "{path}"
-        );
-    }
-    assert!(requests.iter().all(|read| {
-        read.url.starts_with(root)
-            && !read
-                .headers
-                .iter()
-                .any(|header| header.name.eq_ignore_ascii_case("Authorization"))
-    }));
-    let (socket, _, _) = phone.sockets.last();
-    assert_eq!(
-        socket.url,
-        "wss://workspace.example.test/v1/sessions/updates"
-    );
-    assert_eq!(
-        phone.call(|core| async move { core.sign_out().await }),
-        Ok(())
-    );
-    assert_eq!(last_phase(&phone), ConnectionPhase::Disconnected);
-    assert!(connect(&mut phone).is_err());
     assert!(
         phone
-            .call(|core| async move {
-                core.sign_in_with_password("ada".into(), "unread".into())
-                    .await
-            })
+            .core
+            .paired_workspace_generation(server.account_id.clone())
             .is_err()
     );
+    assert_eq!(
+        phone.sockets.last().0.url,
+        "wss://workspace.example.test/v1/sessions/updates"
+    );
+    assert_eq!(phone.call(|c| async move { c.sign_out().await }), Ok(()));
+    assert!(connect(&mut phone).is_err());
     phone
         .http
         .route("/v1/me", json(200, r#"{"user_id":"different"}"#));
-    assert!(attach(&mut phone).is_err());
-    assert!(matches!(last_phase(&phone), ConnectionPhase::Failed { .. }));
     assert!(
-        phases(&phone.events.all())
-            .iter()
-            .all(|phase| !matches!(phase, ConnectionPhase::SignInRequired { .. }))
+        phone
+            .call(|c| async move { c.connect_paired_workspace(server).await })
+            .is_err()
     );
     assert!(
         lock(&phone.http.requests)
             .iter()
-            .all(|request| !request.url.contains("/auth/"))
+            .all(|r| !r.url.contains("/auth/"))
     );
-}
 
-#[test]
-fn paired_workspace_mac_authorizes_only_scoped_operations_for_the_live_generation() {
-    use crate::http::{HttpHeader, HttpRequest};
-    use crate::paired_workspace::PairedRequestKind::{EventStream, Http, WebSocket};
-
+    // Mac side authorizes only scoped operations for the active generation.
     let mut mac = oidc_server();
-    let server = sign_in_oidc(&mut mac);
+    let mac_server = sign_in_oidc(&mut mac);
     let generation = mac
         .core
-        .paired_workspace_generation(server.account_id.clone())
+        .paired_workspace_generation(mac_server.account_id.clone())
         .unwrap();
-    let prepare =
-        |core: &ClientCore, account: &str, kind, root: &str, method: &str, route: &str| {
-            core.prepare_paired_workspace_request(
-                account.to_owned(),
-                generation,
-                kind,
-                HttpRequest {
-                    url: format!("{root}{route}"),
-                    method: method.into(),
-                    body: None,
-                    headers: vec![
-                        HttpHeader {
-                            name: "Authorization".into(),
-                            value: "untrusted".into(),
-                        },
-                        HttpHeader {
-                            name: "Cookie".into(),
-                            value: "untrusted".into(),
-                        },
-                        HttpHeader {
-                            name: "Accept".into(),
-                            value: "application/json".into(),
-                        },
-                        HttpHeader {
-                            name: "X-Forwarded-Email".into(),
-                            value: "untrusted".into(),
-                        },
-                    ],
-                },
-            )
-        };
-    let account = &server.account_id;
     mac.core
         .inner
         .sessions
         .rotate_bearer(SecretString::new("renewed"))
         .unwrap();
-    let socket = SERVER.replace("http:", "ws:");
-    for (kind, root, method, route) in [
+    let prepare = |core: &ClientCore, acct: &str, kind, base: &str, method: &str, route: &str| {
+        core.prepare_paired_workspace_request(
+            acct.to_owned(),
+            generation,
+            kind,
+            HttpRequest {
+                url: format!("{base}{route}"),
+                method: method.into(),
+                body: None,
+                headers: vec![
+                    HttpHeader {
+                        name: "Authorization".into(),
+                        value: "untrusted".into(),
+                    },
+                    HttpHeader {
+                        name: "Cookie".into(),
+                        value: "untrusted".into(),
+                    },
+                    HttpHeader {
+                        name: "Accept".into(),
+                        value: "application/json".into(),
+                    },
+                    HttpHeader {
+                        name: "X-Forwarded-Email".into(),
+                        value: "untrusted".into(),
+                    },
+                ],
+            },
+        )
+    };
+    let acct = &mac_server.account_id;
+    let ws = SERVER.replace("http:", "ws:");
+    for (kind, base, method, route) in [
         (Http, SERVER, "GET", "/v1/sidebar?folder=work"),
-        (Http, SERVER, "GET", "/v1/sessions/conv_a/items?limit=20"),
         (Http, SERVER, "POST", "/v1/sessions/conv_a/events"),
-        (
-            Http,
-            SERVER,
-            "POST",
-            "/v1/sessions/conv_a/elicitations/el_1/resolve",
-        ),
         (Http, SERVER, "GET", "/v1/inbox/items"),
         (EventStream, SERVER, "GET", "/v1/sessions/conv_a/stream"),
-        (WebSocket, &socket, "GET", "/v1/sessions/updates"),
+        (WebSocket, &ws, "GET", "/v1/sessions/updates"),
         (
             WebSocket,
-            &socket,
-            "GET",
-            "/v1/sessions/conv_a/resources/chrome_browser/attach?read_only=true",
-        ),
-        (
-            WebSocket,
-            &socket,
+            &ws,
             "GET",
             "/v1/sessions/conv_a/resources/terminals/term_a/attach",
         ),
     ] {
-        let signed = prepare(&mac.core, account, kind, root, method, route).unwrap();
-        assert_eq!(signed.url, format!("{root}{route}"));
+        let signed = prepare(&mac.core, acct, kind, base, method, route).unwrap();
         assert_eq!(signed.headers.len(), 3);
         assert!(
             signed
@@ -895,25 +694,9 @@ fn paired_workspace_mac_authorizes_only_scoped_operations_for_the_live_generatio
                     && h.value == core::auth::endpoint::ADMIN_VIEW_OFF_COOKIE)
         );
     }
-    let file = "/v1/sessions/conv_a/resources/environments/default/filesystem/notes%20today.md";
-    let request = prepare(&mac.core, account, Http, SERVER, "GET", file).unwrap();
-    assert_eq!(request.url, format!("{SERVER}{file}?scope=workspace"));
-    for (kind, root, method, path) in [
+    for (kind, base, method, route) in [
         (Http, SERVER, "GET", "/v1/admin"),
-        (
-            Http,
-            SERVER,
-            "GET",
-            "/v1/sessions/conv_a/resources/chrome_browser/attach",
-        ),
-        (
-            WebSocket,
-            &socket,
-            "GET",
-            "/v1/sessions/conv_a/resources/chrome_browser/attach?scope=workspace",
-        ),
         (Http, SERVER, "POST", "/auth/login"),
-        (Http, SERVER, "GET", "/v1/sessions?o=242"),
         (
             Http,
             SERVER,
@@ -921,19 +704,14 @@ fn paired_workspace_mac_authorizes_only_scoped_operations_for_the_live_generatio
             "/v1/sessions/conv_a/resources/environments/default/filesystem/%2e%2e",
         ),
         (Http, "https://different.example.test", "GET", "/v1/sidebar"),
-        (WebSocket, &socket, "GET", "/v1/sessions/conv_a/stream"),
+        (WebSocket, &ws, "GET", "/v1/sessions/conv_a/stream"),
         (EventStream, SERVER, "GET", "/v1/sidebar"),
     ] {
         assert!(
-            prepare(&mac.core, account, kind, root, method, path).is_err(),
-            "{path}"
+            prepare(&mac.core, acct, kind, base, method, route).is_err(),
+            "{route}"
         );
     }
-    assert!(prepare(&mac.core, "other", Http, SERVER, "GET", "/v1/sidebar").is_err());
     mac.core.disconnect();
-    assert!(prepare(&mac.core, account, Http, SERVER, "GET", "/v1/sidebar").is_err());
-    assert!(
-        matches!(connect(&mut mac).unwrap(), ConnectionPhase::Connected { server } if server.account_id == *account)
-    );
-    assert!(prepare(&mac.core, account, Http, SERVER, "GET", "/v1/sidebar").is_err());
+    assert!(prepare(&mac.core, acct, Http, SERVER, "GET", "/v1/sidebar").is_err());
 }

@@ -2,20 +2,14 @@ import Foundation
 public import OmnigentAuthUI
 public import OmnigentCoreFFI
 
-/// The web's sidebar "Group by" choice.
+/// Sidebar "Group by" option.
 nonisolated public enum SessionGrouping: String, Hashable, Sendable, CaseIterable, Codable {
-  /// Pinned, Projects, Shared, Sessions.
   case `default`
-  /// By status.
   case status
-  /// By harness.
   case harness
-  /// By creation date.
   case created
-  /// By last update.
   case updated
-
-  /// The menu title.
+  /// Menu display title.
   public var title: String {
     switch self {
     case .default: "Default"
@@ -26,37 +20,21 @@ nonisolated public enum SessionGrouping: String, Hashable, Sendable, CaseIterabl
     }
   }
 }
-
-/// The web's sidebar "Sort by" choice.
+/// Sidebar "Sort by" option.
 nonisolated public enum SessionSort: String, Hashable, Sendable, CaseIterable, Codable {
-  /// Most recently updated first.
   case updated
-  /// Most recently created first.
   case created
-
-  /// The menu title.
-  public var title: String {
-    switch self {
-    case .updated: "Updated"
-    case .created: "Created"
-    }
-  }
+  /// Menu display title.
+  public var title: String { self == .updated ? "Updated" : "Created" }
 }
-
-/// The web's sidebar row details.
+/// Optional metadata fields shown under a sidebar session title.
 nonisolated public enum SessionRowDetail: String, Hashable, Sendable, CaseIterable, Codable {
-  /// The project outside its own folder.
   case project
-  /// The relative update time.
   case updated
-  /// The environment (host or sandbox).
   case environment
-  /// The repository.
   case repo
-  /// The branch.
   case branch
-
-  /// The menu title.
+  /// Menu display title.
   public var title: String {
     switch self {
     case .project: "Project"
@@ -67,168 +45,149 @@ nonisolated public enum SessionRowDetail: String, Hashable, Sendable, CaseIterab
     }
   }
 }
-
-/// The filter and display menu's choices, persisted by the host under `omnigent:sidebar-view`.
+/// Persisted sidebar filter and display preferences.
 nonisolated public struct SessionDisplayOptions: Hashable, Sendable, Codable {
-  /// Show.
+  /// Session visibility scope.
   public var show: SessionShowScope
-  /// Group by.
+  /// Section grouping mode.
   public var groupBy: SessionGrouping
-  /// Sort by.
+  /// Primary sort field.
   public var sortBy: SessionSort
-  /// Row details shown under the title.
+  /// Enabled row detail fields.
   public var details: Set<SessionRowDetail>
-
-  /// Creates options.
+  /// Creates display options.
   public init(
     show: SessionShowScope = .all, groupBy: SessionGrouping = .default,
     sortBy: SessionSort = .updated, details: Set<SessionRowDetail> = [.updated]
-  ) {
-    self.show = show
-    self.groupBy = groupBy
-    self.sortBy = sortBy
-    self.details = details
-  }
+  ) { (self.show, self.groupBy, self.sortBy, self.details) = (show, groupBy, sortBy, details) }
 }
-
-/// Facts the sidebar row shows that the core's `SessionSummary` does not carry yet.
+/// Sidebar row metadata not carried directly on ``SessionSummary``.
 nonisolated public struct SessionRowInfo: Hashable, Sendable {
-  /// The harness id, for Group by Harness and the hover tooltip.
+  /// Harness id for grouping and tooltips.
   public var harness: String?
-  /// The environment label (host name or sandbox).
+  /// Environment display label (host name or sandbox).
   public var environment: String?
-  /// The repository.
+  /// Repository name.
   public var repo: String?
-  /// The branch.
+  /// Git branch name.
   public var branch: String?
-  /// Created, Unix seconds.
+  /// Creation time in Unix seconds.
   public var createdAt: Int64?
-  /// Shared with the viewer by someone else.
+  /// Whether shared with the viewer by another user.
   public var isShared: Bool
-  /// The server supplied neither an owner nor an owner-level permission.
+  /// Whether owner identity and owner-level permission are unknown.
   public var ownerIsUnknown = false
-  /// Has an unsent draft.
+  /// Whether this session has an unsent draft.
   public var hasDraft: Bool
-  /// The runner or host is disconnected.
+  /// Whether the runner or host is disconnected.
   public var isDisconnected: Bool
-  /// What the disconnected mark says: "Disconnected", or why a sandbox launch failed.
+  /// Tooltip label for the disconnected mark.
   public var disconnectedLabel = "Disconnected"
-  /// The current goal for this session.
+  /// Current session goal.
   public var goal: ComposerGoal?
-  /// A background task is still running between turns.
+  /// Whether background tasks are running while the turn is idle.
   public var backgroundOnly = false
-  /// The session’s first-class project ID.
+  /// First-class project id.
   public var projectID: String?
-  /// The legacy project name supplied by the session.
+  /// Legacy project label.
   public var projectLabel: String?
-  /// Who created it ("You" for the viewer), for the hover tooltip.
+  /// Creator display name for hover tooltips.
   public var createdBy: String?
-  /// The session that created it, when supplied by the server.
+  /// Creator session id, if spawned by an agent.
   public var creatorSessionID: String?
-  /// It runs on a host, whose runner Stop session also stops.
+  /// Whether this session runs on a bound host.
   public var runsOnHost = false
-  /// The managed sandbox it runs in (a child, its parent's) is launching, waking or up, so its
-  /// harness mark can show in color.
+  /// Whether the session's managed sandbox is alive.
   public var hasLiveSandbox = false
-  /// Its managed sandbox is stopped or offline.
+  /// Whether the session's managed sandbox is asleep or offline.
   public var isSandboxOff = false
-  /// The PR the server stores for it, for the tooltip.
+  /// Server-stored PR summary for row tooltips.
   public var pullRequest: SessionRowPullRequest?
-  /// A completed import can distinguish no PR from one that hasn’t been fetched yet.
+  /// Whether PR sync has completed for this session.
   public var pullRequestsSynced = false
-
-  /// Creates row info.
+  /// Creates sidebar row info.
   public init(
     harness: String? = nil, environment: String? = nil, repo: String? = nil, branch: String? = nil,
     createdAt: Int64? = nil, isShared: Bool = false, hasDraft: Bool = false,
     isDisconnected: Bool = false
   ) {
-    self.harness = harness
-    self.environment = environment
-    self.repo = repo
-    self.branch = branch
-    self.createdAt = createdAt
-    self.isShared = isShared
-    self.hasDraft = hasDraft
-    self.isDisconnected = isDisconnected
+    (self.harness, self.environment, self.repo) = (harness, environment, repo)
+    (self.branch, self.createdAt, self.isShared) = (branch, createdAt, isShared)
+    (self.hasDraft, self.isDisconnected) = (hasDraft, isDisconnected)
   }
 }
-
-/// The sidebar: navigation, quick filters, sections, the server switcher and the account.
+/// Complete sidebar view state (navigation, filters, projects, servers, account).
 nonisolated public struct SidebarViewState: Hashable, Sendable {
-  /// The sessions (core-ordered) with unread, attention, counts and load state.
+  /// Core-ordered session list state.
   public var list: SessionListViewState
-  /// Named views saved by this account on this device.
+  /// Saved views for this account on this device.
   public var savedViews: [SidebarSavedView] = []
-  /// The active sidebar filters.
+  /// Active sidebar filters.
   public var savedFilters = SidebarSessionFilters()
-  /// Facts per session id that the summary lacks.
+  /// Extra row metadata keyed by session id.
   public var rowInfo: [String: SessionRowInfo]
-  /// Projects.
+  /// Project folders.
   public var projects: [SessionProject]
-  /// First-class projects available to label a row in any grouping.
+  /// First-class projects indexed by id for row labels.
   public var projectsByID: [String: SessionProject] = [:]
-  /// Saved grids for this desktop account, in creation order.
+  /// Saved desktop grids in creation order.
   public var grids: [SidebarGrid] = []
-  /// The server/account a session-row drag belongs to.
+  /// Server/account scope for session-row drags.
   public var gridAccount: String?
-  /// The sessions visible in the selected grid.
+  /// Session ids visible in the active grid.
   public var gridSessions: Set<String> = []
-  /// The projects a session can be filed into: every folder but a placeholder.
-  public var filingProjects: [SessionProject] { projects.filter { !$0.isPlaceholder } }
-  /// The Inbox count.
+  var filingProjects: [SessionProject] { projects.filter { !$0.isPlaceholder } }
+  /// Inbox badge count.
   public var inboxCount: Int
-  /// The server offers Canvas.
+  /// Whether the server offers Canvas.
   public var showsCanvas: Bool
-  /// The server offers Automations.
+  /// Whether the server offers Automations.
   public var showsAutomations = false
-  /// The server offers Workflows.
+  /// Whether the server offers Workflows.
   public var showsWorkflows = false
-  /// The server offers Usage.
+  /// Whether the server offers Usage.
   public var showsUsage = false
-  /// The extensions' sidebar entries, between Canvas and Usage.
+  /// Extension navigation entries.
   public var extensionEntries: [SidebarExtensionEntry] = []
-  /// The display menu choices.
+  /// Display menu choices.
   public var display: SessionDisplayOptions
-  /// A one-click quick filter (Running or Needs you), or `nil` for none.
+  /// Active quick filter (Running or Needs you).
   public var quickFilter: SessionFilter?
-  /// Servers to switch between.
+  /// Available servers to switch between.
   public var servers: [ServerChoice]
-  /// The current server id.
+  /// Active server id.
   public var currentServerID: String?
-  /// An undo banner to show.
+  /// Transient undo banner, if any.
   public var undo: UndoBanner?
-  /// The pin cap (the web's 30).
+  /// Maximum pinned sessions cap.
   public var pinLimit: Int
-  /// How projects are sorted; `nil` until known (the sort choice is disabled).
+  /// Project sort mode; `nil` until loaded.
   public var projectSort: ProjectSort?
-  /// The Display menu offers Shared sessions (a server with sharing).
+  /// Whether the Display menu offers the Shared scope.
   public var showsSharedScope = true
-  /// Load more and the folders' pages.
+  /// Main list and project folder paging state.
   public var paging = SidebarPaging()
-  /// The signed-in account at the sidebar's foot; `nil` shows no footer.
+  /// Signed-in account footer; `nil` hides the footer.
   public var account: SignedInAccount?
-  /// How Pinned and each project sort their sessions.
+  /// Per-group session sort preferences.
   public var groupSorts = SessionGroupSorts()
-  /// The server and viewer whose navigation disclosures are shown.
+  /// Account key scoping navigation disclosures.
   public var disclosureAccount: String?
-  /// The families collapsed under their head, one opaque key per section or folder and family.
+  /// Opaque keys of collapsed session families.
   public var collapsedFamilies: Set<String> = []
-  /// The folder whose New session page is open: it lists a "New session" row of its own.
+  /// Project folder id hosting an open New session composer.
   public var composingFolderID: String?
-  /// New project can start from a repository on these, the first the default; empty without.
+  /// Run choices for creating a project from a repository.
   public var projectRunChoices: [ProjectRunChoice] = []
-  /// The provisional rows of open Add nested agent composers, by row id: each one's source.
+  /// Provisional nested-agent draft rows mapped to source session ids.
   public var nestedDrafts: [String: String] = [:]
-  /// The list is what this device saved: the line under it, offline or while it is refreshed.
+  /// Saved-list offline or refreshing banner.
   public var savedListNotice: SidebarSavedListNotice?
-  /// Why the pages the server offers could not be read, when none were: Automations, Usage and
-  /// Canvas are missing because of it, and a quiet row says so where they would be.
+  /// Error shown when offered server pages failed to load.
   public var pagesFailure: String?
-  /// The server offers project boards: a project row opens its board unless Settings says no.
+  /// Whether clicking a project opens its project board.
   public var projectBoards = false
-
-  /// Creates sidebar state.
+  /// Creates sidebar view state.
   public init(
     list: SessionListViewState, rowInfo: [String: SessionRowInfo] = [:],
     projects: [SessionProject] = [], inboxCount: Int = 0, showsCanvas: Bool = true,
@@ -236,111 +195,100 @@ nonisolated public struct SidebarViewState: Hashable, Sendable {
     servers: [ServerChoice] = [], currentServerID: String? = nil, undo: UndoBanner? = nil,
     pinLimit: Int = 30
   ) {
-    self.list = list
-    self.rowInfo = rowInfo
-    self.projects = projects
-    self.inboxCount = inboxCount
-    self.showsCanvas = showsCanvas
-    self.display = display
-    self.quickFilter = quickFilter
-    self.servers = servers
-    self.currentServerID = currentServerID
-    self.undo = undo
-    self.pinLimit = pinLimit
+    (self.list, self.rowInfo, self.projects) = (list, rowInfo, projects)
+    (self.inboxCount, self.showsCanvas, self.display) = (inboxCount, showsCanvas, display)
+    (self.quickFilter, self.servers) = (quickFilter, servers)
+    (self.currentServerID, self.undo, self.pinLimit) = (currentServerID, undo, pinLimit)
   }
-
-  /// The current server.
-  public var currentServer: ServerChoice? {
-    servers.first { $0.id == currentServerID }
-  }
-
-  /// Pin slots in use: pinned standalone sessions and family representatives. A nested family
-  /// member never takes one, even with a pin of its own.
-  public var pinnedCount: Int { list.sessions.count { $0.isPinned && !$0.isNestedMember } }
-
-  /// The sort `group` shows: the one chosen for it, or its default.
+  var currentServer: ServerChoice? { servers.first { $0.id == currentServerID } }
+  var pinnedCount: Int { list.sessions.count { $0.isPinned && !$0.isNestedMember } }
+  /// Active sort for `group`.
   public func sort(of group: SessionGroup) -> SessionGroupSort {
     groupSorts.sort(of: group, listSort: display.sortBy)
   }
+  /// Snapshot row content for `session` when not using ``SidebarLive``.
+  public func rowContent(_ session: SessionSummary) -> SidebarRowContent {
+    SidebarRowContent(
+      session: session, info: rowInfo[session.id] ?? SessionRowInfo(),
+      isUnread: list.unreadIds.contains(session.id), requests: list.attentionCounts[session.id])
+  }
+  /// Snapshot top-row badge counts.
+  public var counts: SidebarCounts {
+    SidebarCounts(inbox: inboxCount, filters: list.filterCounts)
+  }
 }
-
-/// Sidebar actions. `nil` hides or disables the matching item.
+/// Sidebar actions; `nil` hides or disables the corresponding item.
 public struct SidebarActions {
-  /// Filter and saved-view management on a supporting server.
+  /// Saved view and filter management actions.
   public var savedViews: SidebarSavedViewActions?
-  /// Session row and title-menu actions.
+  /// Session row and menu actions.
   public var sessions: SessionListActions
-  /// Forget a saved grid; its sessions stay available.
+  /// Delete a saved desktop grid by id.
   public var deleteGrid: (@MainActor (String) -> Void)?
-  /// Reads the creator when an agent-created session’s tooltip opens.
+  /// Lookup for agent-created session creator titles.
   public var creatorLookup: SessionCreatorLookup?
-  /// Change the display options.
+  /// Update display options.
   public var setDisplay: (@MainActor (SessionDisplayOptions) -> Void)?
   /// Set or clear the quick filter.
   public var setQuickFilter: (@MainActor (SessionFilter?) -> Void)?
-  /// Switch this window to another server.
+  /// Switch window to another server.
   public var switchServer: (@MainActor (ServerChoice) -> Void)?
-  /// Add a server ("Connect to Server…").
+  /// Open Connect to Server flow.
   public var addServer: (@MainActor () -> Void)?
   /// Open server settings.
   public var openServerSettings: (@MainActor () -> Void)?
-  /// Undo the banner's change.
+  /// Undo the active banner's mutation.
   public var undo: (@MainActor (UndoBanner) -> Void)?
-  /// Dismiss the banner.
+  /// Dismiss the undo banner.
   public var dismissUndo: (@MainActor () -> Void)?
-  /// Show archived sessions (from the archive banner).
+  /// Switch to archived sessions.
   public var viewArchived: (@MainActor () -> Void)?
-  /// Create a project with a name and optional emoji icon, moving the session into it when one
-  /// is given.
+  /// Create a project with name, optional emoji icon, and optional session to file.
   public var createProject: (@MainActor (String, String?, SessionSummary?) -> Void)?
-  /// Rename a project and set or clear its emoji icon.
+  /// Rename a project and update its optional emoji icon.
   public var renameProject: (@MainActor (SessionProject, String, String?) -> Void)?
-  /// Mute or unmute the sessions filed in a project.
+  /// Mute or unmute sessions in a project.
   public var setProjectMuted: (@MainActor (SessionProject, Bool) -> Void)?
-  /// Delete a project (its sessions are archived, never deleted).
+  /// Delete a project (archiving its sessions).
   public var deleteProject: (@MainActor (SessionProject) -> Void)?
-  /// New project from a repository.
+  /// Repository-backed project creation actions.
   public var repositoryProjects = ProjectCreationActions()
-  /// Archive or restore several sessions at once, with one Undo (bulk selection).
+  /// Bulk archive or restore multiple sessions.
   public var setArchivedMany: (@MainActor ([SessionSummary], Bool) -> Void)?
-  /// File several sessions into a project, or out of theirs (`nil`), as one change (bulk
-  /// selection); a nested family member moves with its representative.
+  /// Bulk move multiple sessions into or out of a project.
   public var moveMany: (@MainActor ([SessionSummary], SessionProject?) -> Void)?
-  /// Whether sessions can move together: every nested member's representative is among them.
+  /// Validates whether selected sessions can move together as a batch.
   public var canMoveTogether: @MainActor ([SessionSummary]) -> Bool = SidebarFamilies
     .canMoveTogether
-  /// Carry out a session drag (pin into a slot, file into or out of a project).
+  /// Execute a session drag-and-drop action.
   public var dropSession: (@MainActor (SessionSummary, SidebarDropAction) -> Void)?
-  /// Save a new project order (a project dragged onto another, or Move).
+  /// Persist a new manual project order.
   public var reorderProjects: (@MainActor ([SessionProject]) -> Void)?
-  /// Start a new session in a project (its hover + and New session).
+  /// Start a new session inside a project.
   public var newSessionInProject: (@MainActor (SessionProject) -> Void)?
-  /// Open a project's settings (its new-session defaults).
+  /// Open a project's settings sheet.
   public var openProjectSettings: (@MainActor (SessionProject) -> Void)?
-  /// Sort projects by name or keep the current order as the manual one.
+  /// Change project list sorting mode.
   public var setProjectSort: (@MainActor (ProjectSort) -> Void)?
-  /// Choose how a group (Pinned, or a project) sorts its sessions.
+  /// Choose a group's session sort mode.
   public var setGroupSort: (@MainActor (SessionGroup, SessionGroupSort) -> Void)?
-  /// Save a group's sessions in a new order (a row dragged within it, or Move); the group
-  /// then sorts by Custom.
+  /// Persist custom session ordering for a group.
   public var reorderGroup: (@MainActor (SessionGroup, [String]) -> Void)?
-  /// Sign out of the current server.
+  /// Sign out of the active server.
   public var signOut: (@MainActor () -> Void)?
-  /// Load the page of sessions after the loaded ones.
+  /// Load the next page of main list sessions.
   public var loadMoreSessions: (@MainActor () -> Void)?
-  /// Load a folder's first page, or its next one.
+  /// Load a project folder's first or next page.
   public var loadProjectPage: (@MainActor (SessionProject) -> Void)?
-  /// The folders shown open changed (``SessionProject/id``s), so their pages load ahead.
+  /// Notify which project folders are expanded for prefetching.
   public var setOpenProjects: (@MainActor (Set<String>) -> Void)?
-  /// Rows and counts read as they are now; `nil` draws them from the state.
+  /// Live row and badge readers isolating redraws per row.
   public var live: SidebarLive?
-  /// Collapse (`true`) or expand a family by its key in ``SidebarViewState/collapsedFamilies``;
-  /// `nil` shows no family chevrons.
+  /// Collapse or expand a session family by key.
   public var setFamilyCollapsed: (@MainActor (String, Bool) -> Void)?
-  /// Read the pages the server offers again, after ``SidebarViewState/pagesFailure``.
+  /// Retry reading offered server pages.
   public var retryPages: (@MainActor () -> Void)?
-
-  /// Creates actions.
+  /// Creates sidebar actions.
   public init(
     sessions: SessionListActions, setDisplay: (@MainActor (SessionDisplayOptions) -> Void)? = nil,
     setQuickFilter: (@MainActor (SessionFilter?) -> Void)? = nil,
@@ -349,74 +297,54 @@ public struct SidebarActions {
     undo: (@MainActor (UndoBanner) -> Void)? = nil, dismissUndo: (@MainActor () -> Void)? = nil,
     viewArchived: (@MainActor () -> Void)? = nil
   ) {
-    self.sessions = sessions
-    self.setDisplay = setDisplay
-    self.setQuickFilter = setQuickFilter
-    self.switchServer = switchServer
-    self.addServer = addServer
-    self.openServerSettings = openServerSettings
-    self.undo = undo
-    self.dismissUndo = dismissUndo
-    self.viewArchived = viewArchived
+    (self.sessions, self.setDisplay, self.setQuickFilter) = (sessions, setDisplay, setQuickFilter)
+    (self.switchServer, self.addServer) = (switchServer, addServer)
+    (self.openServerSettings, self.undo) = (openServerSettings, undo)
+    (self.dismissUndo, self.viewArchived) = (dismissUndo, viewArchived)
   }
 }
 
 // MARK: - SidebarChromeState
-
-/// One server this window can switch to (native multi-server windows).
+/// Server entry available in the multi-server switcher.
 nonisolated public struct ServerChoice: Hashable, Sendable, Identifiable {
-  /// Stable id (the origin).
+  /// Normalized origin id.
   public var id: String
   /// Display name.
   public var name: String
-  /// The server URL.
+  /// Server URL string.
   public var url: String
-  /// Signed in or reachable.
+  /// Whether currently signed in or reachable.
   public var isConnected: Bool
-  /// Provided by the user's organization (a managed server), not a recent one.
+  /// Whether provisioned by the user's organization.
   public var isOrganization: Bool
-
   /// Creates a server choice.
   public init(
     id: String, name: String, url: String, isConnected: Bool = true, isOrganization: Bool = false
   ) {
-    self.id = id
-    self.name = name
-    self.url = url
-    self.isConnected = isConnected
+    (self.id, self.name, self.url, self.isConnected) = (id, name, url, isConnected)
     self.isOrganization = isOrganization
   }
 }
-
-/// A transient banner offering Undo after pin, unpin or archive (the web's toasts).
+/// Transient undo toast banner for pin, archive, or view deletion.
 nonisolated public struct UndoBanner: Hashable, Sendable, Identifiable {
-  /// What the banner undoes.
+  /// Undoable action kind.
   public enum Kind: Hashable, Sendable {
-    /// "Unpinned session".
     case unpinned
-    /// "Pinned session".
     case pinned
-    /// "Archived N session(s)", with View archived.
     case archived(count: Int)
-    /// The user deleted a saved sidebar view.
     case deletedView(String)
   }
-
-  /// Stable id.
+  /// Stable identifier.
   public var id: String
-  /// What happened.
+  /// Action kind.
   public var kind: Kind
-  /// A caveat under the message, such as a worktree that Undo cannot bring back.
+  /// Optional caveat displayed below the message.
   public var note: String?
-
-  /// Creates a banner.
+  /// Creates an undo banner.
   public init(id: String, kind: Kind, note: String? = nil) {
-    self.id = id
-    self.kind = kind
-    self.note = note
+    (self.id, self.kind, self.note) = (id, kind, note)
   }
-
-  /// The banner text, in the web's words.
+  /// Display message text.
   public var message: String {
     switch kind {
     case .deletedView(let name): "Deleted view “\(name)”"
@@ -428,39 +356,25 @@ nonisolated public struct UndoBanner: Hashable, Sendable, Identifiable {
 }
 
 // MARK: - SidebarDestination
-
-/// What the sidebar selects; the detail column shows it.
+/// Selected sidebar destination displayed in the detail column.
 nonisolated public enum SidebarDestination: Hashable, Sendable {
-  /// The new-session page ("What should we build?").
   case newSession
-  /// The Inbox.
   case inbox
-  /// The Canvas.
   case canvas
-  /// Automations (scheduled tasks).
   case automations
-  /// Saved workflows.
   case workflows
-  /// Usage and spend.
   case usage
-  /// An extension's page, by the extension and the page's route.
   case extensionPage(extensionID: String, route: String)
-  /// A project's board, by its folder id (``SessionProject/id``).
   case project(String)
-  /// A saved desktop session grid.
   case grid(String)
-  /// A session.
   case session(String)
-  /// The new-session page adding a nested agent beside a session ("Add nested agent").
   case nestedSession(sourceID: String)
-
-  /// The selected session id, if a session is selected.
+  /// Selected session id, if destination is `.session`.
   public var sessionID: String? {
     if case .session(let id) = self { return id }
     return nil
   }
-
-  /// The project whose board is shown, by its folder id.
+  /// Selected project folder id, if destination is `.project`.
   public var projectID: String? {
     if case .project(let id) = self { return id }
     return nil
@@ -468,72 +382,55 @@ nonisolated public enum SidebarDestination: Hashable, Sendable {
 }
 
 // MARK: - SidebarLive
-
-/// Everything one sidebar row draws for its session.
+/// Live content rendered for a single sidebar session row.
 nonisolated public struct SidebarRowContent: Hashable, Sendable {
-  /// The session, with its attention.
+  /// Session summary with attention state.
   public var session: SessionSummary
-  /// Facts the summary lacks.
+  /// Extra row metadata.
   public var info: SessionRowInfo
-  /// It has activity the user has not seen.
+  /// Whether the session has unseen activity.
   public var isUnread: Bool
-  /// Pending decisions the user can answer; `nil` when it does not need them.
+  /// Pending decision count when needing user response.
   public var requests: Int?
-
-  /// Creates a row's content.
+  /// Creates row content.
   public init(
     session: SessionSummary, info: SessionRowInfo = SessionRowInfo(), isUnread: Bool = false,
     requests: Int? = nil
   ) {
-    self.session = session
-    self.info = info
-    self.isUnread = isUnread
-    self.requests = requests
+    (self.session, self.info, self.isUnread, self.requests) = (session, info, isUnread, requests)
   }
 }
-
-/// The counts on the sidebar's top rows.
+/// Top-row sidebar badge counts.
 nonisolated public struct SidebarCounts: Hashable, Sendable {
-  /// The Inbox badge.
+  /// Inbox item count.
   public var inbox: Int
-  /// The Inbox holds at least ``inbox`` items: the server stopped counting, or older
-  /// automations are not checked yet. The badge then reads "N+".
+  /// Whether the true inbox count may exceed ``inbox``.
   public var inboxIsAtLeast = false
-  /// The quick filters' counts. A missing filter shows none.
+  /// Counts per quick filter.
   public var filters: [SessionFilter: Int]
-
-  /// Creates counts.
+  /// Creates sidebar counts.
   public init(inbox: Int = 0, inboxIsAtLeast: Bool = false, filters: [SessionFilter: Int] = [:]) {
-    self.inbox = inbox
-    self.inboxIsAtLeast = inboxIsAtLeast
-    self.filters = filters
+    (self.inbox, self.inboxIsAtLeast, self.filters) = (inbox, inboxIsAtLeast, filters)
   }
-
-  /// The Inbox badge's text, as the web's: "3", "3+" or a lone "+"; `nil` for none.
+  /// Formatted Inbox badge string (e.g. `"3"`, `"3+"`), or `nil` when zero.
   public var inboxBadge: String? {
     guard inbox > 0 || inboxIsAtLeast else { return nil }
     return (inbox > 0 ? "\(inbox)" : "") + (inboxIsAtLeast ? "+" : "")
   }
 }
-
-/// What the sidebar reads as it is now instead of from its state, so that one session's new text,
-/// status or mark draws that session's row and not the list. Each reader is called in the body of
-/// the view that shows the value, which is then the only view the value's change draws again.
+/// Live readers isolating per-row and badge observation from full sidebar rebuilds.
 public struct SidebarLive {
   private final class RowSource {}
   private(set) var rowSource: AnyObject
-
-  /// One session's row; `nil` once the session is gone. Its draft is read only when
-  /// `showsDraft`, so a row that hides the mark is not drawn for it.
+  /// Read one session's live row content, or `nil` if removed.
   public var row: @MainActor (_ sessionID: String, _ showsDraft: Bool) -> SidebarRowContent? {
     didSet { rowSource = RowSource() }
   }
-  /// The counts on the top rows.
+  /// Read live top-row counts.
   public var counts: @MainActor () -> SidebarCounts
   private var readInboxBadge: (@MainActor () -> String?)?
   private var readFilterCount: (@MainActor (SessionFilter) -> Int?)?
-
-  /// Creates the readers.
+  /// Creates live sidebar readers.
   public init(
     rowSource: AnyObject? = nil,
     row: @escaping @MainActor (_ sessionID: String, _ showsDraft: Bool) -> SidebarRowContent?,
@@ -542,43 +439,21 @@ public struct SidebarLive {
     filterCount: (@MainActor (SessionFilter) -> Int?)? = nil
   ) {
     self.rowSource = rowSource ?? RowSource()
-    self.row = row
-    self.counts = counts
+    (self.row, self.counts) = (row, counts)
     readInboxBadge = inboxBadge
     readFilterCount = filterCount
   }
-
-  @MainActor func inboxBadge() -> String? {
-    if let readInboxBadge { return readInboxBadge() }
-    return counts().inboxBadge
-  }
-
+  @MainActor func inboxBadge() -> String? { readInboxBadge?() ?? counts().inboxBadge }
   @MainActor func filterCount(_ filter: SessionFilter) -> Int? {
     if let readFilterCount { return readFilterCount(filter) }
     return counts().filters[filter]
   }
 }
-
-extension SidebarViewState {
-  /// A session's row as this state has it: what is drawn without ``SidebarLive``.
-  public func rowContent(_ session: SessionSummary) -> SidebarRowContent {
-    SidebarRowContent(
-      session: session, info: rowInfo[session.id] ?? SessionRowInfo(),
-      isUnread: list.unreadIds.contains(session.id), requests: list.attentionCounts[session.id])
-  }
-
-  /// The top rows' counts as this state has them.
-  public var counts: SidebarCounts {
-    SidebarCounts(inbox: inboxCount, filters: list.filterCounts)
-  }
-}
-
-/// The sidebar's sections and the order of their rows: what only drawing the list can change.
+/// Snapshot of sidebar section titles and row ordering used to detect structural rearrangements.
 nonisolated public struct SidebarArrangement: Equatable, Sendable {
   private var titles: [String]
   private var rows: [[String]]
-
-  /// The arrangement `state` draws.
+  /// Captures the visible section titles and row ids of `state`.
   public init(_ state: SidebarViewState) {
     let index = SidebarFamilies.Index(state.list.sessions)
     let sections = SidebarSections.sections(state, index: index)
@@ -590,43 +465,32 @@ nonisolated public struct SidebarArrangement: Equatable, Sendable {
 }
 
 // MARK: - SidebarPaging
-
-/// The sidebar's paging: the main list's "Load more" and each project folder's pages.
+/// Pagination state for the main session list and individual project folders.
 nonisolated public struct SidebarPaging: Hashable, Sendable {
-  /// More sessions exist on the server after the loaded ones.
+  /// Whether more main-list sessions exist on the server.
   public var hasMore: Bool
-  /// Sessions read so far, including those hidden by the current filter.
+  /// Total sessions fetched so far.
   public var loadedCount = 0
-  /// A page of them is loading.
+  /// Whether a main-list page is loading.
   public var isLoading: Bool
-  /// Folders whose first page was read, by folder id.
+  /// Project folder ids whose first page has loaded.
   public var loadedProjects: Set<String>
-  /// Folders with members left on the server, by folder id.
+  /// Project folder ids with more pages on the server.
   public var projectsWithMore: Set<String>
-  /// Folders reading a page, by folder id.
+  /// Project folder ids currently loading a page.
   public var loadingProjects: Set<String>
-
   /// Creates paging state.
   public init(
     hasMore: Bool = false, isLoading: Bool = false, loadedProjects: Set<String> = [],
     projectsWithMore: Set<String> = [], loadingProjects: Set<String> = []
   ) {
-    self.hasMore = hasMore
-    self.isLoading = isLoading
-    self.loadedProjects = loadedProjects
-    self.projectsWithMore = projectsWithMore
-    self.loadingProjects = loadingProjects
+    (self.hasMore, self.isLoading, self.loadedProjects) = (hasMore, isLoading, loadedProjects)
+    (self.projectsWithMore, self.loadingProjects) = (projectsWithMore, loadingProjects)
   }
 }
-
-/// How many rows a folder shows per Show more, as the web's.
 nonisolated enum ProjectFolderPaging {
   static let pageSize = 10
-  /// Show all: every member, and every page read.
   static let all = Int.max
-
-  /// The folder's rows: `shown` of its loaded sessions, rounded up to keep the open session
-  /// visible (the web never leaves it hidden).
   static func visibleCount(count: Int, shown: Int, selectedIndex: Int?) -> Int {
     var limit = max(shown, pageSize)
     if let selectedIndex, selectedIndex >= limit {
@@ -635,25 +499,14 @@ nonisolated enum ProjectFolderPaging {
     return min(count, limit)
   }
 }
-
-/// The projects whose open folder lists every session (the project menu's Show All Sessions),
-/// kept across launches.
 nonisolated enum ProjectShowAll {
   static let key = "omnigent:sidebar-show-all-projects"
-
   static func shows(
     _ projectID: String, account: String? = nil, in defaults: UserDefaults = .standard
-  ) -> Bool {
-    ids(account: account, in: defaults).contains(projectID)
-  }
-
-  /// The rows a folder lists before any Show more: all of them, or one page.
+  ) -> Bool { ids(account: account, in: defaults).contains(projectID) }
   static func shown(
     _ projectID: String, account: String? = nil, in defaults: UserDefaults = .standard
-  ) -> Int {
-    shows(projectID, account: account, in: defaults) ? ProjectFolderPaging.all : 0
-  }
-
+  ) -> Int { shows(projectID, account: account, in: defaults) ? ProjectFolderPaging.all : 0 }
   static func set(
     _ projectID: String, _ isOn: Bool, account: String? = nil, in defaults: UserDefaults = .standard
   ) {
@@ -663,7 +516,6 @@ nonisolated enum ProjectShowAll {
       ids.sorted().joined(separator: "\n"),
       forKey: SidebarNavigationOrder.scoped(key, account: account))
   }
-
   private static func ids(account: String?, in defaults: UserDefaults) -> Set<String> {
     Set(
       (defaults.string(forKey: SidebarNavigationOrder.scoped(key, account: account)) ?? "").split(

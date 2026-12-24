@@ -1,69 +1,41 @@
 //! Failed-turn recovery requests.
 
-use futures::executor::block_on;
-use serde_json::json;
-
 use super::SessionError;
-use super::test_support::{
-    Reply, RouteTransport, body_json, cache_row, connected, lines_after_connect,
-};
-use crate::recovery::FailureRecovery;
+use super::test_support::{RouteTransport, cache_row, connected, json_str, run};
+use crate::recovery::FailureRecovery::{Continue, Resume};
 
 const EVENTS: &str = "/v1/sessions/conv_a/events";
 
 #[test]
-fn continue_and_resume_post_expected_events_and_decode_results() {
-    let transport = RouteTransport::local();
-    transport.enqueue(
-        "POST",
-        EVENTS,
-        vec![
-            Reply::json(200, r#"{"queued":true,"item_id":"i"}"#),
-            Reply::json(200, r#"{"queued":false,"recovered":false}"#),
-            Reply::json(200, r#"{"queued":true,"denied":true,"reason":"policy"}"#),
-            Reply::json(200, "5"),
-        ],
-    );
-    let core = connected(transport);
-    assert_eq!(
-        block_on(core.recover_turn("conv_a", FailureRecovery::Continue)),
-        Ok(true)
-    );
-    assert_eq!(
-        block_on(core.recover_turn("conv_a", FailureRecovery::Resume)),
-        Ok(false)
-    );
-    assert_eq!(
-        block_on(core.recover_turn("conv_a", FailureRecovery::Continue)),
-        Err(SessionError::MessageDenied {
-            reason: Some("policy".into())
-        })
-    );
-    assert!(matches!(
-        block_on(core.recover_turn("conv_a", FailureRecovery::Resume)),
-        Err(SessionError::DeliveryUncertain { detail }) if detail.contains("acknowledgement")
-    ));
-    let bodies: Vec<_> = core.transport().writes().iter().map(body_json).collect();
-    assert_eq!(
-        bodies[0],
-        json!({"type": "message", "data": {"role": "user", "content": [
-            {"type": "input_text", "text": "Please continue from where you left off."}]}})
-    );
-    assert_eq!(bodies[1], json!({"type": "retry_session", "data": {}}));
-}
-
-#[test]
-fn recovery_is_blocked_for_read_only_cached_sessions() {
+fn recovery_events_decode_results_and_respect_read_only_guard() {
+    let r1 = r#"{"queued":true,"item_id":"i"}"#;
+    let r2 = r#"{"queued":false,"recovered":false}"#;
+    let r3 = r#"{"queued":true,"denied":true,"reason":"policy"}"#;
     let core = connected(RouteTransport::local());
-    cache_row(
-        &core,
-        r#"{"id":"conv_a","status":"failed","created_at":1,"permission_level":1}"#,
+    core.transport().queue_ok("POST", EVENTS, [r1, r2, r3, "5"]);
+    let go = |mode| run(core.recover_turn("conv_a", mode));
+
+    assert_eq!((go(Continue), go(Resume)), (Ok(true), Ok(false)));
+    let denied = SessionError::MessageDenied {
+        reason: Some("policy".into()),
+    };
+    assert_eq!(go(Continue), Err(denied));
+    let err = go(Resume);
+    assert!(
+        matches!(err, Err(SessionError::DeliveryUncertain { detail }) if detail.contains("acknowledgement"))
     );
-    for recovery in [FailureRecovery::Continue, FailureRecovery::Resume] {
-        assert_eq!(
-            block_on(core.recover_turn("conv_a", recovery)),
-            Err(SessionError::ReadOnly)
-        );
+
+    let msg = json_str(
+        r#"{"type":"message","data":{"role":"user","content":[{"type":"input_text","text":"Please continue from where you left off."}]}}"#,
+    );
+    let retry = json_str(r#"{"type":"retry_session","data":{}}"#);
+    assert_eq!(core.transport().write_bodies()[..2], [msg, retry]);
+
+    let sent = core.transport().taken().len();
+    let ro = r#"{"id":"conv_a","status":"failed","created_at":1,"permission_level":1}"#;
+    cache_row(&core, ro);
+    for mode in [Continue, Resume] {
+        assert_eq!(go(mode), Err(SessionError::ReadOnly));
     }
-    assert_eq!(lines_after_connect(&core), Vec::<String>::new());
+    assert_eq!(core.transport().taken().len(), sent);
 }

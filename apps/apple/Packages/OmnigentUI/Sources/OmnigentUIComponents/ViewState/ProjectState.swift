@@ -1,37 +1,22 @@
 public import Foundation
 public import OmnigentCoreFFI
 
-/// How the sidebar orders projects (the projects header's "Sort projects by").
+/// How the sidebar orders projects.
 nonisolated public enum ProjectSort: String, Hashable, Sendable, CaseIterable {
-  /// By name.
   case alphabetical
-  /// The user's own order (drag, or Move).
   case manual
-
-  /// The menu title.
-  public var title: String {
-    switch self {
-    case .alphabetical: "Alphabetically"
-    case .manual: "Manual order"
-    }
-  }
+  /// Menu display title.
+  public var title: String { self == .alphabetical ? "Alphabetically" : "Manual order" }
 }
-
-/// Where a project's Move submenu puts it.
+/// Target position in a project's Move submenu.
 nonisolated public enum ProjectMove: String, Hashable, Sendable, CaseIterable, Identifiable {
-  /// One place up.
   case upOne
-  /// One place down.
   case downOne
-  /// First.
   case top
-  /// Last.
   case bottom
-
-  /// Stable id.
+  /// Stable identifier.
   public var id: String { rawValue }
-
-  /// The menu title, in the web's words.
+  /// Menu display title.
   public var title: String {
     switch self {
     case .upOne: "Move up"
@@ -41,74 +26,57 @@ nonisolated public enum ProjectMove: String, Hashable, Sendable, CaseIterable, I
     }
   }
 }
-
 extension SessionProject {
-  /// `projects` with the project `id` moved as `move` says (the web's `moveProject`); empty
-  /// when it is missing or already there.
+  /// Returns `projects` with `id` moved according to `move`, or empty if unchanged.
   public static func moved(_ projects: [Self], id: String, _ move: ProjectMove) -> [Self] {
     projects.moved(id, move)
   }
 }
-
 /// One choice in a Project settings picker.
 nonisolated public struct ProjectSettingsChoice: Hashable, Sendable, Identifiable {
-  /// The stored value.
+  /// Stored option value.
   public var id: String
-  /// What the picker shows.
+  /// Display label.
   public var title: String
-
-  /// Whether the selected host explicitly reports this choice cannot run.
+  /// Whether the selected host reports this choice cannot run.
   public var isDisabled: Bool
-
-  /// Creates a choice.
+  /// Creates a picker choice.
   public init(id: String, title: String, isDisabled: Bool = false) {
-    self.id = id
-    self.title = title
-    self.isDisabled = isDisabled
+    (self.id, self.title, self.isDisabled) = (id, title, isDisabled)
   }
 }
-
-/// The Project settings sheet's fields backed directly by ``ProjectSettings``.
-nonisolated public struct ProjectSettingsDraft: Hashable, Sendable {
+/// Editable Project settings fields backed by ``ProjectSettings``.
+@dynamicMemberLookup
+nonisolated public struct ProjectSettingsDraft: Hashable, Sendable, CoreRecordWrapping {
   /// Underlying core project settings record.
   public var settings: ProjectSettings
-
-  /// The host id.
+  /// Core key path for dynamic member lookup.
+  public static var coreKeyPath: WritableKeyPath<Self, ProjectSettings> { \.settings }
+  /// Selected host id.
   public var hostID: String? {
     get { settings.hostId }
     set { settings.hostId = newValue }
   }
-  /// The working directory on the host.
+  /// Working directory on the host.
   public var workspace: String {
     get { settings.workspace ?? "" }
     set { settings.workspace = newValue }
   }
-  /// Start each session in a fresh worktree.
+  /// Whether each session starts in a fresh worktree.
   public var useWorktree: Bool {
     get { settings.useWorktree ?? false }
     set { settings.useWorktree = newValue }
   }
-  /// The branch new worktrees fork from.
+  /// Base branch for new worktrees.
   public var baseBranch: String {
     get { settings.baseBranch ?? "" }
     set { settings.baseBranch = newValue }
   }
-  /// The agent id.
+  /// Selected agent id.
   public var agentID: String? {
     get { settings.agentId }
     set { settings.agentId = newValue }
   }
-  /// The model.
-  public var model: String? {
-    get { settings.model }
-    set { settings.model = newValue }
-  }
-  /// The reasoning effort.
-  public var effort: String? {
-    get { settings.effort }
-    set { settings.effort = newValue }
-  }
-
   /// Creates a draft from stored settings, applying `alwaysUseWorktree` when unset.
   public init(_ settings: ProjectSettings, alwaysUseWorktree: Bool = false) {
     var resolved = settings
@@ -117,304 +85,227 @@ nonisolated public struct ProjectSettingsDraft: Hashable, Sendable {
     resolved.baseBranch = settings.baseBranch ?? ""
     self.settings = resolved
   }
-
   /// Creates an empty draft.
   public init() {
-    self.settings = ProjectSettings(
+    settings = ProjectSettings(
       hostId: nil, workspace: "", useWorktree: false, baseBranch: "", agentId: nil, model: nil,
       effort: nil)
   }
 }
-
-/// The Project settings sheet (the web's `ProjectSettingsDialog`).
+/// Project settings sheet view state.
 nonisolated public struct ProjectSettingsViewState: Hashable, Sendable {
-  /// Whether the stored settings are loaded.
+  /// Load state of stored project settings.
   public enum Phase: Hashable, Sendable {
-    /// Reading them.
     case loading
-    /// Ready to edit.
     case loaded
-    /// They could not be read; saving is blocked so they are not overwritten.
     case failed(String)
   }
-
-  /// The project's name.
+  /// Project display name.
   public var projectName: String
-  /// Load state.
+  /// Load phase.
   public var phase: Phase
-  /// Hosts to choose (online ones, the sandbox, and a stored host that is offline).
+  /// Available host choices.
   public var hosts: [ProjectSettingsChoice] = []
-  /// The chosen host is a machine (not the sandbox), so the folder field applies.
+  /// Whether the chosen host takes a directory path.
   public var hostTakesFolder = false
-  /// The selected online machine whose folders can be read.
+  /// Selected online host supporting folder browsing.
   public var browsableHost: ProjectSettingsChoice?
-  /// Agents to choose.
+  /// Available agent choices.
   public var agents: [ProjectSettingsChoice] = []
-  /// The Model field shows: the chosen agent's host lists models, or one is stored.
+  /// Whether the Model picker shows.
   public var showsModel = false
-  /// The chosen agent's models.
+  /// Available model choices.
   public var models: [ProjectSettingsChoice] = []
-  /// The Effort field shows: the chosen model has effort levels, or one is stored.
+  /// Whether the Effort picker shows.
   public var showsEffort = false
-  /// The chosen model's effort levels.
+  /// Available effort choices.
   public var efforts: [ProjectSettingsChoice] = []
-  /// A save is in flight.
+  /// Whether a save is in flight.
   public var isSaving = false
-  /// Why the last save failed.
+  /// Last save error message.
   public var saveError: String?
-
-  /// Creates the state.
+  /// Creates project settings state.
   public init(projectName: String, phase: Phase) {
-    self.projectName = projectName
-    self.phase = phase
+    (self.projectName, self.phase) = (projectName, phase)
   }
 }
-
-/// The Project settings sheet's actions.
+/// Actions for the Project settings sheet.
 public struct ProjectSettingsActions {
-  /// Saves the draft; the host closes the sheet once it is saved.
+  /// Save the draft settings.
   public var save: @MainActor () -> Void
-  /// Closes without saving.
+  /// Close without saving.
   public var cancel: @MainActor () -> Void
-
-  /// Reads a directory on the selected host.
+  /// Browse a directory on the selected host.
   public var browse:
     (@MainActor (String, String?) async -> Result<FolderListing, FolderBrowseError>)?
-
-  /// Creates actions.
+  /// Creates project settings actions.
   public init(
     save: @escaping @MainActor () -> Void, cancel: @escaping @MainActor () -> Void,
     browse: (@MainActor (String, String?) async -> Result<FolderListing, FolderBrowseError>)? = nil
-  ) {
-    self.browse = browse
-    self.save = save
-    self.cancel = cancel
-  }
+  ) { (self.browse, self.save, self.cancel) = (browse, save, cancel) }
 }
 
 // MARK: - ProjectBoardState
-
-// Mirrors of the core's project board (`omnigent-core` `project_board.rs`): the lanes, the cards
-// in them and what dropping a card does are the core's; this is what the page draws.
-
-/// One of the project board's lanes, left to right.
+/// One lane on a project board, left to right.
 public typealias ProjectBoardLane = BoardLane
-
+/// Load phase of a project board's sessions.
+public typealias ProjectBoardPhase = SessionListPhase
 nonisolated extension BoardLane {
-  /// All lanes, left to right.
+  /// All lanes in display order.
   public static let allCases: [Self] = [.draft, .needsAttention, .working, .unread, .done]
-
   /// The lane itself.
   public var id: Self { self }
-
   /// Stable identifier suffix.
-  public var rawValue: String {
-    switch self {
-    case .draft: "draft"
-    case .needsAttention: "needsAttention"
-    case .working: "working"
-    case .unread: "unread"
-    case .done: "done"
-    }
-  }
-
-  /// The web's lane title.
+  public var rawValue: String { metadata.raw }
+  /// Display title.
   public var title: String { boardLaneTitle(lane: self) }
-
-  /// The lane's SF Symbol.
-  public var systemImage: String {
+  /// SF Symbol for the lane.
+  public var systemImage: String { metadata.symbol }
+  private var metadata: (raw: String, symbol: String) {
     switch self {
-    case .draft: "pencil"
-    case .needsAttention: "exclamationmark.bubble"
-    case .working: "circle.dotted.circle"
-    case .unread: "envelope.badge"
-    case .done: "checkmark.circle"
+    case .draft: ("draft", "pencil")
+    case .needsAttention: ("needsAttention", "exclamationmark.bubble")
+    case .working: ("working", "circle.dotted.circle")
+    case .unread: ("unread", "envelope.badge")
+    case .done: ("done", "checkmark.circle")
     }
   }
 }
-
-/// One card: a session family, or a session on its own.
+/// One card on a project board (a session or session family).
 nonisolated public struct ProjectBoardCard: Hashable, Sendable, Identifiable {
-  /// The family's head, or the lone session: what the card shows and opens.
+  /// Representative session summary.
   public var session: OmnigentUIComponents.SessionSummary
-  /// Its row facts: harness, environment, repository, branch, draft.
+  /// Row metadata (harness, environment, repo, branch, draft).
   public var info: SessionRowInfo
-  /// Every session it stands for, head first.
+  /// All represented session ids, head first.
   public var memberIDs: [String]
-  /// Its lane.
+  /// Assigned board lane.
   public var lane: ProjectBoardLane
-  /// A member has activity the user has not seen.
+  /// Whether any member is unread.
   public var isUnread: Bool
-  /// Pending decisions the user can answer, for the Needs you capsule.
+  /// Pending decision count.
   public var requests: Int
-  /// The opening sentences of the last reply; `nil` until read, or when there is none.
+  /// Cached opening snippet of the latest reply.
   public var preview: String?
-
-  /// The head's id.
+  /// Representative session id.
   public var id: String { session.id }
-
-  /// Sessions nested under the head.
-  public var nestedCount: Int { max(0, memberIDs.count - 1) }
-
-  /// Creates a card.
+  var nestedCount: Int { max(0, memberIDs.count - 1) }
+  /// Creates a project board card.
   public init(
     session: OmnigentUIComponents.SessionSummary, info: SessionRowInfo = SessionRowInfo(),
     memberIDs: [String] = [], lane: ProjectBoardLane, isUnread: Bool = false, requests: Int = 0,
     preview: String? = nil
   ) {
-    self.session = session
-    self.info = info
+    (self.session, self.info) = (session, info)
     self.memberIDs = memberIDs.isEmpty ? [session.id] : memberIDs
-    self.lane = lane
-    self.isUnread = isUnread
-    self.requests = requests
-    self.preview = preview
+    (self.lane, self.isUnread, self.requests, self.preview) = (lane, isUnread, requests, preview)
   }
 }
-
-/// One lane and the cards in it that match the filter.
+/// One lane and its filtered cards on a project board.
 nonisolated public struct ProjectBoardColumn: Hashable, Sendable, Identifiable {
-  /// The lane.
+  /// Lane kind.
   public var lane: ProjectBoardLane
-  /// Its cards, in the board's order.
+  /// Cards in lane order.
   public var cards: [ProjectBoardCard]
-
-  /// The lane.
+  /// Stable identifier.
   public var id: ProjectBoardLane { lane }
-
-  /// Creates a lane.
+  /// Creates a board column.
   public init(lane: ProjectBoardLane, cards: [ProjectBoardCard] = []) {
-    self.lane = lane
-    self.cards = cards
+    (self.lane, self.cards) = (lane, cards)
   }
 }
-
-/// Where the board's sessions stand.
-nonisolated public enum ProjectBoardPhase: Hashable, Sendable {
-  /// The project's first page is loading.
-  case loading
-  /// It could not be read.
-  case failed(message: String)
-  /// Read; the lanes may still be empty.
-  case loaded
-}
-
-/// A project's board (the web's project home): its sessions as cards in five status lanes, the
-/// filter, New session's floating composer and a card's quick view beside the lanes.
+/// Project board view state.
 nonisolated public struct ProjectBoardViewState: Hashable, Sendable {
-  /// The project.
+  /// Displayed project.
   public var project: SessionProject
-  /// The lanes left to right, each with its cards.
+  /// Lanes left to right.
   public var columns: [ProjectBoardColumn]
-  /// Where its sessions stand.
+  /// Session load phase.
   public var phase: ProjectBoardPhase
-  /// More of its sessions are on the server.
+  /// Whether more sessions exist on the server.
   public var hasMore = false
-  /// The next page is loading.
+  /// Whether the next page is loading.
   public var isLoadingMore = false
-  /// The filter's text.
+  /// Current search filter text.
   public var filter = ""
-  /// The row details each card's line shows (the sidebar's Show choice).
+  /// Visible row detail fields.
   public var details: Set<SessionRowDetail> = [.updated]
-  /// How the harness mark leads each card.
+  /// Leading harness icon style.
   public var harnessIcon = HarnessIconStyle.default
-  /// Cards that just joined the board, outlined for a moment.
+  /// Newly arrived card ids to highlight briefly.
   public var arrivals: Set<String> = []
-  /// The session open in quick view beside the lanes.
+  /// Session id shown in quick view beside the lanes.
   public var quickViewID: String?
-  /// New session's composer floats over the lanes.
+  /// Whether the floating new-session composer is shown.
   public var isComposerShown = false
-  /// The projects a card can move to.
+  /// Projects available as move targets.
   public var projects: [SessionProject] = []
-  /// The time ages are counted from; `nil` follows the clock.
+  /// Reference clock for relative times; `nil` follows current time.
   public var now: Date?
-
-  /// Creates the state.
+  /// Creates project board view state.
   public init(
     project: SessionProject,
     columns: [ProjectBoardColumn] = ProjectBoardLane.allCases.map { ProjectBoardColumn(lane: $0) },
     phase: ProjectBoardPhase = .loaded
-  ) {
-    self.project = project
-    self.columns = columns
-    self.phase = phase
-  }
-
-  /// What an empty lane says.
-  public var emptyLabel: String {
+  ) { (self.project, self.columns, self.phase) = (project, columns, phase) }
+  var emptyLabel: String {
     filter.trimmingCharacters(in: .whitespaces).isEmpty ? "No sessions" : "No matching sessions"
   }
-
-  /// The card with this id, in any lane.
+  /// Finds the card with `id` in any lane.
   public func card(_ id: String) -> ProjectBoardCard? {
     columns.lazy.flatMap(\.cards).first { $0.id == id }
   }
-
-  /// The lane a phone opens on: the first with cards, else the first.
-  public var openingLane: ProjectBoardLane {
+  var openingLane: ProjectBoardLane {
     columns.first { !$0.cards.isEmpty }?.lane ?? .draft
   }
 }
-
-/// What the board can do. `nil` hides or disables the matching control.
+/// Actions for a project board; `nil` hides or disables the corresponding control.
 public struct ProjectBoardActions {
-  /// Opens a card's session in full.
+  /// Open a card's session in full.
   public var open: @MainActor (String) -> Void
-  /// Shows a session in quick view beside the lanes, or closes it (`nil`); `nil` offers none.
+  /// Open or close a session in quick view.
   public var quickView: (@MainActor (String?) -> Void)?
-  /// The filter's text changed.
+  /// Update the search filter text.
   public var setFilter: (@MainActor (String) -> Void)?
-  /// Whether a card in the first lane can drop on the second (the core's rule).
+  /// Whether a card may drop from the first lane onto the second.
   public var accepts: @MainActor (ProjectBoardLane, ProjectBoardLane) -> Bool = { _, _ in false }
-  /// A card dropped on a lane that accepts it.
+  /// Handle dropping a card onto an accepted lane.
   public var drop: (@MainActor (ProjectBoardCard, ProjectBoardLane) -> Void)?
-  /// Marks a card read (`false`) or unread (`true`), as its menu does.
+  /// Mark a card read (`false`) or unread (`true`).
   public var setUnread: (@MainActor (ProjectBoardCard, Bool) -> Void)?
-  /// Reads a card's reply preview, for its head as it is now.
+  /// Load the latest reply preview for a card.
   public var loadPreview: (@MainActor (ProjectBoardCard) async -> Void)?
-  /// Reads the next page of the project's sessions.
+  /// Load the next page of project sessions.
   public var loadMore: (@MainActor () -> Void)?
-  /// Reads the project's sessions again after a failure.
+  /// Retry loading project sessions after failure.
   public var retry: (@MainActor () -> Void)?
-  /// Shows or hides New session's composer.
+  /// Toggle the floating new-session composer.
   public var toggleComposer: (@MainActor () -> Void)?
-  /// The session row's actions, for each card's menu.
+  /// Session row menu actions for each card.
   public var sessions = SessionListActions()
-
-  /// Creates actions.
-  public init(open: @escaping @MainActor (String) -> Void) {
-    self.open = open
-  }
+  /// Creates project board actions.
+  public init(open: @escaping @MainActor (String) -> Void) { self.open = open }
 }
 
 // MARK: - TasksState
-
-/// Where a task stands (the core's `StepState`).
+/// Task step status.
 public typealias TaskState = OmnigentCoreFFI.StepState
-
-/// What a task's menu asks the agent (the core's `TaskAction`).
+/// Task menu action verb.
 public typealias TaskMenuAction = OmnigentCoreFFI.TaskAction
-
-/// The line under a task's name (the core's `TaskDetail`).
+/// Detail line under a task name.
 public typealias TaskDetailLine = OmnigentCoreFFI.TaskDetail
-
-/// One status in a task's history (the core's `TaskHistoryEntry`).
+/// One status entry in a task's history.
 public typealias TaskHistoryLine = OmnigentCoreFFI.TaskHistoryEntry
-
-/// A count after the tasks' summary: "2 running" (the core's `TaskCount`).
+/// Status count item after the tasks summary.
 public typealias TaskCountLine = OmnigentCoreFFI.TaskCount
-
-/// One task's row in the Tasks tab (the core's `TaskRow`).
+/// One task row in the Tasks tab.
 public typealias TaskRowState = OmnigentCoreFFI.TaskRow
-
-/// The tasks the tab lists, with their summary (the core's `TasksView`).
+/// Task list and summary for the Tasks tab.
 public typealias TaskListState = OmnigentCoreFFI.TasksView
-
 nonisolated extension TaskAction {
   /// Continue a stopped task.
   public static var resume: Self { .`continue` }
-
-  /// Stable identifier key matching the web action verbs.
+  /// Stable identifier matching web action verbs.
   public var rawValue: String {
     switch self {
     case .run: "run"
@@ -425,173 +316,115 @@ nonisolated extension TaskAction {
     }
   }
 }
-
 nonisolated extension TaskDetail {
-  /// Plain text.
+  /// Plain detail text.
   public static func text(_ text: String) -> Self { .text(text: text) }
-
-  /// "Started 3m ago · text".
+  /// Elapsed start timestamp with optional detail text.
   public static func started(since: Date, text: String?) -> Self {
-    .started(at: Int64(since.timeIntervalSince1970), text: text)
+    .started(at: since.unixSeconds, text: text)
   }
 }
-
 nonisolated extension TaskHistoryEntry: @retroactive Identifiable {
-  /// What the status was.
+  /// Mapped task step state.
   public var state: TaskState {
-    get {
-      switch status {
-      case .started: .running
-      case .done: .done
-      case .needsInput: .needsInput
-      case .failed: .failed
-      }
-    }
-    set {
-      switch newValue {
-      case .done: status = .done
-      case .needsInput: status = .needsInput
-      case .failed: status = .failed
-      case .waiting, .ready, .running, .stopped: status = .started
-      }
+    switch status {
+    case .started: .running
+    case .done: .done
+    case .needsInput: .needsInput
+    case .failed: .failed
     }
   }
-
-  /// When the status was recorded.
-  public var date: Date {
-    get { Date(timeIntervalSince1970: TimeInterval(createdAt)) }
-    set { createdAt = Int64(newValue.timeIntervalSince1970) }
-  }
+  /// Timestamp when this history status was recorded.
+  public var date: Date { createdAt.unixDate }
 }
-
 nonisolated extension TaskRow: @retroactive Identifiable {
-  /// An item of the agent's own list, which has no history.
+  /// Whether this row comes from the agent's native todo list.
   public var isNative: Bool {
     get { native }
     set { native = newValue }
   }
-
-  /// When a done or failed task ended.
-  public var endedDate: Date? {
-    get { endedAt.map { Date(timeIntervalSince1970: TimeInterval($0)) } }
-    set { endedAt = newValue.map { Int64($0.timeIntervalSince1970) } }
+  var endedDate: Date? {
+    get { endedAt?.unixDate }
+    set { endedAt = newValue?.unixSeconds }
   }
-
-  /// When its current attempt started; a running task counts up from it.
-  public var runningSince: Date? {
-    get { countsUp ? startedAt.map { Date(timeIntervalSince1970: TimeInterval($0)) } : nil }
+  var runningSince: Date? {
+    get { countsUp ? startedAt?.unixDate : nil }
     set {
-      startedAt = newValue.map { Int64($0.timeIntervalSince1970) }
+      startedAt = newValue?.unixSeconds
       countsUp = newValue != nil
     }
   }
-
-  /// What its menu offers.
+  /// Primary menu item offered for this task.
   public var menuItem: TaskMenuItem? {
-    get {
-      guard let action, let actionTitle else { return nil }
-      return TaskMenuItem(kind: action, title: actionTitle)
-    }
+    get { action.flatMap { act in actionTitle.map { TaskMenuItem(kind: act, title: $0) } } }
     set {
       action = newValue?.kind
       actionTitle = newValue?.title
     }
   }
-
-  /// The chat marker key or row id linked to this task.
-  public var markerRowID: String? {
-    get { markerId }
-    set { markerId = newValue }
-  }
-
-  /// The tasks it waits on, by name.
-  public var dependsOn: [String] {
-    get { dependsOnNames }
-    set { dependsOnNames = newValue }
-  }
+  var markerRowID: String? { markerId }
+  var dependsOn: [String] { dependsOnNames }
 }
-
 nonisolated extension TasksView {
-  /// When the plan or a status last changed.
-  public var updatedDate: Date? {
-    get { updatedAt.map { Date(timeIntervalSince1970: TimeInterval($0)) } }
-    set { updatedAt = newValue.map { Int64($0.timeIntervalSince1970) } }
-  }
-
-  /// A disabled "Stopping…" shows in the stop control's place, from Stop until the run stops.
+  var updatedDate: Date? { updatedAt?.unixDate }
+  /// Whether a plan stop is winding down.
   public var isStopping: Bool {
     get { stopping }
     set { stopping = newValue }
   }
 }
-
-/// A task's menu item: what it asks and its title.
+/// Task menu item pairing an action with its display title.
 nonisolated public struct TaskMenuItem: Hashable, Sendable {
-  /// What it asks.
+  /// Action kind.
   public var kind: TaskMenuAction
-  /// "Run", "Continue", "Retry", "Stop".
+  /// Button or menu title.
   public var title: String
-
-  /// An item.
-  public init(kind: TaskMenuAction, title: String) {
-    self.kind = kind
-    self.title = title
-  }
+  /// Creates a task menu item.
+  public init(kind: TaskMenuAction, title: String) { (self.kind, self.title) = (kind, title) }
 }
-
-/// What the Tasks tab shows.
+/// Load state for the Tasks tab.
 nonisolated public enum TasksPanelState: Hashable, Sendable {
-  /// The journal is being read.
   case loading
-  /// The journal could not be read.
   case failed(String)
-  /// No tasks yet.
   case empty
-  /// The tasks.
   case loaded(TaskListState)
 }
-
-/// The Tasks tab's content and what it can ask for.
+/// Content and callbacks for the Tasks tab.
 public struct TasksPanelContent {
-  /// What it shows.
+  /// Current panel load state.
   public var state: TasksPanelState
-  /// Maps each task's `markerId` to its transcript row id; `nil` treats `markerId` directly as the row id.
+  /// Maps each task's `markerId` to its transcript row id.
   public var markerRows: [String: String]?
-  /// A task to scroll to and flash, from its chat marker; cleared through ``shown``.
+  /// Task id to scroll to and flash; cleared via ``shown``.
   public var taskToShow: String?
-  /// Runs a task's menu action.
+  /// Execute a task menu action.
   public var perform: @MainActor (TaskMenuAction, TaskRowState) -> Void
-  /// The plan's stop control.
+  /// Stop the active plan.
   public var stop: @MainActor () -> Void
-  /// The plan's play control.
+  /// Continue the paused plan.
   public var continuePlan: @MainActor () -> Void
-  /// Scrolls the chat to a task's marker row.
+  /// Scroll the chat transcript to a marker row id.
   public var showInChat: @MainActor (String) -> Void
-  /// Reads the journal again after a failure.
+  /// Retry loading the journal after failure.
   public var retry: @MainActor () -> Void
-  /// The tab scrolled to ``taskToShow``.
+  /// Notify that ``taskToShow`` was scrolled into view.
   public var shown: @MainActor () -> Void
-  /// The plan's steps as a graph; `nil` hides View the plan on the graph.
+  /// Plan steps laid out as a workflow graph.
   public var graph: WorkflowGraphState?
-  /// Save as workflow; `nil` hides it.
+  /// Source for Save as workflow; `nil` hides the control.
   public var saveAsWorkflow: WorkflowSaveSource?
-  /// Run a workflow from the empty tab; `nil` leaves the link out.
+  /// Source for Run a workflow on the empty tab; `nil` hides the control.
   public var runWorkflow: WorkflowRunSource?
-  /// The session's current run of the plan's workflow, for "Ran N workflows" below the tasks;
-  /// `nil` while it started none.
+  /// Current workflow run for descendant runs display.
   public var workflowRun: WorkflowRunRowState?
-  /// What that run's rows can do.
+  /// Actions for descendant workflow runs.
   public var workflowRunActions = WorkflowDetailActions()
-  /// Reads that run again, as the tab shows and as its tasks change.
+  /// Reload the session's workflow run while visible.
   public var loadWorkflowRun: (@MainActor () async -> Void)?
-
-  /// Resolves the transcript row id for a task's marker, or `nil` when none is shown.
-  public func markerRowID(for row: TaskRowState) -> String? {
-    guard let marker = row.markerId else { return nil }
-    return markerRows.map { $0[marker] } ?? marker
+  func markerRowID(for row: TaskRowState) -> String? {
+    row.markerId.flatMap { marker in markerRows.map { $0[marker] } ?? marker }
   }
-
-  /// Content.
+  /// Creates Tasks panel content.
   public init(
     state: TasksPanelState, markerRows: [String: String]? = nil, taskToShow: String? = nil,
     perform: @escaping @MainActor (TaskMenuAction, TaskRowState) -> Void = { _, _ in },
@@ -600,71 +433,47 @@ public struct TasksPanelContent {
     showInChat: @escaping @MainActor (String) -> Void = { _ in },
     retry: @escaping @MainActor () -> Void = {}, shown: @escaping @MainActor () -> Void = {}
   ) {
-    self.state = state
-    self.markerRows = markerRows
-    self.taskToShow = taskToShow
-    self.perform = perform
-    self.stop = stop
-    self.continuePlan = continuePlan
-    self.showInChat = showInChat
-    self.retry = retry
-    self.shown = shown
+    (self.state, self.markerRows, self.taskToShow) = (state, markerRows, taskToShow)
+    (self.perform, self.stop, self.continuePlan) = (perform, stop, continuePlan)
+    (self.showInChat, self.retry, self.shown) = (showInChat, retry, shown)
   }
 }
-
-/// The Tasks tab in the right panel, read when the panel draws, so the tasks redraw only it.
+/// Live Tasks tab slot evaluated when the right panel draws.
 public struct TasksSlot {
-  /// Whether the tab shows.
+  /// Whether the Tasks tab is visible.
   public var isShown: @MainActor () -> Bool
-  /// What it shows.
+  /// Evaluates current Tasks panel content.
   public var content: @MainActor () -> TasksPanelContent
-
-  /// A slot.
+  /// Creates a Tasks tab slot.
   public init(
     isShown: @escaping @MainActor () -> Bool = { true },
     content: @escaping @MainActor () -> TasksPanelContent
-  ) {
-    self.isShown = isShown
-    self.content = content
-  }
+  ) { (self.isShown, self.content) = (isShown, content) }
 }
-
-/// What the Tasks tab lists, for the chat's task markers.
+/// Set of tasks currently listed in the Tasks tab, for chat task markers.
 nonisolated public enum ListedTasks: Hashable, Sendable {
-  /// The tab does not show, so markers link nowhere.
   case hidden
-  /// The tab shows these tasks.
   case shown(Set<String>)
-
-  /// Whether the tab shows.
+  /// Whether the Tasks tab is visible.
   public var isShown: Bool { self != .hidden }
-
-  /// Whether the tab lists `task`.
+  /// Whether `task` is currently listed.
   public func contains(_ task: String) -> Bool {
     if case .shown(let tasks) = self { return tasks.contains(task) }
     return false
   }
 }
-
-/// How the transcript's task markers link to the Tasks tab (the web's `TaskMarkersProvider`).
-/// A chat keeps one, so the environment holding it stays the same as the tasks change; a marker
-/// reads them as it draws.
+/// Reference-stable link target connecting chat task markers to the Tasks tab.
 public final class TaskMarkerLinks {
-  /// What the tab lists now; a marker of another task links nowhere.
+  /// Evaluates currently listed task ids.
   public var listed: @MainActor () -> ListedTasks
-  /// Opens the Tasks tab, at a task when given one.
+  /// Opens the Tasks tab, optionally focusing a task id.
   public var open: @MainActor (String?) -> Void
-
-  /// Links that read the tasks through `listed`.
+  /// Creates dynamic task marker links.
   public init(
     listed: @escaping @MainActor () -> ListedTasks = { .hidden },
     open: @escaping @MainActor (String?) -> Void = { _ in }
-  ) {
-    self.listed = listed
-    self.open = open
-  }
-
-  /// Links to a fixed list of tasks.
+  ) { (self.listed, self.open) = (listed, open) }
+  /// Creates task marker links for a fixed set of task ids.
   public convenience init(taskIDs: Set<String>, open: @escaping @MainActor (String?) -> Void) {
     self.init(listed: { .shown(taskIDs) }, open: open)
   }

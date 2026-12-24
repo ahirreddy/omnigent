@@ -1344,9 +1344,11 @@ pub(crate) fn creation_rejection(body: &[u8], status: u16) -> String {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
-    fn selection() -> CreationSelection {
+    fn sel() -> CreationSelection {
         CreationSelection {
             host_id: "host_a".into(),
             agent_id: "ag_codex".into(),
@@ -1356,18 +1358,15 @@ mod tests {
         }
     }
 
-    fn host(status: &str, harnesses: Option<&[(&str, HarnessReadiness)]>) -> CreationHost {
+    fn host(status: &str, h: Option<&[(&str, HarnessReadiness)]>) -> CreationHost {
+        let configured_harnesses =
+            h.map(|e| e.iter().map(|(k, r)| ((*k).to_owned(), *r)).collect());
         CreationHost {
             host_id: "host_a".into(),
             name: "Mac".into(),
             status: status.into(),
             sandbox_provider: None,
-            configured_harnesses: harnesses.map(|entries| {
-                entries
-                    .iter()
-                    .map(|(name, readiness)| ((*name).to_owned(), *readiness))
-                    .collect()
-            }),
+            configured_harnesses,
         }
     }
 
@@ -1402,231 +1401,223 @@ mod tests {
     }
 
     #[test]
-    fn parents_of_top_level_paths_and_the_sandbox_rows_follow_the_server() {
-        assert_eq!(parent_directory("/top").as_deref(), Some("/"));
-        assert_eq!(parent_directory("/a/b/").as_deref(), Some("/a"));
-        assert_eq!(parent_directory("/"), None);
+    fn paths_capabilities_notices_and_siblings() {
+        use crate::session_families::SiblingDestinations as SD;
 
-        let mut features = CreationCapabilities::default();
-        assert_eq!(features.sandbox_provider_options().len(), 0);
-        assert!(!features.sandbox_profiles_enabled());
-        features.managed_sandboxes = true;
-        features.default_sandbox_provider = Some("modal".to_owned());
+        for (raw, want) in [("/top", Some("/")), ("/a/b/", Some("/a")), ("/", None)] {
+            assert_eq!(parent_directory(raw).as_deref(), want);
+        }
+        let mut caps = CreationCapabilities::default();
+        assert_eq!(caps.sandbox_provider_options(), []);
+        assert!(!caps.sandbox_profiles_enabled());
+        (caps.managed_sandboxes, caps.default_sandbox_provider) = (true, Some("modal".into()));
+        assert_eq!(caps.sandbox_provider_options(), [Some("modal".into())]);
+        caps.sandbox_profiles = true;
+        assert!(caps.sandbox_profiles_enabled());
+
+        let parse = |v: Value| CreationCapabilities::from_value(&v);
         assert_eq!(
-            features.sandbox_provider_options(),
-            vec![Some("modal".to_owned())]
+            parse(json!({"single_user": true})),
+            Ok(CreationCapabilities::default())
         );
-        features.sandbox_profiles = true;
-        assert!(features.sandbox_profiles_enabled());
-    }
+        assert!(parse(json!({"sandbox_providers": [1]})).is_err());
+        assert!(parse(json!({"sandbox_provider_automation_notices": []})).is_err());
 
-    #[test]
-    fn an_unknown_host_cannot_create() {
-        assert_eq!(
-            catalog()
-                .unavailable_reason("demo-codex", "no-such-host")
-                .as_deref(),
-            Some("Choose an existing host.")
-        );
-    }
-
-    #[test]
-    fn codex_starts_in_plan_mode_only_when_the_server_supports_it() {
-        let mut catalog = catalog();
-        assert!(!catalog.starts_in_plan_mode("ag_codex"));
-        catalog.capabilities = CreationCapabilities::from_value(&serde_json::json!({
-            "features": {"codex_plan_at_launch": true}
-        }))
-        .unwrap();
-        assert!(catalog.starts_in_plan_mode("ag_codex"));
-        let planned = CreationSelection {
-            plan_mode: true,
-            ..selection()
-        };
-        let codex = agent("ag_codex", Some("codex-native"));
-        let body = creation_body(&planned, "", &codex, None);
-        assert_eq!(
-            body["labels"][CODEX_COLLABORATION_MODE_LABEL],
-            Value::String("plan".into())
-        );
-        let claude = agent("ag_claude", Some("claude-native"));
-        assert!(
-            creation_body(&planned, "", &claude, None)["labels"]
-                .get(CODEX_COLLABORATION_MODE_LABEL)
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn the_default_providers_automation_notice_is_read_and_others_are_not() {
-        let notices = serde_json::json!({
+        let n = parse(json!({
             "sandbox_provider": "cloud",
-            "sandbox_provider_automation_notices": {
-                "cloud": " Keep your laptop signed in. ", "other": "Not this one."
-            }
-        });
-        let capabilities = CreationCapabilities::from_value(&notices).unwrap();
-        assert_eq!(
-            capabilities.automation_notice.as_deref(),
-            Some("Keep your laptop signed in.")
-        );
-        let unnamed = CreationCapabilities::from_value(&serde_json::json!({
-            "sandbox_provider_automation_notices": {"cloud": "Not without a default."}
+            "sandbox_provider_automation_notices": {"cloud": " Keep on. ", "other": "Ignore."}
         }))
         .unwrap();
-        assert_eq!(unnamed.automation_notice, None);
-        assert!(
-            CreationCapabilities::from_value(&serde_json::json!({
-                "sandbox_provider_automation_notices": []
-            }))
-            .is_err()
-        );
+        assert_eq!(n.automation_notice.as_deref(), Some("Keep on."));
+        let no_def =
+            parse(json!({"sandbox_provider_automation_notices": {"cloud": "No"}})).unwrap();
+        assert_eq!(no_def.automation_notice, None);
+
+        let sv = json!({"sibling_sessions": true, "sibling_session_destinations": "current_host"});
+        let sib = parse(sv).unwrap();
+        assert!(sib.sibling_sessions && sib.sibling_destinations == SD::CurrentHost);
+        let old = parse(json!({})).unwrap();
+        assert!(!old.sibling_sessions && old.sibling_destinations == SD::AnyHost);
     }
 
     #[test]
-    fn smart_routing_is_offered_for_native_panes_and_owns_the_model() {
-        let mut catalog = catalog();
-        catalog
-            .agents
-            .push(agent("ag_claude", Some("claude-native")));
-        catalog.agents.push(agent("ag_sdk", Some("claude-sdk")));
-        assert!(!catalog.offers_smart_routing("ag_codex"));
-        catalog.capabilities = CreationCapabilities::from_value(&serde_json::json!({
+    fn curated_picker_mcp_registry_and_workflow_launch() {
+        let parse = |v: Value| CreationCapabilities::from_value(&v).unwrap();
+        let cur = parse(json!({
+            "smart_routing_enabled": true,
+            "picker": {"restrict_to_agent_names": [" codex ", "claude", ""], "default_agent_name": "claude"}
+        }));
+        assert_eq!(cur.restrict_to_agent_names, ["codex", "claude"]);
+        assert_eq!(cur.default_agent_name.as_deref(), Some("claude"));
+        assert!(!cur.smart_routing);
+        let named = |id: &str, name: &str| {
+            let mut a = agent(id, Some("claude-sdk"));
+            a.name = name.into();
+            a
+        };
+        let offered = cur.curated(vec![
+            named("a1", "claude"),
+            named("a2", "polly"),
+            named("a3", "codex"),
+        ]);
+        let offered_ids: Vec<_> = offered.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(offered_ids, ["a3", "a1"]);
+        let out = parse(
+            json!({"picker": {"restrict_to_agent_names": ["codex"], "default_agent_name": "claude"}}),
+        );
+        assert_eq!(out.default_agent_name, None);
+        let mix = parse(
+            json!({"picker": {"restrict_to_agent_names": ["codex", 1], "default_agent_name": "claude"}}),
+        );
+        assert_eq!(mix.restrict_to_agent_names, Vec::<String>::new());
+        assert_eq!(mix.default_agent_name.as_deref(), Some("claude"));
+        assert_eq!(mix.curated(vec![named("a2", "polly")]).len(), 1);
+
+        let fix = "sessions/ComposerParity--v1-info-main.json";
+        assert!(
+            parse(crate::client::test_support::fixture_json(fix)["response"].clone()).mcp_registry
+        );
+        let gh = parse(json!({"enabled_connections": ["github"]}));
+        assert!(gh.github_connection && !gh.mcp_registry);
+        let ids = |xs: &[&str]| xs.iter().copied().map(str::to_owned).collect::<Vec<_>>();
+        let docs = ids(&["docs"]);
+        let merged = launch_mcp_services(
+            &ids(&["wiki", "gone", "docs", "wiki"]),
+            &ids(&["docs", "wiki"]),
+        );
+        assert_eq!(merged, ids(&["wiki", "docs"]));
+        assert_eq!(launch_mcp_problem(&[], true, true), None);
+        assert_eq!(
+            launch_mcp_problem(&docs, true, false).as_deref(),
+            Some("Loading MCP services\u{2026}")
+        );
+        let err = launch_mcp_problem(&docs, false, true);
+        assert!(err.is_some_and(|p| p.starts_with("Could not load MCP services")));
+        assert_eq!(launch_mcp_problem(&docs, false, false), None);
+
+        let codex = agent("ag_codex", Some("codex-native"));
+        let mut chosen = sel();
+        chosen.mcp_registry_services = ids(&["docs", "wiki"]);
+        chosen.workflow_id = Some("0123456789abcdef0123456789abcdef".into());
+        let b1 = creation_body(&chosen, "", &codex, None);
+        let b2 = sandbox_creation_body(&chosen, &SandboxTarget::default(), "", &codex);
+        for b in [b1, b2] {
+            assert_eq!(b["mcp_registry_services"], json!(["docs", "wiki"]));
+            assert_eq!(b["workflow_id"], "0123456789abcdef0123456789abcdef");
+        }
+        let plain = creation_body(&sel(), "", &codex, None);
+        assert!(plain.get("mcp_registry_services").is_none() && plain.get("workflow_id").is_none());
+    }
+
+    #[test]
+    fn plan_mode_smart_routing_and_launch_bodies() {
+        let mut cat = catalog();
+        cat.agents.push(agent("ag_claude", Some("claude-native")));
+        cat.agents.push(agent("ag_sdk", Some("claude-sdk")));
+        assert!(!cat.starts_in_plan_mode("ag_codex") && !cat.offers_smart_routing("ag_codex"));
+        let caps = |v| CreationCapabilities::from_value(&v).unwrap();
+        cat.capabilities = caps(json!({
+            "features": {"codex_plan_at_launch": true},
             "smart_routing_enabled": true,
             "smart_routing_sources": {"external": false, "oss": false}
-        }))
-        .unwrap();
-        assert!(
-            !catalog.offers_smart_routing("ag_codex"),
-            "no router answers"
-        );
-        catalog.capabilities = CreationCapabilities::from_value(&serde_json::json!({
-            "smart_routing_enabled": true
-        }))
-        .unwrap();
-        assert!(catalog.offers_smart_routing("ag_codex"));
-        assert!(catalog.offers_smart_routing("ag_claude"));
-        assert!(!catalog.offers_smart_routing("ag_sdk"));
-        let routed = CreationSelection {
-            smart_routing: true,
-            model: Some("gpt-5".into()),
-            reasoning_effort: Some("high".into()),
-            ..selection()
-        };
-        // A routed session pins no model, so a stale one is not checked.
-        assert_eq!(catalog.validate(&routed, &[]), Ok(()));
-        let mut unrouted = catalog.clone();
-        unrouted.capabilities = CreationCapabilities::from_value(&serde_json::json!({})).unwrap();
-        assert_eq!(
-            unrouted.validate(&routed, &[]),
-            Err(CreationError::Unavailable(
-                "Smart Routing is not available for this agent.".into()
-            ))
-        );
+        }));
+        assert!(cat.starts_in_plan_mode("ag_codex") && !cat.offers_smart_routing("ag_codex"));
+        cat.capabilities = caps(json!({"smart_routing_enabled": true}));
+        assert!(cat.offers_smart_routing("ag_codex") && cat.offers_smart_routing("ag_claude"));
+        assert!(!cat.offers_smart_routing("ag_sdk"));
+
         let codex = agent("ag_codex", Some("codex-native"));
-        let body = creation_body(&routed, "", &codex, Some("Fix the build"));
-        assert_eq!(body["cost_control_mode_override"], "on");
-        assert_eq!(body["smart_routing_message"], "Fix the build");
-        assert!(body.get("model_override").is_none());
-        assert!(body.get("reasoning_effort").is_none());
-        let blank = creation_body(&routed, "", &codex, Some("  "));
-        assert!(blank.get("smart_routing_message").is_none());
-        let pinned = creation_body(&selection(), "", &codex, Some("Fix the build"));
-        assert!(pinned.get("cost_control_mode_override").is_none());
-        assert!(pinned.get("smart_routing_message").is_none());
+        let body = |s: &CreationSelection, a: &CreationAgent, m| creation_body(s, "", a, m);
+        let mut planned = sel();
+        (planned.plan_mode, planned.approval_mode) = (true, Some("bypassPermissions".into()));
+        let cb = body(&planned, &codex, None);
+        assert_eq!(cb["labels"][CODEX_COLLABORATION_MODE_LABEL], "plan");
+        let clb = body(&planned, &agent("ag_claude", Some("claude-native")), None);
+        assert!(clb["labels"].get(CODEX_COLLABORATION_MODE_LABEL).is_none());
+        let sdk = body(&planned, &agent("ag_sdk", Some("openai-agents")), None);
+        assert_eq!(sdk["agent_id"], "ag_codex");
+        assert!(sdk.get("labels").is_none() && sdk.get("terminal_launch_args").is_none());
+
+        let mut routed = sel();
+        routed.smart_routing = true;
+        (routed.model, routed.reasoning_effort) = (Some("gpt-5".into()), Some("high".into()));
+        assert_eq!(cat.validate(&routed, &[]), Ok(()));
+        cat.capabilities = CreationCapabilities::default();
+        let unav =
+            CreationError::Unavailable("Smart Routing is not available for this agent.".into());
+        assert_eq!(cat.validate(&routed, &[]), Err(unav));
+        let rb = body(&routed, &codex, Some("Fix"));
+        assert_eq!(rb["cost_control_mode_override"], "on");
+        assert_eq!(rb["smart_routing_message"], "Fix");
+        assert!(rb.get("model_override").is_none() && rb.get("reasoning_effort").is_none());
+        assert!(
+            body(&routed, &codex, Some("  "))
+                .get("smart_routing_message")
+                .is_none()
+        );
+        let pin = body(&sel(), &codex, Some("Fix"));
+        assert!(pin.get("cost_control_mode_override").is_none());
+        assert!(pin.get("smart_routing_message").is_none());
     }
 
     #[test]
-    fn picker_distinguishes_host_readiness_reports() {
-        for (wire, notice) in [
-            (serde_json::json!(true), None),
-            (serde_json::json!(false), Some(("Needs setup", true))),
+    fn readiness_values_and_picker_notices() {
+        use HarnessReadiness as R;
+
+        for (w, notice) in [
+            (json!(true), None),
+            (json!(false), Some(("Needs setup", true))),
+            (json!("needs-auth"), Some(("Needs sign-in", true))),
+            (json!("binary-missing"), Some(("Not installed", true))),
+            (json!("version-too-low"), Some(("Outdated", true))),
+            (json!("tmux-unavailable"), Some(("Needs tmux", true))),
             (
-                serde_json::json!("needs-auth"),
-                Some(("Needs sign-in", true)),
-            ),
-            (
-                serde_json::json!("binary-missing"),
-                Some(("Not installed", true)),
-            ),
-            (
-                serde_json::json!("version-too-low"),
-                Some(("Outdated", true)),
-            ),
-            (
-                serde_json::json!("tmux-unavailable"),
-                Some(("Needs tmux", true)),
-            ),
-            (
-                serde_json::json!("cli-unresponsive"),
+                json!("cli-unresponsive"),
                 Some(("CLI not responding", false)),
             ),
-            (
-                serde_json::json!("new-report"),
-                Some(("Readiness error", true)),
-            ),
+            (json!("new-report"), Some(("Readiness error", true))),
         ] {
             assert_eq!(
-                HarnessReadiness::from_value(&wire).picker_notice("codex-native"),
-                notice
+                R::from_value(&w).picker_notice("codex-native"),
+                notice,
+                "{w}"
             );
         }
         assert_eq!(
-            HarnessReadiness::NeedsAuthentication.picker_notice("claude-sdk"),
+            R::NeedsAuthentication.picker_notice("claude-sdk"),
             Some(("May need sign-in", false))
         );
+        for (w, want) in [
+            (json!(true), R::Ready),
+            (json!(false), R::NotReady),
+            (json!("needs-auth"), R::NeedsAuthentication),
+            (json!("future"), R::Unknown),
+            (json!(1), R::Unknown),
+        ] {
+            assert_eq!(R::from_value(&w), want, "{w}");
+        }
     }
 
     #[test]
-    fn explicitly_unready_harnesses_block_creation() {
-        for readiness in [
-            HarnessReadiness::NotReady,
-            HarnessReadiness::Unknown,
-            HarnessReadiness::NeedsAuthentication,
-        ] {
-            let catalog = CreationCatalog {
-                hosts: vec![host("online", Some(&[("codex-native", readiness)]))],
-                agents: vec![agent("ag_codex", Some("codex-native"))],
-                ..CreationCatalog::default()
-            };
+    fn cli_vs_sdk_readiness_policy() {
+        use HarnessReadiness as R;
+
+        let mk = |h: &str, rep: &str, r: R| CreationCatalog {
+            hosts: vec![host("online", Some(&[(rep, r)]))],
+            agents: vec![agent("ag_codex", Some(h))],
+            ..CreationCatalog::default()
+        };
+        let warn = |c: &CreationCatalog| c.readiness_warning("ag_codex", "host_a");
+        let reason = |c: &CreationCatalog| c.unavailable_reason("ag_codex", "host_a");
+        for r in [R::NotReady, R::Unknown, R::NeedsAuthentication] {
             assert!(
-                catalog.validate(&selection(), &[]).is_err(),
-                "{readiness:?}"
+                mk("codex-native", "codex-native", r)
+                    .validate(&sel(), &[])
+                    .is_err()
             );
-            if readiness == HarnessReadiness::NeedsAuthentication {
-                assert!(
-                    catalog
-                        .unavailable_reason("ag_codex", "host_a")
-                        .unwrap()
-                        .contains("Sign in")
-                );
-            }
         }
-        assert_eq!(catalog().validate(&selection(), &[]), Ok(()));
-        for (value, expected) in [
-            (serde_json::json!(true), HarnessReadiness::Ready),
-            (serde_json::json!(false), HarnessReadiness::NotReady),
-            (
-                serde_json::json!("needs-auth"),
-                HarnessReadiness::NeedsAuthentication,
-            ),
-            (serde_json::json!("future"), HarnessReadiness::Unknown),
-            (serde_json::json!(1), HarnessReadiness::Unknown),
-        ] {
-            assert_eq!(HarnessReadiness::from_value(&value), expected, "{value}");
-        }
-    }
-
-    #[test]
-    fn needs_auth_blocks_cli_harnesses_and_only_warns_for_sdk_ones() {
-        let catalog =
-            |harness: &str, reported: &str, readiness: HarnessReadiness| CreationCatalog {
-                hosts: vec![host("online", Some(&[(reported, readiness)]))],
-                agents: vec![agent("ag_codex", Some(harness))],
-                ..CreationCatalog::default()
-            };
-        // Each SDK spelling the app creates, reported by the host as sent or canonical.
-        for (harness, reported) in [
+        assert_eq!(catalog().validate(&sel(), &[]), Ok(()));
+        for (h, rep) in [
             ("claude-sdk", "claude-sdk"),
             ("claude_sdk", "claude_sdk"),
             ("openai-agents", "openai-agents"),
@@ -1634,135 +1625,77 @@ mod tests {
             ("agents_sdk", "openai-agents"),
             ("antigravity", "antigravity"),
         ] {
-            let sdk = catalog(harness, reported, HarnessReadiness::NeedsAuthentication);
+            let sdk = mk(h, rep, R::NeedsAuthentication);
+            assert_eq!(reason(&sdk), None, "{h}");
+            assert_eq!(sdk.validate(&sel(), &[]), Ok(()), "{h}");
             assert_eq!(
-                sdk.unavailable_reason("ag_codex", "host_a"),
-                None,
-                "{harness}"
-            );
-            assert_eq!(sdk.validate(&selection(), &[]), Ok(()), "{harness}");
-            assert_eq!(
-                sdk.readiness_warning("ag_codex", "host_a").as_deref(),
+                warn(&sdk).as_deref(),
                 Some(AUTHENTICATION_MAY_BE_REQUIRED),
-                "{harness}"
+                "{h}"
             );
-            let ready = catalog(harness, reported, HarnessReadiness::Ready);
-            assert_eq!(ready.readiness_warning("ag_codex", "host_a"), None);
+            assert_eq!(warn(&mk(h, rep, R::Ready)), None);
         }
-        for harness in ["codex-native", "claude-native", "codex", "pi"] {
-            let cli = catalog(harness, harness, HarnessReadiness::NeedsAuthentication);
+        for h in ["codex-native", "claude-native", "codex", "pi"] {
+            let cli = mk(h, h, R::NeedsAuthentication);
             assert_eq!(
-                cli.unavailable_reason("ag_codex", "host_a").as_deref(),
+                reason(&cli).as_deref(),
                 Some(AUTHENTICATION_REQUIRED),
-                "{harness}"
+                "{h}"
             );
-            assert!(cli.validate(&selection(), &[]).is_err(), "{harness}");
-            assert_eq!(cli.readiness_warning("ag_codex", "host_a"), None);
+            assert!(cli.validate(&sel(), &[]).is_err() && warn(&cli).is_none());
         }
-        // No warning for an agent or host the catalog lacks, nor one that cannot be chosen.
-        let mut sdk = catalog(
-            "openai-agents",
-            "openai-agents",
-            HarnessReadiness::NeedsAuthentication,
-        );
+        let mut sdk = mk("openai-agents", "openai-agents", R::NeedsAuthentication);
         assert_eq!(sdk.readiness_warning("ag_missing", "host_a"), None);
         assert_eq!(sdk.readiness_warning("ag_codex", "no-such-host"), None);
         sdk.hosts[0].status = "offline".into();
-        assert_eq!(sdk.readiness_warning("ag_codex", "host_a"), None);
+        assert_eq!(warn(&sdk), None);
     }
 
     #[test]
-    fn offline_managed_and_unknown_harnesses_are_unavailable() {
+    fn host_workspace_model_and_wrapper_validation() {
+        let base = catalog();
+        let why = base.unavailable_reason("demo-codex", "no-such-host");
+        assert_eq!(why.as_deref(), Some("Choose an existing host."));
         let ready = [("codex-native", HarnessReadiness::Ready)];
         let mut managed = host("online", Some(&ready));
         managed.sandbox_provider = Some("modal".into());
-        for host in [host("offline", Some(&ready)), managed] {
-            let catalog = CreationCatalog {
-                hosts: vec![host],
-                agents: catalog().agents,
-                ..CreationCatalog::default()
-            };
-            assert!(catalog.validate(&selection(), &[]).is_err());
+        for h in [host("offline", Some(&ready)), managed] {
+            let mut c = base.clone();
+            c.hosts = vec![h];
+            assert!(c.validate(&sel(), &[]).is_err());
         }
-        let unknown = CreationCatalog {
-            hosts: catalog().hosts,
-            agents: vec![CreationAgent {
-                name: "codex-native-ui".into(),
-                ..agent("ag_codex", None)
-            }],
-            ..CreationCatalog::default()
-        };
-        assert!(unknown.validate(&selection(), &[]).is_err());
+        let mut no_h = base.clone();
+        let mut untyped = agent("ag_codex", None);
+        untyped.name = "codex-native-ui".into();
+        no_h.agents = vec![untyped];
+        assert!(no_h.validate(&sel(), &[]).is_err());
         assert!(!agent("ag_future", Some("future-native")).supports_creation());
-    }
 
-    #[test]
-    fn missing_readiness_only_blocks_when_the_host_reports_other_harnesses() {
-        let mut catalog = catalog();
-        for report in [None, Some(BTreeMap::new())] {
-            catalog.hosts[0].configured_harnesses = report;
-            assert_eq!(catalog.validate(&selection(), &[]), Ok(()));
-            assert_eq!(catalog.readiness_warning("ag_codex", "host_a"), None);
+        let mut c = base.clone();
+        for rep in [None, Some(BTreeMap::new())] {
+            c.hosts[0].configured_harnesses = rep;
+            assert_eq!(c.validate(&sel(), &[]), Ok(()));
+            assert_eq!(c.readiness_warning("ag_codex", "host_a"), None);
         }
-        catalog.hosts[0].configured_harnesses = Some(BTreeMap::from([(
-            "claude-native".to_owned(),
-            HarnessReadiness::Ready,
-        )]));
-        assert!(catalog.validate(&selection(), &[]).is_err());
-    }
+        let other = BTreeMap::from([("claude-native".into(), HarnessReadiness::Ready)]);
+        c.hosts[0].configured_harnesses = Some(other);
+        assert!(c.validate(&sel(), &[]).is_err());
 
-    #[test]
-    fn workspace_and_model_are_validated_without_guessing() {
         for path in ["", "~/project", "relative", "/work\0project"] {
-            let value = CreationSelection {
-                workspace: path.into(),
-                ..selection()
-            };
-            assert!(catalog().validate(&value, &[]).is_err(), "{path:?}");
+            let mut s = sel();
+            s.workspace = path.into();
+            assert!(base.validate(&s, &[]).is_err(), "{path:?}");
         }
-        let mut value = CreationSelection {
-            model: Some("wire-value".into()),
-            ..selection()
-        };
-        assert!(catalog().validate(&value, &[]).is_err());
-        assert!(
-            catalog()
-                .validate(&value, &[model("id", Some("wire-value"), Some(true))])
-                .is_err()
-        );
-        assert_eq!(
-            catalog().validate(&value, &[model("id", Some("wire-value"), None)]),
-            Ok(())
-        );
-        value.model = Some("id".into());
-        assert!(
-            catalog()
-                .validate(&value, &[model("id", Some("wire-value"), None)])
-                .is_err()
-        );
-    }
+        let mut pick = sel();
+        pick.model = Some("wire".into());
+        let vis = [model("id", Some("wire"), None)];
+        let hid = [model("id", Some("wire"), Some(true))];
+        assert!(base.validate(&pick, &[]).is_err() && base.validate(&pick, &hid).is_err());
+        assert_eq!(base.validate(&pick, &vis), Ok(()));
+        pick.model = Some("id".into());
+        assert!(base.validate(&pick, &vis).is_err());
 
-    #[test]
-    fn an_agent_without_a_native_wrapper_gets_no_terminal_labels_or_launch_arguments() {
-        let selection = CreationSelection {
-            approval_mode: Some("bypassPermissions".into()),
-            plan_mode: true,
-            ..selection()
-        };
-        let body = creation_body(
-            &selection,
-            "",
-            &agent("ag_sdk", Some("openai-agents")),
-            None,
-        );
-        assert_eq!(body["agent_id"], Value::String("ag_codex".into()));
-        assert!(body.get("labels").is_none());
-        assert!(body.get("terminal_launch_args").is_none());
-    }
-
-    #[test]
-    fn canonical_native_aliases_preserve_wrapper_contract() {
-        for (harness, wrapper) in [
+        for (h, w) in [
             ("claude-native", "claude-code-native-ui"),
             ("codex-native", "codex-native-ui"),
             ("native-pi", "pi-native-ui"),
@@ -1770,256 +1703,77 @@ mod tests {
             ("native-kiro", "kiro-native-ui"),
             ("native-opencode", "opencode-native-ui"),
         ] {
-            assert_eq!(
-                agent("a", Some(harness)).wrapper().as_deref(),
-                Some(wrapper),
-                "{harness}"
-            );
+            assert_eq!(agent("a", Some(h)).wrapper().as_deref(), Some(w), "{h}");
         }
     }
 
     #[test]
-    fn rejection_text_prefers_server_explanations() {
-        assert_eq!(
-            creation_rejection(br#"{"error":{"message":"workspace does not exist"}}"#, 400),
-            "workspace does not exist"
-        );
-        assert_eq!(
-            creation_rejection(br#"{"detail":"bad host"}"#, 422),
-            "bad host"
-        );
-        assert_eq!(
-            creation_rejection(br#"{"detail":[{"msg":"a"},{"msg":"b"}]}"#, 422),
-            "a; b"
-        );
-        assert_eq!(
-            creation_rejection(b"<html>", 415),
-            "The server rejected session creation (HTTP 415). Review your choices."
-        );
+    fn rejection_and_user_agent_merging() {
+        let cases: &[(&[u8], u16, &str)] = &[
+            (br#"{"error":{"message":"missing"}}"#, 400, "missing"),
+            (br#"{"detail":"bad host"}"#, 422, "bad host"),
+            (br#"{"detail":[{"msg":"a"},{"msg":"b"}]}"#, 422, "a; b"),
+            (
+                b"<html>",
+                415,
+                "The server rejected session creation (HTTP 415). Review your choices.",
+            ),
+        ];
+        for &(body, status, want) in cases {
+            assert_eq!(creation_rejection(body, status), want);
+        }
         let long = format!(r#"{{"detail":"{}"}}"#, "x".repeat(2000));
         assert_eq!(
             creation_rejection(long.as_bytes(), 400).chars().count(),
             1000
         );
-    }
 
-    #[test]
-    fn picker_sections_follow_the_web_grouping() {
-        use AgentPickerSection::{Agent, Custom, Harness};
-        let row = |name: &str, harness: &str, builtin: Option<bool>, mine: bool| CreationAgent {
-            name: name.into(),
-            harness: Some(harness.into()),
-            builtin,
-            mine,
-            ..agent("a", None)
+        let user = |id: &str, name: &str, ts: u64| {
+            let mut a = agent(id, Some("openai-agents"));
+            (a.name, a.changed_at) = (name.into(), Some(ts));
+            a
         };
-        for (agent, section, primary) in [
-            (
-                row("claude-native-ui", "claude-native", Some(true), false),
-                Harness,
-                true,
-            ),
-            (
-                row("pi-native-ui", "native-pi", None, false),
-                Harness,
-                false,
-            ),
-            (
-                row("kilocode", "acp:kilocode", Some(true), false),
-                Harness,
-                false,
-            ),
-            (row("grok", "grok", Some(true), false), Harness, false),
-            (row("polly", "claude-sdk", Some(true), false), Agent, false),
-            (row("debby", "claude-sdk", None, false), Agent, false),
-            (
-                row("mock-model", "openai-agents", Some(false), false),
-                Custom,
-                false,
-            ),
-            (
-                row("reviewer", "claude-native", Some(false), true),
-                Custom,
-                false,
-            ),
-            (row("bundle", "openai-agents", None, false), Custom, false),
-        ] {
-            assert_eq!(agent.picker_section(), section, "{}", agent.name);
-            assert_eq!(agent.is_primary_harness(), primary, "{}", agent.name);
-        }
-        assert!(
-            row("c", "claude-native", None, false).picker_rank()
-                < row("x", "codex-native", None, false).picker_rank()
-        );
-    }
-
-    #[test]
-    fn user_agents_merge_newest_per_root_name_after_the_catalog() {
-        let user = |id: &str, name: &str, changed: u64| CreationAgent {
-            name: name.into(),
-            changed_at: Some(changed),
-            ..agent(id, Some("openai-agents"))
-        };
-        let catalog = vec![CreationAgent {
-            name: "polly".into(),
-            builtin: Some(true),
-            ..agent("ag_polly", Some("claude-sdk"))
-        }];
+        let mut polly = agent("ag_polly", Some("claude-sdk"));
+        (polly.name, polly.builtin) = ("polly".into(), Some(true));
         let merged = merge_user_agents(
-            &catalog,
+            &[polly],
             vec![
                 user("ag_old", "mock", 1),
                 user("ag_new", "mock (fork ag_1)", 5),
-                user("ag_polly_copy", "polly", 9),
-                user("ag_polly", "polly-renamed", 9),
+                user("ag_p2", "polly", 9),
+                user("ag_polly", "polly-r", 9),
             ],
         );
-        let ids: Vec<_> = merged.iter().map(|agent| agent.id.as_str()).collect();
-        assert_eq!(ids, ["ag_new"]);
-        assert!(merged[0].mine);
+        assert_eq!(
+            (merged.len(), merged[0].id.as_str(), merged[0].mine),
+            (1, "ag_new", true)
+        );
     }
 
     #[test]
-    fn capabilities_default_to_unsupported() {
-        let value = serde_json::json!({"single_user": true});
-        assert_eq!(
-            CreationCapabilities::from_value(&value),
-            Ok(CreationCapabilities::default())
-        );
-        let bad = serde_json::json!({"sandbox_providers": [1]});
-        assert!(CreationCapabilities::from_value(&bad).is_err());
-    }
+    fn picker_sections_and_ranking() {
+        use AgentPickerSection::{Agent as A, Custom as C, Harness as H};
 
-    #[test]
-    fn capabilities_read_nested_agents_and_their_destinations() {
-        use crate::session_families::SiblingDestinations;
-
-        let value = serde_json::json!({"sibling_sessions": true,
-            "sibling_session_destinations": "current_host"});
-        let capabilities = CreationCapabilities::from_value(&value).unwrap();
-        assert!(capabilities.sibling_sessions);
-        assert_eq!(
-            capabilities.sibling_destinations,
-            SiblingDestinations::CurrentHost
-        );
-        let older = CreationCapabilities::from_value(&serde_json::json!({})).unwrap();
-        assert!(!older.sibling_sessions);
-        assert_eq!(older.sibling_destinations, SiblingDestinations::AnyHost);
-    }
-
-    #[test]
-    fn the_mcp_registry_offers_services_that_a_launch_sends() {
-        let envelope =
-            crate::client::test_support::fixture_json("sessions/ComposerParity--v1-info-main.json");
-        assert!(
-            CreationCapabilities::from_value(&envelope["response"])
-                .unwrap()
-                .mcp_registry
-        );
-        let github_only = serde_json::json!({"enabled_connections": ["github"]});
-        let capabilities = CreationCapabilities::from_value(&github_only).unwrap();
-        assert!(capabilities.github_connection && !capabilities.mcp_registry);
-
-        let ids = |names: &[&str]| {
-            names
-                .iter()
-                .map(|&name| name.to_owned())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            launch_mcp_services(
-                &ids(&["wiki", "gone", "docs", "wiki"]),
-                &ids(&["docs", "wiki"])
-            ),
-            ids(&["wiki", "docs"])
-        );
-        assert_eq!(launch_mcp_problem(&[], true, true), None);
-        assert_eq!(
-            launch_mcp_problem(&ids(&["docs"]), true, false).as_deref(),
-            Some("Loading MCP services\u{2026}")
-        );
-        assert!(
-            launch_mcp_problem(&ids(&["docs"]), false, true)
-                .is_some_and(|problem| problem.starts_with("Could not load MCP services"))
-        );
-        assert_eq!(launch_mcp_problem(&ids(&["docs"]), false, false), None);
-        let chosen = CreationSelection {
-            mcp_registry_services: ids(&["docs", "wiki"]),
-            ..selection()
-        };
-        let codex = agent("ag_codex", Some("codex-native"));
-        let body = creation_body(&chosen, "", &codex, None);
-        assert_eq!(
-            body["mcp_registry_services"],
-            serde_json::json!(["docs", "wiki"])
-        );
-        let sandbox = sandbox_creation_body(&chosen, &SandboxTarget::default(), "", &codex);
-        assert_eq!(
-            sandbox["mcp_registry_services"],
-            serde_json::json!(["docs", "wiki"])
-        );
-        // None chosen sends no field, as older servers expect.
-        assert!(
-            creation_body(&selection(), "", &codex, None)
-                .get("mcp_registry_services")
-                .is_none()
-        );
-        // A workflow's run names its workflow, on a host or a new sandbox.
-        let run = CreationSelection {
-            workflow_id: Some("0123456789abcdef0123456789abcdef".to_owned()),
-            ..selection()
-        };
-        for body in [
-            creation_body(&run, "", &codex, None),
-            sandbox_creation_body(&run, &SandboxTarget::default(), "", &codex),
+        for (name, h, bi, mine, sec, pri) in [
+            ("claude-native-ui", "claude-native", 1, false, H, true),
+            ("pi-native-ui", "native-pi", -1, false, H, false),
+            ("kilocode", "acp:kilocode", 1, false, H, false),
+            ("grok", "grok", 1, false, H, false),
+            ("polly", "claude-sdk", 1, false, A, false),
+            ("debby", "claude-sdk", -1, false, A, false),
+            ("mock-model", "openai-agents", 0, false, C, false),
+            ("reviewer", "claude-native", 0, true, C, false),
+            ("bundle", "openai-agents", -1, false, C, false),
         ] {
-            assert_eq!(body["workflow_id"], "0123456789abcdef0123456789abcdef");
+            let mut a = agent("a", Some(h));
+            (a.name, a.builtin, a.mine) = (name.into(), (bi >= 0).then_some(bi > 0), mine);
+            assert_eq!(
+                (a.picker_section(), a.is_primary_harness()),
+                (sec, pri),
+                "{name}"
+            );
         }
-        assert!(
-            creation_body(&selection(), "", &codex, None)
-                .get("workflow_id")
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn a_curated_picker_offers_only_its_agents_in_its_order() {
-        let value = serde_json::json!({
-            "smart_routing_enabled": true,
-            "picker": {"restrict_to_agent_names": [" codex ", "claude", ""],
-                       "default_agent_name": "claude"},
-        });
-        let capabilities = CreationCapabilities::from_value(&value).unwrap();
-        assert_eq!(capabilities.restrict_to_agent_names, ["codex", "claude"]);
-        assert_eq!(capabilities.default_agent_name.as_deref(), Some("claude"));
-        assert!(
-            !capabilities.smart_routing,
-            "a curated picker has no Smart Routing row"
-        );
-        let named = |id: &str, name: &str| CreationAgent {
-            name: name.into(),
-            ..agent(id, Some("claude-sdk"))
-        };
-        let offered = capabilities.curated(vec![
-            named("a1", "claude"),
-            named("a2", "polly"),
-            named("a3", "codex"),
-        ]);
-        let ids: Vec<_> = offered.iter().map(|agent| agent.id.as_str()).collect();
-        assert_eq!(ids, ["a3", "a1"]);
-
-        let outside = serde_json::json!({"picker": {"restrict_to_agent_names": ["codex"],
-                                                    "default_agent_name": "claude"}});
-        let capabilities = CreationCapabilities::from_value(&outside).unwrap();
-        assert_eq!(
-            capabilities.default_agent_name, None,
-            "a default the list leaves out"
-        );
-        let mixed = serde_json::json!({"picker": {"restrict_to_agent_names": ["codex", 1],
-                                                  "default_agent_name": "claude"}});
-        let capabilities = CreationCapabilities::from_value(&mixed).unwrap();
-        assert_eq!(capabilities.restrict_to_agent_names, Vec::<String>::new());
-        assert_eq!(capabilities.default_agent_name.as_deref(), Some("claude"));
-        assert_eq!(capabilities.curated(vec![named("a2", "polly")]).len(), 1);
+        let r_claude = agent("c", Some("claude-native")).picker_rank();
+        assert!(r_claude < agent("x", Some("codex-native")).picker_rank());
     }
 }

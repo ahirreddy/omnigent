@@ -128,16 +128,10 @@ mod tests {
 
     #[test]
     fn quoting_and_removal_preserve_paragraphs() {
-        let quoted = ReplyDraft::default().quoting("one\r\ntwo\n");
+        let mut quoted = ReplyDraft::default().quoting("one\r\ntwo\n");
         assert_eq!(quoted.message(), "> one\n> two");
-        assert_eq!(
-            ReplyDraft {
-                text: "Why?".into(),
-                ..quoted
-            }
-            .message(),
-            "> one\n> two\n\nWhy?"
-        );
+        quoted.text = "Why?".into();
+        assert_eq!(quoted.message(), "> one\n> two\n\nWhy?");
 
         let moved = ReplyDraft {
             quotes: Vec::new(),

@@ -193,58 +193,46 @@ mod tests {
 
     #[test]
     fn https_and_loopback_configs_validate_client_id_redirects_and_callbacks() {
+        use DatabricksError as E;
+
+        let u = |s: &str| Url::parse(s).unwrap();
         let cfg = OAuthConfiguration::new("custom-client", REDIRECT).unwrap();
         assert!(!cfg.is_loopback() && cfg.is_usable());
+        assert_eq!(cfg.client_id(), "custom-client");
         assert_eq!(
-            (cfg.client_id(), cfg.callback_host(), cfg.callback_path()),
-            ("custom-client", "login.databricks.com", "/mobile-redirect")
+            (cfg.callback_host(), cfg.callback_path()),
+            ("login.databricks.com", "/mobile-redirect")
         );
-        assert!(cfg.matches_callback(
-            &Url::parse("https://LOGIN.databricks.com:443/mobile-redirect?code=1").unwrap()
-        ));
-        assert!(
-            !cfg.matches_callback(
-                &Url::parse("https://other.example.com/mobile-redirect").unwrap()
-            )
-        );
-        assert_eq!(
-            cfg.bound_to_port(1234),
-            Err(DatabricksError::InvalidRedirectUrl)
-        );
+        assert!(cfg.matches_callback(&u(
+            "https://LOGIN.databricks.com:443/mobile-redirect?code=1"
+        )));
+        assert!(!cfg.matches_callback(&u("https://other.example.com/mobile-redirect")));
+        assert_eq!(cfg.bound_to_port(1234), Err(E::InvalidRedirectUrl));
 
         for bad_id in ["", " ", "client\nvalue", "$(DATABRICKS_OAUTH_CLIENT_ID)"] {
             assert_eq!(
                 OAuthConfiguration::new(bad_id, REDIRECT),
-                Err(DatabricksError::InvalidClientId)
+                Err(E::InvalidClientId)
             );
         }
-        for bad_redirect in [
-            "",
-            "http://example.com/callback",
-            "https://example.com",
-            "https://example.com:8443/callback",
-            "https://example.com/callback?next=foo",
-            "http://localhost:8020",
-            "http://127.0.0.1",
-        ] {
+        let bad_rs = "http://example.com/callback https://example.com \
+            https://example.com:8443/callback https://example.com/callback?next=foo \
+            http://localhost:8020 http://127.0.0.1";
+        for bad_r in bad_rs.split(' ').chain([""]) {
             assert_eq!(
-                OAuthConfiguration::new("client", bad_redirect),
-                Err(DatabricksError::InvalidRedirectUrl),
-                "{bad_redirect}"
+                OAuthConfiguration::new("client", bad_r),
+                Err(E::InvalidRedirectUrl),
+                "{bad_r}"
             );
         }
 
-        // Loopback requires explicit port binding before it becomes usable.
         let loopback = OAuthConfiguration::new("omnigent", LOOPBACK_REDIRECT).unwrap();
         assert!(loopback.is_loopback() && !loopback.is_usable());
-        assert_eq!(
-            loopback.bound_to_port(0),
-            Err(DatabricksError::InvalidRedirectUrl)
-        );
+        assert_eq!(loopback.bound_to_port(0), Err(E::InvalidRedirectUrl));
         let bound = loopback.bound_to_port(49152).unwrap();
         assert!(bound.is_usable() && bound.redirect_uri() == "http://localhost:49152");
-        assert!(bound.matches_callback(&Url::parse("http://localhost:49152/?code=1").unwrap()));
-        assert!(!bound.matches_callback(&Url::parse("http://localhost:49153/?code=1").unwrap()));
-        assert!(!bound.matches_callback(&Url::parse("http://127.0.0.1:49152/?code=1").unwrap()));
+        assert!(bound.matches_callback(&u("http://localhost:49152/?code=1")));
+        assert!(!bound.matches_callback(&u("http://localhost:49153/?code=1")));
+        assert!(!bound.matches_callback(&u("http://127.0.0.1:49152/?code=1")));
     }
 }

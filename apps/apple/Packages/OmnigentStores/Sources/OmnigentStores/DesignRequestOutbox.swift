@@ -6,19 +6,14 @@ import OmnigentCoreFFI
 nonisolated public struct DesignOutboxRequest: Identifiable, Hashable, Sendable {
   /// The tool that made it.
   public enum Tool: String, Hashable, Sendable, Codable {
-    /// A picked element and what should change.
     case annotate
-    /// A marked-up screenshot.
     case draw
   }
 
   /// Where it stands.
   public enum Status: Hashable, Sendable {
-    /// Waiting for the session to be free.
     case waiting
-    /// On its way.
     case sending
-    /// Not sent, with why; `canRetry` is false for one a policy blocked.
     case failed(String, canRetry: Bool)
   }
 
@@ -83,16 +78,11 @@ nonisolated public struct DesignOutboxRequest: Identifiable, Hashable, Sendable 
 
 /// How a request ended, for the page that made it.
 nonisolated public enum DesignOutboxOutcome: Hashable, Sendable {
-  /// The server took it.
   case sent
-  /// It wasn't sent, with why.
   case failed(String)
 }
 
-/// The Browser design tools' outbox (web `designOutbox.ts`): requests go to their session one
-/// at a time, each once the session's turn has ended, outside the composer. One that isn't
-/// sent stays, saying why, until it is retried or removed. Unsent requests are kept on disk per
-/// account (``DesignOutboxStorage``) and come back after a relaunch, each needing a Retry.
+/// The Browser design tools' outbox (web `designOutbox.ts`).
 @Observable
 public final class DesignRequestOutbox {
   /// Wording the web's outbox uses.
@@ -138,7 +128,6 @@ public final class DesignRequestOutbox {
   @ObservationIgnored let deliver: (DesignOutboxRequest) async throws -> Void
   @ObservationIgnored private let isRunning: (String) -> Bool
   @ObservationIgnored let timing: Timing
-  /// The account signed in now; `nil` while none is known.
   @ObservationIgnored let owner: () -> DesignOutboxOwner?
   @ObservationIgnored let storage: DesignOutboxStorage?
   @ObservationIgnored private let now: () -> Date
@@ -168,7 +157,6 @@ public final class DesignRequestOutbox {
       })
   }
 
-  /// An outbox with its own sending, turn and account reading, for tests.
   init(
     timing: Timing, isRunning: @escaping (String) -> Bool,
     owner: @escaping () -> DesignOutboxOwner?, storage: DesignOutboxStorage? = nil,
@@ -205,11 +193,13 @@ public final class DesignRequestOutbox {
     return request.id
   }
 
+  private func requestIndex(_ id: UUID) -> Int? { requests.firstIndex { $0.id == id } }
+
   /// Sends a failed request again: the user's call, as one may have arrived.
   public func retry(_ id: UUID) {
-    guard let index = requests.firstIndex(where: { $0.id == id }),
-      case .failed(_, true) = requests[index].status
-    else { return }
+    guard let index = requestIndex(id), case .failed(_, true) = requests[index].status else {
+      return
+    }
     requests[index].status = .waiting
     persisted(id)
     drain(requests[index].sessionID)
@@ -217,9 +207,8 @@ public final class DesignRequestOutbox {
 
   /// Drops a request that isn't on its way.
   public func remove(_ id: UUID) {
-    guard let request = requests.first(where: { $0.id == id }), request.status != .sending
-    else { return }
-    requests.removeAll { $0.id == id }
+    guard let index = requestIndex(id), requests[index].status != .sending else { return }
+    requests.remove(at: index)
     outcomes[id] = nil
     persisted(id)
   }
@@ -233,8 +222,6 @@ public final class DesignRequestOutbox {
     }
   }
 
-  /// Sends the session's waiting requests in turn, each once the session is free and its
-  /// account still the one signed in.
   private func sendWaiting(in sessionID: String) async {
     while let next = requests.first(where: { $0.sessionID == sessionID && $0.status == .waiting }) {
       guard await wait(until: { !self.isRunning(sessionID) && self.owner() != nil }) else {
@@ -268,49 +255,37 @@ public final class DesignRequestOutbox {
     }
   }
 
-  /// Marks a request not sent, with why, and tells its page.
   private func fail(_ id: UUID, _ message: String, canRetry: Bool) {
     set(id, .failed(message, canRetry: canRetry))
     outcomes[id]?(.failed(message))
   }
 
   func set(_ id: UUID, _ status: DesignOutboxRequest.Status) {
-    guard let index = requests.firstIndex(where: { $0.id == id }) else { return }
+    guard let index = requestIndex(id) else { return }
     requests[index].status = status
     requests[index].isSlow = false
     persisted(id)
   }
 
-  /// A send that runs long says so, while it keeps waiting.
   private func markSlow(_ id: UUID) {
-    guard let index = requests.firstIndex(where: { $0.id == id }),
-      requests[index].status == .sending
-    else { return }
+    guard let index = requestIndex(id), requests[index].status == .sending else { return }
     requests[index].isSlow = true
   }
 
-  /// Puts restored requests ahead of the ones made since.
   private func insertRestored(_ restored: [DesignOutboxRequest]) {
     requests.insert(contentsOf: restored, at: 0)
   }
 
-  /// Waits until `condition` holds, or `atMost` has passed; `false` when the wait was
-  /// cancelled or ran out.
   private func wait(until condition: () -> Bool, atMost: Duration? = nil) async -> Bool {
     let clock = ContinuousClock()
     let deadline = atMost.map { clock.now + $0 }
     while !condition() {
       if let deadline, clock.now >= deadline { return false }
-      do {
-        try await Task.sleep(for: timing.poll)
-      } catch {
-        return false
-      }
+      guard await sleepIfNotCancelled(for: timing.poll) else { return false }
     }
     return true
   }
 
-  /// Why a send failed, for the user, and whether Retry may send it again.
   static func failure(_ error: any Error) -> (message: String, canRetry: Bool) {
     let error = coreError(error)
     if case .Session(.messageDenied, _, _, _, _) = error { return (Copy.denied, false) }
@@ -324,17 +299,12 @@ public final class DesignRequestOutbox {
 
 // MARK: - Saved
 
-/// How one send ended.
 enum DesignOutboxAttempt {
-  /// The server took it.
   case sent
-  /// It failed.
   case failed(any Error)
-  /// The server didn't answer in time; it may still have arrived.
   case stalled
 }
 
-/// The first of a send and its stall limit to finish.
 private final class DesignOutboxAttemptRace {
   var continuation: CheckedContinuation<DesignOutboxAttempt, Never>?
   var timers: [Task<Void, Never>] = []
@@ -349,10 +319,7 @@ private final class DesignOutboxAttemptRace {
   }
 }
 
-/// Sending with the web's slow note and stall limit, and keeping unsent requests on disk.
 extension DesignRequestOutbox {
-  /// One send: past ``Timing/slow`` it says the server is slow, past ``Timing/stalled`` the
-  /// outbox stops waiting on it.
   func attempt(_ request: DesignOutboxRequest) async -> DesignOutboxAttempt {
     let race = DesignOutboxAttemptRace()
     let deliver = deliver
@@ -361,11 +328,11 @@ extension DesignRequestOutbox {
       race.continuation = continuation
       race.timers = [
         Task { [weak self] in
-          guard await Self.sleep(timing.slow) else { return }
+          guard await sleepIfNotCancelled(for: timing.slow) else { return }
           self?.markSlow(request.id)
         },
         Task {
-          guard await Self.sleep(timing.stalled) else { return }
+          guard await sleepIfNotCancelled(for: timing.stalled) else { return }
           race.finish(.stalled)
         },
       ]
@@ -380,18 +347,6 @@ extension DesignRequestOutbox {
     }
   }
 
-  /// Sleeps for `duration`; `false` when cancelled first.
-  private static func sleep(_ duration: Duration) async -> Bool {
-    do {
-      try await Task.sleep(for: duration)
-      return true
-    } catch {
-      return false
-    }
-  }
-
-  /// Keeps a request's latest state on disk, or forgets one that left the list. One made before
-  /// its account was known is saved once it is.
   func persisted(_ id: UUID) {
     guard let storage else { return }
     guard let request = requests.first(where: { $0.id == id }) else {
@@ -402,9 +357,7 @@ extension DesignRequestOutbox {
     storage.save(request, owner: owner, holder: self)
   }
 
-  /// Brings back the signed-in account's requests kept from before the app last closed, as the
-  /// web's restore: none sends on its own, and one that was waiting or on its way may have
-  /// reached the agent, so it needs a Retry. Expired and other accounts' requests are deleted.
+  /// Brings back the signed-in account's requests kept from before the app last closed.
   public func restoreSaved() {
     guard let storage, let owner = owner() else { return }
     let known = Set(requests.map(\.id))
@@ -416,7 +369,6 @@ extension DesignRequestOutbox {
     for request in restored { persisted(request.id) }
   }
 
-  /// A saved request, failed for the user to retry unless it had already failed.
   private static func request(
     _ record: DesignOutboxRecord, files: [DesignOutboxRequest.File]
   ) -> DesignOutboxRequest {
@@ -448,15 +400,12 @@ nonisolated public struct DesignOutboxOwner: Hashable, Sendable, Codable {
   }
 }
 
-/// The outbox's unsent design requests on disk (web `designOutboxStorage.ts`), so quitting
-/// doesn't lose them: a JSON index beside each request's files, under Application Support.
-/// Windows share it; a request a window holds is that window's until the window goes.
+/// The outbox's unsent design requests on disk (web `designOutboxStorage.ts`).
 public final class DesignOutboxStorage {
   /// How old a saved request may be when a window restores: older ones, anyone's, go then.
   public static let lifetime: TimeInterval = 24 * 60 * 60
 
-  /// The app's, under `Application Support/<bundle id>/design-outbox`, or `nil` when
-  /// Application Support cannot be located.
+  /// The app's, under `Application Support/<bundle id>/design-outbox`.
   public static let shared: DesignOutboxStorage? = {
     do {
       let support = try FileManager.default.url(
@@ -474,10 +423,8 @@ public final class DesignOutboxStorage {
 
   private let folder: URL
   private let now: () -> Date
-  /// The index as last read or written; read from disk on first use.
   private var records: [UUID: DesignOutboxRecord] = [:]
   private var isLoaded = false
-  /// The window holding each request it saved or restored, while that window lives.
   private var holders: [UUID: WeakHolder] = [:]
 
   private final class WeakHolder {
@@ -497,28 +444,34 @@ public final class DesignOutboxStorage {
     folder.appending(path: id.uuidString).appending(path: "\(index)")
   }
 
-  /// Keeps `request` (not sent) as `holder`'s; its files are written once.
+  @discardableResult
+  private func io<Value>(_ label: String, _ body: () throws -> Value) -> Value? {
+    do { return try body() } catch {
+      lastError = "\(label): \(error.localizedDescription)"
+      return nil
+    }
+  }
+
   func save(_ request: DesignOutboxRequest, owner: DesignOutboxOwner, holder: DesignRequestOutbox) {
     var all = loaded()
     let savedAt = all[request.id]?.savedAt ?? request.madeAt
     if all[request.id] == nil {
-      do {
-        try FileManager.default.createDirectory(
-          at: folder.appending(path: request.id.uuidString), withIntermediateDirectories: true)
-        for (index, file) in request.files.enumerated() {
-          try file.data.write(to: fileURL(request.id, index), options: .atomic)
-        }
-      } catch {
-        lastError = "A design request could not be saved: \(error.localizedDescription)"
-        return
-      }
+      guard
+        io("A design request could not be saved", {
+          try FileManager.default.createDirectory(
+            at: folder.appending(path: request.id.uuidString), withIntermediateDirectories: true)
+          for (index, file) in request.files.enumerated() {
+            try file.data.write(to: fileURL(request.id, index), options: .atomic)
+          }
+          return true
+        }) == true
+      else { return }
     }
     all[request.id] = DesignOutboxRecord(request, owner: owner, savedAt: savedAt)
     holders[request.id] = WeakHolder(holder)
     write(all)
   }
 
-  /// Forgets a request that was sent or removed.
   func delete(_ id: UUID) {
     var all = loaded()
     holders[id] = nil
@@ -527,8 +480,6 @@ public final class DesignOutboxStorage {
     write(all)
   }
 
-  /// The requests of `owner` that no live window holds, taken by `holder`, oldest first. Those
-  /// past ``lifetime``, anyone's, and other accounts' on the same server are deleted.
   func adopt(owner: DesignOutboxOwner, holder: DesignRequestOutbox)
     -> [(record: DesignOutboxRecord, files: [DesignOutboxRequest.File])]
   {
@@ -544,16 +495,17 @@ public final class DesignOutboxStorage {
         continue
       }
       guard record.owner == owner, held == nil else { continue }
-      do {
-        let files = try record.files.indices.map { index in
+      let files = io("A saved design request could not be read") {
+        try record.files.indices.map { index in
           DesignOutboxRequest.File(
             name: record.files[index].name, mediaType: record.files[index].mediaType,
             data: try Data(contentsOf: fileURL(record.id, index)))
         }
+      }
+      if let files {
         adopted.append((record, files))
         holders[record.id] = WeakHolder(holder)
-      } catch {
-        lastError = "A saved design request could not be read: \(error.localizedDescription)"
+      } else {
         all[record.id] = nil
         removeFiles(record.id)
       }
@@ -566,13 +518,11 @@ public final class DesignOutboxStorage {
     if isLoaded { return records }
     var read: [UUID: DesignOutboxRecord] = [:]
     if FileManager.default.fileExists(atPath: indexURL.path()) {
-      do {
-        let list = try JSONDecoder().decode(
-          [DesignOutboxRecord].self, from: Data(contentsOf: indexURL))
-        read = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-      } catch {
-        lastError = "Saved design requests could not be read: \(error.localizedDescription)"
-      }
+      read =
+        io("Saved design requests could not be read") {
+          try JSONDecoder().decode([DesignOutboxRecord].self, from: Data(contentsOf: indexURL))
+            .keyedFirst { ($0.id, $0) }
+        } ?? [:]
     }
     records = read
     isLoaded = true
@@ -582,28 +532,23 @@ public final class DesignOutboxStorage {
   private func write(_ all: [UUID: DesignOutboxRecord]) {
     records = all
     isLoaded = true
-    do {
+    io("Design requests could not be saved") {
       try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
       let list = all.values.sorted { $0.savedAt < $1.savedAt }
       try JSONEncoder().encode(list).write(to: indexURL, options: .atomic)
       lastError = nil
-    } catch {
-      lastError = "Design requests could not be saved: \(error.localizedDescription)"
     }
   }
 
   private func removeFiles(_ id: UUID) {
     let requestFolder = folder.appending(path: id.uuidString)
     guard FileManager.default.fileExists(atPath: requestFolder.path()) else { return }
-    do {
+    io("A design request's files could not be removed") {
       try FileManager.default.removeItem(at: requestFolder)
-    } catch {
-      lastError = "A design request's files could not be removed: \(error.localizedDescription)"
     }
   }
 }
 
-/// One saved request in the index.
 struct DesignOutboxRecord: Codable, Hashable {
   struct File: Codable, Hashable {
     var name: String
@@ -611,7 +556,9 @@ struct DesignOutboxRecord: Codable, Hashable {
   }
 
   enum Status: String, Codable {
-    case waiting, sending, failed
+    case waiting
+    case sending
+    case failed
   }
 
   var id: UUID
@@ -624,11 +571,8 @@ struct DesignOutboxRecord: Codable, Hashable {
   var status: Status
   var error: String?
   var canRetry: Bool
-  /// When it was made: later saves keep it, so its age runs from then.
   var savedAt: Date
-}
 
-extension DesignOutboxRecord {
   init(_ request: DesignOutboxRequest, owner: DesignOutboxOwner, savedAt: Date) {
     id = request.id
     sessionID = request.sessionID

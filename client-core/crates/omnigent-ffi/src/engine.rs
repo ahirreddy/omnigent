@@ -1,10 +1,4 @@
-//! The engine: one actor that owns the session-updates machine, a driver per open session, the
-//! attention tracker and the listener stream.
-//!
-//! Everything that changes driver state arrives as a [`Msg`] on one queue and is handled in
-//! order, without awaiting. Host callbacks (sinks, timers, finished requests) only post messages,
-//! so a host may call back synchronously from inside a call the engine made without
-//! re-entering it, and listener events leave in the order their causes happened.
+//! Engine actor: owns the updates socket machine, session drivers, attention tracker, and listeners.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -22,39 +16,36 @@ use omnigent_core::demo::DemoTransport;
 use omnigent_core::items::ConversationPage;
 use omnigent_core::notifications::attention::{AttentionTracker, ViewContext, unread_badge_ids};
 use omnigent_core::realtime::{
-    AttemptId, JitterSource, SessionUpdates, SplitMix64, StreamInput, UpdatesConfig, UpdatesInput,
-    UpdatesOutput, WatchError,
+    AttemptId, ConnectionState, JitterSource, SessionUpdates, SocketMessage, SplitMix64,
+    StreamInput, UpdatesConfig, UpdatesFrame, UpdatesInput, UpdatesOutput, WatchError,
 };
 use omnigent_core::sessions::MUTED_LABEL;
 use omnigent_core::{ClientEvent, SessionError};
-use omnigent_protocol::SessionListItem;
+use omnigent_protocol::{FromWire, SessionListItem};
+use serde_json::Value;
 
-use crate::errors::{CoreError, SessionErrorKind};
+use crate::errors::{CoreError, SessionErrorKind, core_error};
 use crate::events::{
     AuthenticationMode, ConnectedServer, ConnectionPhase, CoreEvent, CoreListener, ErrorScope,
     SignInMethod,
 };
-use crate::host::{EventStreamTransport, WebSocketTransport};
+use crate::host::{
+    EventStreamTransport, MessageSink, SocketEvent, WebSocketHandle, WebSocketTransport,
+};
 use crate::list_driver::ListMsg;
 use crate::runtime::{Host, Sessions, post};
 use crate::sessions::SessionListChange;
-use crate::stream_driver::{DriverInstance, SessionDriver};
-use crate::updates_driver::Socket;
+use crate::stream_driver::{DriverInstance, HistoryMsg, SessionDriver};
 
-/// How long a burst of "inventory may be stale" hints waits before one list refresh.
 const INVENTORY_REFRESH_DELAY_MS: u64 = 3_000;
-/// How often the offline demo streams its next word.
 pub(crate) const DEMO_TICK_MS: u64 = 120;
-/// The most sessions the updates socket watches.
 const MAX_WATCHED: usize = core::realtime::MAX_WATCHED_SESSIONS;
-/// How long a changed watch waits for the next change before it is sent.
 pub(crate) const WATCH_COALESCE_MS: u64 = 200;
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Registered listeners.
 #[derive(Default)]
 pub(crate) struct Listeners {
     next_id: AtomicU64,
@@ -94,14 +85,12 @@ impl Listeners {
     }
 }
 
-/// The credentials the realtime connections use.
 #[derive(Debug, Clone)]
 pub(crate) struct Link {
     pub(crate) endpoint: ServerEndpoint,
     pub(crate) bearer: Option<SecretString>,
 }
 
-/// What the app shows when sign-in is needed again.
 #[derive(Debug, Clone)]
 pub(crate) struct SignInContext {
     pub(crate) base_url: String,
@@ -110,53 +99,49 @@ pub(crate) struct SignInContext {
     pub(crate) methods: Vec<SignInMethod>,
 }
 
-/// The view the user is looking at, for notifications and the badge.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct View {
     pub(crate) active_session_id: Option<String>,
     pub(crate) focused: bool,
 }
 
-/// One input for the engine.
+pub(crate) struct Socket {
+    pub(crate) attempt: AttemptId,
+    pub(crate) handle: Option<Arc<dyn WebSocketHandle>>,
+    pub(crate) outbox: Option<UnboundedSender<SocketMessage>>,
+}
+
 #[allow(
     clippy::large_enum_variant,
     reason = "an event is handed straight to the host's listener; boxing each emit buys nothing"
 )]
 pub(crate) enum Msg {
-    /// Report a connection phase.
     Phase(ConnectionPhase),
-    /// A connect succeeded: start the realtime connections and load the list.
     Connected {
         link: Link,
         server: ConnectedServer,
         sign_in: Option<SignInContext>,
     },
-    /// Stop every connection, then report `phase`.
-    Disconnected { phase: ConnectionPhase },
-    /// The bearer was renewed in place: later stream and socket attempts use it.
+    Disconnected {
+        phase: ConnectionPhase,
+    },
     BearerRotated {
         bearer: SecretString,
         expires_at_ms: Option<u64>,
     },
-    /// An event from the REST client.
     Client(ClientEvent),
-    /// Start watching a session.
     Open(String),
-    /// Stop watching a session.
     Close(String),
-    /// An input for a session stream machine.
     Stream {
         session_id: String,
         driver: DriverInstance,
         input: StreamInput,
     },
-    /// The host lookup before a stream attempt finished: open the attempt.
     StreamRouted {
         session_id: String,
         driver: DriverInstance,
         attempt: AttemptId,
     },
-    /// A history read finished.
     Hydrated {
         session_id: String,
         driver: DriverInstance,
@@ -164,31 +149,20 @@ pub(crate) enum Msg {
         request: core::reconcile::HydrationRequest,
         result: Box<Result<ConversationPage, SessionError>>,
     },
-    /// Older history: a caller's request, or a finished read.
-    History(crate::history_driver::HistoryMsg),
-    /// An input for the updates machine.
+    History(HistoryMsg),
     Updates(UpdatesInput),
-    /// The session list: a reload, "Load more", or a finished read.
     List(ListMsg),
-    /// The view changed.
     View(View),
-    /// Whether the app may show notifications.
     NotificationsAllowed(bool),
-    /// A deferred notification is due.
     AttentionDue,
-    /// The demo should stream its next word.
     DemoTick,
-    /// A changed watch has waited long enough: send it.
     WatchDue,
-    /// The demo started a reply.
     DemoKick,
-    /// The app returned to the foreground.
     Foreground,
-    /// Report an event.
     Emit(CoreEvent),
-    /// Read an open session's terminals.
-    RefreshTerminals { session_id: String },
-    /// A terminal list read the engine started finished.
+    RefreshTerminals {
+        session_id: String,
+    },
     TerminalsListed {
         session_id: String,
         result: Result<
@@ -196,34 +170,27 @@ pub(crate) enum Msg {
             omnigent_core::terminal::TerminalError,
         >,
     },
-    /// A caller's terminal list read finished.
     TerminalsLoaded {
         session_id: String,
         terminals: Vec<omnigent_core::terminal::TerminalResource>,
     },
-    /// A terminal was created.
     TerminalUpserted {
         session_id: String,
         terminal: omnigent_core::terminal::TerminalResource,
     },
-    /// A terminal was deleted.
     TerminalRemoved {
         session_id: String,
         terminal_id: String,
     },
-    /// An activity badge lapsed.
-    TerminalTick { session_id: String },
-    /// Read state: a caller's mark, or a finished write.
+    TerminalTick {
+        session_id: String,
+    },
     Read(crate::read_driver::ReadMsg),
-    /// This device's saved copy: offline, a save, a deletion or a failure.
     Saved(crate::cache_driver::SavedMsg),
-    /// Answer once every message queued before this one is handled (`events_published`).
     EventsPublished(oneshot::Sender<()>),
-    /// Stop everything and end the engine.
     Shutdown,
 }
 
-/// The network transports, absent in demo mode.
 #[derive(Clone)]
 pub(crate) struct Transports {
     pub(crate) streams: Option<Arc<dyn EventStreamTransport>>,
@@ -231,7 +198,6 @@ pub(crate) struct Transports {
     pub(crate) demo: Option<Arc<DemoTransport>>,
 }
 
-/// Forwards REST-client events into the engine.
 pub(crate) struct Bridge(pub(crate) UnboundedSender<Msg>);
 
 impl core::ClientListener for Bridge {
@@ -240,7 +206,6 @@ impl core::ClientListener for Bridge {
     }
 }
 
-/// Notification state.
 #[derive(Default)]
 pub(crate) struct Attention {
     pub(crate) tracker: AttentionTracker,
@@ -267,17 +232,13 @@ pub(crate) struct Engine {
     pub(crate) drivers: HashMap<String, SessionDriver>,
     pub(crate) next_driver: u64,
     pub(crate) attention: Attention,
-    /// Read state of every known session, and the unread sessions last reported.
     pub(crate) read: core::read_state::ReadState,
     pub(crate) read_epoch: u64,
     pub(crate) unread: BTreeSet<String>,
-    /// The muted sessions with unseen activity last reported.
     pub(crate) muted_unseen: BTreeSet<String>,
     pub(crate) list: crate::list_driver::ListWindow,
     pub(crate) demo_ticker: Option<AbortHandle>,
-    /// A changed watch waits on this ([`WATCH_COALESCE_MS`]).
     pub(crate) watch_timer: Option<AbortHandle>,
-    /// This device's saved copy; absent in the demo and without a cache folder.
     pub(crate) cache: Option<Arc<crate::message_cache::MessageCache>>,
     pub(crate) saved: crate::cache_driver::SavedState,
 }
@@ -334,7 +295,6 @@ impl Engine {
         self.tx.clone()
     }
 
-    /// Runs until [`Msg::Shutdown`] or until every sender is gone.
     pub(crate) async fn run(mut self, mut rx: UnboundedReceiver<Msg>) {
         while let Some(message) = rx.next().await {
             if !self.handle(message) {
@@ -355,6 +315,10 @@ impl Engine {
         self.transports.demo.is_some()
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "flat message dispatch table for the single engine actor"
+    )]
     fn handle(&mut self, message: Msg) -> bool {
         match message {
             Msg::Phase(phase) => self.set_phase(phase),
@@ -423,7 +387,6 @@ impl Engine {
             } => self.terminal_removed(&session_id, &terminal_id),
             Msg::TerminalTick { session_id } => self.publish_terminals(&session_id),
             Msg::Read(message) => self.read_message(message),
-            // A dropped receiver is a caller that stopped waiting.
             Msg::EventsPublished(reply) => reply.send(()).unwrap_or(()),
             Msg::Shutdown => {
                 self.stop_realtime();
@@ -445,13 +408,11 @@ impl Engine {
         });
         self.read_epoch = self.read_epoch.wrapping_add(1);
         self.reset_list_window();
-        // After the phase, so the app keeps the saved list until the server's replaces it.
         self.saved_connected(&server);
         self.start_realtime();
         self.first_sidebar_read();
     }
 
-    /// Stops every connection, then reports `phase`.
     fn disconnected(&mut self, phase: ConnectionPhase) {
         self.stop_realtime();
         self.link = None;
@@ -471,9 +432,7 @@ impl Engine {
         matches!(self.phase, ConnectionPhase::Connected { .. })
     }
 
-    /// The credentials were rejected while connected: stop and ask for sign-in again.
     pub(crate) fn sign_in_lost(&mut self, reason: CoreError) {
-        // A superseded read can finish after the new connection is already signed in.
         if !self.is_connected()
             || matches!(
                 reason,
@@ -512,7 +471,7 @@ impl Engine {
             let ids: Vec<String> = self.drivers.keys().cloned().collect();
             for id in ids {
                 self.request_hydration(&id);
-                self.demo_link(&id, core::realtime::ConnectionState::Live);
+                self.demo_link(&id, ConnectionState::Live);
             }
             return;
         }
@@ -523,8 +482,6 @@ impl Engine {
         }
     }
 
-    /// The app is back: links that ended start again, pending reconnects are made now, and live
-    /// links silent since before a sleep are replaced.
     fn resume_realtime(&mut self) {
         if self.is_demo() {
             self.start_realtime();
@@ -546,13 +503,12 @@ impl Engine {
         self.attention.tracker.reset();
         self.attention.rows.clear();
         self.stop_updates();
-        // A demo session was live only while the demo was connected.
         let demo_was_live = self.is_demo() && self.is_connected();
         let ids: Vec<String> = self.drivers.keys().cloned().collect();
         for id in ids {
             self.stream_input(&id, StreamInput::Stop);
             if demo_was_live {
-                self.demo_link(&id, core::realtime::ConnectionState::Stopped);
+                self.demo_link(&id, ConnectionState::Stopped);
             }
             if let Some(driver) = self.drivers.get(&id) {
                 driver.sync.close_stream();
@@ -578,7 +534,6 @@ impl Engine {
                 }
             }
             ClientEvent::SessionsChanged { sessions } => {
-                // The list changes before the read state that depends on it.
                 self.emit(CoreEvent::SessionListChanged {
                     change: SessionListChange::Upsert {
                         sessions: sessions.iter().cloned().map(Into::into).collect(),
@@ -599,7 +554,6 @@ impl Engine {
             ClientEvent::InventoryInvalidated => self.schedule_list_refresh(),
             ClientEvent::IntentTimerRequested { timer } => {
                 let sessions = Arc::clone(&self.sessions);
-                // Never aborted: a timer whose edit has moved on does nothing when it fires.
                 drop(self.host.after(timer.delay_ms(), move || {
                     sessions.intent_timer_elapsed(timer);
                 }));
@@ -633,11 +587,8 @@ impl Engine {
         }
     }
 
-    /// A hint that the list may be stale. While the updates socket is live it delivers the
-    /// watched rows and the new sessions it hears of, so only a disconnected socket reloads at
-    /// once; the periodic re-read finds what the socket was never told.
     fn schedule_list_refresh(&mut self) {
-        let socket_live = matches!(self.updates.state(), core::realtime::ConnectionState::Live);
+        let socket_live = matches!(self.updates.state(), ConnectionState::Live);
         if self.list.refresh.is_some() || !self.is_connected() || socket_live {
             return;
         }
@@ -647,8 +598,6 @@ impl Engine {
         }));
     }
 
-    /// Watches every known session a moment from now, so the reads of one load (a page, the
-    /// pins, each folder) send one watch and the server one snapshot, not one each.
     pub(crate) fn update_watch(&mut self) {
         if self.is_demo() || !self.is_connected() || self.watch_timer.is_some() {
             return;
@@ -659,7 +608,6 @@ impl Engine {
         }));
     }
 
-    /// Watches every known session now, most recently updated first, up to the server's cap.
     pub(crate) fn send_watch(&mut self) {
         if let Some(timer) = self.watch_timer.take() {
             timer.abort();
@@ -674,7 +622,6 @@ impl Engine {
                 .cmp(&left.updated_at)
                 .then_with(|| left.id.cmp(&right.id))
         });
-        // One id the server would refuse must not freeze the watch for every other session.
         let open = self.drivers.keys().cloned();
         let known = summaries.into_iter().map(|summary| summary.id);
         let mut ids: Vec<String> = Vec::new();
@@ -691,11 +638,229 @@ impl Engine {
         self.apply_watch(watch);
     }
 
-    /// The updates machine's answer to a new watch list; a refused list is shown, not dropped.
     pub(crate) fn apply_watch(&mut self, watch: Result<Vec<UpdatesOutput>, WatchError>) {
         match watch {
             Ok(outputs) => self.run_updates_outputs(outputs),
-            Err(error) => self.error(ErrorScope::SessionList, crate::errors::core_error(error)),
+            Err(error) => self.error(ErrorScope::SessionList, core_error(error)),
+        }
+    }
+
+    fn start_updates(&mut self) {
+        if self.transports.sockets.is_none() {
+            return;
+        }
+        self.updates_input(UpdatesInput::Start);
+        self.send_watch();
+    }
+
+    fn resume_updates(&mut self) {
+        if self.transports.sockets.is_none() {
+            return;
+        }
+        self.updates_input(UpdatesInput::Resume);
+        self.send_watch();
+    }
+
+    fn stop_updates(&mut self) {
+        if let Some(timer) = self.watch_timer.take() {
+            timer.abort();
+        }
+        self.updates_input(UpdatesInput::Stop);
+        for timer in self.updates_timers.values() {
+            timer.abort();
+        }
+        self.updates_timers.clear();
+    }
+
+    fn updates_input(&mut self, input: UpdatesInput) {
+        let now = self.host.now_ms();
+        let was_watching = !self.updates.watch().is_empty();
+        let outputs = self.updates.handle(now, input);
+        let removed_last = was_watching
+            && self.updates.watch().is_empty()
+            && outputs.iter().any(|output| {
+                matches!(
+                    output,
+                    UpdatesOutput::Frame {
+                        frame: UpdatesFrame::Removed { .. },
+                    }
+                )
+            });
+        self.run_updates_outputs(outputs);
+        if removed_last {
+            self.recheck_empty_watch(now);
+        }
+    }
+
+    fn run_updates_outputs(&mut self, outputs: Vec<UpdatesOutput>) {
+        for output in outputs {
+            self.updates_output(output);
+        }
+    }
+
+    pub(crate) fn updates_output(&mut self, output: UpdatesOutput) {
+        match output {
+            UpdatesOutput::Connect { attempt } => self.connect_socket(attempt),
+            UpdatesOutput::Send { attempt, text } => {
+                if let Some(outbox) = self
+                    .socket
+                    .as_ref()
+                    .filter(|socket| socket.attempt == attempt)
+                    .and_then(|socket| socket.outbox.as_ref())
+                {
+                    post(outbox, SocketMessage::Text(text));
+                }
+            }
+            UpdatesOutput::Close {
+                attempt,
+                code,
+                reason,
+            } => {
+                if let Some(socket) = self.socket.take() {
+                    if socket.attempt == attempt {
+                        if let Some(handle) = &socket.handle {
+                            handle.close(code, reason);
+                        }
+                    } else {
+                        self.socket = Some(socket);
+                    }
+                }
+            }
+            UpdatesOutput::ScheduleTimer { token, delay_ms } => {
+                let tx = self.sender();
+                let timer = self.host.after(delay_ms, move || {
+                    post(&tx, Msg::Updates(UpdatesInput::TimerFired { token }));
+                });
+                self.updates_timers.insert(token.id, timer);
+            }
+            UpdatesOutput::CancelTimer { token } => {
+                if let Some(timer) = self.updates_timers.remove(&token.id) {
+                    timer.abort();
+                }
+            }
+            UpdatesOutput::StateChanged { state } => {
+                self.sessions.updates_link_changed(&state);
+                let sign_in = match &state {
+                    ConnectionState::Failed { error } if error.requires_sign_in() => {
+                        Some(CoreError::from(error.clone()))
+                    }
+                    _ => None,
+                };
+                self.emit(CoreEvent::UpdatesLinkChanged {
+                    state: state.into(),
+                });
+                if let Some(reason) = sign_in {
+                    self.sign_in_lost(reason);
+                }
+            }
+            UpdatesOutput::Live { resumed, .. } => {
+                if resumed {
+                    self.refresh_list();
+                    self.read_projects();
+                    self.emit(CoreEvent::HostsChanged);
+                }
+            }
+            UpdatesOutput::Frame { frame } => self.updates_frame(frame),
+            UpdatesOutput::DiscoveryNotWatched { error, .. } => {
+                self.error(ErrorScope::SessionList, core_error(error));
+                self.refresh_list();
+            }
+        }
+    }
+
+    fn connect_socket(&mut self, attempt: AttemptId) {
+        let (Some(link), Some(sockets)) = (self.link.clone(), self.transports.sockets.clone())
+        else {
+            return;
+        };
+        let path = "/v1/sessions/updates";
+        let slice_key = self.sessions.modal_slice_key();
+        let query: Vec<(&str, &str)> = slice_key
+            .as_deref()
+            .map(|key| vec![(omnigent_core::SLICE_KEY_QUERY, key)])
+            .unwrap_or_default();
+        let request = link
+            .endpoint
+            .request_with("GET", path, &[], "application/json", link.bearer.as_ref())
+            .and_then(|mut request| {
+                request.url = link.endpoint.websocket_url(path, &query)?;
+                Ok(request)
+            });
+        let request = match request {
+            Ok(request) => request,
+            Err(error) => {
+                let message = error.to_string();
+                self.error(ErrorScope::SessionList, error.into());
+                self.updates_input(UpdatesInput::ConnectFailed {
+                    attempt,
+                    error: omnigent_core::http::TransportError::Other { message },
+                });
+                return;
+            }
+        };
+        let tx = self.sender();
+        let sink = MessageSink::new(move |event| {
+            let input = match event {
+                SocketEvent::Opened => UpdatesInput::Opened { attempt },
+                SocketEvent::Message(message) => UpdatesInput::Message { attempt, message },
+                SocketEvent::Ended(end) => UpdatesInput::Ended { attempt, end },
+            };
+            post(&tx, Msg::Updates(input));
+        });
+        let handle = match sockets.open_socket(request, sink) {
+            Ok(handle) => handle,
+            Err(error) => {
+                self.updates_input(UpdatesInput::ConnectFailed { attempt, error });
+                return;
+            }
+        };
+        let tx = self.sender();
+        let outbox = self
+            .host
+            .spawn_socket_writer(Arc::clone(&handle), move |error| {
+                post(
+                    &tx,
+                    Msg::Updates(UpdatesInput::SendFailed { attempt, error }),
+                );
+            });
+        self.socket = Some(Socket {
+            attempt,
+            handle: Some(handle),
+            outbox: Some(outbox),
+        });
+    }
+
+    fn updates_frame(&mut self, frame: UpdatesFrame) {
+        match frame {
+            UpdatesFrame::Snapshot { rows } | UpdatesFrame::Changed { rows } => {
+                let raw: Vec<Value> = rows
+                    .into_iter()
+                    .map(|row| Value::Object(row.into_raw()))
+                    .collect();
+                let decoded: Vec<SessionListItem> = raw
+                    .iter()
+                    .filter_map(|row| SessionListItem::from_value(row.clone()).ok())
+                    .collect();
+                if let Err(error) = self.sessions.apply_session_rows(raw) {
+                    self.error(ErrorScope::SessionList, error.into());
+                }
+                self.sync_list_rows(&decoded);
+                self.attention_rows(decoded);
+            }
+            UpdatesFrame::Removed { ids } => {
+                self.sessions.remove_sessions(&ids);
+                self.sync_removed(&ids);
+                self.attention_removed(&ids);
+            }
+            UpdatesFrame::HostsChanged => self.emit(CoreEvent::HostsChanged),
+            UpdatesFrame::ProjectsChanged => {
+                self.emit(CoreEvent::ProjectsChanged);
+                self.read_projects();
+            }
+            UpdatesFrame::Heartbeat => {}
+            UpdatesFrame::Unknown { frame_type, .. } => {
+                self.emit(CoreEvent::UnknownUpdate { frame_type });
+            }
         }
     }
 
@@ -728,8 +893,6 @@ impl Engine {
         }
     }
 
-    /// The attention rows of sessions the caller hasn't muted, by the latest summary or the row's
-    /// own label: a muted session never notifies or counts toward the badge.
     fn audible_rows(&self) -> Vec<SessionListItem> {
         self.attention
             .rows
@@ -775,7 +938,6 @@ impl Engine {
         self.publish_badge();
     }
 
-    /// The badge: sessions waiting for input or unread, not archived and not being viewed.
     pub(crate) fn publish_badge(&mut self) {
         let view = ViewContext {
             active_session_id: self.attention.view.active_session_id.clone(),
@@ -811,12 +973,10 @@ impl Engine {
         };
         let now = self.host.unix_ms();
         let notifications = self.attention.tracker.due(&view, now);
-        // A session muted while its turn end settled stays silent.
-        let notifications: Vec<_> = notifications
+        for notification in notifications
             .into_iter()
             .filter(|notification| !self.read.is_muted(&notification.session_id))
-            .collect();
-        for notification in notifications {
+        {
             self.emit(CoreEvent::Notification {
                 notification: notification.into(),
             });
@@ -824,14 +984,14 @@ impl Engine {
         self.schedule_attention(now);
     }
 
-    pub(crate) fn attention_rows(&mut self, rows: Vec<SessionListItem>) {
+    fn attention_rows(&mut self, rows: Vec<SessionListItem>) {
         for row in rows {
             self.attention.rows.insert(row.id.clone(), row);
         }
         self.observe_attention();
     }
 
-    pub(crate) fn attention_removed(&mut self, ids: &[String]) {
+    fn attention_removed(&mut self, ids: &[String]) {
         for id in ids {
             self.attention.rows.remove(id);
         }

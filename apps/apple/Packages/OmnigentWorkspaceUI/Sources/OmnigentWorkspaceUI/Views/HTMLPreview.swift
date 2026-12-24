@@ -1,48 +1,30 @@
+import CoreGraphics
 import Foundation
 import OmnigentPlatform
 import WebKit
 import os
 
-#if os(macOS)
-  import AppKit
-#else
-  import UIKit
-#endif
-
-/// The comments an HTML preview shows, and where it reports what the reader does with its text.
 struct HTMLPreviewCommenting {
-  /// The highlights.
   var marks: [HTMLCommentMark]
-  /// The comment the panel shows, highlighted more strongly and scrolled to.
   var activeID: String?
-  /// Told the reader's selections, clicks on highlights and zoom shortcuts.
   var received: (HTMLBridgeMessage) -> Void
 }
 
-/// HTML and SVG rendered by WebKit: stateless (a non-persistent store), the page's scripts off,
-/// and links opening in the default browser rather than in the preview. With comments, the
-/// app's comment script runs in its own content world.
 struct HTMLPreview {
   let html: String
-  /// The page zoom: 1 is 100%.
   var zoom = 1.0
-  /// The latest find; a new id runs it.
   var find = HTMLFindRequest()
-  /// Told whether the find matched.
   var found: (Bool) -> Void = { _ in }
-  /// Comments on the page; `nil` leaves it without the comment script.
   var commenting: HTMLPreviewCommenting?
 
   @MainActor final class Coordinator: NSObject, WKNavigationDelegate {
     private var loaded: String?
     private var lastFind = 0
     private var commenting: HTMLPreviewCommenting?
-    /// The page's comment script is running and has the comments.
     private var bridgeReady = false
     private var pushed: (marks: [HTMLCommentMark], activeID: String?)?
     private weak var webView: WKWebView?
 
-    /// Applies the zoom, runs a find not yet run and shows changed comments.
     func update(_ preview: HTMLPreview, in webView: WKWebView) {
       self.webView = webView
       commenting = preview.commenting
@@ -61,7 +43,6 @@ struct HTMLPreview {
       }
     }
 
-    /// Loads `html` unless it is already showing.
     func load(_ html: String, into webView: WKWebView) {
       guard loaded != html else { return }
       loaded = html
@@ -71,7 +52,6 @@ struct HTMLPreview {
       webView.loadHTMLString(html, baseURL: nil)
     }
 
-    /// Relays a message from the page's comment script.
     func received(_ message: HTMLBridgeMessage) {
       if message == .ready {
         bridgeReady = true
@@ -97,11 +77,7 @@ struct HTMLPreview {
       guard navigationAction.navigationType == .linkActivated,
         let url = navigationAction.request.url
       else { return .allow }
-      #if os(macOS)
-        NSWorkspace.shared.open(url)
-      #else
-        await UIApplication.shared.open(url)
-      #endif
+      try? await ExternalURLOpener.open(url)
       return .cancel
     }
   }
@@ -134,33 +110,24 @@ struct HTMLPreview {
       navigationDelegate = coordinator
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
   }
 }
 
-// MARK: - Preview Pane
-
-/// The HTML preview's zoom levels: Chrome's page-zoom presets, so it steps as the web's
-/// preview and browser zoom do.
 enum HTMLPreviewZoom {
   static let levels: [Double] = [
     0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5,
   ]
-  /// Tolerates float drift, so a level never steps to itself.
   private static let epsilon = 0.001
 
-  /// The next level above `current`, or the largest.
   static func zoomedIn(_ current: Double) -> Double {
     levels.first { $0 > current + epsilon } ?? levels.last ?? current
   }
 
-  /// The next level below `current`, or the smallest.
   static func zoomedOut(_ current: Double) -> Double {
     levels.last { $0 < current - epsilon } ?? levels.first ?? current
   }
 
-  /// The level a zoom shortcut leads to.
   static func zoomed(_ current: Double, by key: HTMLZoomKey) -> Double {
     switch key {
     case .zoomIn: zoomedIn(current)
@@ -170,28 +137,21 @@ enum HTMLPreviewZoom {
   }
 }
 
-/// A find in the HTML preview; a new `id` runs it again (Return steps to the next match).
 struct HTMLFindRequest: Equatable {
   var query = ""
   var backwards = false
   var id = 0
 }
 
-/// Comments on an HTML file's rendered page, as the web's `HtmlCommentViewer`: the file's
-/// review, and the source the selected text is found in.
 struct HTMLPreviewReview {
   let path: String
   let review: FileReviewContext
   let source: any WorkspaceDataSource
-  /// Unsaved edits: comments wait until they are saved.
   let isDirty: Bool
   let selectedCommentID: NativeValue<String?>
-  /// Opens the comment composer on a span.
   let comment: (FileTextSpan) -> Void
-  /// Selects a comment and shows the panel.
   let show: (String) -> Void
 
-  /// The comments the page highlights: the open ones, and a sent one the panel shows.
   var marks: [HTMLCommentMark] {
     let selected = selectedCommentID.value
     return review.comments.compactMap { comment in
@@ -202,7 +162,6 @@ struct HTMLPreviewReview {
     }
   }
 
-  /// The open comment already on this copy of the selected text.
   func existingComment(on selection: HTMLSelection) -> FileCommentLine? {
     let text = HTMLSelection.folded(selection.text)
     return review.openComments.first { comment in
@@ -211,7 +170,6 @@ struct HTMLPreviewReview {
     }
   }
 
-  /// The span a comment on `selection` stores, offsets from the `html` source.
   func span(_ selection: HTMLSelection, in html: String) -> FileTextSpan {
     let range = source.htmlSourceRange(
       of: selection.text, occurrence: selection.occurrence, in: html)
@@ -220,7 +178,6 @@ struct HTMLPreviewReview {
 }
 
 extension HTMLSelection {
-  /// `text` with whitespace runs folded to one space and trimmed, as the page compares it.
   static func folded(_ text: String) -> String {
     text.unicodeScalars
       .split(whereSeparator: { $0.value <= 0x20 })
@@ -229,21 +186,16 @@ extension HTMLSelection {
   }
 }
 
-/// The rendered HTML with the web preview's toolbar: find in the page, zoom that scales only
-/// the document, as browser zoom does, and with a review, comments on the selected text.
 struct HTMLPreviewPane: WorkspaceScreen {
   let html: String
   var comments: HTMLPreviewReview?
 
-  func makeView() -> NativeView {
-    let view = HTMLPreviewControls(frame: .zero)
-    update(view)
-    return view
-  }
+  func makeView() -> NativeView { makeBoundView(HTMLPreviewControls(frame: .zero)) }
 
   func update(_ view: NativeView, context: NativeViewContext?) {
-    guard let pane = view as? HTMLPreviewControls else { return }
-    pane.bind(context) { [weak pane] in pane?.show(html, comments: comments) }
+    updateBoundView(view, as: HTMLPreviewControls.self, context: context) {
+      $0.show(html, comments: comments)
+    }
   }
 }
 
@@ -284,9 +236,6 @@ private final class HTMLPreviewControls: WorkspaceSurface {
       comments.comment(comments.span(selection, in: html))
     }
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   func show(_ html: String, comments: HTMLPreviewReview?) {
     if !self.html.utf8.elementsEqual(html.utf8) {
@@ -372,13 +321,11 @@ private final class HTMLPreviewControls: WorkspaceSurface {
     browser?.place(x: 0, y: height + 12, width: bounds.width, height: bounds.height - height - 12)
   }
 
-  /// What the reader did in the page, as the web's viewer handles its bridge.
   private func received(_ message: HTMLBridgeMessage) {
     guard let comments else { return }
     defer { updateToolbar() }
     switch message {
-    case .ready:
-      break
+    case .ready: break
     case .selection(let selected):
       // Selecting text a comment is already on selects that comment instead.
       if let existing = comments.existingComment(on: selected) {
@@ -393,8 +340,7 @@ private final class HTMLPreviewControls: WorkspaceSurface {
     case .selectionCleared:
       selection = nil
       comments.selectedCommentID.value = nil
-    case .zoom(let key):
-      zoom(key)
+    case .zoom(let key): zoom(key)
     }
   }
 
@@ -406,22 +352,16 @@ private final class HTMLPreviewControls: WorkspaceSurface {
   }
 }
 
-// MARK: - Comment Bridge
-
-/// Text selected in an HTML preview: what the reader sees, and which copy of it (0-based, in
-/// document order) they picked.
 nonisolated struct HTMLSelection: Hashable, Sendable {
   let text: String
   let occurrence: Int
 }
 
-/// A comment the HTML preview highlights: its anchor text and which copy of it it is on.
 nonisolated struct HTMLCommentMark: Hashable, Sendable {
   let id: String
   let anchor: String
   let occurrence: Int?
 
-  /// What the page script reads.
   var payload: [String: Any] {
     var payload: [String: Any] = ["id": id, "anchor_content": anchor]
     if let occurrence { payload["occ"] = occurrence }
@@ -429,34 +369,25 @@ nonisolated struct HTMLCommentMark: Hashable, Sendable {
   }
 }
 
-/// A zoom shortcut pressed in the preview.
 nonisolated enum HTMLZoomKey: String, Sendable {
   case zoomIn = "in"
   case zoomOut = "out"
   case reset
 }
 
-/// What the preview's comment script tells the app, as the web's bridge protocol.
 nonisolated enum HTMLBridgeMessage: Equatable, Sendable {
-  /// The script is in place and takes the comments.
   case ready
-  /// The reader selected text.
   case selection(HTMLSelection)
-  /// The reader clicked a comment's highlighted text.
   case commentClick(String)
-  /// A click landed on no selection and no comment.
   case selectionCleared
-  /// A zoom shortcut.
   case zoom(HTMLZoomKey)
 
-  /// The message in a script message body; `nil` for a malformed one.
   static func parse(_ body: Any) -> Self? {
     guard let object = body as? [String: Any], let type = object["type"] as? String else {
       return nil
     }
     switch type {
-    case "ready":
-      return .ready
+    case "ready": return .ready
     case "selection":
       guard let text = object["text"] as? String,
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -466,29 +397,22 @@ nonisolated enum HTMLBridgeMessage: Equatable, Sendable {
     case "commentClick":
       guard let id = object["id"] as? String, !id.isEmpty else { return nil }
       return .commentClick(id)
-    case "selectionCleared":
-      return .selectionCleared
-    case "zoom":
-      return (object["action"] as? String).flatMap(HTMLZoomKey.init).map(Self.zoom)
+    case "selectionCleared": return .selectionCleared
+    case "zoom": return (object["action"] as? String).flatMap(HTMLZoomKey.init).map(Self.zoom)
     default:
       return nil
     }
   }
 }
 
-/// Runs the comment script in the preview and relays its messages. The script lives in its own
-/// content world, so the page's scripts can't reach it; WebKit holds this handler strongly, so
-/// it holds its receiver weakly.
 final class HTMLCommentBridge: NSObject, WKScriptMessageHandler {
   static let world = WKContentWorld.world(name: "omnigent-html-comments")
   static let handlerName = "omniComments"
   private static let logger = Logger(
     subsystem: "com.omnigent.workspace", category: "HTMLCommentBridge")
 
-  /// Told each message.
   var received: (HTMLBridgeMessage) -> Void = { _ in }
 
-  /// Adds the script and this handler to `controller`.
   func install(in controller: WKUserContentController) {
     guard let source = Self.source else { return }
     controller.addUserScript(
@@ -507,7 +431,6 @@ final class HTMLCommentBridge: NSObject, WKScriptMessageHandler {
     received(parsed)
   }
 
-  /// Sends the comments and the selected one to the page script.
   static func push(_ marks: [HTMLCommentMark], active: HTMLCommentMark?, to webView: WKWebView) {
     let script = "omniComments.setComments(comments); omniComments.setActive(active);"
     let active: Any =
@@ -526,7 +449,6 @@ final class HTMLCommentBridge: NSObject, WKScriptMessageHandler {
     }
   }
 
-  /// The script, from the package's resources; `nil` (logged) when it is missing.
   private static let source: String? = {
     guard let url = Bundle.module.url(forResource: "HTMLCommentBridge", withExtension: "js") else {
       logger.fault("The HTML comment bridge script is missing from the bundle.")

@@ -1,13 +1,18 @@
 //! Replica routing over a Databricks workspace connection: routing keys, keyless re-addressing
 //! after `wrong_replica`, ancestor host resolution, and paired-workspace header stripping.
 
-use futures::executor::block_on;
-
-use super::test_support::{Reply, RouteTransport, core, header, path_of, query_value};
-use super::{SLICE_KEY_HEADER, SessionError};
+use super::SessionError::{HttpStatus, NotConnected};
+use super::test_support::{
+    RouteTransport, connected, core, header, json_str, path_of, query_value, run,
+};
+use super::{ClientCore, SLICE_KEY_HEADER, SLICE_KEY_QUERY};
+use crate::attachments::UploadFile;
 use crate::auth::SecretString;
-use crate::auth::endpoint::ServerEndpoint;
+use crate::auth::endpoint::{DATABRICKS_ORG_HEADER, ServerEndpoint};
 use crate::auth::testing::WORKSPACE_DOMAIN;
+use crate::decisions::DecisionResponse;
+use crate::http::{HttpHeader, HttpRequest};
+use crate::paired_workspace::PairedRequestKind::{EventStream, Http, WebSocket};
 
 const MOUNT: &str = "/api/2.0/omnigent";
 const WRONG_REPLICA: &str =
@@ -15,374 +20,204 @@ const WRONG_REPLICA: &str =
 const SUB_AGENT_SNAPSHOT: &str = r#"{"id":"conv_child","agent_id":"ag_1","agent_name":"codex-native-parent","status":"idle","created_at":1794446599,"updated_at":1794446599,"title":"worker","labels":{"omnigent.wrapper":"codex-native-ui-subagent"},"runner_id":"runner_1","host_id":null,"items":[],"kind":"sub_agent","parent_session_id":"conv_a","root_conversation_id":"conv_a","harness":"claude-sdk","pending_elicitations":[],"archived":false,"todos":[],"model_options":[]}"#;
 const SIDE_CHAT_SNAPSHOT: &str = r#"{"id":"conv_side","agent_id":"ag_1","agent_name":"codex-native-parent","status":"idle","created_at":1794446604,"updated_at":1794446604,"title":"Side chat","labels":{"omnigent.side_chat":"1","omnigent.side_chat.source_id":"conv_a"},"runner_id":"runner_1","host_id":null,"items":[],"kind":"default","parent_session_id":null,"root_conversation_id":"conv_side","harness":"claude-sdk","pending_elicitations":[],"archived":false,"todos":[],"model_options":[],"side_chat_parent_id":"conv_a"}"#;
 
-fn workspace(transport: RouteTransport) -> super::ClientCore<RouteTransport> {
-    let core = core(transport);
-    block_on(core.connect(
-        ServerEndpoint::new(&format!("https://dbc-1.cloud.{WORKSPACE_DOMAIN}{MOUNT}")).unwrap(),
-        Some(SecretString::new("token")),
-        None,
-    ))
-    .unwrap();
-    core
+fn url(path: &str) -> String {
+    format!("{MOUNT}/v1/{path}")
 }
 
-fn listed(transport: &RouteTransport) {
-    transport.ok(
-        &format!("{MOUNT}/v1/sessions"),
-        r#"{"object":"list","data":[
-            {"id":"conv_a","status":"idle","created_at":1,"host_id":"host_a"},
-            {"id":"conv_b","status":"idle","created_at":2,"host_id":"host_a"}
-        ],"has_more":false}"#,
-    );
+fn workspace(http: RouteTransport) -> ClientCore<RouteTransport> {
+    let client = core(http);
+    let base = format!("https://dbc-1.cloud.{WORKSPACE_DOMAIN}{MOUNT}");
+    let ep = ServerEndpoint::new(&base).unwrap();
+    run(client.connect(ep, Some(SecretString::new("token")), None)).unwrap();
+    client
 }
 
-fn keys(transport: &RouteTransport, path: &str) -> Vec<Option<String>> {
-    transport
-        .taken()
-        .iter()
-        .filter(|request| path_of(request) == path)
-        .map(|request| header(request, SLICE_KEY_HEADER).map(str::to_owned))
-        .collect()
+fn listed(http: &RouteTransport) {
+    let list = r#"{"object":"list","data":[{"id":"conv_a","status":"idle","created_at":1,"host_id":"host_a"},{"id":"conv_b","status":"idle","created_at":2,"host_id":"host_a"}],"has_more":false}"#;
+    http.ok(&url("sessions"), list);
+}
+
+fn keys(http: &RouteTransport, path: &str) -> String {
+    let reqs = http.taken();
+    reqs.iter()
+        .filter(|r| path_of(r) == path)
+        .map(|r| header(r, SLICE_KEY_HEADER).unwrap_or("-"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[test]
 fn sandbox_hosts_require_owned_managed_host() {
-    let transport = RouteTransport::with_prefix(MOUNT, false);
-    transport.ok(
-        &format!("{MOUNT}/v1/hosts"),
-        r#"{"hosts":[
-            {"host_id":"live","status":"online","name":"omnigent-example-12","sandbox_provider":"example"},
-            {"host_id":"idle","status":"offline","name":"omnigent-example-34","sandbox_provider":"example"},
-            {"host_id":"other","status":"online","name":"omnigent-example-56"},
-            {"host_id":"invalid","status":"online","name":"--help","sandbox_provider":"example"}
-        ]}"#,
-    );
-    for (id, fields) in [
-        ("active", r#""host_id":"live","permission_level":4"#),
-        (
-            "asleep",
-            r#""host_id":"idle","permission_level":4,"host_online":false"#,
-        ),
-        ("shared", r#""host_id":"live","permission_level":3"#),
-        (
-            "archived",
-            r#""host_id":"idle","permission_level":4,"archived":true"#,
-        ),
+    let http = RouteTransport::with_prefix(MOUNT, false);
+    let hosts = r#"{"hosts":[{"host_id":"live","status":"online","name":"omnigent-example-12","sandbox_provider":"example"},{"host_id":"idle","status":"offline","name":"omnigent-example-34","sandbox_provider":"example"},{"host_id":"other","status":"online","name":"omnigent-example-56"},{"host_id":"invalid","status":"online","name":"--help","sandbox_provider":"example"}]}"#;
+    http.ok(&url("hosts"), hosts);
+    let f1 = r#""host_id":"live","permission_level":4"#;
+    let f2 = r#""host_id":"idle","permission_level":4,"host_online":false"#;
+    let f3 = r#""host_id":"live","permission_level":3"#;
+    let f4 = r#""host_id":"idle","permission_level":4,"archived":true"#;
+    for (id, f) in [
+        ("active", f1),
+        ("asleep", f2),
+        ("shared", f3),
+        ("archived", f4),
     ] {
-        transport.ok(
-            &format!("{MOUNT}/v1/sessions/{id}"),
-            format!(r#"{{"id":"{id}",{fields}}}"#),
-        );
+        let body = format!(r#"{{"id":"{id}",{f}}}"#);
+        http.ok(&url(&format!("sessions/{id}")), body);
     }
-    let core = workspace(transport);
-    let account = core.connected_server().unwrap().scope.account_id();
-    assert_eq!(
-        block_on(core.sandbox_chrome_host_ids("example")).unwrap(),
-        ["live"]
-    );
-    assert_eq!(
-        block_on(core.sandbox_chrome_host("active", &account, "example"))
-            .unwrap()
-            .as_deref(),
-        Some("omnigent-example-12")
-    );
-    assert_eq!(
-        block_on(core.sandbox_chrome_host("asleep", &account, "example")).unwrap(),
-        None
-    );
-    assert_eq!(
-        block_on(core.sandbox_chrome_host("shared", &account, "example")).unwrap(),
-        None
-    );
-    assert_eq!(
-        block_on(core.sandbox_runtime_host("asleep", &account, "idle", "example"))
-            .unwrap()
-            .as_deref(),
-        Some("omnigent-example-34")
-    );
-    assert_eq!(
-        block_on(core.sandbox_runtime_host("archived", &account, "idle", "example")).unwrap(),
-        None
-    );
-    assert_eq!(
-        block_on(core.sandbox_chrome_host("active", "other", "example")),
-        Err(SessionError::NotConnected)
-    );
+    let client = workspace(http);
+    let acct = client.connected_server().unwrap().scope.account_id();
+    let ids = run(client.sandbox_chrome_host_ids("example")).unwrap();
+    assert_eq!(ids, ["live"]);
+    let chrome = [
+        ("active", Some("omnigent-example-12")),
+        ("asleep", None),
+        ("shared", None),
+    ];
+    for (id, want) in chrome {
+        let got = run(client.sandbox_chrome_host(id, &acct, "example")).unwrap();
+        assert_eq!(got.as_deref(), want);
+    }
+    for (id, want) in [("asleep", Some("omnigent-example-34")), ("archived", None)] {
+        let got = run(client.sandbox_runtime_host(id, &acct, "idle", "example")).unwrap();
+        assert_eq!(got.as_deref(), want);
+    }
+    let denied = run(client.sandbox_chrome_host("active", "other", "example"));
+    assert_eq!(denied, Err(NotConnected));
 }
 
 #[test]
-fn session_requests_carry_host_key_and_modal_key_only_on_workspace_servers() {
-    let transport = RouteTransport::with_prefix(MOUNT, false);
-    listed(&transport);
-    transport.ok(
-        &format!("{MOUNT}/v1/sessions/conv_a/agent"),
-        r#"{"terminals":["bash"]}"#,
+fn host_keys_wrong_replica_and_unknown_session_lookup() {
+    let http = RouteTransport::with_prefix(MOUNT, false);
+    listed(&http);
+    let (ag_a, ag_b) = (url("sessions/conv_a/agent"), url("sessions/conv_b/agent"));
+    let (bash, none) = (r#"{"terminals":["bash"]}"#, r#"{"terminals":[]}"#);
+    let q = [
+        (200, bash),
+        (400, WRONG_REPLICA),
+        (200, bash),
+        (400, WRONG_REPLICA),
+        (200, bash),
+    ];
+    let unavail = r#"{"error":{"code":"runner_unavailable"}}"#;
+    http.queue("GET", &ag_a, q).on("GET", &ag_b, 400, unavail);
+    let (child_ag, late) = (
+        url("sessions/conv_child/agent"),
+        url("sessions/conv_late/agent"),
     );
-    let core = workspace(transport);
-    block_on(core.sessions()).unwrap();
-    assert_eq!(
-        block_on(core.declared_terminal_names("conv_a")).unwrap(),
-        Some(vec!["bash".to_owned()])
-    );
-    block_on(core.sessions()).unwrap();
-
-    assert_eq!(
-        keys(
-            &core.transport,
-            &format!("{MOUNT}/v1/sessions/conv_a/agent")
-        ),
-        [Some("host_a".to_owned())]
-    );
-    assert_eq!(
-        keys(&core.transport, &format!("{MOUNT}/v1/sessions")),
-        [None, Some("host_a".to_owned())]
-    );
-    assert_eq!(
-        core.slice_key("/v1/sessions/conv_b/stream").as_deref(),
-        Some("host_a")
-    );
-    assert_eq!(core.modal_slice_key().as_deref(), Some("host_a"));
-
-    let local = super::test_support::connected(RouteTransport::local());
-    assert_eq!(local.slice_key("/v1/sessions/conv_a/stream"), None);
-    assert_eq!(local.modal_slice_key(), None);
-}
-
-#[test]
-fn wrong_replica_demotes_to_keyless_and_restores_key_after_keyless_refusal() {
-    let transport = RouteTransport::with_prefix(MOUNT, false);
-    listed(&transport);
-    let agent = format!("{MOUNT}/v1/sessions/conv_a/agent");
-    let ok = Reply::json(200, r#"{"terminals":["bash"]}"#);
-    transport.enqueue(
-        "GET",
-        &agent,
-        vec![
-            Reply::json(400, WRONG_REPLICA),
-            ok.clone(),
-            Reply::json(400, WRONG_REPLICA),
-            ok,
-        ],
-    );
-    let other = format!("{MOUNT}/v1/sessions/conv_b/agent");
-    transport.respond(
-        None,
-        &other,
-        None,
-        Reply::json(400, r#"{"error":{"code":"runner_unavailable"}}"#),
-    );
-    let core = workspace(transport);
-    block_on(core.sessions()).unwrap();
-
-    block_on(core.declared_terminal_names("conv_a")).unwrap();
-    assert_eq!(core.slice_key("/v1/sessions/conv_a/stream"), None);
-    assert!(block_on(core.declared_terminal_names("conv_a")).is_err());
-    block_on(core.declared_terminal_names("conv_a")).unwrap();
-    assert_eq!(
-        keys(&core.transport, &agent),
-        [
-            Some("host_a".to_owned()),
-            None,
-            None,
-            Some("host_a".to_owned())
-        ]
-    );
-
-    // Non-wrong_replica 400 is not retried.
-    assert!(matches!(
-        block_on(core.declared_terminal_names("conv_b")),
-        Err(SessionError::HttpStatus { status: 400 })
-    ));
-    assert_eq!(keys(&core.transport, &other).len(), 1);
-}
-
-#[test]
-fn unknown_session_learns_host_via_lookup_refusal_or_ancestor_chain() {
-    let transport = RouteTransport::with_prefix(MOUNT, false);
-    listed(&transport);
-    let child_agent = format!("{MOUNT}/v1/sessions/conv_child/agent");
-    transport.ok(&child_agent, r#"{"terminals":[]}"#);
-    transport.ok(
-        &format!("{MOUNT}/v1/sessions/conv_child"),
-        r#"{"id":"conv_child","status":"idle","created_at":3,"host_id":null,"parent_session_id":"conv_mid"}"#,
-    );
-    transport.ok(
-        &format!("{MOUNT}/v1/sessions/conv_mid"),
-        r#"{"id":"conv_mid","status":"idle","created_at":2,"parent_session_id":"conv_root"}"#,
-    );
-    transport.ok(
-        &format!("{MOUNT}/v1/sessions/conv_root"),
-        r#"{"id":"conv_root","status":"idle","created_at":1,"host_id":"host_r"}"#,
-    );
-    // Late-bound host learned after refusal.
-    let late = format!("{MOUNT}/v1/sessions/conv_late/agent");
-    transport.enqueue(
+    let s_child = r#"{"id":"conv_child","status":"idle","created_at":3,"host_id":null,"parent_session_id":"conv_mid"}"#;
+    let s_mid =
+        r#"{"id":"conv_mid","status":"idle","created_at":2,"parent_session_id":"conv_root"}"#;
+    let s_root = r#"{"id":"conv_root","status":"idle","created_at":1,"host_id":"host_r"}"#;
+    let l1 = r#"{"id":"conv_late","status":"idle","created_at":3,"host_id":null}"#;
+    let l2 = r#"{"id":"conv_late","status":"idle","created_at":3,"host_id":"host_n"}"#;
+    let s_loop =
+        r#"{"id":"conv_loop","status":"idle","created_at":1,"parent_session_id":"conv_loop"}"#;
+    http.ok(&child_ag, none)
+        .ok(&url("sessions/conv_child"), s_child);
+    http.ok(&url("sessions/conv_mid"), s_mid)
+        .ok(&url("sessions/conv_root"), s_root);
+    http.queue(
         "GET",
         &late,
-        vec![
-            Reply::json(200, r#"{"terminals":[]}"#),
-            Reply::json(400, WRONG_REPLICA),
-            Reply::json(200, r#"{"terminals":["bash"]}"#),
-        ],
+        [(200, none), (400, WRONG_REPLICA), (200, bash)],
     );
-    transport.enqueue(
-        "GET",
-        &format!("{MOUNT}/v1/sessions/conv_late"),
-        vec![
-            Reply::json(
-                200,
-                r#"{"id":"conv_late","status":"idle","created_at":3,"host_id":null}"#,
-            ),
-            Reply::json(
-                200,
-                r#"{"id":"conv_late","status":"idle","created_at":3,"host_id":"host_n"}"#,
-            ),
-        ],
-    );
-    // Cycle terminates without re-addressing.
-    transport.respond(
-        None,
-        &format!("{MOUNT}/v1/sessions/conv_loop/agent"),
-        None,
-        Reply::json(400, WRONG_REPLICA),
-    );
-    transport.ok(
-        &format!("{MOUNT}/v1/sessions/conv_loop"),
-        r#"{"id":"conv_loop","status":"idle","created_at":1,"parent_session_id":"conv_loop"}"#,
-    );
+    http.queue_ok("GET", &url("sessions/conv_late"), [l1, l2]);
+    http.on("GET", &url("sessions/conv_loop/agent"), 400, WRONG_REPLICA);
+    http.ok(&url("sessions/conv_loop"), s_loop);
 
-    let core = workspace(transport);
-    block_on(core.sessions()).unwrap();
-    block_on(core.declared_terminal_names("conv_child")).unwrap();
-    assert_eq!(
-        keys(&core.transport, &child_agent),
-        [Some("host_r".to_owned())]
-    );
-
-    block_on(core.declared_terminal_names("conv_late")).unwrap();
-    assert_eq!(
-        block_on(core.declared_terminal_names("conv_late")).unwrap(),
-        Some(vec!["bash".to_owned()])
-    );
-    assert_eq!(
-        keys(&core.transport, &late),
-        [None, None, Some("host_n".to_owned())]
-    );
-    assert!(block_on(core.declared_terminal_names("conv_loop")).is_err());
+    let client = workspace(http);
+    let api = client.transport();
+    let terms = |id| run(client.declared_terminal_names(id));
+    let sk = |id| client.slice_key(&format!("/v1/sessions/{id}/stream"));
+    run(client.sessions()).unwrap();
+    assert_eq!(terms("conv_a").unwrap(), Some(vec!["bash".into()]));
+    run(client.sessions()).unwrap();
+    assert_eq!(keys(api, &url("sessions")), "- host_a");
+    assert_eq!(sk("conv_b").as_deref(), Some("host_a"));
+    assert_eq!(client.modal_slice_key().as_deref(), Some("host_a"));
+    // Wrong replica demotes to keyless, then keyless refusal restores host key; other 400 isn't retried.
+    terms("conv_a").unwrap();
+    assert!(sk("conv_a").is_none() && terms("conv_a").is_err());
+    terms("conv_a").unwrap();
+    assert_eq!(keys(api, &ag_a), "host_a host_a - - host_a");
+    assert!(matches!(terms("conv_b"), Err(HttpStatus { status: 400 })));
+    assert_eq!(keys(api, &ag_b), "host_a");
+    // Ancestor chain, late-bound host, cycle termination, and local server.
+    terms("conv_child").unwrap();
+    assert_eq!(keys(api, &child_ag), "host_r");
+    terms("conv_late").unwrap();
+    assert_eq!(terms("conv_late").unwrap(), Some(vec!["bash".into()]));
+    assert!(keys(api, &late) == "- - host_n" && terms("conv_loop").is_err());
+    let local = connected(RouteTransport::local());
+    assert!(local.slice_key("/v1/sessions/conv_a/stream").is_none());
+    assert!(local.modal_slice_key().is_none());
 }
 
 #[test]
-fn sub_agent_upload_workspace_and_decision_inherit_parent_replica() {
-    use crate::attachments::UploadFile;
-
-    let transport = RouteTransport::with_prefix(MOUNT, false);
-    listed(&transport);
-    let child = format!("{MOUNT}/v1/sessions/conv_child");
-    let files = format!("{child}/resources/files");
-    let changes = format!("{child}/resources/environments/default/changes");
-    let resolve = format!("{child}/elicitations/ask1/resolve");
-    transport.ok(&child, SUB_AGENT_SNAPSHOT);
-    transport.respond(
-        Some("POST"),
-        &files,
-        None,
-        Reply::json(201, r#"{"id":"file_1","session_id":"conv_child"}"#),
+fn sub_agent_and_stream_routing_inherit_parent_replica() {
+    let http = RouteTransport::with_prefix(MOUNT, false);
+    listed(&http);
+    let (child, files) = (
+        url("sessions/conv_child"),
+        url("sessions/conv_child/resources/files"),
     );
-    transport.ok(&changes, r#"{"object":"list","data":[]}"#);
-    transport.ok(
-        &format!("{MOUNT}/v1/sessions/conv_a"),
-        r#"{"id":"conv_a","status":"running","created_at":1,"host_id":"host_a","permission_level":4,"pending_elicitations":[{"elicitation_id":"ask1","params":{"target_session_id":"conv_child","message":"Approve?"}}]}"#,
-    );
-    transport.respond(
-        Some("POST"),
-        &resolve,
-        None,
-        Reply::json(200, r#"{"queued":false}"#),
-    );
+    let changes = url("sessions/conv_child/resources/environments/default/changes");
+    let resolve = url("sessions/conv_child/elicitations/ask1/resolve");
+    let parent = r#"{"id":"conv_a","status":"running","created_at":1,"host_id":"host_a","permission_level":4,"pending_elicitations":[{"elicitation_id":"ask1","params":{"target_session_id":"conv_child","message":"Approve?"}}]}"#;
+    let f_ok = r#"{"id":"file_1","session_id":"conv_child"}"#;
+    http.ok(&child, SUB_AGENT_SNAPSHOT)
+        .ok(&url("sessions/conv_a"), parent);
+    http.on("POST", &files, 201, f_ok)
+        .ok(&changes, r#"{"object":"list","data":[]}"#);
+    http.on_ok("POST", &resolve, r#"{"queued":false}"#)
+        .ok(&url("sessions/conv_side"), SIDE_CHAT_SNAPSHOT);
 
-    let core = workspace(transport);
-    block_on(core.sessions()).unwrap();
-    // Decision mirrored on parent routes directly to parent's host without fetching child.
-    block_on(core.resolve_decision(
-        "conv_a",
-        "ask1",
-        &crate::decisions::DecisionResponse::Approve,
-    ))
-    .unwrap();
-    assert_eq!(keys(&core.transport, &resolve), [Some("host_a".to_owned())]);
-
+    let client = workspace(http);
+    let api = client.transport();
+    run(client.sessions()).unwrap();
+    run(client.resolve_decision("conv_a", "ask1", &DecisionResponse::Approve)).unwrap();
     let file = UploadFile::new("notes.txt", Some("text/plain"), b"notes".to_vec()).unwrap();
-    let item = core.add_attachment("conv_child", file).unwrap();
-    block_on(core.upload_first_attachment("conv_child", item, "fixture")).unwrap();
-    assert_eq!(keys(&core.transport, &files), [Some("host_a".to_owned())]);
-    block_on(core.workspace_changes("conv_child", "default")).unwrap();
-    assert_eq!(keys(&core.transport, &changes), [Some("host_a".to_owned())]);
-}
+    let item = client.add_attachment("conv_child", file).unwrap();
+    run(client.upload_first_attachment("conv_child", item, "fixture")).unwrap();
+    run(client.workspace_changes("conv_child", "default")).unwrap();
+    assert!(
+        [&resolve, &files, &changes]
+            .iter()
+            .all(|p| keys(api, p) == "host_a")
+    );
 
-#[test]
-fn stream_host_resolution_events_side_chat_and_refusal_flip() {
-    let transport = RouteTransport::with_prefix(MOUNT, false);
-    listed(&transport);
-    transport.ok(
-        &format!("{MOUNT}/v1/sessions/conv_side"),
-        SIDE_CHAT_SNAPSHOT,
-    );
-    let core = workspace(transport);
-    block_on(core.sessions()).unwrap();
-
-    // Stream event teaches child's host without a lookup.
-    let before = core.transport.taken().len();
-    let event = crate::reducer::decode_event(
-        serde_json::json!({"type": "session.created", "conversation_id": "conv_a", "child_session_id": "conv_live"}),
-        "conv_a",
-    )
-    .unwrap()
-    .unwrap();
-    core.record_stream_event("conv_a", &event);
-    assert!(!core.stream_needs_host("conv_live"));
-    assert_eq!(
-        core.slice_key("/v1/sessions/conv_live/stream").as_deref(),
-        Some("host_a")
-    );
-    assert_eq!(core.transport.taken().len(), before);
-
-    // Side chat resolves via its source session; refusal toggles keyed <-> keyless.
-    assert!(core.stream_needs_host("conv_side"));
-    assert!(block_on(core.resolve_session_host("conv_side")));
-    assert_eq!(
-        core.slice_key("/v1/sessions/conv_side/stream").as_deref(),
-        Some("host_a")
-    );
-    core.stream_refused("/v1/sessions/conv_side/stream", true);
-    assert_eq!(core.slice_key("/v1/sessions/conv_side/stream"), None);
-    core.stream_refused("/v1/sessions/conv_side/stream", false);
-    assert_eq!(
-        core.slice_key("/v1/sessions/conv_side/stream").as_deref(),
-        Some("host_a")
-    );
+    let before = api.taken().len();
+    let raw =
+        r#"{"type":"session.created","conversation_id":"conv_a","child_session_id":"conv_live"}"#;
+    let ev = crate::reducer::decode_event(json_str(raw), "conv_a")
+        .unwrap()
+        .unwrap();
+    client.record_stream_event("conv_a", &ev);
+    let sk = |id| client.slice_key(&format!("/v1/sessions/{id}/stream"));
+    assert!(!client.stream_needs_host("conv_live") && api.taken().len() == before);
+    assert_eq!(sk("conv_live").as_deref(), Some("host_a"));
+    assert!(client.stream_needs_host("conv_side") && run(client.resolve_session_host("conv_side")));
+    assert_eq!(sk("conv_side").as_deref(), Some("host_a"));
+    client.stream_refused("/v1/sessions/conv_side/stream", true);
+    assert_eq!(sk("conv_side"), None);
+    client.stream_refused("/v1/sessions/conv_side/stream", false);
+    assert_eq!(sk("conv_side").as_deref(), Some("host_a"));
 }
 
 #[test]
 fn paired_workspace_routing_strips_client_headers_and_keys_by_transport() {
-    use crate::http::{HttpHeader, HttpRequest};
-    use crate::paired_workspace::PairedRequestKind::{EventStream, Http, WebSocket};
-
-    let transport = RouteTransport::with_prefix(MOUNT, false);
-    listed(&transport);
-    let core = core(transport);
+    let http = RouteTransport::with_prefix(MOUNT, false);
+    listed(&http);
+    let client = core(http);
     let base = format!("https://dbc-1.cloud.{WORKSPACE_DOMAIN}{MOUNT}");
-    block_on(core.connect(
-        ServerEndpoint::new(&format!("{base}?o=123")).unwrap(),
-        Some(SecretString::new("token")),
-        None,
-    ))
-    .unwrap();
-    block_on(core.sessions()).unwrap();
-    let account = core.connected_server().unwrap().scope.account_id();
-    let generation = core.paired_workspace_generation(&account).unwrap();
-    let socket_root = base.replacen("https:", "wss:", 1);
-
-    for (kind, root, path, key) in [
+    let ep = ServerEndpoint::new(&format!("{base}?o=123")).unwrap();
+    run(client.connect(ep, Some(SecretString::new("token")), None)).unwrap();
+    run(client.sessions()).unwrap();
+    let acct = client.connected_server().unwrap().scope.account_id();
+    let epoch = client.paired_workspace_generation(&acct).unwrap();
+    let ws = base.replacen("https:", "wss:", 1);
+    let p4 = "/v1/sessions/unknown/resources/terminals/term_a/attach";
+    let cases = [
         (Http, &base, "/v1/sessions/conv_a/items", Some("host_a")),
         (
             EventStream,
@@ -390,45 +225,28 @@ fn paired_workspace_routing_strips_client_headers_and_keys_by_transport() {
             "/v1/sessions/conv_b/stream",
             Some("host_a"),
         ),
-        (
-            WebSocket,
-            &socket_root,
-            "/v1/sessions/updates",
-            Some("host_a"),
-        ),
-        (
-            WebSocket,
-            &socket_root,
-            "/v1/sessions/unknown/resources/terminals/term_a/attach",
-            None,
-        ),
-    ] {
-        let request = HttpRequest {
+        (WebSocket, &ws, "/v1/sessions/updates", Some("host_a")),
+        (WebSocket, &ws, p4, None),
+    ];
+    let hdrs = [SLICE_KEY_HEADER, DATABRICKS_ORG_HEADER, "X-Forwarded-Host"];
+    for (kind, root, path, key) in cases {
+        let req = HttpRequest {
             url: format!("{root}{path}?omnigent_slice_key=from_phone"),
             method: "GET".into(),
             body: None,
-            headers: [SLICE_KEY_HEADER, "X-Databricks-Org-Id", "X-Forwarded-Host"]
-                .into_iter()
-                .map(|name| HttpHeader::new(name, "from_phone"))
-                .collect(),
+            headers: hdrs.map(|n| HttpHeader::new(n, "from_phone")).to_vec(),
         };
-        let upstream = core
-            .prepare_paired_workspace_request(&account, generation, kind, request)
+        let up = client
+            .prepare_paired_workspace_request(&acct, epoch, kind, req)
             .unwrap();
-        if kind == WebSocket {
-            assert_eq!(
-                query_value(&upstream, super::SLICE_KEY_QUERY).as_deref(),
-                key
-            );
-            assert!(header(&upstream, SLICE_KEY_HEADER).is_none());
+        let (wh, wq) = if kind == WebSocket {
+            (None, key)
         } else {
-            assert_eq!(header(&upstream, SLICE_KEY_HEADER), key);
-            assert!(query_value(&upstream, super::SLICE_KEY_QUERY).is_none());
-        }
-        assert_eq!(
-            header(&upstream, crate::auth::endpoint::DATABRICKS_ORG_HEADER),
-            Some("123")
-        );
-        assert!(upstream.headers.iter().all(|h| h.value != "from_phone"));
+            (key, None)
+        };
+        assert_eq!(header(&up, SLICE_KEY_HEADER), wh);
+        assert_eq!(query_value(&up, SLICE_KEY_QUERY).as_deref(), wq);
+        assert_eq!(header(&up, DATABRICKS_ORG_HEADER), Some("123"));
+        assert!(up.headers.iter().all(|h| h.value != "from_phone"));
     }
 }

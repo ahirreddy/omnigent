@@ -1,15 +1,14 @@
 //! Switch host, resume on a host, live sign-in link, and managed sandbox moves.
 
-use futures::executor::block_on;
 use serde_json::json;
 
-use super::super::SessionError;
+use super::super::SessionError as E;
 use super::super::fork::RunnerLaunch;
 use super::super::test_support::{
-    Reply, RouteTransport, body_json, cache_row, connected, lines_after_connect, path_of,
+    RouteTransport, cache_row, connected, json_str, lines_after_connect, path_of, run,
 };
 use super::{SandboxMove, SandboxMoveTarget, SignInLink};
-use crate::creation::{CreationError, CreationGit};
+use crate::creation::{CreationError as CE, CreationGit};
 
 const SESSION: &str = "/v1/sessions/conv_a";
 const RUNNERS: &str = "/v1/hosts/host_b/runners";
@@ -18,41 +17,41 @@ const HOST_ID: &str = "0123456789abcdef0123456789abcdef";
 const OWNED: &str =
     r#"{"id":"conv_a","status":"idle","created_at":1,"permission_level":4,"host_id":"host_a"}"#;
 
+fn err<T>(r: Result<T, E>) -> E {
+    r.err().unwrap()
+}
+
 fn hosts(status: &str) -> String {
-    json!({"hosts": [{"host_id": "host_a", "name": "Old", "status": "offline"}, {"host_id": "host_b", "name": "New", "status": status}]}).to_string()
+    format!(
+        r#"{{"hosts":[{{"host_id":"host_a","name":"Old","status":"offline"}},{{"host_id":"host_b","name":"New","status":"{status}"}}]}}"#
+    )
 }
 
-fn switching(launch: Reply) -> RouteTransport {
-    let transport = RouteTransport::local();
-    transport.respond(Some("PATCH"), SESSION, None, Reply::json(200, OWNED));
-    transport.ok("/v1/hosts", hosts("online"));
-    transport.respond(Some("POST"), RUNNERS, None, launch);
-    transport
+fn switching(status: u16, body: &str) -> RouteTransport {
+    let t = RouteTransport::local();
+    t.on_ok("PATCH", SESSION, OWNED);
+    t.ok("/v1/hosts", hosts("online"))
+        .on("POST", RUNNERS, status, body);
+    t
 }
 
-fn writes(transport: &RouteTransport) -> Vec<String> {
-    transport
-        .writes()
-        .iter()
+fn writes(t: &RouteTransport) -> String {
+    let w = t.writes();
+    w.iter()
         .map(|r| format!("{} {}", r.method, path_of(r)))
-        .collect()
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
-fn moving(mints: bool, answer: Reply) -> RouteTransport {
-    let transport = RouteTransport::local();
-    transport.ok(
-        "/v1/info",
-        json!({
-            "single_user": true, "accounts_enabled": false, "managed_sandboxes_enabled": true,
-            "move_to_managed_sandbox": true, "request_managed_sandbox_host_id": mints,
-            "sandbox_provider": "modal", "sandbox_providers": ["modal", "docker"],
-            "sandbox_provider_capabilities": {"modal": {"accepts_session_move": true}, "docker": {"accepts_session_move": false}}
-        })
-        .to_string(),
+fn moving(mints: bool, status: u16, body: &str) -> RouteTransport {
+    let t = RouteTransport::local();
+    let info = format!(
+        r#"{{"single_user":true,"accounts_enabled":false,"managed_sandboxes_enabled":true,"move_to_managed_sandbox":true,"request_managed_sandbox_host_id":{mints},"sandbox_provider":"modal","sandbox_providers":["modal","docker"],"sandbox_provider_capabilities":{{"modal":{{"accepts_session_move":true}},"docker":{{"accepts_session_move":false}}}}}}"#
     );
-    transport.respond(Some("PATCH"), SESSION, None, Reply::json(200, OWNED));
-    transport.respond(Some("POST"), MOVE, None, answer);
-    transport
+    t.ok("/v1/info", info)
+        .on_ok("PATCH", SESSION, OWNED)
+        .on("POST", MOVE, status, body);
+    t
 }
 
 fn target(provider: &str, repository: &str, branch: &str) -> SandboxMoveTarget {
@@ -66,222 +65,131 @@ fn target(provider: &str, repository: &str, branch: &str) -> SandboxMoveTarget {
 
 #[test]
 fn switch_releases_runner_and_handles_stranded_launch() {
-    let core = connected(switching(Reply::json(201, r#"{"runner_id":"runner_new"}"#)));
-    cache_row(&core, OWNED);
-    assert_eq!(
-        block_on(core.switch_session_host("conv_a", "host_b", " /work/app ")).unwrap(),
-        RunnerLaunch::Launched {
-            runner_id: "runner_new".into()
-        }
-    );
-    assert_eq!(
-        lines_after_connect(&core),
-        [
-            "GET /v1/hosts",
-            "PATCH /v1/sessions/conv_a",
-            "POST /v1/hosts/host_b/runners"
-        ]
-    );
-    assert_eq!(
-        core.transport().write_bodies(),
-        [
-            json!({"runner_id": "", "model_override": "default", "silent": true}),
-            json!({"session_id": "conv_a", "workspace": "/work/app"})
-        ]
-    );
-
-    // Launch refusal after release yields a stranded switch rather than an Err.
-    let stranded = connected(switching(Reply::json(
-        400,
-        r#"{"error":{"message":"outside sandbox"}}"#,
-    )));
+    let c = connected(switching(201, r#"{"runner_id":"runner_new"}"#));
+    cache_row(&c, OWNED);
+    let got = run(c.switch_session_host("conv_a", "host_b", " /work/app ")).unwrap();
+    assert!(matches!(got, RunnerLaunch::Launched { runner_id } if runner_id == "runner_new"));
+    let want = "GET /v1/hosts,PATCH /v1/sessions/conv_a,POST /v1/hosts/host_b/runners";
+    assert_eq!(lines_after_connect(&c).join(","), want);
+    let b1 = r#"{"runner_id":"","model_override":"default","silent":true}"#;
+    let b2 = r#"{"session_id":"conv_a","workspace":"/work/app"}"#;
+    assert_eq!(c.transport().write_bodies(), [b1, b2].map(json_str));
+    let stranded = connected(switching(400, r#"{"error":{"message":"outside sandbox"}}"#));
+    let res = run(stranded.switch_session_host("conv_a", "host_b", "/work/app")).unwrap();
     assert!(matches!(
-        block_on(stranded.switch_session_host("conv_a", "host_b", "/work/app")).unwrap(),
-        RunnerLaunch::Failed(SessionError::Rejected { status: 400, .. })
+        res,
+        RunnerLaunch::Failed(E::Rejected { status: 400, .. })
     ));
 }
 
 #[test]
 fn switch_guards_path_host_permissions_and_refused_release() {
-    let core = connected(switching(Reply::json(201, r#"{"runner_id":"r"}"#)));
+    let c = connected(switching(201, r#"{"runner_id":"r"}"#));
+    let sw = |w: &str| run(c.switch_session_host("conv_a", "host_b", w));
     assert!(matches!(
-        block_on(core.switch_session_host("conv_a", "host_b", "work/app")),
-        Err(SessionError::Creation(CreationError::Unavailable(_)))
+        err(sw("work/app")),
+        E::Creation(CE::Unavailable(_))
     ));
-    core.transport().ok("/v1/hosts", hosts("offline"));
+    c.transport().ok("/v1/hosts", hosts("offline"));
     assert!(
-        matches!(block_on(core.switch_session_host("conv_a", "host_b", "/work/app")), Err(SessionError::Creation(CreationError::Unavailable(r))) if r.contains("offline"))
+        matches!(err(sw("/work/app")), E::Creation(CE::Unavailable(r)) if r.contains("offline"))
     );
-    core.transport().ok("/v1/hosts", r#"{"hosts":[{"host_id":"host_b","name":"Box","status":"online","sandbox_provider":"modal"}]}"#);
+    let sbx = r#"{"hosts":[{"host_id":"host_b","name":"Box","status":"online","sandbox_provider":"modal"}]}"#;
+    c.transport().ok("/v1/hosts", sbx);
     assert!(
-        matches!(block_on(core.switch_session_host("conv_a", "host_b", "/work/app")), Err(SessionError::Creation(CreationError::Unavailable(r))) if r.contains("managed sandbox"))
+        matches!(err(sw("/work/app")), E::Creation(CE::Unavailable(r)) if r.contains("managed sandbox"))
     );
-    cache_row(
-        &core,
-        r#"{"id":"conv_a","status":"idle","created_at":1,"permission_level":2}"#,
-    );
-    assert_eq!(
-        block_on(core.switch_session_host("conv_a", "host_b", "/work/app")),
-        Err(SessionError::ReadOnly)
-    );
-    assert_eq!(writes(core.transport()), Vec::<String>::new());
-
-    for (status, expected) in [
-        (403, SessionError::ReadOnly),
-        (
-            404,
-            SessionError::SessionNotFound {
-                session_id: "conv_a".into(),
-            },
-        ),
-    ] {
-        let transport = switching(Reply::json(201, r#"{"runner_id":"r"}"#));
-        transport.respond(Some("PATCH"), SESSION, None, Reply::json(status, "{}"));
-        let core = connected(transport);
-        assert_eq!(
-            block_on(core.switch_session_host("conv_a", "host_b", "/work/app")),
-            Err(expected)
-        );
-        assert_eq!(writes(core.transport()), ["PATCH /v1/sessions/conv_a"]);
-    }
+    let ro = r#"{"id":"conv_a","status":"idle","created_at":1,"permission_level":2}"#;
+    cache_row(&c, ro);
+    assert_eq!(sw("/work/app"), Err(E::ReadOnly));
+    assert_eq!(writes(c.transport()), "");
+    let patch_err = |status: u16| {
+        let t = switching(201, r#"{"runner_id":"r"}"#);
+        t.on("PATCH", SESSION, status, "{}");
+        let c = connected(t);
+        let e = err(run(c.switch_session_host("conv_a", "host_b", "/work/app")));
+        assert_eq!(writes(c.transport()), "PATCH /v1/sessions/conv_a");
+        e
+    };
+    assert_eq!(patch_err(403), E::ReadOnly);
+    assert!(matches!(patch_err(404), E::SessionNotFound { session_id } if session_id == "conv_a"));
 }
 
 #[test]
 fn resume_launches_with_worktree_maps_refusals_and_reads_sign_in_link() {
-    let core = connected(switching(Reply::json(201, r#"{"runner_id":"runner_new"}"#)));
-    let git = CreationGit {
+    let c = connected(switching(201, r#"{"runner_id":"runner_new"}"#));
+    let mut git = CreationGit {
         branch_name: "fix/login".into(),
         base_branch: Some("main".into()),
         existing_worktree: false,
     };
-    assert_eq!(
-        block_on(core.resume_session_on_host("conv_a", "host_b", "/work/app", Some(&git))).unwrap(),
-        "runner_new"
-    );
-    assert_eq!(
-        lines_after_connect(&core),
-        ["GET /v1/hosts", "POST /v1/hosts/host_b/runners"]
-    );
-    assert_eq!(
-        body_json(&core.transport().writes()[0]),
-        json!({"session_id": "conv_a", "workspace": "/work/app", "git": {"branch_name": "fix/login", "base_branch": "main"}})
-    );
-    let bad_branch = CreationGit {
-        branch_name: "no spaces".into(),
-        ..git
+    let res = |c: &super::super::ClientCore<RouteTransport>, g: Option<&CreationGit>| {
+        run(c.resume_session_on_host("conv_a", "host_b", "/work/app", g))
     };
+    assert_eq!(res(&c, Some(&git)).unwrap(), "runner_new");
+    let lines = "GET /v1/hosts,POST /v1/hosts/host_b/runners";
+    assert_eq!(lines_after_connect(&c).join(","), lines);
+    let want = r#"{"session_id":"conv_a","workspace":"/work/app","git":{"branch_name":"fix/login","base_branch":"main"}}"#;
+    assert_eq!(c.transport().last_body(), json_str(want));
+    git.branch_name = "no spaces".into();
     assert!(matches!(
-        block_on(core.resume_session_on_host("conv_a", "host_b", "/work/app", Some(&bad_branch))),
-        Err(SessionError::Creation(CreationError::Unavailable(_)))
+        err(res(&c, Some(&git))),
+        E::Creation(CE::Unavailable(_))
     ));
-    assert_eq!(
-        block_on(
-            connected(switching(Reply::json(
-                404,
-                r#"{"error":{"message":"missing"}}"#
-            )))
-            .resume_session_on_host("conv_a", "host_b", "/work/app", None)
-        ),
-        Err(SessionError::SessionNotFound {
-            session_id: "conv_a".into()
-        })
+    let c404 = connected(switching(404, r#"{"error":{"message":"missing"}}"#));
+    assert!(
+        matches!(err(res(&c404, None)), E::SessionNotFound { session_id } if session_id == "conv_a")
     );
-    assert_eq!(
-        block_on(
-            connected(switching(Reply::json(403, "{}"))).resume_session_on_host(
-                "conv_a",
-                "host_b",
-                "/work/app",
-                None
-            )
-        ),
-        Err(SessionError::Forbidden)
-    );
-
-    core.transport().enqueue(
-        "GET",
-        "/v1/sessions/conv_a/sign-in-link",
-        vec![
-            Reply::json(
-                200,
-                r#"{"pending":true,"url":"https://example.cloud/oidc?x=1","code":"ABCD-1234"}"#,
-            ),
-            Reply::json(
-                200,
-                r#"{"pending":true,"url":"file:///etc/passwd","code":null}"#,
-            ),
-        ],
-    );
-    assert_eq!(
-        block_on(core.session_sign_in_link("conv_a")).unwrap(),
-        SignInLink {
-            pending: true,
-            url: Some("https://example.cloud/oidc?x=1".into()),
-            code: Some("ABCD-1234".into())
-        }
-    );
-    assert_eq!(
-        block_on(core.session_sign_in_link("conv_a")).unwrap(),
-        SignInLink::default()
-    );
+    let c403 = connected(switching(403, "{}"));
+    assert_eq!(res(&c403, None), Err(E::Forbidden));
+    let ok = r#"{"pending":true,"url":"https://example.cloud/oidc?x=1","code":"ABCD-1234"}"#;
+    let bad = r#"{"pending":true,"url":"file:///etc/passwd","code":null}"#;
+    let path = "/v1/sessions/conv_a/sign-in-link";
+    c.transport().queue_ok("GET", path, [ok, bad]);
+    let link = run(c.session_sign_in_link("conv_a")).unwrap();
+    assert!(link.pending && link.url.as_deref() == Some("https://example.cloud/oidc?x=1"));
+    assert_eq!(link.code.as_deref(), Some("ABCD-1234"));
+    let empty = run(c.session_sign_in_link("conv_a")).unwrap();
+    assert_eq!(empty, SignInLink::default());
 }
 
 #[test]
 fn sandbox_move_releases_runner_validates_inputs_and_handles_unconfirmed() {
-    let core = connected(moving(true, Reply::json(202, OWNED)));
-    for (move_target, wanted) in [
-        (target("modal", "", "main"), "Add the repository"),
-        (
-            target("modal", "github.com/org/repo", ""),
-            "repository URL like",
-        ),
-        (
-            target("modal", "https://github.com/org/repo", "bad..name"),
-            "valid branch name",
-        ),
-        (target("docker", "", ""), "can't move a session"),
-    ] {
-        assert!(
-            matches!(block_on(core.move_session_to_sandbox("conv_a", &move_target)), Err(SessionError::Creation(CreationError::Unavailable(r))) if r.contains(wanted))
-        );
-    }
-    assert_eq!(writes(core.transport()), Vec::<String>::new());
+    let c = connected(moving(true, 202, OWNED));
+    let mv = |t: &SandboxMoveTarget| run(c.move_session_to_sandbox("conv_a", t));
+    let bad = |p, r, b, want| {
+        let e = err(mv(&target(p, r, b)));
+        assert!(matches!(e, E::Creation(CE::Unavailable(m)) if m.contains(want)));
+    };
+    bad("modal", "", "main", "Add the repository");
+    bad("modal", "github.com/org/repo", "", "repository URL like");
+    bad(
+        "modal",
+        "https://github.com/org/repo",
+        "bad..name",
+        "valid branch name",
+    );
+    bad("docker", "", "", "can't move a session");
+    assert_eq!(writes(c.transport()), "");
 
-    assert!(matches!(
-        block_on(core.move_session_to_sandbox(
-            "conv_a",
-            &target("modal", " https://github.com/org/repo ", " main ")
-        ))
-        .unwrap(),
-        SandboxMove::Started
-    ));
-    assert_eq!(
-        writes(core.transport()),
-        [
-            "PATCH /v1/sessions/conv_a",
-            "POST /v1/sessions/conv_a/managed-host"
-        ]
+    let ok = target("modal", " https://github.com/org/repo ", " main ");
+    assert!(matches!(mv(&ok).unwrap(), SandboxMove::Started));
+    let want_w = "PATCH /v1/sessions/conv_a,POST /v1/sessions/conv_a/managed-host";
+    assert_eq!(writes(c.transport()), want_w);
+    let b1 = r#"{"runner_id":"","model_override":"default","silent":true}"#;
+    let b2 = format!(
+        r#"{{"sandbox_provider":"modal","workspace":"https://github.com/org/repo#main","host_id":"{HOST_ID}"}}"#
     );
-    assert_eq!(
-        core.transport().write_bodies(),
-        [
-            json!({"runner_id": "", "model_override": "default", "silent": true}),
-            json!({"sandbox_provider": "modal", "workspace": "https://github.com/org/repo#main", "host_id": HOST_ID})
-        ]
-    );
+    assert_eq!(c.transport().write_bodies(), [json_str(b1), json_str(&b2)]);
 
-    let no_mint = connected(moving(false, Reply::json(202, OWNED)));
-    block_on(no_mint.move_session_to_sandbox("conv_a", &target("modal", "", ""))).unwrap();
+    let no_mint = connected(moving(false, 202, OWNED));
+    let empty_t = target("modal", "", "");
+    run(no_mint.move_session_to_sandbox("conv_a", &empty_t)).unwrap();
     assert_eq!(
-        no_mint.transport().write_bodies().last(),
-        Some(&json!({"sandbox_provider": "modal"}))
+        no_mint.transport().last_body(),
+        json!({"sandbox_provider": "modal"})
     );
-    let unconfirmed = connected(moving(
-        true,
-        Reply::json(409, r#"{"error":{"message":"host in use"}}"#),
-    ));
-    assert!(matches!(
-        block_on(unconfirmed.move_session_to_sandbox("conv_a", &target("modal", "", ""))).unwrap(),
-        SandboxMove::Unconfirmed(_)
-    ));
+    let unconf = connected(moving(true, 409, r#"{"error":{"message":"host in use"}}"#));
+    let res = run(unconf.move_session_to_sandbox("conv_a", &empty_t)).unwrap();
+    assert!(matches!(res, SandboxMove::Unconfirmed(_)));
 }

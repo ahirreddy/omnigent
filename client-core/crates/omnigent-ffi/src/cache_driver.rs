@@ -1,10 +1,6 @@
-//! This device's saved copy in the engine ([`crate::message_cache`]). Opening a session shows its
-//! saved rows at once, and the first hydration replaces them with the server's. A connect shows
-//! the saved list while it runs ([`crate::saved_list_driver`]); one that cannot reach the server
-//! shows the saved list and sessions as offline until a connection, a sign-in screen or a
-//! disconnect ends it. What the server returns is written through as it arrives: hydrations,
-//! older pages, items the stream commits, and session list pages.
+//! Engine integration for the on-disk session cache, offline mode, and early saved list.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use futures::future::AbortHandle;
@@ -12,72 +8,53 @@ use omnigent_core::message_cache::{
     self as cache, CacheError, CacheScope, SavedProjects, SavedSessionList,
 };
 use omnigent_core::realtime::ConnectionState;
+use omnigent_core::sessions::SessionSummary;
 use omnigent_protocol::{ConversationItem, ServerStreamEvent, SessionListItem, SessionSnapshot};
 
 use crate::engine::{Engine, Msg};
 use crate::events::{ConnectedServer, ConnectionPhase, CoreEvent, ErrorScope};
 use crate::message_cache::{CacheFailureScope, MessageCache};
 use crate::runtime::post;
+use crate::sessions::SessionListChange;
 use crate::stream_driver::DriverInstance;
 use crate::sync::{Applied, ConversationSync};
 
-/// How long items the stream committed wait to be saved, so a turn's burst is one write.
 pub(crate) const STREAM_SAVE_DELAY_MS: u64 = 1_000;
 
-/// The engine's saved-copy state.
 #[derive(Debug, Default)]
 pub(crate) struct SavedState {
-    /// The account whose copy is read and written: the connected one, or the one shown offline.
     pub(crate) scope: Option<CacheScope>,
-    /// The URL the app connected with, while its saved copy shows offline.
     pub(crate) offline: Option<String>,
-    /// The URL the app is connecting to, while its saved list shows ahead of the server's.
     pub(crate) early: Option<String>,
-    /// The rows of every list page loaded, as saved.
     pub(crate) list: Option<SavedSessionList>,
-    /// The projects as last read or saved, which the saved list keeps with its rows.
     pub(crate) projects: Option<SavedProjects>,
 }
 
-/// One open session's saved-copy state.
 #[derive(Debug, Default)]
 pub(crate) struct DriverSaved {
-    /// The session as last read: by the last hydration, or in the saved copy shown.
     pub(crate) session: Option<SessionSnapshot>,
-    /// Items the stream committed since the last hydration.
     pub(crate) streamed: Vec<ConversationItem>,
-    /// The rows shown are the saved copy; the next hydration replaces them.
     pub(crate) showing_saved: bool,
-    /// The stream is reconnecting or has failed.
     pub(crate) link_down: bool,
-    /// What the app was last told of this session's offline state.
     pub(crate) offline_reported: bool,
-    /// A save of streamed items waits on this.
     pub(crate) save_timer: Option<AbortHandle>,
 }
 
-/// Saved-copy messages for the engine.
 pub(crate) enum SavedMsg {
-    /// A connect to `server_url` began: show what this device saved of it until it answers.
     Connecting {
         server_url: String,
         expected_user_id: Option<String>,
     },
-    /// A connect could not reach `server_url`: show what this device saved of it.
     Unreachable {
         server_url: String,
         expected_user_id: Option<String>,
     },
-    /// Save an open session's copy now: the stream committed items a moment ago.
     Save {
         session_id: String,
         driver: DriverInstance,
     },
-    /// Signing out: delete the account's saved copy.
     ForgetAccount,
-    /// The app removed a server: delete its saved copy.
     ForgetServer(String),
-    /// The saved copy could not be read or written.
     Failed {
         failure: CacheFailureScope,
         error: CacheError,
@@ -113,12 +90,10 @@ impl Engine {
         }
     }
 
-    /// The saved copy and the account it is read and written for, when both are known.
     pub(crate) fn cached(&self) -> Option<(Arc<MessageCache>, CacheScope)> {
         Some((Arc::clone(self.cache.as_ref()?), self.saved.scope.clone()?))
     }
 
-    /// A background read or write failed: shown on its session, the list or the connection.
     fn cache_failed(&self, failure: CacheFailureScope, error: CacheError) {
         let scope = match failure {
             CacheFailureScope::Session(session_id) => ErrorScope::Session { session_id },
@@ -128,8 +103,6 @@ impl Engine {
         self.error(scope, error.into());
     }
 
-    /// Keeps the offline state in step with the phase just set. A sign-in screen, a failure the
-    /// server answered, or a disconnect ends it; a disconnect also stops saving.
     pub(crate) fn saved_follows_phase(&mut self) {
         let ends = match &self.phase {
             ConnectionPhase::Discovering { .. }
@@ -154,10 +127,103 @@ impl Engine {
         }
     }
 
-    /// A connect could not reach `server_url`: shows what this device saved of it, for
-    /// `expected_user_id` or the account that last connected, as offline. The saved list that
-    /// showed while connecting stays, now offline.
-    pub(crate) fn server_unreachable(&mut self, server_url: &str, expected_user_id: Option<&str>) {
+    fn saved_connecting(&mut self, server_url: &str, expected_user_id: Option<&str>) {
+        if self.saved.offline.is_some() {
+            return;
+        }
+        let Some(cache) = self.cache.clone() else {
+            return;
+        };
+        let scope = self.offline_scope(&cache, server_url, expected_user_id);
+        if self.saved.early.is_some() {
+            if scope.is_some() && self.saved.scope == scope {
+                return;
+            }
+            self.leave_early();
+            self.saved.scope = None;
+            self.saved.list = None;
+        }
+        let Some(scope) = scope else {
+            return;
+        };
+        let Some((list, summaries)) = self.read_saved_list(&cache, &scope) else {
+            return;
+        };
+        self.saved.early = Some(server_url.to_owned());
+        self.emit(CoreEvent::SavedListShown {
+            server_url: Some(server_url.to_owned()),
+            viewer_id: list.viewer_id.clone(),
+        });
+        self.show_saved(scope, list, &summaries);
+    }
+
+    fn read_saved_list(
+        &self,
+        cache: &MessageCache,
+        scope: &CacheScope,
+    ) -> Option<(SavedSessionList, Vec<SessionSummary>)> {
+        let list = match cache.read_list(scope) {
+            Ok(list) => list?,
+            Err(error) => {
+                self.error(ErrorScope::SessionList, error.into());
+                return None;
+            }
+        };
+        let Ok(summaries) = omnigent_core::sessions::saved_summaries(&list.rows) else {
+            cache.discard(scope.list_path(), CacheFailureScope::List, cache::LIST_ROLE);
+            let error = CacheError::Corrupt {
+                what: cache::LIST_ROLE.to_owned(),
+                cause: "it holds a row this app cannot show".to_owned(),
+            };
+            self.error(ErrorScope::SessionList, error.into());
+            return None;
+        };
+        Some((list, summaries))
+    }
+
+    fn show_saved(
+        &mut self,
+        scope: CacheScope,
+        list: SavedSessionList,
+        summaries: &[SessionSummary],
+    ) {
+        self.read.clear();
+        self.list.folders.use_scope(Some(&scope));
+        self.saved.scope = Some(scope);
+        self.restore_read_marks();
+        self.saved.projects.clone_from(&list.projects);
+        self.saved.list = Some(list);
+        let projects = self.saved.projects.clone();
+        self.show_saved_list(summaries, projects.as_ref());
+        for id in self.open_ids() {
+            if let Some(applied) = self.restore_saved(&id) {
+                self.publish(&id, applied);
+            }
+            self.report_session_offline(&id);
+        }
+    }
+
+    pub(crate) fn leave_early(&mut self) {
+        if self.saved.early.take().is_some() {
+            self.emit(CoreEvent::SavedListShown {
+                server_url: None,
+                viewer_id: None,
+            });
+        }
+    }
+
+    fn drop_saved_list(&mut self) {
+        self.list.holds_for_saved = false;
+        self.list.folders.forget_known();
+        self.emit(CoreEvent::SessionListChanged {
+            change: SessionListChange::Reset {
+                sessions: Vec::new(),
+            },
+        });
+        self.leave_early();
+    }
+
+    fn server_unreachable(&mut self, server_url: &str, expected_user_id: Option<&str>) {
         let Some(cache) = self.cache.clone() else {
             return;
         };
@@ -166,7 +232,6 @@ impl Engine {
         if shown && scope.is_some() && self.saved.scope == scope {
             if self.saved.early.is_some() {
                 self.saved.offline = Some(server_url.to_owned());
-                // Offline first, so the app never sees the saved list belong to neither.
                 self.emit(CoreEvent::OfflineChanged {
                     server_url: Some(server_url.to_owned()),
                 });
@@ -177,7 +242,6 @@ impl Engine {
             }
             return;
         }
-        // Another server's or account's saved copy never shows for this one.
         if shown {
             self.leave_offline();
             self.leave_early();
@@ -197,9 +261,7 @@ impl Engine {
         self.show_saved(scope, list, &summaries);
     }
 
-    /// The account whose saved copy of `server_url` shows offline: `expected_user_id`, else the
-    /// one that last connected; `None` when neither is known.
-    pub(crate) fn offline_scope(
+    fn offline_scope(
         &self,
         cache: &MessageCache,
         server_url: &str,
@@ -219,12 +281,11 @@ impl Engine {
         Some(CacheScope::from_keys(server, account))
     }
 
-    pub(crate) fn open_ids(&self) -> Vec<String> {
+    fn open_ids(&self) -> Vec<String> {
         self.drivers.keys().cloned().collect()
     }
 
-    /// The saved copy no longer shows as offline; open sessions follow.
-    pub(crate) fn leave_offline(&mut self) {
+    fn leave_offline(&mut self) {
         if self.saved.offline.take().is_none() {
             return;
         }
@@ -234,10 +295,6 @@ impl Engine {
         }
     }
 
-    /// The connection is up: the connected account's copy is read and written from now on,
-    /// and open sessions that show nothing yet show theirs until they hydrate. A saved list
-    /// that shows (offline, or while connecting) stays until this connection's first reads
-    /// replace it at once; another account's goes now.
     pub(crate) fn saved_connected(&mut self, server: &ConnectedServer) {
         let shown = (self.saved.offline.is_some() || self.saved.early.is_some())
             .then(|| self.saved.scope.clone())
@@ -277,7 +334,6 @@ impl Engine {
         }
     }
 
-    /// Clears the saved rows of another account from the open sessions.
     fn drop_saved_rows(&mut self) {
         for id in self.open_ids() {
             let Some(driver) = self.drivers.get_mut(&id) else {
@@ -295,8 +351,6 @@ impl Engine {
         }
     }
 
-    /// Shows `session_id`'s saved copy when it shows nothing yet. Returns the changes, for the
-    /// caller to publish or to send as part of a reset.
     pub(crate) fn restore_saved(&mut self, session_id: &str) -> Option<Applied> {
         let (cache, scope) = self.cached()?;
         let driver = self.drivers.get(session_id)?;
@@ -330,8 +384,6 @@ impl Engine {
         Some(applied)
     }
 
-    /// Tells the app when whether `session_id` is offline changed: it is while the whole
-    /// connection is, and while it shows its saved copy with its stream down.
     pub(crate) fn report_session_offline(&mut self, session_id: &str) {
         let connection_offline = self.saved.offline.is_some();
         let Some(driver) = self.drivers.get_mut(session_id) else {
@@ -348,7 +400,6 @@ impl Engine {
         });
     }
 
-    /// A session's stream changed state.
     pub(crate) fn saved_link(&mut self, session_id: &str, state: &ConnectionState) {
         let down = matches!(
             state,
@@ -362,7 +413,6 @@ impl Engine {
         self.report_session_offline(session_id);
     }
 
-    /// A hydration landed: the server's answer replaces the saved copy, on screen and on disk.
     pub(crate) fn saved_hydrated(&mut self, session_id: &str, snapshot: SessionSnapshot) {
         if let Some(driver) = self.drivers.get_mut(session_id) {
             driver.saved.session = Some(snapshot);
@@ -373,8 +423,6 @@ impl Engine {
         self.report_session_offline(session_id);
     }
 
-    /// Saves `session_id`'s copy: its last read snapshot, the history the sync holds and the
-    /// items the stream committed since.
     pub(crate) fn save_conversation(&mut self, session_id: &str) {
         let Some((cache, scope)) = self.cached() else {
             return;
@@ -395,13 +443,11 @@ impl Engine {
         cache.save_conversation(&scope, session_id, saved);
     }
 
-    /// The stream committed `event`'s item (an output or a consumed input): it is saved shortly.
     pub(crate) fn saved_streamed(&mut self, session_id: &str, event: &ServerStreamEvent) {
         let item = match event {
             ServerStreamEvent::OutputItemDone(done) => done.item.clone(),
             ServerStreamEvent::SessionInputConsumed(consumed) => match consumed.data.item() {
                 Ok(item) => item,
-                // The sync reports an input it cannot show; there is nothing of it to save.
                 Err(_) => return,
             },
             _ => return,
@@ -439,25 +485,22 @@ impl Engine {
         }));
     }
 
-    /// Saves `session_id`'s copy now when a save waits on a timer (the session closes).
     pub(crate) fn save_pending(&mut self, session_id: &str) {
-        let pending = self
+        if self
             .drivers
             .get(session_id)
-            .is_some_and(|driver| driver.saved.save_timer.is_some());
-        if pending {
+            .is_some_and(|driver| driver.saved.save_timer.is_some())
+        {
             self.save_conversation(session_id);
         }
     }
 
-    /// Saves every copy waiting on a timer now (the connection ends).
     fn flush_saves(&mut self) {
         for id in self.open_ids() {
             self.save_pending(&id);
         }
     }
 
-    /// Drops every save waiting on a timer (signing out, removing the server).
     fn cancel_saves(&mut self) {
         for driver in self.drivers.values_mut() {
             if let Some(timer) = driver.saved.save_timer.take() {
@@ -467,7 +510,48 @@ impl Engine {
         }
     }
 
-    /// A later page's rows join the saved list.
+    pub(crate) fn saved_list_reset(&mut self, mut rows: Vec<SessionListItem>) {
+        let Some((cache, scope)) = self.cached() else {
+            return;
+        };
+        let mut ids: BTreeSet<String> = rows.iter().map(|row| row.id.clone()).collect();
+        let folders: Vec<SessionListItem> = self
+            .list
+            .folders
+            .saved_rows()
+            .filter(|row| ids.insert(row.id.clone()))
+            .cloned()
+            .collect();
+        rows.extend(folders);
+        let viewer_id = match &self.phase {
+            ConnectionPhase::Connected { server } => Some(server.user_id.clone()),
+            _ => None,
+        };
+        let list = SavedSessionList {
+            saved_at_ms: self.host.unix_ms(),
+            rows,
+            projects: self.saved.projects.clone(),
+            viewer_id,
+        };
+        cache.save_list(&scope, list.clone());
+        self.saved.list = Some(list);
+    }
+
+    pub(crate) fn saved_projects(&mut self, projects: SavedProjects) {
+        if self.saved.projects.as_ref() == Some(&projects) {
+            return;
+        }
+        self.saved.projects = Some(projects);
+        let Some((cache, scope)) = self.cached() else {
+            return;
+        };
+        let Some(list) = self.saved.list.as_mut() else {
+            return;
+        };
+        list.projects.clone_from(&self.saved.projects);
+        cache.save_list(&scope, list.clone());
+    }
+
     pub(crate) fn saved_list_more(&mut self, rows: &[SessionListItem]) {
         let Some((cache, scope)) = self.cached() else {
             return;
@@ -481,7 +565,6 @@ impl Engine {
         cache.save_list(&scope, list.clone());
     }
 
-    /// Sessions were deleted or access to them lost: their rows and saved copies go.
     pub(crate) fn saved_list_removed(&mut self, ids: &[String]) {
         let Some((cache, scope)) = self.cached() else {
             return;
@@ -500,8 +583,7 @@ impl Engine {
         }
     }
 
-    /// Signing out: the account's saved copy is deleted, and nothing more is saved for it.
-    pub(crate) fn forget_saved_account(&mut self) {
+    fn forget_saved_account(&mut self) {
         self.cancel_saves();
         let scope = self.saved.scope.take();
         self.saved.list = None;
@@ -513,12 +595,10 @@ impl Engine {
         }
     }
 
-    /// The app removed a server: every account's saved copy of it is deleted.
-    pub(crate) fn forget_saved_server(&mut self, server_url: &str) {
+    fn forget_saved_server(&mut self, server_url: &str) {
         let Some(cache) = self.cache.clone() else {
             return;
         };
-        // A URL that does not normalize never named a saved copy.
         let Some(server) = cache::server_key(server_url) else {
             return;
         };

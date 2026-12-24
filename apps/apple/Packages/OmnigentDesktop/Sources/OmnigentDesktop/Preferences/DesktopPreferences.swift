@@ -1,8 +1,7 @@
 public import Foundation
 public import Observation
 
-/// User-chosen desktop settings, persisted in `UserDefaults`. The browser engine is not here:
-/// `OmnigentBrowser.BrowserPreferences` owns it, and the app injects its picker into Settings.
+/// User-chosen desktop settings, persisted in `UserDefaults`.
 @Observable
 public final class DesktopPreferences {
   enum Key {

@@ -16,7 +16,7 @@ public nonisolated struct NativeTableRowDiff: Equatable, Sendable {
   /// True when both snapshots have identical row identities in the same order.
   public var isEmpty: Bool { removed.isEmpty && inserted.isEmpty }
 
-  /// Computes a minimal diff using unique-ID LCS, falling back to `CollectionDifference` on duplicates.
+  /// Computes a minimal diff using unique-ID LCS.
   public init<ID: Hashable>(from old: [ID], to new: [ID]) {
     let shared = min(old.count, new.count)
     var first = 0

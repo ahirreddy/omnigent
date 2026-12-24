@@ -1,118 +1,68 @@
 //! Messages sent from outside the composer with their own files.
 
-use futures::executor::block_on;
-use serde_json::json;
-
-use super::SessionError;
-use super::test_support::{Reply, RouteTransport, body_json, cache_row, connected, live};
+use super::ClientCore;
+use super::SessionError::{self, Archived, EmptyMessage, HostOffline, ReadOnly};
+use super::test_support::{
+    RouteTransport, cache_row, connected, json_str, lines_after_connect, live, run,
+};
 use crate::attachments::UploadFile;
 
 const UPLOAD: &str = "/v1/sessions/conv_a/resources/files";
 const EVENTS: &str = "/v1/sessions/conv_a/events";
 
 fn transport() -> RouteTransport {
-    let transport = RouteTransport::local();
-    transport.ok(EVENTS, r#"{"queued":true}"#);
-    transport.respond(
-        Some("POST"),
-        UPLOAD,
-        None,
-        Reply::json(201, r#"{"id":"file_1","session_id":"conv_a"}"#),
-    );
-    transport
+    let http = RouteTransport::local();
+    let up = r#"{"id":"file_1","session_id":"conv_a"}"#;
+    http.ok(EVENTS, r#"{"queued":true}"#)
+        .on("POST", UPLOAD, 201, up);
+    http
 }
 
-fn screenshot() -> UploadFile {
-    UploadFile::new(
-        "design-element.png",
-        Some("image/png"),
-        b"\x89PNG-bytes".to_vec(),
-    )
-    .unwrap()
+fn pic() -> [UploadFile; 1] {
+    let b = b"\x89PNG-bytes".to_vec();
+    [UploadFile::new("design-element.png", Some("image/png"), b).unwrap()]
 }
 
-fn lines(core: &super::ClientCore<RouteTransport>) -> Vec<String> {
-    core.transport().lines().split_off(2)
+fn send(c: &ClientCore<RouteTransport>, t: &str, f: &[UploadFile]) -> Result<bool, SessionError> {
+    run(c.send_external_message("conv_a", t, f, "boundary")).map(|r| r.queued)
 }
 
 #[test]
-fn send_external_uploads_files_and_leaves_composer_untouched() {
+fn send_external_uploads_files_and_enforces_guards() {
     let core = live(transport());
     core.update_composer("conv_a", "still typing").unwrap();
-    let staged = core
-        .add_attachment(
-            "conv_a",
-            UploadFile::new("mine.txt", None, b"x".to_vec()).unwrap(),
-        )
-        .unwrap();
-    assert!(
-        block_on(core.send_external_message("conv_a", "Make it red", &[screenshot()], "boundary"))
-            .unwrap()
-            .queued
+    let mine = UploadFile::new("mine.txt", None, b"x".to_vec()).unwrap();
+    let staged = core.add_attachment("conv_a", mine).unwrap();
+    assert!(send(&core, "Make it red", &pic()).unwrap());
+    let posts = [format!("POST {UPLOAD}"), format!("POST {EVENTS}")];
+    let want = json_str(
+        r#"[{"type":"input_image","file_id":"file_1","filename":"design-element.png"},{"type":"input_text","text":"Make it red"}]"#,
     );
-    assert_eq!(
-        lines(&core),
-        [format!("POST {UPLOAD}"), format!("POST {EVENTS}")]
-    );
-    assert_eq!(
-        body_json(core.transport().writes().last().unwrap())["data"]["content"],
-        json!([
-            {"type": "input_image", "file_id": "file_1", "filename": "design-element.png"},
-            {"type": "input_text", "text": "Make it red"},
-        ])
-    );
+    assert_eq!(lines_after_connect(&core), posts);
+    assert_eq!(core.transport().last_body()["data"]["content"], want);
     assert_eq!(core.composer_text("conv_a").unwrap(), "still typing");
+    assert!(!core.is_send_blocked("conv_a").unwrap());
     assert_eq!(
         core.attachment_draft("conv_a").unwrap().items()[0].id(),
         staged
     );
-    assert!(!core.is_send_blocked("conv_a").unwrap());
-
     let idle = connected(transport());
-    block_on(idle.send_external_message("conv_a", "Words only", &[], "boundary")).unwrap();
-    assert_eq!(lines(&idle), [format!("POST {EVENTS}")]);
-}
-
-#[test]
-fn send_external_enforces_guards_and_stops_on_upload_or_host_failure() {
+    send(&idle, "Words only", &[]).unwrap();
+    assert_eq!(lines_after_connect(&idle), [format!("POST {EVENTS}")]);
     let core = live(transport());
-    assert_eq!(
-        block_on(core.send_external_message("conv_a", "  ", &[], "boundary")),
-        Err(SessionError::EmptyMessage)
-    );
-    cache_row(
-        &core,
-        r#"{"id":"conv_a","status":"idle","created_at":1,"permission_level":4,"archived":true}"#,
-    );
-    assert_eq!(
-        block_on(core.send_external_message("conv_a", "Hi", &[screenshot()], "boundary")),
-        Err(SessionError::Archived)
-    );
-    assert_eq!(lines(&core), Vec::<String>::new());
-
-    let denied = transport();
-    denied.respond(Some("POST"), UPLOAD, None, Reply::json(403, "{}"));
-    let core = live(denied);
-    assert_eq!(
-        block_on(core.send_external_message("conv_a", "Hi", &[screenshot()], "boundary")),
-        Err(SessionError::ReadOnly)
-    );
-    assert_eq!(lines(&core), [format!("POST {UPLOAD}")]);
-
-    let offline = transport();
-    offline.respond(
-        Some("POST"),
-        EVENTS,
-        None,
-        Reply::json(
-            503,
-            r#"{"error":{"code":"host_offline","message":"asleep"}}"#,
-        ),
-    );
-    let core = live(offline);
-    assert!(matches!(
-        block_on(core.send_external_message("conv_a", "Hi", &[screenshot()], "boundary")),
-        Err(SessionError::HostOffline { .. })
-    ));
-    assert!(!core.is_send_blocked("conv_a").unwrap());
+    assert_eq!(send(&core, "  ", &[]), Err(EmptyMessage));
+    let row =
+        r#"{"id":"conv_a","status":"idle","created_at":1,"permission_level":4,"archived":true}"#;
+    cache_row(&core, row);
+    assert_eq!(send(&core, "Hi", &pic()), Err(Archived));
+    assert_eq!(lines_after_connect(&core).len(), 0);
+    let denied = live(transport());
+    denied.transport().on("POST", UPLOAD, 403, "{}");
+    assert_eq!(send(&denied, "Hi", &pic()), Err(ReadOnly));
+    assert_eq!(lines_after_connect(&denied), [format!("POST {UPLOAD}")]);
+    let off = live(transport());
+    let body = r#"{"error":{"code":"host_offline","message":"asleep"}}"#;
+    off.transport().on("POST", EVENTS, 503, body);
+    assert!(matches!(send(&off, "Hi", &pic()), Err(HostOffline { .. })));
+    assert!(!off.is_send_blocked("conv_a").unwrap());
 }

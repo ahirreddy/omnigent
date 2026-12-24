@@ -4,8 +4,6 @@
   import OmnigentPlatform
   import UIKit
 
-  /// The phone splits its controls between a floating address pill and a bottom toolbar.
-  /// Regular-width tabs put all the controls on one row above the page.
   final class RemoteBrowserTouchLayout {
     private let store: RemoteBrowserStore
     private let showSessions: (@MainActor () -> Void)?
@@ -358,7 +356,6 @@
     }
   }
 
-  /// The interactive glass is confined to controls instead of covering the page's gestures.
   final class RemoteGlass: UIVisualEffectView {
     init(interactive: Bool = true) {
       let glass = UIGlassEffect(style: .regular)
@@ -385,7 +382,6 @@
     }
   }
 
-  /// Keeps the editing field mounted across page events so a redirect never disturbs the caret.
   final class RemoteAddressPill: UIView, UITextFieldDelegate {
     let menu = UIButton()
     var editingChanged: (() -> Void)?
@@ -534,7 +530,6 @@
     }
   }
 
-  /// The same buttons live in the phone toolbar or beside the address on iPad.
   final class RemoteTouchButtons {
     private let store: RemoteBrowserStore
     private let back = UIButton()
@@ -640,7 +635,6 @@
     }
   }
 
-  /// Safari's page menu, including the remote driver's control and viewport actions.
   struct RemotePageMenu {
     let store: RemoteBrowserStore
     let showSessions: (@MainActor () -> Void)?

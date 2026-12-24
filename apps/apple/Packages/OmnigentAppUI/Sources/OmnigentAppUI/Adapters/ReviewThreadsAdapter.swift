@@ -11,24 +11,28 @@ import OmnigentWorkspaceUI
   import UIKit
 #endif
 
-/// Places the open PR's review threads and local comments on its stacked diff, as the web's
-/// `reviewThreadAnnotations` and `PullRequestFileSection` do: a thread or comment on a line the
-/// diff shows sits under that line; one that is outdated, about the whole file, read at another
-/// revision, or outside the diff's hunks sits under its file's header. Earlier (outdated) ones
-/// show only once the file's "Show earlier comments" is on.
 enum ReviewThreadsAdapter {
-  /// What may be written on the diff.
   struct Permissions {
-    /// The provider takes new threads at the revision shown.
     var canCreate: Bool
-    /// The server keeps local comments for the agent.
     var canCommentLocally: Bool
-    /// The viewer may change the session.
     var canEdit: Bool
   }
-
-  /// The diff's annotations for `files`: threads, local comments, the new thread, and choosing
-  /// lines.
+  struct Placement {
+    let environment: NativeViewContext
+    let threads: [ReviewThread]
+    let localComments: [LocalReviewComment]
+    let matching: Bool
+    let draft: ReviewThreadDraft?
+    let newThread: PullRequestNewThreadState?
+    let replies: [String: String]
+    let permissions: Permissions
+    let caps: PullRequestCapabilities
+    let earlierShown: Set<String>
+    let actions: PullRequestReviewActions
+    let localActions: PullRequestLocalCommentActions
+    let isEarlier: @MainActor (LocalReviewComment) -> Bool
+    let viewer: String?
+  }
   static func annotations(
     _ panel: SessionPanelStore, files: [OmnigentWorkspaceUI.FileDiff], canEdit: Bool
   ) -> StackedDiffAnnotations {
@@ -36,9 +40,6 @@ enum ReviewThreadsAdapter {
       panel, files: files.map(StackedDiffFile.init(diff:)),
       permissions: permissions(panel, canEdit: canEdit))
   }
-
-  /// Who may write what on the open PR's diff, as the web's `threadContext.canCreate` and
-  /// `canCommentLocally`.
   static func permissions(_ panel: SessionPanelStore, canEdit: Bool) -> Permissions {
     let info = panel.detail.value
     let pullRequest = info?.pullRequest
@@ -55,8 +56,6 @@ enum ReviewThreadsAdapter {
       canEdit && panel.offersLocalComments && revision.head != nil && revision.base != nil
     return Permissions(canCreate: canCreate, canCommentLocally: local, canEdit: canEdit)
   }
-
-  /// The annotations for `files` with `permissions`.
   static func annotations(
     _ panel: SessionPanelStore, files: [StackedDiffFile], permissions: Permissions,
     in environment: NativeViewContext = .init()
@@ -78,26 +77,6 @@ enum ReviewThreadsAdapter {
     }
     return annotations
   }
-
-  /// What placing one file's threads and comments needs.
-  struct Placement {
-    let environment: NativeViewContext
-    let threads: [ReviewThread]
-    let localComments: [LocalReviewComment]
-    /// The threads were read at the revision the diff shows.
-    let matching: Bool
-    let draft: ReviewThreadDraft?
-    let newThread: PullRequestNewThreadState?
-    let replies: [String: String]
-    let permissions: Permissions
-    let caps: PullRequestCapabilities
-    let earlierShown: Set<String>
-    let actions: PullRequestReviewActions
-    let localActions: PullRequestLocalCommentActions
-    let isEarlier: @MainActor (LocalReviewComment) -> Bool
-    let viewer: String?
-  }
-
   static func placement(
     _ panel: SessionPanelStore, info: PullRequestInfo, permissions: Permissions,
     in environment: NativeViewContext = .init()
@@ -110,8 +89,7 @@ enum ReviewThreadsAdapter {
       localComments: panel.openLocalComments,
       matching: page.map {
         $0.headSha == pullRequest?.headSha && $0.baseSha == pullRequest?.baseSha
-      }
-        ?? false,
+      } ?? false,
       draft: panel.newReviewThread,
       newThread: panel.newReviewThread.map { newThreadState($0, panel, permissions) },
       replies: panel.reviewReplies, permissions: permissions, caps: info.capabilities,
@@ -120,8 +98,6 @@ enum ReviewThreadsAdapter {
       localActions: localActions(panel, canEdit: permissions.canEdit),
       isEarlier: { panel.isEarlier($0) }, viewer: panel.viewedScope?()?.user)
   }
-
-  /// Puts `file`'s threads and comments under their lines, or under its header.
   private static func place(
     _ file: StackedDiffFile, _ context: Placement, into annotations: inout StackedDiffAnnotations
   ) {
@@ -157,11 +133,9 @@ enum ReviewThreadsAdapter {
     }
     let draft = context.draft.flatMap { $0.path == file.path ? $0 : nil }
     let newAnchor = draft.map(newThreadAnchor)
-    let anchors = Set(placed.keys).union(placedLocal.keys).union(newAnchor.map { [$0] } ?? [])
-    for anchor in anchors {
+    for anchor in Set(placed.keys).union(placedLocal.keys).union(newAnchor.map { [$0] } ?? []) {
       annotations.lines[anchor] = PullRequestReviewThreadsView(
-        threads: placed[anchor] ?? [],
-        newThread: anchor == newAnchor ? context.newThread : nil,
+        threads: placed[anchor] ?? [], newThread: anchor == newAnchor ? context.newThread : nil,
         localComments: placedLocal[anchor] ?? [], actions: context.actions,
         localActions: context.localActions
       ).reviewSlot(in: context.environment)
@@ -173,11 +147,9 @@ enum ReviewThreadsAdapter {
       ).reviewSlot(in: context.environment)
     }
   }
-
   private static func newThreadAnchor(_ draft: ReviewThreadDraft) -> DiffLineAnchor {
     DiffLineAnchor(path: draft.path, side: draft.side == .left ? .old : .new, line: draft.end)
   }
-
   private static func newThreadState(
     _ draft: ReviewThreadDraft, _ panel: SessionPanelStore, _ permissions: Permissions
   ) -> PullRequestNewThreadState {
@@ -186,19 +158,16 @@ enum ReviewThreadsAdapter {
         old: draft.side == .left, start: draft.start, end: draft.end),
       body: draft.body,
       problem: draft.body.isEmpty ? nil : reviewCommentProblem(body: draft.body))
-    state.toAgent = draft.destination == .agent
-    state.offersProvider = permissions.canCreate
+    (state.toAgent, state.offersProvider) = (draft.destination == .agent, permissions.canCreate)
     state.offersAgent = permissions.canCommentLocally
     state.isStale = panel.newReviewThreadIsStale
     return state
   }
-
   private static func selection(_ draft: ReviewThreadDraft) -> DiffLineSelection {
     DiffLineSelection(
-      path: draft.path, side: draft.side == .left ? .old : .new, start: draft.start,
-      end: draft.end, hunk: draft.hunk)
+      path: draft.path, side: draft.side == .left ? .old : .new, start: draft.start, end: draft.end,
+      hunk: draft.hunk)
   }
-
   private static func actions(
     _ panel: SessionPanelStore, permissions: Permissions, caps: PullRequestCapabilities,
     in environment: NativeViewContext
@@ -211,10 +180,8 @@ enum ReviewThreadsAdapter {
     actions.resolution = { thread in
       guard permissions.canEdit, let action = panel.resolutionAction(thread) else { return nil }
       let button = ContentAction(
-        action == .resolve ? "Resolve conversation" : "Reopen conversation", in: environment
-      ) {
-        Task { await panel.setThreadResolution(action == .resolve, thread: thread) }
-      }
+        action == .resolve ? "Resolve conversation" : "Reopen conversation", in: environment,
+        action: asyncAction { await panel.setThreadResolution(action == .resolve, thread: thread) })
       button.isEnabled = environment.isEnabled && !panel.isPullRequestBusy
       return button
     }
@@ -224,28 +191,27 @@ enum ReviewThreadsAdapter {
       if permissions.canEdit && panel.canAddPendingReviewDraft {
         actions.stageTitle =
           panel.pendingReview.value?.review == nil ? "Start a review" : "Add to review"
-        actions.stage = { thread in Task { await panel.addPendingReviewDraft(thread: thread) } }
+        actions.stage = asyncAction { await panel.addPendingReviewDraft(thread: $0) }
       }
     }
     actions.account = panel.detail.value?.selectedAccount
     actions.providerName = panel.detail.value?.providerName ?? "GitHub"
-    actions.loadOlder = { id in Task { await panel.loadOlderReviewComments(id) } }
+    actions.loadOlder = asyncAction(panel.loadOlderReviewComments)
     guard permissions.canEdit else { return actions }
     if caps.reviewThreadReplies {
-      actions.setReply = { id, text in panel.setReviewReply(text, for: id) }
-      actions.reply = { id in Task { await panel.replyToReviewThread(id) } }
+      actions.setReply = { panel.setReviewReply($1, for: $0) }
+      actions.reply = asyncAction(panel.replyToReviewThread)
     }
     if permissions.canCreate || permissions.canCommentLocally || panel.newReviewThread != nil {
-      actions.setNewBody = { panel.setNewReviewThreadBody($0) }
-      actions.postNew = { Task { await panel.startReviewThread() } }
-      actions.cancelNew = { panel.cancelNewReviewThread() }
+      actions.setNewBody = panel.setNewReviewThreadBody
+      actions.postNew = asyncAction(panel.startReviewThread)
+      actions.cancelNew = panel.cancelNewReviewThread
     }
     if permissions.canCommentLocally {
       actions.setNewToAgent = { panel.setNewReviewThreadDestination($0 ? .agent : .github) }
     }
     return actions
   }
-
   private static func localActions(_ panel: SessionPanelStore, canEdit: Bool)
     -> PullRequestLocalCommentActions
   {
@@ -253,32 +219,11 @@ enum ReviewThreadsAdapter {
     actions.isBusy = panel.pendingEdit != nil
     guard canEdit else { return actions }
     actions.edit = { id, body, done in Task { done(await panel.editLocalComment(id, body: body)) } }
-    actions.delete = { id in Task { await panel.deleteLocalComment(id) } }
+    actions.delete = asyncAction(panel.deleteLocalComment)
     return actions
   }
-}
 
-extension PullRequestFileActionsView: PageContent {}
-extension PullRequestUnavailableCommentsView: PageContent {}
-extension PullRequestReviewThreadsView: PageContent {}
-
-extension PageContent {
-  func reviewSlot(in context: NativeViewContext) -> WorkspaceReviewSlot {
-    { reusable in
-      if let reusable {
-        self.update(reusable, in: context)
-        return reusable
-      }
-      return self.makeView(in: context)
-    }
-  }
-}
-
-// MARK: - States
-
-/// Where threads and local comments sit on a file's diff, and their cards' states.
-extension ReviewThreadsAdapter {
-  /// Where a thread sits, when the diff shows its line on its side.
+  // MARK: States & Suggestions
   static func anchor(
     _ thread: ReviewThread, in file: OmnigentWorkspaceUI.FileDiff, path: String? = nil
   ) -> DiffLineAnchor? {
@@ -287,37 +232,30 @@ extension ReviewThreadsAdapter {
     }
     return shown(line, old: side == .left, in: file, path: path ?? file.path)
   }
-
-  /// Where a local comment sits, when the diff shows its whole range on its side.
   static func anchor(
     _ comment: LocalReviewComment, in file: OmnigentWorkspaceUI.FileDiff, path: String
   ) -> DiffLineAnchor? {
     let old = comment.anchor.side == .left
     let start = comment.anchor.startLine ?? comment.anchor.line
     guard
-      let hunk = file.hunks.first(where: { hunk in shows(hunk, comment.anchor.line, old: old) }),
+      let hunk = file.hunks.first(where: { shows($0, comment.anchor.line, old: old) }),
       shows(hunk, start, old: old)
     else { return nil }
     return DiffLineAnchor(path: path, side: old ? .old : .new, line: comment.anchor.line)
   }
-
   private static func shown(
     _ line: UInt64, old: Bool, in file: OmnigentWorkspaceUI.FileDiff, path: String
   ) -> DiffLineAnchor? {
-    let isShown = file.hunks.contains { shows($0, line, old: old) }
-    return isShown ? DiffLineAnchor(path: path, side: old ? .old : .new, line: line) : nil
+    file.hunks.contains { shows($0, line, old: old) }
+      ? DiffLineAnchor(path: path, side: old ? .old : .new, line: line) : nil
   }
-
   private static func shows(_ hunk: OmnigentWorkspaceUI.DiffHunk, _ line: UInt64, old: Bool)
     -> Bool
   {
-    hunk.lines.contains { row in
-      old
-        ? row.kind != .added && row.oldNumber == line
-        : row.kind != .removed && row.newNumber == line
+    hunk.lines.contains {
+      old ? $0.kind != .added && $0.oldNumber == line : $0.kind != .removed && $0.newNumber == line
     }
   }
-
   static func threadState(
     _ thread: ReviewThread, reply: String?, canEdit: Bool, caps: PullRequestCapabilities
   ) -> PullRequestReviewThreadState {
@@ -325,11 +263,9 @@ extension ReviewThreadsAdapter {
       thread: thread, canReply: canEdit && caps.reviewThreadReplies && thread.canReply,
       reply: reply ?? "")
   }
-
   static func localState(
     _ comment: LocalReviewComment, earlier: Bool, context: Placement
   ) -> PullRequestLocalCommentState {
-    // Anyone who may edit the session edits a comment without an author (single-user mode).
     let own =
       context.permissions.canEdit && (comment.author == nil || comment.author == context.viewer)
     return PullRequestLocalCommentState(
@@ -337,10 +273,8 @@ extension ReviewThreadsAdapter {
       lineLabel: PullRequestLocalCommentState.lineLabel(
         old: comment.anchor.side == .left, start: comment.anchor.startLine,
         end: comment.anchor.line),
-      earlier: earlier, addressed: comment.status == "addressed", body: comment.body,
-      canEdit: own)
+      earlier: earlier, addressed: comment.status == "addressed", body: comment.body, canEdit: own)
   }
-
   static func withContext(
     _ state: PullRequestReviewThreadState, _ thread: ReviewThread
   ) -> PullRequestReviewThreadState {
@@ -348,15 +282,6 @@ extension ReviewThreadsAdapter {
     state.showsOriginalContext = !thread.diffHunk.isEmpty
     return state
   }
-}
-
-// MARK: - Suggestions
-
-/// The lines a review suggestion replaces, as the web's `reviewSuggestionSource`: the range in
-/// the diff on screen, or the comment's own snippet once the code moved on.
-extension ReviewThreadsAdapter {
-  /// The source for `thread`'s suggestions; `nil` when no comment suggests anything or the
-  /// lines can't be read whole.
   static func suggestionSource(_ thread: ReviewThread, file: OmnigentWorkspaceUI.FileDiff?)
     -> PullRequestSuggestionSource?
   {
@@ -379,11 +304,9 @@ extension ReviewThreadsAdapter {
     let patch = "diff --git a/review b/review\n--- a/review\n+++ b/review\n\(hunk)"
     guard let parsed = try? parseUnifiedDiff(patch: patch).first else { return nil }
     let lines = lines(in: WorkspaceMapping.fileDiff(parsed), old: old, from: start, to: end)
-    guard !lines.isEmpty else { return nil }
-    return PullRequestSuggestionSource(line: start, lines: lines, original: true)
+    return lines.isEmpty
+      ? nil : PullRequestSuggestionSource(line: start, lines: lines, original: true)
   }
-
-  /// Lines `start` through `end` of one side of `file`; none unless the diff holds them all.
   static func lines(
     in file: OmnigentWorkspaceUI.FileDiff, old: Bool, from start: UInt64, to end: UInt64
   ) -> [String] {
@@ -398,5 +321,19 @@ extension ReviewThreadsAdapter {
     }
     let lines = (start...end).compactMap { byNumber[$0] }
     return lines.count == Int(end - start + 1) ? lines : []
+  }
+}
+extension PullRequestFileActionsView: PageContent {}
+extension PullRequestUnavailableCommentsView: PageContent {}
+extension PullRequestReviewThreadsView: PageContent {}
+extension PageContent {
+  func reviewSlot(in context: NativeViewContext) -> WorkspaceReviewSlot {
+    { reusable in
+      if let reusable {
+        self.update(reusable, in: context)
+        return reusable
+      }
+      return self.makeView(in: context)
+    }
   }
 }

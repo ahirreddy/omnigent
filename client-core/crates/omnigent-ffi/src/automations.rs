@@ -1,6 +1,11 @@
-//! Automations (scheduled tasks) and their schedules. The rules are `omnigent_core::schedule`'s;
-//! the REST calls are `omnigent_core::automations`'.
+//! Automations, schedules, trigger templates, saved workflows, and server feature flags.
 
+use omnigent_core::automation_triggers as triggers_core;
+pub use omnigent_core::automation_triggers::{
+    TriggerCondition, TriggerConfig, TriggerConfigContext, TriggerFields, TriggerMessageBudget,
+    TriggerOperator, TriggerPollingTarget, TriggerPromptDisplay, TriggerPromptParts,
+    TriggerScopeOperator, TriggerSource, TriggerWorker, WorkerPlacement,
+};
 use omnigent_core::automations as core;
 pub use omnigent_core::automations::{
     Automation, AutomationDraft, AutomationFilter, AutomationGrant, AutomationRunStatus,
@@ -12,258 +17,157 @@ use omnigent_core::schedule as rules;
 pub use omnigent_core::schedule::{
     ScheduleEnd, ScheduleFrequency, ScheduleModel, SchedulePreset, Weekday,
 };
+use omnigent_core::session_journal as journal;
 use omnigent_core::workflows::automation_runs as run_steps;
 pub use omnigent_core::workflows::automation_runs::AutomationRunSteps;
+pub use omnigent_core::workflows::graph::{StepEdge, StepNode, StepsLayout};
+pub use omnigent_core::workflows::proposal::{
+    DescriptionEdit, DescriptionWrite, PlanProposal, SourcePosition,
+};
+pub use omnigent_core::workflows::runs::{PlanRunControl, RunState, RunStateKind};
+use omnigent_core::workflows::{self as wf_core, proposal, runs};
+pub use omnigent_core::workflows::{
+    RunProgress, RunSessionStatus, RunStarter, SavedWorkflow, SavedWorkflowRun, WorkflowDetail,
+    WorkflowPage, WorkflowRun, WorkflowRunPage,
+};
 
 use crate::client::ClientCore;
 use crate::errors::CoreError;
-use crate::macros::{map_struct, session_methods};
-use crate::session_journal::StepStatus;
-use crate::workflows::WorkflowRun;
+use crate::macros::{export_fns, ffi_records, map_struct, session_methods, struct_from};
+use crate::sessions::SiblingSessionDestinations;
+use crate::transcript::{JournalEntry, PlanStep, StepState, StepStatus, TaskAction};
 
-/// One UI feature default explicitly advertised by the server.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct UiFeatureDefault {
-    /// The feature key in the server's information response.
-    pub name: String,
-    /// The operator's default for this UI.
-    pub enabled: bool,
-}
-
-/// The top-level pages the server offers. Missing fields mean unsupported.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct ServerPages {
-    /// Device-local UI preferences available for this server.
-    #[uniffi(default)]
-    pub ui_feature_defaults: Vec<UiFeatureDefault>,
-    /// The Automations page.
-    pub automations: bool,
-    /// An automation can continue one session across runs.
-    pub automation_session_modes: bool,
-    /// The Usage page.
-    pub usage: bool,
-    /// Archiving can also remove a session's git worktree.
-    #[uniffi(default)]
-    pub archive_worktree_cleanup: bool,
-    /// Sessions can be shared with other users.
-    #[uniffi(default)]
-    pub sharing: bool,
-    /// A multi-user server turned sharing off: Share shows disabled with the reason.
-    #[uniffi(default)]
-    pub sharing_disabled: bool,
-    /// The server offers Gadgets.
-    #[uniffi(default)]
-    pub gadgets: bool,
-    /// Shared gadgets can reach this viewer.
-    #[uniffi(default)]
-    pub gadget_shared_list: bool,
-    /// Shared gadgets appear after this viewer opens their link.
-    #[uniffi(default)]
-    pub gadget_shared_from_opened: bool,
-    /// The Canvas page.
-    #[uniffi(default)]
-    pub canvas: bool,
-    /// Custom schedules, run-count endings and the run history page (`automations_v2`).
-    #[uniffi(default)]
-    pub automations_v2: bool,
-    /// An automation can file its sessions into a project.
-    #[uniffi(default)]
-    pub automation_projects: bool,
-    /// An automation can run in a new sandbox each time.
-    #[uniffi(default)]
-    pub managed_sandboxes: bool,
-    /// The Jira, Slack and GitHub trigger templates.
-    #[uniffi(default)]
-    pub automation_triggers: bool,
-    /// The caller can add nested agents to a session family (`sibling_sessions`).
-    #[uniffi(default)]
-    pub sibling_sessions: bool,
-    /// An owned session moves into another nest or out of its own (`session_nest_moves`).
-    #[uniffi(default)]
-    pub session_nest_moves: bool,
-    /// Where a nested agent may start (`sibling_session_destinations`). The core always sets
-    /// it; `nil` (a record built without it) reads as `.anyHost`.
-    #[uniffi(default)]
-    pub sibling_session_destinations: Option<crate::sessions::SiblingSessionDestinations>,
-    /// Agents post items to the caller's Inbox (`inbox_items_available`).
-    #[uniffi(default)]
-    pub inbox_items: bool,
-    /// The server marks a batch of unread suggestions in one operation.
-    #[uniffi(default)]
-    pub inbox_mark_all_read: bool,
-    /// The Inbox lists automation failures that made no session (`scheduled_task_inbox`).
-    #[uniffi(default)]
-    pub automation_inbox: bool,
-    /// Omni Advisor can post suggestions to the caller's Inbox (`proactive_agent_available`).
-    #[uniffi(default)]
-    pub advisor: bool,
-    /// The operator's branding, when it sets any.
-    #[uniffi(default)]
-    pub branding: Option<ServerBranding>,
-    /// A session can be opened to anyone with the link (`public_sharing_enabled`).
-    #[uniffi(default = true)]
-    pub public_sharing: bool,
-    /// Grants are Read only (`sharing_mode` `read_only` or `restricted_read_only`).
-    #[uniffi(default)]
-    pub sharing_read_only: bool,
-    /// Home and root folders are not shared (`sharing_mode` `restricted_read_only`).
-    #[uniffi(default)]
-    pub sharing_restricted: bool,
-    /// A public link may let anyone with it edit (`public_sharing_max_level` `edit`).
-    #[uniffi(default)]
-    pub public_edit: bool,
-    /// New project can start from a repository (`project_repository_creation`).
-    #[uniffi(default)]
-    pub project_repository_creation: bool,
-    /// A project opens its sessions board (`project_kanban`).
-    #[uniffi(default)]
-    pub project_kanban: bool,
-    /// A cost chip opens the session's overview, and agents show their costs
-    /// (`session_overview`).
-    #[uniffi(default)]
-    pub session_overview: bool,
-    /// Desktop onboarding reviews what a new host carries over (`import_review`).
-    #[uniffi(default)]
-    pub import_review: bool,
-    /// The Mac's system-wide shortcut opens a floating New Agent panel (`floating_composer`).
-    #[uniffi(default)]
-    pub floating_composer: bool,
-    /// A session's Terminal view splits into shell panes (`splittable_terminal_view_ui`).
-    #[uniffi(default)]
-    pub splittable_terminal_view: bool,
-    /// Hosts and continued sessions run schedules under an hour (`scheduled_task_subhour`).
-    #[uniffi(default)]
-    pub automation_subhour: bool,
-    /// The server supports fresh sandbox sessions at intervals shorter than an hour.
-    #[uniffi(default)]
-    pub automation_subhour_new_sandbox: bool,
-    /// Runs drop a trigger prompt's header before dispatch, so triggers save one.
-    #[uniffi(default)]
-    pub automation_trigger_headers: bool,
-    /// How often a trigger checks its service, in minutes.
-    #[uniffi(default = 10)]
-    pub automation_trigger_poll_minutes: u32,
-    /// The longest message the server delivers; 0 on older servers (8,000 characters).
-    #[uniffi(default)]
-    pub session_message_max_chars: u32,
-    /// Runs can start with MCP services.
-    #[uniffi(default)]
-    pub automation_mcp_services: bool,
-    /// An automation can start each run from a copy of a session.
-    #[uniffi(default)]
-    pub automation_source_sessions: bool,
-    /// Automations can be shared.
-    #[uniffi(default)]
-    pub automation_sharing: bool,
-    /// The Shared with me list.
-    #[uniffi(default)]
-    pub automation_shared_with_me: bool,
-    /// An automation can be copied under a new id.
-    #[uniffi(default)]
-    pub automation_clone: bool,
-    /// Agent-created automations take the zone the apps record for the caller.
-    #[uniffi(default)]
-    pub automation_default_timezone: bool,
-    /// The PRs each run created or worked on.
-    #[uniffi(default)]
-    pub automation_run_pull_requests: bool,
-    /// Every native harness takes a permission mode.
-    #[uniffi(default)]
-    pub automation_harness_settings: bool,
-    /// Modes that skip approval are accepted.
-    #[uniffi(default)]
-    pub automation_approval_skipping_modes: bool,
-    /// A trigger's workers can take a permission mode.
-    #[uniffi(default)]
-    pub session_create_permission_modes: bool,
-    /// Saved workflows, their pages and Run a workflow (`features.workflows` and `workflows`).
-    #[uniffi(default)]
-    pub workflows: bool,
-    /// A workflow can be shared, and the Workflows page lists those shared with the caller.
-    #[uniffi(default)]
-    pub workflow_sharing: bool,
-    /// A trigger's workers can start as runs of the saved workflow their instructions run.
-    #[uniffi(default)]
-    pub session_create_workflow_id: bool,
-    /// Schedules accept a saved workflow and its run details as structured fields.
-    #[uniffi(default)]
-    pub scheduled_task_workflow_id: bool,
-    /// The server keeps each viewer's mute to themselves, so Mute is offered (`session_mute`).
-    #[uniffi(default)]
-    pub session_mute: bool,
-    /// The server reports which projects the viewer muted.
-    #[uniffi(default)]
-    pub project_mute: bool,
-    /// Desktop grids of independent sessions are offered.
-    #[uniffi(default)]
-    pub session_grids: bool,
-    /// The sidebar offers device-local named views and filters.
-    pub sidebar_saved_views: bool,
-}
-
-/// One run in an automation's history.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct AutomationRun {
-    /// Id.
-    pub id: String,
-    /// What it did.
-    pub status: AutomationRunStatus,
-    /// `Queued`, `Starting` or `Running` while it has not finished.
-    pub in_flight_label: Option<String>,
-    /// When it fired, else when it was due, Unix seconds.
-    pub started_at: i64,
-    /// How long it ran (`1m 42s`), once it finished.
-    pub duration: Option<String>,
-    /// The session it started or continued.
-    pub session_id: Option<String>,
-    /// Where it stopped (`Host`).
-    pub failure_stage: Option<String>,
-    /// Why it did not succeed.
-    pub failure_reason: Option<String>,
-    /// Its session has news the caller has not seen.
-    pub unread: bool,
-    /// "Session cost $1.23".
-    #[uniffi(default)]
-    pub session_cost: Option<String>,
-    /// Its session waits on an approval or a question.
-    #[uniffi(default)]
-    pub needs_approval: bool,
-    /// The server's description of the failure.
-    #[uniffi(default)]
-    pub error_detail: Option<String>,
-    /// It succeeded but its session is still working.
-    #[uniffi(default)]
-    pub session_running: bool,
-}
-
-/// One PR a run created or worked on.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct RunPullRequest {
-    /// Its page.
-    pub url: String,
-    /// `owner/repo`.
-    pub repository: String,
-    /// `#212`.
-    pub number: String,
-    /// Title, when known.
-    pub title: Option<String>,
-    /// Its state.
-    pub status: RunPullRequestStatus,
-    /// "Open", "Closed without merging".
-    pub status_label: String,
-    /// The run opened it, rather than worked on it.
-    pub created_by_run: bool,
-}
-
-/// The PRs one run created or worked on.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct RunPullRequests {
-    /// The run.
-    pub run_id: String,
-    /// Its PRs.
-    pub pull_requests: Vec<RunPullRequest>,
-    /// "PR #212 merged", "PRs: 2 merged, 1 closed".
-    pub summary: String,
+ffi_records! {
+    /// One UI feature default advertised by the server.
+    pub struct UiFeatureDefault { name: String, enabled: bool }
+    /// Top-level pages and capabilities offered by the server.
+    pub struct ServerPages {
+        #[uniffi(default)] ui_feature_defaults: Vec<UiFeatureDefault>,
+        automations: bool, automation_session_modes: bool, usage: bool,
+        #[uniffi(default)] archive_worktree_cleanup: bool,
+        #[uniffi(default)] sharing: bool,
+        #[uniffi(default)] sharing_disabled: bool,
+        #[uniffi(default)] gadgets: bool,
+        #[uniffi(default)] gadget_shared_list: bool,
+        #[uniffi(default)] gadget_shared_from_opened: bool,
+        #[uniffi(default)] canvas: bool,
+        #[uniffi(default)] automations_v2: bool,
+        #[uniffi(default)] automation_projects: bool,
+        #[uniffi(default)] managed_sandboxes: bool,
+        #[uniffi(default)] automation_triggers: bool,
+        #[uniffi(default)] sibling_sessions: bool,
+        #[uniffi(default)] session_nest_moves: bool,
+        #[uniffi(default)] sibling_session_destinations: Option<SiblingSessionDestinations>,
+        #[uniffi(default)] inbox_items: bool,
+        #[uniffi(default)] inbox_mark_all_read: bool,
+        #[uniffi(default)] automation_inbox: bool,
+        #[uniffi(default)] advisor: bool,
+        #[uniffi(default)] branding: Option<ServerBranding>,
+        #[uniffi(default = true)] public_sharing: bool,
+        #[uniffi(default)] sharing_read_only: bool,
+        #[uniffi(default)] sharing_restricted: bool,
+        #[uniffi(default)] public_edit: bool,
+        #[uniffi(default)] project_repository_creation: bool,
+        #[uniffi(default)] project_kanban: bool,
+        #[uniffi(default)] session_overview: bool,
+        #[uniffi(default)] import_review: bool,
+        #[uniffi(default)] floating_composer: bool,
+        #[uniffi(default)] splittable_terminal_view: bool,
+        #[uniffi(default)] automation_subhour: bool,
+        #[uniffi(default)] automation_subhour_new_sandbox: bool,
+        #[uniffi(default)] automation_trigger_headers: bool,
+        #[uniffi(default = 10)] automation_trigger_poll_minutes: u32,
+        #[uniffi(default)] session_message_max_chars: u32,
+        #[uniffi(default)] automation_mcp_services: bool,
+        #[uniffi(default)] automation_source_sessions: bool,
+        #[uniffi(default)] automation_sharing: bool,
+        #[uniffi(default)] automation_shared_with_me: bool,
+        #[uniffi(default)] automation_clone: bool,
+        #[uniffi(default)] automation_default_timezone: bool,
+        #[uniffi(default)] automation_run_pull_requests: bool,
+        #[uniffi(default)] automation_harness_settings: bool,
+        #[uniffi(default)] automation_approval_skipping_modes: bool,
+        #[uniffi(default)] session_create_permission_modes: bool,
+        #[uniffi(default)] workflows: bool,
+        #[uniffi(default)] workflow_sharing: bool,
+        #[uniffi(default)] session_create_workflow_id: bool,
+        #[uniffi(default)] scheduled_task_workflow_id: bool,
+        #[uniffi(default)] session_mute: bool,
+        #[uniffi(default)] project_mute: bool,
+        #[uniffi(default)] session_grids: bool,
+        sidebar_saved_views: bool,
+    }
+    /// One run in an automation's history.
+    pub struct AutomationRun {
+        id: String, status: AutomationRunStatus, in_flight_label: Option<String>,
+        started_at: i64, duration: Option<String>, session_id: Option<String>,
+        failure_stage: Option<String>, failure_reason: Option<String>, unread: bool,
+        #[uniffi(default)] session_cost: Option<String>,
+        #[uniffi(default)] needs_approval: bool,
+        #[uniffi(default)] error_detail: Option<String>,
+        #[uniffi(default)] session_running: bool,
+    }
+    /// One pull request created or updated by an automation run.
+    pub struct RunPullRequest {
+        url: String, repository: String, number: String, title: Option<String>,
+        status: RunPullRequestStatus, status_label: String, created_by_run: bool,
+    }
+    /// Pull requests associated with one automation run.
+    pub struct RunPullRequests {
+        run_id: String, pull_requests: Vec<RunPullRequest>, summary: String,
+    }
+    /// Constraints governing minimum schedule interval.
+    [Clone, Copy, PartialEq, Eq, Hash]
+    pub struct ScheduleLimits {
+        subhour_supported: bool, continues_session: bool, on_connected_host: bool,
+        #[uniffi(default)] new_sandbox_subhour_supported: bool,
+    }
+    /// Latest status text written by an automation run's agent.
+    pub struct RunStatusText { status: StepStatus, label: String, text: String }
+    /// Inline target parameter for a trigger event.
+    pub struct TriggerEventTarget {
+        word: String, label: String, placeholder: String, hint: Option<String>, required: bool,
+    }
+    /// One event offered by a trigger template.
+    pub struct TriggerEvent {
+        id: String, label: String, author_action: String,
+        #[uniffi(default)] scope_label: String,
+        #[uniffi(default)] scope_placeholder: String,
+        #[uniffi(default)] scope_prefix: String,
+        #[uniffi(default)] scope_is_group: bool,
+        #[uniffi(default)] hidden_fields: Vec<String>,
+        #[uniffi(default)] target: Option<TriggerEventTarget>,
+        #[uniffi(default)] description: String,
+    }
+    /// Operator option for a trigger condition field.
+    pub struct TriggerOperatorChoice {
+        operator: TriggerOperator, label: String, is_valueless: bool,
+    }
+    /// Scope operator option for a trigger template.
+    pub struct TriggerScopeOperatorChoice { operator: TriggerScopeOperator, label: String }
+    /// Condition field offered by a trigger template.
+    pub struct TriggerConditionField {
+        id: String, label: String, operators: Vec<TriggerOperatorChoice>,
+        placeholder: String,
+        #[uniffi(default)] name_placeholder: Option<String>,
+    }
+    /// Editor template for one trigger source.
+    pub struct TriggerTemplate {
+        source: TriggerSource, title: String,
+        #[uniffi(default)] description: String,
+        name: String, events: Vec<TriggerEvent>, scope_label: String, scope_placeholder: String,
+        #[uniffi(default)] scope_operators: Vec<TriggerScopeOperatorChoice>,
+        fields: Vec<TriggerConditionField>, instructions_placeholder: String,
+        link_back_label: String, item_plural: String, tools_example: String, service_name: String,
+    }
+    /// One step in a workflow run's strip and graph.
+    pub struct RunStep {
+        id: String, number: u32, name: String, state: StepState, goal: Option<String>,
+        action: Option<TaskAction>, action_title: Option<String>,
+    }
+    /// Availability of workflow run and save skills.
+    [Clone, Copy, PartialEq, Eq, Hash]
+    pub struct WorkflowSkills { runs: bool, saves: bool }
 }
 
 impl From<core::RunPullRequests> for RunPullRequests {
@@ -288,70 +192,13 @@ impl From<core::RunPullRequests> for RunPullRequests {
     }
 }
 
-impl From<core::AutomationRun> for AutomationRun {
-    fn from(run: core::AutomationRun) -> Self {
-        let in_flight_label = run.status.in_flight_label().map(str::to_owned);
-        map_struct!(run => Self {
-            same: [
-                id, status, started_at, duration, session_id, failure_stage, failure_reason,
-                unread, session_cost, needs_approval, error_detail, session_running,
-            ],
-            set: { in_flight_label: in_flight_label },
-        })
-    }
-}
-
-/// Why an automation's offered Share shows disabled, or `None` while it works: sharing off
-/// wins over a legacy automation the server can't keep grants for, which `can_clone` offers to
-/// copy and share instead.
-#[must_use]
-#[uniffi::export]
-pub fn automation_share_disabled_reason(
-    sharing_disabled: bool,
-    shareable: bool,
-    can_clone: bool,
-) -> Option<String> {
-    core::automation_share_disabled_reason(sharing_disabled, shareable, can_clone)
-        .map(str::to_owned)
-}
-
-/// The note after a clone: the copy is paused like the original, its schedule has no runs
-/// left, or both now run.
-#[must_use]
-#[uniffi::export]
-pub fn automation_clone_message(clone: Automation) -> String {
-    core::automation_clone_message(&clone).to_owned()
-}
-
-/// Why the cost limit typed into the editor can't be saved, or `None`.
-#[must_use]
-#[uniffi::export]
-pub fn cost_limit_problem(text: String) -> Option<String> {
-    core::parse_cost_limit(&text).err()
-}
-
-/// A cost limit as the page shows it: `$5.00`, or "No limit" for `None` or unreadable text.
-#[must_use]
-#[uniffi::export]
-pub fn describe_cost_limit(max_cost_usd: Option<String>) -> String {
-    max_cost_usd
-        .and_then(|text| text.parse::<f64>().ok())
-        .map_or_else(|| "No limit".to_owned(), core::format_cost_usd)
-}
-
-/// What decides how short a minute schedule may be.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct ScheduleLimits {
-    /// The server runs schedules under an hour (`scheduled_task_subhour`).
-    pub subhour_supported: bool,
-    /// Every run continues one session.
-    pub continues_session: bool,
-    /// Runs go to a connected host rather than a new sandbox.
-    pub on_connected_host: bool,
-    /// The subhour capability also covers runs in a new sandbox.
-    #[uniffi(default)]
-    pub new_sandbox_subhour_supported: bool,
-}
+struct_from!(core::AutomationRun => AutomationRun {
+    same: [
+        id, status, started_at, duration, session_id, failure_stage, failure_reason,
+        unread, session_cost, needs_approval, error_detail, session_running,
+    ],
+    pre(run): { in_flight_label: run.status.in_flight_label().map(str::to_owned) },
+});
 
 impl From<ScheduleLimits> for rules::ScheduleLimits {
     fn from(limits: ScheduleLimits) -> Self {
@@ -363,129 +210,277 @@ impl From<ScheduleLimits> for rules::ScheduleLimits {
     }
 }
 
-/// Why the editor cannot save `model`, or `None`. `now` is Unix seconds; an unchanged schedule
-/// may keep an end in the past; `limits` bound minute intervals.
-#[must_use]
-#[uniffi::export]
-pub fn validate_schedule(
-    model: ScheduleModel,
-    now: i64,
-    allow_past_end: bool,
-    limits: ScheduleLimits,
-) -> Option<String> {
-    rules::validate_schedule(&model, now, allow_past_end, limits.into())
+fn trigger_event_record(
+    source: TriggerSource,
+    event: &triggers_core::TriggerEvent,
+) -> TriggerEvent {
+    let scope = triggers_core::trigger_scope(source, event.id);
+    TriggerEvent {
+        id: event.id.to_owned(),
+        label: event.label.to_owned(),
+        author_action: event.author_action.to_owned(),
+        scope_label: scope.label.to_owned(),
+        scope_placeholder: scope.placeholder.to_owned(),
+        scope_prefix: scope.prefix.to_owned(),
+        scope_is_group: scope.is_group,
+        hidden_fields: event.hidden_fields.iter().map(|&f| f.to_owned()).collect(),
+        target: event.target.as_ref().map(|target| TriggerEventTarget {
+            word: target.word.to_owned(),
+            label: target.label.to_owned(),
+            placeholder: target.placeholder.to_owned(),
+            hint: target.hint.map(str::to_owned),
+            required: target.required,
+        }),
+        description: triggers_core::trigger_event_description(source, event.id),
+    }
 }
 
-/// The smallest interval `frequency` allows: 1, or 10 or 60 minutes.
-#[must_use]
-#[uniffi::export]
-pub fn minimum_schedule_interval(frequency: ScheduleFrequency, limits: ScheduleLimits) -> u16 {
-    rules::minimum_schedule_interval(frequency, limits.into())
+export_fns! {
+    /// Returns why sharing an automation is disabled, if applicable.
+    fn automation_share_disabled_reason(
+        sharing_disabled: bool,
+        shareable: bool,
+        can_clone: bool,
+    ) -> Option<String> => core::automation_share_disabled_reason(sharing_disabled, shareable, can_clone)
+        .map(str::to_owned);
+    /// Returns the post-clone status message for `clone`.
+    fn automation_clone_message(clone: Automation) -> String
+        => core::automation_clone_message(&clone).to_owned();
+    /// Returns why a cost limit input cannot be saved, if invalid.
+    fn cost_limit_problem(text: String) -> Option<String> => core::parse_cost_limit(&text).err();
+    /// Formats a cost limit for display.
+    fn describe_cost_limit(max_cost_usd: Option<String>) -> String => max_cost_usd
+        .and_then(|text| text.parse::<f64>().ok())
+        .map_or_else(|| "No limit".to_owned(), core::format_cost_usd);
+    /// Validates `model` against `now` and `limits`.
+    fn validate_schedule(
+        model: ScheduleModel,
+        now: i64,
+        allow_past_end: bool,
+        limits: ScheduleLimits,
+    ) -> Option<String> => rules::validate_schedule(&model, now, allow_past_end, limits.into());
+    /// Returns the smallest allowed interval for `frequency`.
+    fn minimum_schedule_interval(frequency: ScheduleFrequency, limits: ScheduleLimits) -> u16
+        => rules::minimum_schedule_interval(frequency, limits.into());
+    /// Returns the default daily schedule model.
+    fn default_schedule_model() -> ScheduleModel => ScheduleModel::default();
+    /// Returns the newest status text written by an automation run's agent.
+    fn automation_run_status_text(steps: AutomationRunSteps) -> Option<RunStatusText> => {
+        run_steps::latest_status_text(&steps.statuses).map(|found| RunStatusText {
+            status: found.status,
+            label: found.status.label().to_owned(),
+            text: found.text,
+        })
+    };
+    /// Returns whether an automation run supports task controls.
+    fn automation_run_takes_actions(steps: AutomationRunSteps) -> bool => steps.takes_actions();
+    /// Converts automation run steps into a `WorkflowRun`.
+    fn automation_run_workflow_run(
+        steps: AutomationRunSteps,
+        session_id: String,
+        started_at: i64,
+        session_working: bool,
+    ) -> WorkflowRun => steps.as_workflow_run(&session_id, started_at, session_working);
 }
 
-/// The editor's default schedule: every day at 9:00 AM.
-#[must_use]
-#[uniffi::export]
-pub fn default_schedule_model() -> ScheduleModel {
-    ScheduleModel::default()
+export_fns! {
+    /// Lists trigger sources in gallery order.
+    fn trigger_sources() -> Vec<TriggerSource> => TriggerSource::ALL.to_vec();
+    /// Builds the editor template for `source`.
+    fn trigger_template(source: TriggerSource) -> TriggerTemplate => {
+        let template = triggers_core::trigger_template(source);
+        TriggerTemplate {
+            source,
+            title: template.title.to_owned(),
+            description: template.description.to_owned(),
+            name: template.name.to_owned(),
+            events: template.events.iter().map(|e| trigger_event_record(source, e)).collect(),
+            scope_label: template.scope_label.to_owned(),
+            scope_placeholder: template.scope_placeholder.to_owned(),
+            scope_operators: template.scope_operators.iter().map(|&operator| TriggerScopeOperatorChoice {
+                operator,
+                label: operator.label().to_owned(),
+            }).collect(),
+            fields: template.fields.iter().map(|field| TriggerConditionField {
+                id: field.id.to_owned(),
+                label: field.label.to_owned(),
+                operators: field.operators.iter().map(|&operator| TriggerOperatorChoice {
+                    operator,
+                    label: field.operator_label(operator).to_owned(),
+                    is_valueless: operator.is_valueless(),
+                }).collect(),
+                placeholder: field.placeholder.to_owned(),
+                name_placeholder: field.name_placeholder.map(str::to_owned),
+            }).collect(),
+            instructions_placeholder: template.instructions_placeholder.to_owned(),
+            link_back_label: template.link_back_label.to_owned(),
+            item_plural: template.item_plural.to_owned(),
+            tools_example: template.tools_example.to_owned(),
+            service_name: source.service_name().to_owned(),
+        }
+    };
+    /// Returns the session link placeholder carried by triggers.
+    fn trigger_session_link_placeholder() -> String
+        => triggers_core::SESSION_LINK_ID_PLACEHOLDER.to_owned();
+    /// Strips the saved header line from a trigger prompt.
+    fn strip_trigger_header(prompt: String) -> String
+        => triggers_core::strip_trigger_header(&prompt).to_owned();
+    /// Recombines user instructions with a trigger system prompt.
+    fn combine_trigger_prompt(user_prompt: String, system_prompt: Option<String>) -> String
+        => triggers_core::combine_trigger_prompt(&user_prompt, system_prompt.as_deref());
+    /// Computes step rows and available actions for a workflow run.
+    fn workflow_run_steps(
+        run: WorkflowRun,
+        session_working: bool,
+        stopping: bool,
+        owned: bool,
+    ) -> Vec<RunStep> => runs::run_step_actions(&run, session_working, stopping, owned)
+        .into_iter()
+        .zip(1_u32..)
+        .map(|((item, action), number)| RunStep {
+            id: item.step.id,
+            number,
+            name: item.step.name,
+            state: item.state,
+            goal: item.step.goal,
+            action,
+            action_title: action.map(|action| action.title().to_owned()),
+        })
+        .collect();
+    /// Returns the starter session shown for a workflow run.
+    fn workflow_run_starter_shown(
+        run: WorkflowRun,
+        parent_session_id: Option<String>,
+    ) -> Option<RunStarter> => runs::run_starter_shown(&run, parent_session_id.as_deref());
+    /// Computes the plan run control from journal entries.
+    fn plan_run_control(
+        entries: Vec<JournalEntry>,
+        session_working: bool,
+        awaiting_user: bool,
+        stopping: bool,
+    ) -> Option<PlanRunControl> => {
+        let plan = journal::current_plan(&entries)?;
+        let progress = journal::tasks::step_progress(&plan.steps, &entries, session_working, awaiting_user);
+        let revision = journal::plan_graph_revision(&entries);
+        runs::plan_run_control(&progress, &entries, session_working, revision.as_ref(), stopping)
+    };
+    /// Returns the current plan's steps from `entries`.
+    fn journal_plan_steps(entries: Vec<JournalEntry>) -> Vec<PlanStep>
+        => journal::current_plan(&entries).map(|plan| plan.steps.clone()).unwrap_or_default();
+    /// Resolves what saving a workflow description draft does.
+    fn workflow_description_edit(
+        draft: String,
+        current: String,
+        proposed: Option<String>,
+    ) -> DescriptionEdit => proposal::description_edit(&draft, &current, proposed.as_deref());
+    /// Returns the skill invocation prefix for `harness`.
+    fn skill_invocation_prefix(harness: Option<String>) -> String
+        => omnigent_core::slash::skill_invocation_prefix(harness.as_deref()).to_owned();
+    /// Detects workflow run and save skills in `skill_names`.
+    fn workflow_skills(skill_names: Vec<String>) -> WorkflowSkills => WorkflowSkills {
+        runs: skill_names.iter().any(|name| name == wf_core::WORKFLOW_SKILL),
+        saves: skill_names.iter().any(|name| name == wf_core::SAVE_WORKFLOW_SKILL),
+    };
 }
 
 session_methods! {
-    /// A branding logo's bytes, by the path the server's branding gave.
-    async fn branding_logo(path: String) -> Vec<u8> => |s| s.branding_logo(&path);
-    /// One page of the automations other users shared with the caller, after `after`.
-    async fn shared_automations(after: Option<String>) -> SharedAutomationsPage
-        => |s| s.shared_automations(after.as_deref());
-    /// The PRs the newest runs of automation `id` created or worked on.
-    async fn automation_run_pull_requests(id: String) -> Vec<RunPullRequests>
-        => vec |s| s.automation_run_pull_requests(&id);
-    /// Everyone automation `id` is shared with; only its owner may list them.
-    async fn automation_grants(id: String) -> Vec<AutomationGrant> => |s| s.automation_grants(&id);
-    /// Shares automation `id` with `user_id` at read access. Never retried.
-    async fn grant_automation_access(id: String, user_id: String) -> ()
-        => |s| s.grant_automation_access(&id, &user_id);
-    /// Stops sharing automation `id` with `user_id`. Never retried.
-    async fn revoke_automation_access(id: String, user_id: String) -> ()
-        => |s| s.revoke_automation_access(&id, &user_id);
-    /// The hosts that deliver long session messages, for a trigger's message budget.
-    async fn long_message_hosts() -> Vec<String> => |s| s.long_message_hosts();
-    /// The caller's automations.
-    async fn automations() -> Vec<Automation> => |s| s.automations();
-    /// Creates an automation.
-    async fn create_automation(draft: AutomationDraft) -> Automation
-        => |s| s.create_automation(&draft);
-    /// Saves the edits of `saved`, sending only what changed.
-    async fn update_automation(saved: Automation, draft: AutomationDraft) -> Automation
-        => |s| s.update_automation(&saved, &draft);
-    /// An automation's runs, newest first.
-    async fn automation_runs(id: String) -> Vec<AutomationRun> => vec |s| s.automation_runs(&id);
-    /// Pauses or resumes an automation.
-    async fn set_automation_paused(id: String, paused: bool) -> Automation
-        => |s| s.set_automation_paused(&id, paused);
-    /// Starts a run now.
-    async fn run_automation(id: String) -> () => |s| s.run_automation(&id);
-    /// Starts a run now and returns its id; `nil` from servers that don't say.
-    async fn start_automation_run(id: String) -> Option<String> => |s| s.start_automation_run(&id);
-    /// Deletes an automation; its sessions stay.
-    async fn delete_automation(id: String) -> () => |s| s.delete_automation(&id);
-    /// Deletes the automation that runs from a session about to be deleted.
-    async fn delete_source_automation(id: String) -> () => |s| s.delete_source_automation(&id);
-    /// Records this device's IANA time zone as the one agent-created automations run in.
-    async fn report_automation_timezone(timezone: String) -> ()
-        => |s| s.report_automation_timezone(&timezone);
-    /// The plans the newest runs of automation `id` follow; a viewer gets none.
-    async fn automation_run_steps(id: String) -> Vec<AutomationRunSteps>
-        => |s| s.automation_run_steps(&id);
+    /// Reads branding logo bytes from `path`.
+    fwd branding_logo(path: String = r) -> Vec<u8>;
+    /// Lists a page of automations shared with the caller.
+    fwd shared_automations(after: Option<String> = d) -> SharedAutomationsPage;
+    /// Lists pull requests from the newest runs of automation `id`.
+    fwd automation_run_pull_requests(id: String = r) -> Vec<RunPullRequests> => vec;
+    /// Lists access grants for automation `id`.
+    fwd automation_grants(id: String = r) -> Vec<AutomationGrant>;
+    /// Grants `user_id` read access to automation `id`.
+    fwd grant_automation_access(id: String = r, user_id: String = r) -> ();
+    /// Revokes `user_id`'s access to automation `id`.
+    fwd revoke_automation_access(id: String = r, user_id: String = r) -> ();
+    /// Lists hosts that support long session messages.
+    fwd long_message_hosts() -> Vec<String>;
+    /// Lists the caller's automations.
+    fwd automations() -> Vec<Automation>;
+    /// Creates an automation from `draft`.
+    fwd create_automation(draft: AutomationDraft = r) -> Automation;
+    /// Updates `saved` with changes from `draft`.
+    fwd update_automation(saved: Automation = r, draft: AutomationDraft = r) -> Automation;
+    /// Lists runs for automation `id`.
+    fwd automation_runs(id: String = r) -> Vec<AutomationRun> => vec;
+    /// Pauses or resumes automation `id`.
+    fwd set_automation_paused(id: String = r, paused: bool) -> Automation;
+    /// Triggers an immediate run of automation `id`.
+    fwd run_automation(id: String = r) -> ();
+    /// Triggers a run of automation `id` and returns its run id if reported.
+    fwd start_automation_run(id: String = r) -> Option<String>;
+    /// Deletes automation `id`.
+    fwd delete_automation(id: String = r) -> ();
+    /// Deletes the automation sourcing a session.
+    fwd delete_source_automation(id: String = r) -> ();
+    /// Reports the device's IANA time zone for agent-created automations.
+    fwd report_automation_timezone(timezone: String = r) -> ();
+    /// Reads plan steps for the newest runs of automation `id`.
+    fwd automation_run_steps(id: String = r) -> Vec<AutomationRunSteps>;
 }
 
-/// What a run's agent last wrote about its work.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct RunStatusText {
-    /// The status it wrote.
-    pub status: StepStatus,
-    /// The status's label: "Done", "Waiting for you".
-    pub label: String,
-    /// Its words, e.g. "Opened 2 PRs".
-    pub text: String,
-}
-
-/// The newest status words a run's agent wrote; `nil` when none gave any.
-#[uniffi::export]
-#[must_use]
-pub fn automation_run_status_text(steps: AutomationRunSteps) -> Option<RunStatusText> {
-    run_steps::latest_status_text(&steps.statuses).map(|found| RunStatusText {
-        status: found.status,
-        label: found.status.label().to_owned(),
-        text: found.text,
-    })
-}
-
-/// Whether the run stops, continues or acts on its tasks.
-#[uniffi::export]
-#[must_use]
-pub fn automation_run_takes_actions(steps: AutomationRunSteps) -> bool {
-    steps.takes_actions()
-}
-
-/// The run as a workflow run of `session_id`, for its strip, graph and plan control.
-#[uniffi::export]
-#[must_use]
-pub fn automation_run_workflow_run(
-    steps: AutomationRunSteps,
-    session_id: String,
-    started_at: i64,
-    session_working: bool,
-) -> WorkflowRun {
-    steps.as_workflow_run(&session_id, started_at, session_working)
+session_methods! {
+    /// Lists a page of the caller's saved workflows.
+    fwd workflows(after: Option<String> = d) -> WorkflowPage;
+    /// Lists a page of workflows shared with the caller.
+    fwd shared_workflows(after: Option<String> = d) -> WorkflowPage;
+    /// Reads one workflow and its steps.
+    fwd workflow(id: String = r) -> WorkflowDetail;
+    /// Creates an empty workflow draft.
+    fwd create_workflow_draft(name: String = r, description: String = r) -> WorkflowDetail;
+    /// Clones a workflow's saved plan into a new workflow.
+    fwd clone_workflow(id: String = r) -> WorkflowDetail;
+    /// Saves reviewed workflow plan steps and optional description.
+    fwd save_workflow_plan(
+        id: String = r,
+        steps: Vec<PlanStep> = r,
+        description: Option<DescriptionWrite> = a,
+    ) -> WorkflowDetail;
+    /// Updates a workflow's description.
+    fwd save_workflow_description(id: String = r, description: String = r) -> WorkflowDetail;
+    /// Associates a planning session with a workflow.
+    fwd set_workflow_planning_session(id: String = r, session_id: String = r) -> WorkflowDetail;
+    /// Deletes one of the caller's workflows.
+    fwd delete_workflow(id: String = r) -> ();
+    /// Lists a page of runs for a workflow.
+    fwd workflow_runs(
+        id: String = r,
+        before: Option<String> = d,
+        session_id: Option<String> = d,
+    ) -> WorkflowRunPage;
+    /// Lists descendant runs under a workflow run.
+    fwd workflow_run_descendants(
+        workflow_id: String = r,
+        run_id: String = r,
+        session_id: String = r,
+        after: Option<String> = d,
+    ) -> WorkflowRunPage;
+    /// Finds the position of a journal entry in `session_id`.
+    fwd journal_entry_position(session_id: String = r, entry_id: String = r) -> Option<i64>;
+    /// Lists access grants on workflow `id`.
+    fwd workflow_grants(id: String = r) -> Vec<AutomationGrant>;
+    /// Shares workflow `id` with `user_id`.
+    fwd grant_workflow_access(id: String = r, user_id: String = r) -> ();
+    /// Sends a message scoped to a workflow run.
+    fwd send_workflow_run_message(
+        session_id: String = r,
+        workflow_run_id: String = r,
+        text: String = r,
+    ) -> () => unit;
+    /// Revokes `user_id`'s access to workflow `id`.
+    fwd revoke_workflow_access(id: String = r, user_id: String = r) -> ();
 }
 
 #[uniffi::export]
 impl ClientCore {
-    /// Which top-level pages the server offers.
+    /// Reads which top-level pages and features the server offers.
     ///
     /// # Errors
     ///
-    /// [`CoreError::Session`]: the read errors and `MalformedResponse`.
+    /// Returns [`CoreError::Session`].
     pub async fn server_pages(&self) -> Result<ServerPages, CoreError> {
         let (pages, branding) = self
             .sessions()
@@ -526,13 +521,11 @@ impl ClientCore {
         }))
     }
 
-    /// Copies an automation under a new id, with its settings and schedule and none of its runs.
+    /// Clones an automation under a new id with its settings and schedule.
     ///
     /// # Errors
     ///
-    /// [`CoreError::Session`], its message the web's "Couldn't clone the automation" with the
-    /// server's reason when it refused: `InvalidIdentifier`; `Rejected` or `Forbidden` for a
-    /// reminder or another owner's automation; the write errors; `MalformedResponse`.
+    /// Returns [`CoreError::Session`].
     pub async fn clone_automation(&self, automation: Automation) -> Result<Automation, CoreError> {
         self.sessions()
             .clone_automation(&automation)

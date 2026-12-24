@@ -1,14 +1,9 @@
-// The link parsing and routing types are part of the desktop API, so clients that import
-// OmnigentDesktop keep seeing them.
+// Re-export link parsing and routing types so clients importing OmnigentDesktop keep seeing them.
 import AppKit
 public import Foundation
 @_exported public import OmnigentDeepLinks
 
 /// Opens deep links and notification taps in the right window, one request at a time.
-///
-/// macOS delivers `omnigent://` URLs to the running instance (LaunchServices keeps one instance
-/// per bundle), including before window restoration. Once the application can open a window,
-/// requests run serially so two links cannot race two consent prompts or two windows onto one server.
 public final class DesktopRouter {
   enum Request {
     case link(OmnigentDeepLink)
@@ -16,8 +11,7 @@ public final class DesktopRouter {
     case newWindow(DeepLinkRoute, serverURL: URL)
   }
 
-  /// Servers the user connected to before: the default and recent servers, and typically the
-  /// organization's managed servers. Links to these open without a prompt.
+  /// Servers the user connected to before.
   public var knownServers: () -> [URL] = { [] }
   /// Records a server the user just consented to, so the next link opens without a prompt.
   public var rememberServer: (URL) -> Void = { _ in }
@@ -25,13 +19,10 @@ public final class DesktopRouter {
   public var confirmUnknownServer: (ServerOrigin) async -> Bool = { origin in
     await ModalLoop.run { DeepLinkConsentAlert.confirm(origin) }
   }
-  /// Opens a server window. A launch by a link opens none, so queued links ask for one when no
-  /// window attached in `windowRequestDelay`. Defaults to File > New Window.
+  /// Opens a server window.
   public var requestWindow: () -> Void = { NewWindowMenuItem.perform() }
-  /// The first waiting link's server while `requestWindow` runs, so the window it opens is the
-  /// one the link routes to. The scene's default server should prefer it.
+  /// The first waiting link's server while `requestWindow` runs.
   public private(set) var requestedServerURL: URL?
-  /// How long launch gets to restore or open a window before the router asks for one.
   var windowRequestDelay: Duration = .milliseconds(500)
   private(set) var windowRequest: Task<Void, Never>?
 
@@ -39,15 +30,11 @@ public final class DesktopRouter {
   private let acknowledger: any DeepLinkAcknowledging
   private let reportIssue: DesktopIssueReporter
   /// The application’s primary window factory. Scene-backed clients use their mounted opener.
-  public var primaryWindowOpener: ((ServerWindowID) -> Void)? {
-    didSet { drain() }
-  }
+  public var primaryWindowOpener: ((ServerWindowID) -> Void)? { didSet { drain() } }
   /// AppKit may restore a window on the requested server before its content is ready.
   public private(set) var isRestoringWindows = false
   private var sceneWindowOpener: ((ServerWindowID) -> Void)?
-  private var openWindow: ((ServerWindowID) -> Void)? {
-    primaryWindowOpener ?? sceneWindowOpener
-  }
+  private var openWindow: ((ServerWindowID) -> Void)? { primaryWindowOpener ?? sceneWindowOpener }
   private var queue: [Request] = []
   private(set) var drainTask: Task<Void, Never>?
 
@@ -74,8 +61,7 @@ public final class DesktopRouter {
     drain()
   }
 
-  /// Gives the router a way to open and focus windows, and runs queued requests. Called by
-  /// `View.serverWindow(_:desktop:...)` with the scene's `openWindow(value:)`.
+  /// Gives the router a way to open and focus windows, and runs queued requests.
   public func attachWindowOpener(_ openWindow: @escaping (ServerWindowID) -> Void) {
     sceneWindowOpener = openWindow
     drain()
@@ -84,9 +70,7 @@ public final class DesktopRouter {
   /// Handles URLs from `application(_:open:)`. Unsupported URLs are reported and dropped.
   public func open(_ urls: [URL]) {
     for url in urls {
-      do {
-        queue.append(.link(try OmnigentDeepLink(parsing: url.absoluteString)))
-      } catch {
+      do { queue.append(.link(try OmnigentDeepLink(parsing: url.absoluteString))) } catch {
         reportIssue(.deepLinkRejected(url.absoluteString, error))
       }
     }
@@ -103,21 +87,17 @@ public final class DesktopRouter {
     drain()
   }
 
-  /// Shows a route in a window already on its server without bringing that window forward or
-  /// activating the app, as the floating New Agent panel opens the session it starts behind
-  /// itself. With no window on the server, it opens one as ``open(_:onServer:)`` does.
+  /// Shows a route in a window already on its server without activating or raising it.
   public func openBehind(_ route: DeepLinkRoute, onServer serverURL: URL) {
     let origin: ServerOrigin
-    do {
-      origin = try ServerOrigin(url: serverURL)
-    } catch {
+    do { origin = try ServerOrigin(url: serverURL) } catch {
       reportIssue(.invalidServerURL(serverURL, error))
       return
     }
-    let strategy = DeepLinkRouting.strategy(
+    switch DeepLinkRouting.strategy(
       target: origin, windows: registry.routingSnapshots, knownOrigins: [origin],
       focused: registry.keyWindow)
-    switch strategy {
+    {
     case .navigate(let instance), .navigateWhenReady(let instance):
       registry.deliver(route, to: instance)
     case .openKnownServer, .requireConsent:
@@ -125,15 +105,13 @@ public final class DesktopRouter {
     }
   }
 
-  /// Opens a route in a new window on a server the app already trusts, even while another
-  /// window shows that server: the user asked for a window, not for the route.
+  /// Opens a route in a new window on a server the app already trusts.
   public func openInNewWindow(_ route: DeepLinkRoute, onServer serverURL: URL) {
     queue.append(.newWindow(route, serverURL: serverURL))
     drain()
   }
 
-  /// Shows Settings in the front server window, bringing it forward; with no window open, opens
-  /// one that shows Settings.
+  /// Shows Settings in the front server window, bringing it forward.
   public func showSettings(toggling: Bool = false) {
     guard let front = registry.settingsPages.front else {
       registry.settingsPages.showInNextWindow()
@@ -144,8 +122,7 @@ public final class DesktopRouter {
     if let entry = registry.entry(front.instance) { present(entry.id) }
   }
 
-  /// Shows Settings in the server window `instance`, bringing it forward; with no such window,
-  /// as ``showSettings(toggling:)``.
+  /// Shows Settings in the server window `instance`, bringing it forward.
   public func showSettings(in instance: UUID) {
     guard let page = registry.settingsPages.page(of: instance), let entry = registry.entry(instance)
     else {
@@ -164,23 +141,16 @@ public final class DesktopRouter {
       return
     }
     drainTask = Task {
-      while !queue.isEmpty {
-        await process(queue.removeFirst())
-      }
+      while !queue.isEmpty { await process(queue.removeFirst()) }
       drainTask = nil
     }
   }
 
-  /// Asks for a window once the delay passes with links still waiting and no window attached.
   private func scheduleWindowRequest() {
     guard windowRequest == nil else { return }
     let delay = windowRequestDelay
     windowRequest = Task { [weak self] in
-      do {
-        try await Task.sleep(for: delay)
-      } catch {
-        return
-      }
+      do { try await Task.sleep(for: delay) } catch { return }
       guard let self else { return }
       windowRequest = nil
       guard !isRestoringWindows, openWindow == nil, let first = queue.first else { return }
@@ -190,7 +160,6 @@ public final class DesktopRouter {
     }
   }
 
-  /// The server a request opens without asking, `nil` when it needs consent.
   private func knownServerURL(for request: Request) -> URL? {
     switch request {
     case .link(let link): knownServerURLs()[link.origin]
@@ -220,13 +189,12 @@ public final class DesktopRouter {
     }
   }
 
-  /// The first recorded URL per known origin, so a known workspace reopens at its mount.
   private func knownServerURLs() -> [ServerOrigin: URL] {
     var known: [ServerOrigin: URL] = [:]
     for url in knownServers() {
       do {
-        let knownOrigin = try ServerOrigin(url: url)
-        if known[knownOrigin] == nil { known[knownOrigin] = url }
+        let origin = try ServerOrigin(url: url)
+        if known[origin] == nil { known[origin] = url }
       } catch {
         reportIssue(.invalidServerURL(url, error))
       }
@@ -237,14 +205,12 @@ public final class DesktopRouter {
   private func route(_ route: DeepLinkRoute, origin: ServerOrigin, trustedURL: URL?) async {
     var known = knownServerURLs()
     if let trustedURL { known[origin] = trustedURL }
-
     let strategy = DeepLinkRouting.strategy(
       target: origin, windows: registry.routingSnapshots, knownOrigins: Set(known.keys),
       focused: registry.keyWindow)
     await follow(strategy, route: route, origin: origin, originURL: origin.url, known: known)
   }
 
-  /// Carries out `strategy`, reporting a target that isn't there rather than dropping the link.
   func follow(
     _ strategy: DeepLinkStrategy<UUID>, route: DeepLinkRoute, origin: ServerOrigin,
     originURL: URL?, known: [ServerOrigin: URL]
@@ -278,9 +244,7 @@ public final class DesktopRouter {
   }
 
   private func present(_ id: ServerWindowID) {
-    if registry.windows[id.instance]?.present() != true {
-      openWindow?(id)
-    }
+    if registry.windows[id.instance]?.present() != true { openWindow?(id) }
   }
 
   private func openNewWindow(_ serverURL: URL, route: DeepLinkRoute) {
@@ -290,50 +254,41 @@ public final class DesktopRouter {
   }
 }
 
-/// The native confirmation before a link connects to a never-used server. Cancel is the default
-/// because a window on a server can show notifications and badges.
+/// The native confirmation before a link connects to a never-used server.
 public enum DeepLinkConsentAlert {
   /// Shows an app-modal alert.
   public static func confirm(_ origin: ServerOrigin) -> Bool {
     NSApplication.shared.activate()
-    let alert = NSAlert()
-    alert.alertStyle = .warning
-    alert.messageText = "Open this Omnigent link?"
-    alert.informativeText = """
-      This link will connect Omnigent to \(origin.authority).
+    return DesktopAlert.make(
+      title: "Open this Omnigent link?",
+      message: """
+        This link will connect Omnigent to \(origin.authority).
 
-      Only open links from a server you trust. Once connected, it can show notifications.
-      """
-    alert.addButton(withTitle: "Cancel")
-    alert.addButton(withTitle: "Open")
-    return alert.runModal() == .alertSecondButtonReturn
+        Only open links from a server you trust. Once connected, it can show notifications.
+        """,
+      style: .warning, buttons: ["Cancel", "Open"]
+    ).runModal() == .alertSecondButtonReturn
   }
 }
 
 /// Why the CLI handshake could not be completed.
 nonisolated public enum DeepLinkAcknowledgmentError: Error, Sendable {
-  /// The request failed before a response, for example because the CLI listener had closed.
   case transport(any Error)
-  /// The response was not HTTP.
   case nonHTTPResponse
 }
 
 /// Claims a CLI navigation so `omnigent start --open-in-desktop` does not also open a browser.
 public protocol DeepLinkAcknowledging: Sendable {
-  /// Posts the acknowledgment.
   func acknowledge(_ acknowledgment: DeepLinkAcknowledgment)
     async throws(DeepLinkAcknowledgmentError) -> Bool
 }
 
-/// URLSession implementation: `POST http://127.0.0.1:<port>/desktop-open/<nonce>`, two-second
-/// timeout, redirects refused.
+/// URLSession implementation.
 nonisolated public struct LoopbackDeepLinkAcknowledger: DeepLinkAcknowledging {
   private let timeout: TimeInterval
 
   /// Creates an acknowledger.
-  public init(timeout: TimeInterval = 2) {
-    self.timeout = timeout
-  }
+  public init(timeout: TimeInterval = 2) { self.timeout = timeout }
 
   /// Posts the acknowledgment to the CLI's loopback listener.
   public func acknowledge(_ acknowledgment: DeepLinkAcknowledgment)
@@ -362,23 +317,7 @@ nonisolated public struct LoopbackDeepLinkAcknowledger: DeepLinkAcknowledging {
   }
 }
 
-nonisolated private final class RefuseRedirects: NSObject, URLSessionTaskDelegate, Sendable {
-  // The completion-handler form: the async form crashes SILGen in Swift 6.4.2 under
-  // NonisolatedNonsendingByDefault.
-  func urlSession(
-    _ session: URLSession, task: URLSessionTask,
-    willPerformHTTPRedirection response: HTTPURLResponse,
-    newRequest request: URLRequest,
-    completionHandler: @escaping @Sendable (URLRequest?) -> Void
-  ) {
-    completionHandler(nil)
-  }
-}
-
-/// File > New Window (⇧⌘N), which opens a server window on the default server through
-/// the window opener even when no window is open to provide one.
 enum NewWindowMenuItem {
-  /// Chooses the item. Returns whether the menu has one.
   @discardableResult
   static func perform(in menu: NSMenu? = NSApp.mainMenu) -> Bool {
     guard let menu else { return false }
@@ -392,7 +331,6 @@ enum NewWindowMenuItem {
     return false
   }
 
-  /// AppKit menus store ⇧⌘N as "n" with Shift or as "N" without it.
   static func isNewWindow(_ item: NSMenuItem) -> Bool {
     let modifiers = item.keyEquivalentModifierMask.intersection(.deviceIndependentFlagsMask)
     switch item.keyEquivalent {

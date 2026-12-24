@@ -7,21 +7,15 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-/// Open and sent comments. Selection can also arrive from a review link or a mark in the document.
 struct FileCommentsPanel: WorkspaceScreen {
   let review: FileReviewContext
   let selectedID: NativeValue<String?>
   let close: () -> Void
 
-  func makeView() -> NativeView {
-    let pane = FileCommentsPane(frame: .zero)
-    update(pane)
-    return pane
-  }
+  func makeView() -> NativeView { makeBoundView(FileCommentsPane(frame: .zero)) }
 
   func update(_ view: NativeView, context: NativeViewContext?) {
-    guard let pane = view as? FileCommentsPane else { return }
-    pane.bind(context) { [weak pane] in pane?.show(self) }
+    updateBoundView(view, as: FileCommentsPane.self, context: context) { $0.show(self) }
   }
 }
 
@@ -58,9 +52,7 @@ private final class FileCommentsPane: WorkspaceSurface {
     error.identify("workspace.comments.failure")
     error.textColor = .systemRed
     address.setHelp("Send the open comments to the agent")
-    #if os(macOS)
-      address.controlSize = .small
-    #endif
+    address.setSmallControlSize()
     address.invoke = { [weak self] in self?.sendAll() }
     tabs.choose = { [weak self] index in
       self?.open = index == 0
@@ -68,9 +60,6 @@ private final class FileCommentsPane: WorkspaceSurface {
     }
     for child in [heading, commands, tabs] as [NativeView] { addSubview(child) }
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   func show(_ model: FileCommentsPanel) {
     self.model = model
@@ -218,9 +207,6 @@ enum FileCommentTime {
   }
 }
 
-// MARK: - Comment Card
-
-/// Edits, expansion and pending operations survive scrolling a card off screen.
 final class CommentState {
   var expanded = false
   var draft: String?
@@ -253,22 +239,10 @@ final class CommentCard: WorkspaceSurface {
     delete.buttonRole = .destructive
     link.setHelp("Copy link to this comment")
     configureAccessibility(role: .group)
-    #if os(macOS)
-      save.keyEquivalent = "\r"
-      save.keyEquivalentModifierMask = .command
-      cancel.keyEquivalent = "\u{1B}"
-      cancel.keyEquivalentModifierMask = []
-      for button in [edit, resolve, delete] {
-        button.isBordered = false
-        button.controlSize = .small
-      }
-      let tap = NSClickGestureRecognizer(target: self, action: #selector(tapped(_:)))
-      tap.delegate = self
-    #else
-      let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
-      tap.cancelsTouchesInView = false
-    #endif
-    addGestureRecognizer(tap)
+    save.setMacKey("\r", command: true)
+    cancel.setMacKey("\u{1B}")
+    for button in [edit, resolve, delete] { button.setBorderless(small: true) }
+    installTapGesture()
     addSubview(commands)
     body.toggle = { [weak self] in self?.toggle() }
     edit.invoke = { [weak self] in self?.beginEditing() }
@@ -279,10 +253,15 @@ final class CommentCard: WorkspaceSurface {
     }
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+  @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
   #if os(macOS)
+    private func installTapGesture() {
+      let tap = NSClickGestureRecognizer(target: self, action: #selector(tapped(_:)))
+      tap.delegate = self
+      addGestureRecognizer(tap)
+    }
+
     @objc private func tapped(_ gesture: NSClickGestureRecognizer) {
       activate(gesture.location(in: self))
     }
@@ -293,6 +272,12 @@ final class CommentCard: WorkspaceSurface {
       return true
     }
   #else
+    private func installTapGesture() {
+      let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
+      tap.cancelsTouchesInView = false
+      addGestureRecognizer(tap)
+    }
+
     @objc private func tapped(_ gesture: UITapGestureRecognizer) {
       activate(gesture.location(in: self))
     }
@@ -324,14 +309,9 @@ final class CommentCard: WorkspaceSurface {
     setSurface(
       background: color.withAlphaComponent(selected ? 0.10 : 0.06),
       border: color.withAlphaComponent(selected ? 1 : 0.2), borderWidth: 1, cornerRadius: 8)
-    #if os(iOS)
-      accessibilityCustomActions = [
-        UIAccessibilityCustomAction(name: "Show comment") { [weak self] _ in
-          self?.select?()
-          return true
-        }
-      ]
-    #endif
+    setMobileAccessibilityActions { [weak self] in
+      [WorkspaceCommand(title: "Show comment") { self?.select?() }]
+    }
     refreshBody()
   }
 
@@ -475,13 +455,9 @@ final class CommentCard: WorkspaceSurface {
     func gestureRecognizer(
       _ gestureRecognizer: NSGestureRecognizer,
       shouldAttemptToRecognizeWith event: NSEvent
-    ) -> Bool {
-      selectsCard(convert(event.locationInWindow, from: nil))
-    }
+    ) -> Bool { selectsCard(convert(event.locationInWindow, from: nil)) }
   }
 #endif
-
-// MARK: - Comment Body
 
 private final class CommentBody: WorkspaceSurface {
   private let text = NativeSelectableText(font: WorkspaceTextStyle.small.font)
@@ -494,25 +470,15 @@ private final class CommentBody: WorkspaceSurface {
     super.init(frame: frame)
     addSubview(text)
     more.invoke = { [weak self] in self?.toggle?() }
-    #if os(macOS)
-      more.contentTintColor = .controlAccentColor
-      more.controlSize = .small
-    #endif
+    more.setAccentLinkStyle()
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   func show(_ body: String, expanded: Bool, context: NativeViewContext) {
     use(context)
     self.expanded = expanded
     long = body.count > 240 || body.count { $0 == "\n" } >= 4
     text.text = body
-    #if os(macOS)
-      text.textField.maximumNumberOfLines = expanded ? 0 : 4
-    #else
-      text.textView.textContainer.maximumNumberOfLines = expanded ? 0 : 4
-    #endif
+    text.setLineLimit(expanded ? 0 : 4)
     display(more, when: long)
     more.rename(expanded ? "Show less" : "Show more")
     more.isEnabled = context.isEnabled
@@ -553,17 +519,12 @@ private final class CommentAuthor: WorkspaceSurface {
     avatar.configureAccessibility(isElement: false)
     sent.align(.center)
     sent.setSurface(background: .quaternaryFill, cornerRadius: 4)
-    #if os(iOS)
-      avatar.clipsToBounds = true
-      sent.clipsToBounds = true
-    #endif
+    avatar.enableClipping()
+    sent.enableClipping()
     addSubview(avatar)
     addSubview(author)
     addSubview(time)
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   func show(_ comment: FileCommentLine, context: NativeViewContext) {
     use(context)
@@ -600,21 +561,14 @@ private final class CommentAuthor: WorkspaceSurface {
   }
 }
 
-// MARK: - Comment Composer
-
 struct CommentComposer: WorkspaceScreen {
   let span: FileTextSpan
   let add: (String, FileTextSpan) async throws(WorkspaceFailure) -> Void
 
-  func makeView() -> NativeView {
-    let view = CommentSheet(frame: .zero)
-    update(view)
-    return view
-  }
+  func makeView() -> NativeView { makeBoundView(CommentSheet(frame: .zero)) }
 
   func update(_ view: NativeView, context: NativeViewContext?) {
-    guard let sheet = view as? CommentSheet else { return }
-    sheet.bind(context) { [weak sheet] in sheet?.show(self) }
+    updateBoundView(view, as: CommentSheet.self, context: context) { $0.show(self) }
   }
 
   func present(in context: NativeViewContext, dismissed: @escaping @MainActor () -> Void = {}) {
@@ -629,8 +583,10 @@ private final class CommentSheet: WorkspaceSurface {
   private let quote = WorkspaceLabel(style: .code, secondary: true, lines: 4)
   private let text = CommentDraft("Add a comment…", id: "workspace.review.commentText", lines: 3)
   private let failure = WorkspaceLabel(style: .caption)
-  private let cancel = WorkspaceButton("Cancel", role: .cancel, id: "workspace.review.commentCancel")
-  private let add = WorkspaceButton("Add Comment", role: .primary, id: "workspace.review.commentSend")
+  private let cancel = WorkspaceButton(
+    "Cancel", role: .cancel, id: "workspace.review.commentCancel")
+  private let add = WorkspaceButton(
+    "Add Comment", role: .primary, id: "workspace.review.commentSend")
   private let actions = WorkspaceControlRow(frame: .zero)
   private var composer: CommentComposer?
   private var sending = false
@@ -648,9 +604,6 @@ private final class CommentSheet: WorkspaceSurface {
     for view in [header, quote, text, failure, actions] as [NativeView] { addSubview(view) }
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
   func show(_ input: CommentComposer) {
     if composer?.span != input.span {
       text.value = ""
@@ -664,9 +617,7 @@ private final class CommentSheet: WorkspaceSurface {
     validate()
   }
 
-  private func validate() {
-    add.isEnabled = context.isEnabled && !sending && !text.trimmed.isEmpty
-  }
+  private func validate() { add.isEnabled = context.isEnabled && !sending && !text.trimmed.isEmpty }
 
   override func attached(_ visible: Bool) {
     if visible {
@@ -711,31 +662,21 @@ private final class CommentSheet: WorkspaceSurface {
   }
 }
 
-// MARK: - Comment Draft
-
-/// A multiline field shared by card edits and new comments.
 final class CommentDraft: WorkspaceSurface {
-  #if os(macOS)
-    private let field: WorkspaceInput
-  #else
-    private let field = UITextView()
-    private let prompt: WorkspaceLabel
-  #endif
   var changed: (() -> Void)?
   var send: (() -> Void)?
   var cancel: (() -> Void)?
   private let minimumLines: CGFloat
+  var trimmed: String { value.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-  init(_ placeholder: String, id: String, lines: CGFloat) {
-    minimumLines = lines
-    #if os(macOS)
+  #if os(macOS)
+    private let field: WorkspaceInput
+
+    init(_ placeholder: String, id: String, lines: CGFloat) {
+      minimumLines = lines
       field = WorkspaceInput(placeholder, id: id)
-    #else
-      prompt = WorkspaceLabel(placeholder, style: .small, secondary: true, lines: 1)
-    #endif
-    super.init(frame: .zero)
-    addSubview(field)
-    #if os(macOS)
+      super.init(frame: .zero)
+      addSubview(field)
       field.font = WorkspaceTextStyle.body.font
       field.textField.maximumNumberOfLines = 8
       field.textField.cell?.usesSingleLineMode = false
@@ -744,77 +685,82 @@ final class CommentDraft: WorkspaceSurface {
       field.changed = { [weak self] _ in self?.edited() }
       field.submitted = { [weak self] in self?.send?() }
       field.escaped = { [weak self] in self?.cancel?() }
-    #else
+    }
+
+    var value: String {
+      get { field.value }
+      set {
+        guard newValue != value else { return }
+        field.value = newValue
+        edited()
+      }
+    }
+
+    func focus() {
+      field.focus()
+      (field.textField.currentEditor() as? NSTextView)?.selectedRange = NSRange(
+        location: value.utf16.count, length: 0)
+    }
+
+    override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+      let width = max(1, limit.width ?? bounds.width)
+      let line = ceil(WorkspaceTextStyle.body.font.boundingRectForFont.height)
+      let height = field.contentSizeThatFits(width: width).height
+      return CGSize(width: width, height: min(line * 8 + 12, max(height, line * minimumLines + 12)))
+    }
+
+    override func placeContents() { field.place(in: bounds) }
+    private func syncPromptVisibility() {}
+  #else
+    private let field = UITextView()
+    private let prompt: WorkspaceLabel
+
+    init(_ placeholder: String, id: String, lines: CGFloat) {
+      minimumLines = lines
+      prompt = WorkspaceLabel(placeholder, style: .small, secondary: true, lines: 1)
+      super.init(frame: .zero)
+      addSubview(field)
       field.font = .preferredFont(forTextStyle: .body)
       field.adjustsFontForContentSizeCategory = true
       field.identify(id, label: placeholder)
       field.delegate = self
-      field.layer.cornerRadius = 8
-      field.backgroundColor = .secondarySystemFill
+      field.setSurface(background: .secondarySystemFill, cornerRadius: 8)
       prompt.isUserInteractionEnabled = false
       addSubview(prompt)
-    #endif
-  }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
-  var value: String {
-    get {
-      #if os(macOS)
-        field.value
-      #else
-        field.text
-      #endif
     }
-    set {
-      guard newValue != value else { return }
-      #if os(macOS)
-        field.value = newValue
-      #else
+
+    var value: String {
+      get { field.text }
+      set {
+        guard newValue != value else { return }
         field.text = newValue
-      #endif
-      edited()
+        edited()
+      }
     }
-  }
 
-  var trimmed: String { value.trimmingCharacters(in: .whitespacesAndNewlines) }
+    func focus() { _ = field.becomeFirstResponder() }
 
-  func focus() {
-    #if os(macOS)
-      field.focus()
-      (field.textField.currentEditor() as? NSTextView)?.selectedRange = NSRange(
-        location: value.utf16.count, length: 0)
-    #else
-      field.becomeFirstResponder()
-    #endif
-  }
-
-  private func edited() {
-    #if os(iOS)
-      prompt.isHidden = !value.isEmpty
-    #endif
-    changed?()
-    invalidateMeasurement()
-  }
-
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    let width = max(1, limit.width ?? bounds.width)
-    #if os(macOS)
-      let line = ceil(WorkspaceTextStyle.body.font.boundingRectForFont.height)
-      let height = field.contentSizeThatFits(width: width).height
-    #else
+    override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+      let width = max(1, limit.width ?? bounds.width)
       let line = ceil(field.font?.lineHeight ?? 20)
       let height = field.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-    #endif
-    return CGSize(width: width, height: min(line * 8 + 12, max(height, line * minimumLines + 12)))
-  }
+      return CGSize(width: width, height: min(line * 8 + 12, max(height, line * minimumLines + 12)))
+    }
 
-  override func placeContents() {
-    field.place(in: bounds)
-    #if os(iOS)
+    override func placeContents() {
+      field.place(in: bounds)
       prompt.place(x: 6, y: 8, width: bounds.width - 12, height: prompt.intrinsicContentSize.height)
-    #endif
+    }
+
+    private func syncPromptVisibility() { prompt.isHidden = !value.isEmpty }
+  #endif
+
+  @available(*, unavailable) required init?(coder: NSCoder) { nil }
+
+  fileprivate func edited() {
+    syncPromptVisibility()
+    changed?()
+    invalidateMeasurement()
   }
 }
 
@@ -824,10 +770,7 @@ final class CommentDraft: WorkspaceSurface {
   }
 #endif
 
-// MARK: - Review Context
-
-/// What the file viewer offers for reviewing a file: its comments, leaving new ones, and
-/// handing a span to the agent.
+/// Review state and callbacks exposed to file viewers for inline comments and agent actions.
 public struct FileReviewContext {
   /// The file's comments, open and sent.
   public var comments: [FileCommentLine]
@@ -869,10 +812,8 @@ public struct FileReviewContext {
     self.ask = ask
   }
 
-  /// The open comments, which the file marks.
   var openComments: [FileCommentLine] { comments.filter(\.isOpen) }
 
-  /// The open comments by the line they start on.
   var commentsByLine: [UInt64: [FileCommentLine]] {
     Dictionary(grouping: openComments.filter { $0.line != nil }) { $0.line ?? 0 }
   }
@@ -916,11 +857,9 @@ struct FileSpanCommand: Identifiable {
     }
     return result
   }
-
 }
 
 extension WorkspaceFile {
-  /// Its text, or a PDF's selected text, takes review comments.
   var takesComments: Bool {
     switch preview {
     case .text: true

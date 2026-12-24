@@ -10,12 +10,9 @@
   import OmnigentPlatform
   import UIKit
 
-  /// The view a terminal surface renders into. libghostty adds its Metal (IOSurface) layer as a
-  /// sublayer; this class feeds it input and size.
   final class TerminalSurfaceUIView: UIView, UIKeyInput, UITextInputTraits {
     weak var controller: TerminalSurfaceController?
 
-    /// The text the IME is composing. It is shown as Ghostty preedit, never sent until committed.
     var markedText = ""
     var markedSelection = NSRange(location: 0, length: 0)
     var heldKeys: [UIKeyboardHIDUsage: UInt32] = [:]
@@ -96,9 +93,6 @@
 
     // MARK: Hardware keyboard
 
-    /// Keys that never produce text (arrows, Escape, function keys) and chords with Control,
-    /// Option or Command go straight to Ghostty's encoder, so the program's keyboard mode applies.
-    /// Plain text keys go through the text input system so IMEs can compose.
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
       var unhandled: Set<UIPress> = []
       for press in presses {
@@ -177,7 +171,6 @@
       }
     }
 
-    /// The macOS keycode for an ASCII letter, which Control chords need.
     static func letterKeyCode(_ text: String) -> UInt32? {
       guard text.count == 1, let scalar = text.lowercased().unicodeScalars.first,
         (UInt32(UInt8(ascii: "a"))...UInt32(UInt8(ascii: "z"))).contains(scalar.value)
@@ -260,7 +253,6 @@
     // output coalesce into one frame per refresh. While focused, a slow tick keeps the cursor
     // blinking.
 
-    /// Schedules one frame on the next display refresh. Returns true: the request is accepted.
     @discardableResult
     func requestRender() -> Bool {
       renderPending = true
@@ -295,7 +287,6 @@
       blinkTimer = timer
     }
 
-    /// Stops frame scheduling for good; the surface is about to be freed.
     func stopRendering() {
       stopMomentum()
       displayLink?.invalidate()
@@ -413,8 +404,6 @@
 
     func setBaseWritingDirection(_ writingDirection: NSWritingDirection, for range: UITextRange) {}
 
-    /// The composition rectangle: Ghostty's cursor position, so the candidate window sits at the
-    /// cursor.
     func firstRect(for range: UITextRange) -> CGRect {
       caretRect(for: range.start)
     }
@@ -437,7 +426,6 @@
     func characterRange(at point: CGPoint) -> UITextRange? { nil }
   }
 
-  /// Touch: focus, scrolling through scrollback, selection and the edit menu.
   extension TerminalSurfaceUIView: UIEditMenuInteractionDelegate, UIGestureRecognizerDelegate {
     @objc func tapped(_ recognizer: UITapGestureRecognizer) {
       if !isFirstResponder { _ = becomeFirstResponder() }
@@ -476,8 +464,6 @@
       }
     }
 
-    /// Scrolls by touch deltas in points: scrollback normally, or wheel reports when the
-    /// program tracks the mouse.
     func scroll(deltaX: CGFloat, deltaY: CGFloat, momentum: Bool) {
       guard let surface = unsafe controller?.surface else { return }
       // Precise (pixel) scrolling, with the momentum phase set while coasting.
@@ -509,8 +495,6 @@
       if coast.isFinished { stopMomentum() }
     }
 
-    /// Long press selects (Shift forces selection even when a TUI tracks the mouse), drag
-    /// extends it, and lifting shows the edit menu.
     @objc func longPressed(_ recognizer: UILongPressGestureRecognizer) {
       guard let surface = unsafe controller?.surface else { return }
       let point = recognizer.location(in: self)
@@ -561,10 +545,7 @@
     }
   }
 
-  /// The row above the software keyboard with the keys a terminal needs and iOS keyboards lack:
-  /// Escape, sticky Control and Option, Tab, arrows, common symbols, paste and dismiss.
   final class TerminalAccessoryBar: UIInputView {
-    /// What a button sends.
     enum Key: Equatable {
       case special(TerminalKey)
       case text(String)
@@ -636,7 +617,6 @@
       nil
     }
 
-    /// The sticky modifiers for the next key, which then release.
     func takeModifiers() -> TerminalModifiers {
       var modifiers: TerminalModifiers = []
       if control {
@@ -685,7 +665,6 @@
     }
   }
 
-  /// A position in the composing text: a UTF-16 offset.
   final class TerminalTextPosition: UITextPosition {
     let offset: Int
 
@@ -694,7 +673,6 @@
     }
   }
 
-  /// A range in the composing text.
   final class TerminalTextRange: UITextRange {
     let lower: Int
     let upper: Int
@@ -709,7 +687,6 @@
     override var isEmpty: Bool { lower == upper }
   }
 
-  /// Ghostty modifier bits for UIKit flags.
   func ghosttyMods(_ flags: UIKeyModifierFlags) -> ghostty_input_mods_e {
     var mods = GHOSTTY_MODS_NONE.rawValue
     if flags.contains(.shift) { mods |= GHOSTTY_MODS_SHIFT.rawValue }

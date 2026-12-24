@@ -6,9 +6,6 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-// MARK: - Shared Context & Expansion Row
-
-/// Cross-platform hunk heading or context-gap expansion controls shared by both stacked diffs.
 final class StackedContextView: WorkspaceSurface {
   private let header = PatchHeaderView(frame: .zero)
   private var buttons: [DiffExpansion: DiffExpansionButton] = [:]
@@ -21,18 +18,13 @@ final class StackedContextView: WorkspaceSurface {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    #if os(macOS)
-      failure.isSelectable = true
-    #endif
+    failure.setSelectable()
     failure.textColor = .systemRed
     failure.isHidden = true
     addSubview(header)
     addSubview(spinner)
     addSubview(failure)
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   func show(_ row: StackedDiffRow, model: StackedDiffPage, context: NativeViewContext) {
     use(context)
@@ -95,11 +87,7 @@ final class StackedContextView: WorkspaceSurface {
   }
 
   private var minimumRowHeight: CGFloat {
-    #if os(macOS)
-      22
-    #else
-      directions.isEmpty && !running ? 22 : 44
-    #endif
+    platformValue(mac: 22, touch: directions.isEmpty && !running ? 22 : 44)
   }
 
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
@@ -109,13 +97,8 @@ final class StackedContextView: WorkspaceSurface {
 
   override func placeContents() {
     let width = max(0, min(bounds.width, viewport > 0 ? viewport : bounds.width))
-    #if os(macOS)
-      let buttonSize: CGFloat = 18
-      let buttonStep: CGFloat = 24
-    #else
-      let buttonSize: CGFloat = min(44, bounds.height)
-      let buttonStep: CGFloat = 44
-    #endif
+    let buttonSize: CGFloat = platformValue(mac: 18, touch: min(44, bounds.height))
+    let buttonStep: CGFloat = platformValue(mac: 24, touch: 44)
     header.place(x: 0, y: 0, width: width, height: bounds.height)
     var leading: CGFloat = 10
     for direction in directions {
@@ -127,7 +110,8 @@ final class StackedContextView: WorkspaceSurface {
       leading += buttonStep
     }
     if running {
-      position(spinner, leading: leading, top: floor((bounds.height - 14) / 2), width: 14, height: 14)
+      position(
+        spinner, leading: leading, top: floor((bounds.height - 14) / 2), width: 14, height: 14)
       leading += 20
     }
     header.leadingInset = leading
@@ -155,33 +139,17 @@ final class DiffExpansionButton: NativeButtonBase {
   let direction: DiffExpansion
   var gap: Gap?
   private let performAction: @MainActor () -> Void
-  #if os(macOS)
-    private var pressedGap: Gap?
-  #endif
 
   init(_ direction: DiffExpansion, perform: @escaping @MainActor () -> Void) {
     self.direction = direction
     performAction = perform
     super.init(frame: .zero)
-    configureAccessibility(label: direction.label, help: direction.help, role: .button, isElement: true)
-    #if os(macOS)
-      title = ""
-      isBordered = false
-      imagePosition = .imageOnly
-      image = NativeImage.symbol(direction.symbol, pointSize: 11)
-      toolTip = direction.help
-      target = self
-      action = #selector(trigger)
-    #else
-      var style = UIButton.Configuration.plain()
-      style.image = NativeImage.symbol(direction.symbol, pointSize: 12)
-      configuration = style
-      addTarget(self, action: #selector(trigger), for: .primaryActionTriggered)
-    #endif
+    configureAccessibility(
+      label: direction.label, help: direction.help, role: .button, isElement: true)
+    configurePlatform()
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+  @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
   @objc private func trigger() {
     guard isEnabled, !isHidden else { return }
@@ -189,6 +157,18 @@ final class DiffExpansionButton: NativeButtonBase {
   }
 
   #if os(macOS)
+    private var pressedGap: Gap?
+
+    private func configurePlatform() {
+      title = ""
+      isBordered = false
+      imagePosition = .imageOnly
+      image = NativeImage.symbol(direction.symbol, pointSize: 11)
+      toolTip = direction.help
+      target = self
+      action = #selector(trigger)
+    }
+
     override func mouseDown(with event: NSEvent) {
       pressedGap = isEnabled ? gap : nil
       highlight(pressedGap != nil)
@@ -210,51 +190,54 @@ final class DiffExpansionButton: NativeButtonBase {
       trigger()
       return true
     }
+  #else
+    private func configurePlatform() {
+      var style = UIButton.Configuration.plain()
+      style.image = NativeImage.symbol(direction.symbol, pointSize: 12)
+      configuration = style
+      addTarget(self, action: #selector(trigger), for: .primaryActionTriggered)
+    }
   #endif
 }
 
-#if os(macOS)
-  // MARK: - macOS Table
+private final class StackedTopFileReporter {
+  private var reportedPath: String?
+  private var pending = false
 
+  func schedule(model: StackedDiffPage?, topFile: @escaping @MainActor () -> String?) {
+    guard !pending, model?.actions.topFileChanged != nil else { return }
+    pending = true
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      pending = false
+      guard let path = topFile(), reportedPath != path else { return }
+      reportedPath = path
+      model?.actions.topFileChanged?(path)
+    }
+  }
+}
+
+#if os(macOS)
   final class MacStackedDiffScroll: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
     private let table = StackedPatchTable()
     private let column = NSTableColumn(identifier: .init("patch"))
     private let extent = StackedDiffWidth()
+    private let reporter = StackedTopFileReporter()
     private var model: StackedDiffPage?
     private var environment = NativeViewContext()
-    private var reportedPath: String?
-    private var reportPending = false
     private var pendingJump: StackedDiffScroll?
 
     override init(frame: NSRect) {
       super.init(frame: frame)
-      drawsBackground = false
-      hasVerticalScroller = true
-      autohidesScrollers = true
-      table.headerView = nil
-      table.style = .plain
-      table.backgroundColor = .clear
-      table.intercellSpacing = .zero
-      table.usesAutomaticRowHeights = true
-      table.selectionHighlightStyle = .none
-      table.columnAutoresizingStyle = .noColumnAutoresizing
-      column.minWidth = 0
-      column.maxWidth = .greatestFiniteMagnitude
-      column.resizingMask = []
-      table.addTableColumn(column)
-      table.dataSource = self
-      table.delegate = self
-      table.setAccessibilityLabel("File changes")
-      documentView = table
+      configureDiffTable(
+        table, column: column, automaticHeights: true, dataSource: self, delegate: self)
       contentView.postsBoundsChangedNotifications = true
       NotificationCenter.default.addObserver(
         self, selector: #selector(scheduleReport), name: NSView.boundsDidChangeNotification,
         object: contentView)
     }
 
-    @available(*, unavailable) required init?(coder: NSCoder) {
-      fatalError("init(coder:) is unavailable")
-    }
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
     func show(_ next: StackedDiffPage, environment: NativeViewContext) {
       let previous = model
@@ -267,8 +250,7 @@ final class DiffExpansionButton: NativeButtonBase {
       hasHorizontalScroller = !next.split
       extent.prepare(next) { [weak self] in self?.sizeColumn() }
       sizeColumn()
-      let changed = previous?.layout !== next.layout
-      if changed {
+      if previous?.layout !== next.layout {
         if let previous, !switched {
           NativeTableRowDiff(
             from: previous.layout.rows.map(\.id), to: next.layout.rows.map(\.id)
@@ -291,13 +273,9 @@ final class DiffExpansionButton: NativeButtonBase {
 
     private func sizeColumn() {
       guard let model else { return }
-      let viewport = max(
-        1, model.width - (scrollerStyle == .legacy ? verticalScroller?.frame.width ?? 0 : 0))
-      let width = model.split ? viewport : extent.width(viewport: viewport)
-      if column.width != width {
-        column.width = width
-        table.setFrameSize(CGSize(width: width, height: table.frame.height))
-      }
+      let viewport = diffViewportWidth(for: model.width)
+      updateDiffColumn(
+        column, table: table, width: model.split ? viewport : extent.width(viewport: viewport))
     }
 
     private func perform(_ request: StackedDiffScroll) {
@@ -314,25 +292,13 @@ final class DiffExpansionButton: NativeButtonBase {
       table.scrollRowToVisible(index)
       table.layoutSubtreeIfNeeded()
       let row = table.rect(ofRow: index)
-      let clip = contentView.bounds
-      let targetY: CGFloat = if case .line = target { row.midY - clip.height / 2 } else { row.minY }
-      let origin = contentView.constrainBoundsRect(
-        CGRect(origin: CGPoint(x: clip.minX, y: targetY), size: clip.size)
-      ).origin
-      contentView.scroll(to: origin)
-      reflectScrolledClipView(contentView)
+      let targetY: CGFloat =
+        if case .line = target { row.midY - contentView.bounds.height / 2 } else { row.minY }
+      scrollDiff(toY: targetY, resetX: false, animated: false)
     }
 
     @objc private func scheduleReport() {
-      guard !reportPending, model?.actions.topFileChanged != nil else { return }
-      reportPending = true
-      DispatchQueue.main.async { [weak self] in
-        guard let self else { return }
-        reportPending = false
-        guard let model, let path = topFile(in: model.layout), reportedPath != path else { return }
-        reportedPath = path
-        model.actions.topFileChanged?(path)
-      }
+      reporter.schedule(model: model) { [weak self] in self?.topFile(in: self?.model?.layout) }
     }
 
     private func topFile(in layout: StackedDiffLayout?) -> String? {
@@ -415,9 +381,7 @@ final class DiffExpansionButton: NativeButtonBase {
       height.isActive = true
     }
 
-    @available(*, unavailable) required init?(coder: NSCoder) {
-      fatalError("init(coder:) is unavailable")
-    }
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
     func show(_ row: StackedDiffRow, model: StackedDiffPage, environment: NativeViewContext) {
       let rtl = environment.isRightToLeft
@@ -456,8 +420,7 @@ final class DiffExpansionButton: NativeButtonBase {
       content.sizeDidChange = { [weak self] in self?.measure() }
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
     func show(_ entry: StackedDiffEntry, model: StackedDiffPage, environment: NativeViewContext) {
       viewport = model.width
@@ -482,25 +445,19 @@ final class DiffExpansionButton: NativeButtonBase {
         x: surface.rtl ? bounds.width - width : 0, y: 0, width: width, height: bounds.height)
     }
   }
-#endif
-
-#if os(iOS)
-  // MARK: - iOS Collection
-
-  /// Shares the single-file diff's two-axis layout. Only visible review rows need measuring.
+#else
   final class MobileStackedDiffCollection: UICollectionView, UICollectionViewDataSource,
     UICollectionViewDelegate
   {
     private let geometry = MobileSourceLayout()
     private let extent = StackedDiffWidth()
     private let selection = MobilePatchSelection()
+    private let reporter = StackedTopFileReporter()
     private var model: StackedDiffPage?
     private var environment = NativeViewContext()
     private var heights: [String: CGFloat] = [:]
     private var lineHeight: CGFloat = 0
     private var resizing = false
-    private var reportPending = false
-    private var reportedPath: String?
 
     init() {
       super.init(frame: .zero, collectionViewLayout: geometry)
@@ -596,9 +553,7 @@ final class DiffExpansionButton: NativeButtonBase {
         let offset = bounds.minY - geometry.rowEdges[anchor]
         updateWidth()
         updateHeights(model)
-        if !isDragging && !isDecelerating {
-          move(to: geometry.rowEdges[anchor] + offset)
-        }
+        if !isDragging && !isDecelerating { move(to: geometry.rowEdges[anchor] + offset) }
       }
     }
 
@@ -632,15 +587,7 @@ final class DiffExpansionButton: NativeButtonBase {
     func scrollViewDidScroll(_ scrollView: UIScrollView) { scheduleReport() }
 
     private func scheduleReport() {
-      guard !reportPending, model?.actions.topFileChanged != nil else { return }
-      reportPending = true
-      DispatchQueue.main.async { [weak self] in
-        guard let self else { return }
-        reportPending = false
-        guard let path = topFile(), reportedPath != path else { return }
-        reportedPath = path
-        model?.actions.topFileChanged?(path)
-      }
+      reporter.schedule(model: model) { [weak self] in self?.topFile() }
     }
 
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int)

@@ -321,12 +321,8 @@ mod tests {
             assert_eq!(serde_json::from_str::<AuthMode>(&json).unwrap(), mode);
         }
         for val in [r#""oidc""#, "null", "{}", r#"{"mode":3}"#] {
-            assert_eq!(
-                parse(&format!(r#"{{"manifest_version":1,"auth":{val}}}"#))
-                    .unwrap()
-                    .auth,
-                None
-            );
+            let raw = format!(r#"{{"manifest_version":1,"auth":{val}}}"#);
+            assert_eq!(parse(&raw).unwrap().auth, None);
         }
         for bad in [
             r#"{"manifest_version":1,"auth":"#,
@@ -352,10 +348,8 @@ mod tests {
             Some("__Host-ap_session")
         );
         assert!(host.accepts_native_redirect(IOS));
-        let plain = ManifestAuth {
-            session_cookie: Some("ap_session".into()),
-            ..host
-        };
+        let mut plain = host;
+        plain.session_cookie = Some("ap_session".into());
         assert_eq!(plain.trusted_session_cookie(false), Some("ap_session"));
 
         for body in [
@@ -370,7 +364,8 @@ mod tests {
         {
             assert!(is_loopback_redirect_uri(ok), "{ok}");
         }
-        let bads = "http://127.0.0.1/cb http://127.0.0.1:0/cb http://localhost:8080/cb https://127.0.0.1:8080/cb http://u@127.0.0.1:8080/cb http://127.0.0.1:8080/cb?x=1";
+        let bads = "http://127.0.0.1/cb http://127.0.0.1:0/cb http://localhost:8080/cb \
+            https://127.0.0.1:8080/cb http://u@127.0.0.1:8080/cb http://127.0.0.1:8080/cb?x=1";
         for bad in bads.split(' ').chain(["", IOS]) {
             assert!(!is_loopback_redirect_uri(bad), "{bad}");
         }
@@ -379,9 +374,7 @@ mod tests {
             session_cookie: None,
             native_redirect_uris: Vec::new(),
         };
-        assert!(
-            oidc.accepts_native_redirect("http://127.0.0.1:53682/cb")
-                && !oidc.accepts_native_redirect(IOS)
-        );
+        assert!(oidc.accepts_native_redirect("http://127.0.0.1:53682/cb"));
+        assert!(!oidc.accepts_native_redirect(IOS));
     }
 }

@@ -4,16 +4,13 @@
   /// A scroll view that ``ScrollGestureRouter`` routes wheel and trackpad events between.
   @MainActor
   public protocol RoutedScroller: NSView {
-    /// The outermost scroller takes every gesture the scrollers inside it don't.
     var isOutermost: Bool { get }
-    /// Whether this view can scroll along `event`'s larger axis.
     func accepts(_ event: NSEvent) -> Bool
-    /// Scrolls for `event`, as AppKit's scroll view does.
     func scroll(for event: NSEvent)
   }
 
-  /// Routes wheel and trackpad gestures to the innermost scroller under the pointer that can
-  /// scroll along the gesture's axis, keeping momentum on that owner until it ends.
+  /// Routes wheel and trackpad gestures to the innermost scroller under the pointer that can scroll
+  /// along the gesture's axis, keeping momentum on that owner until it ends.
   @MainActor
   public enum ScrollGestureRouter {
     private enum Stage {
@@ -143,14 +140,14 @@
     }
   }
 
-  /// A nested scroll view that claims a gesture only along an axis it can still scroll, passing
-  /// other gestures and momentum outward to its enclosing scroller.
+  /// A nested scroll view that claims a gesture only along an axis it can still scroll.
   @MainActor
   open class NativeInnerScrollView: NSScrollView, RoutedScroller {
     public override init(frame frameRect: NSRect) {
       super.init(frame: frameRect)
     }
 
+    /// Creates an inner scroll view from an archive.
     public required init?(coder: NSCoder) {
       super.init(coder: coder)
     }

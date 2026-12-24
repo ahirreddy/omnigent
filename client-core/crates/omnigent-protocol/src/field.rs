@@ -110,27 +110,19 @@ mod tests {
     }
 
     #[test]
-    fn only_a_present_field_converts_to_a_value() {
+    fn field_conversions_round_trip_and_apply() {
         assert_eq!(Field::Present(5).into_value(), Some(5));
         assert_eq!(Field::<i32>::Absent.into_value(), None);
         assert_eq!(Field::<i32>::Null.into_value(), None);
-    }
-
-    #[test]
-    fn absent_null_and_value_are_distinct_and_round_trip() {
-        for (json, field) in [
+        for (raw, want) in [
             ("{}", Field::Absent),
             (r#"{"title":null}"#, Field::Null),
-            (r#"{"title":"x"}"#, Field::Present("x".to_owned())),
+            (r#"{"title":"x"}"#, Field::Present("x".into())),
         ] {
-            let row: Row = serde_json::from_str(json).unwrap();
-            assert_eq!(row.title, field, "{json}");
-            assert_eq!(serde_json::to_string(&row).unwrap(), json);
+            let row: Row = serde_json::from_str(raw).unwrap();
+            assert_eq!(row.title, want);
+            assert_eq!(serde_json::to_string(&row).unwrap(), raw);
         }
-    }
-
-    #[test]
-    fn apply_to_keeps_clears_or_replaces() {
         let mut target = Some(1);
         Field::Absent.apply_to(&mut target);
         assert_eq!(target, Some(1));

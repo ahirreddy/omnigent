@@ -1,509 +1,813 @@
-import enum OmnigentCoreFFI.AttentionState
-import enum OmnigentCoreFFI.SessionFilter
-import enum OmnigentCoreFFI.SessionListStatus
-import struct OmnigentCoreFFI.SessionFamily
-import Foundation
-import Testing
-
-@testable import OmnigentUIComponents
-@testable import OmnigentUITestSupport
-
 #if os(macOS)
   import AppKit
+  import Foundation
+  import Observation
+  import OmnigentAuthUI
+  import OmnigentCoreFFI
   import OmnigentPlatform
   import OmnigentViewTesting
   import OmnigentViewTextReading
-#endif
+  import Testing
 
-@Suite("Sidebar families: order, pins and moves")
-struct SidebarFamiliesTests {
-  private let createdAt: (SessionSummary) -> Int64 = { FamilyFixture.created[$0.id] ?? 0 }
-  private let ids = FamilyFixture.ids
+  @testable import OmnigentUIComponents
+  @testable import OmnigentUITestSupport
 
-  @Test("A family's head is its loaded representative, else oldest; family stands at best rank")
-  func headAndPlacement() {
-    let groups = SidebarFamilies.groups(FamilyFixture.sessions, createdAt: createdAt)
-    #expect(ids(groups[FamilyFixture.familyID] ?? []) == ["coord", "impl", "review"])
+  private typealias SessionSummary = OmnigentUIComponents.SessionSummary
 
-    let family = SessionFamilyInfo(id: "src", representativeID: "gone")
-    let members = ["zed", "src", "alpha", "late"].map {
-      SessionSummary(id: $0, title: $0, family: family)
+  extension OffscreenWindow {
+    fileprivate var sidebarBarButtons: [SidebarBarButton] {
+      views(SidebarBarButton.self).filter { !$0.isHiddenOrHasHiddenAncestor }
     }
-    let created: [String: Int64] = ["zed": 10, "src": 10, "alpha": 10, "late": 5]
-    #expect(ids(SidebarFamilies.groups(members) { created[$0.id] ?? 0 }["src"] ?? []) == [
-      "late", "src", "alpha", "zed",
-    ])
-
-    #expect(
-      ids(SidebarFamilies.ordered(FamilyFixture.sessions, createdAt: createdAt)) == [
-        "coord", "impl", "review", "solo",
-      ])
-    let soloFirst = [
-      FamilyFixture.solo, FamilyFixture.review, FamilyFixture.coordinator,
-      FamilyFixture.implementation,
-    ]
-    #expect(
-      ids(SidebarFamilies.ordered(soloFirst, createdAt: createdAt)) == [
-        "solo", "coord", "impl", "review",
-      ])
-  }
-
-  @Test("Collapsed families show head alone; pins follow representative and take one slot")
-  func collapseAndPins() {
-    let rows = SidebarFamilies.ordered(FamilyFixture.sessions, createdAt: createdAt)
-    #expect(
-      ids(SidebarFamilies.visible(rows) { $0 == FamilyFixture.familyID }) == ["coord", "solo"])
-    #expect(
-      ids(SidebarFamilies.visible(rows) { _ in false }) == ["coord", "impl", "review", "solo"])
-
-    #expect(
-      SidebarFamilies.pinnedIDs(FamilyFixture.pinnedState.list.sessions) == [
-        "coord", "impl", "review",
-      ])
-    let legacyMemberPin = [
-      FamilyFixture.coordinator,
-      FamilyFixture.member("impl", "Implementation", updatedAt: 900, isPinned: true),
-      FamilyFixture.solo,
-    ]
-    #expect(SidebarFamilies.pinnedIDs(legacyMemberPin).isEmpty)
-
-    var pinnedState = FamilyFixture.pinnedState
-    pinnedState.list.sessions.append(SessionSummary(id: "lone", title: "Lone", isPinned: true))
-    #expect(pinnedState.pinnedCount == 2)
-  }
-
-  @Test("Group rules, move-together validation, nesting and search breadcrumbs")
-  func groupRulesAndBreadcrumbs() {
-    let groupOf: [String: String] = ["impl": "B", "coord": "C", "review": "A", "solo": "S"]
-    let titles = { (rule: SidebarFamilies.GroupRule) in
-      SidebarFamilies.groupTitles(
-        FamilyFixture.sessions, rule: rule, createdAt: createdAt, title: { groupOf[$0.id] ?? "" })
+    fileprivate func sidebarBarButton(_ id: String) throws -> SidebarBarButton {
+      try #require(sidebarBarButtons.first { $0.accessibilityIdentifier() == id })
     }
-    #expect(titles(.head) == ["coord": "C", "impl": "C", "review": "C", "solo": "S"])
-    #expect(titles(.first) == ["coord": "B", "impl": "B", "review": "B", "solo": "S"])
-    #expect(
-      titles(.earliest(order: ["A", "B", "C"])) == [
-        "coord": "A", "impl": "A", "review": "A", "solo": "S",
-      ])
-
-    #expect(!SidebarFamilies.canMoveTogether([FamilyFixture.implementation, FamilyFixture.solo]))
-    #expect(
-      SidebarFamilies.canMoveTogether([
-        FamilyFixture.coordinator, FamilyFixture.implementation, FamilyFixture.solo,
-      ]))
-    #expect(FamilyFixture.implementation.nestedUnder == "coord")
-    #expect(FamilyFixture.coordinator.nestedUnder == nil)
-
-    let loaded = { (id: String) in id == "coord" ? "Loaded coordinator" : nil }
-    #expect(
-      PaletteBreadcrumb.nested(FamilyFixture.implementation, project: "Work", loadedTitle: loaded)
-        == PaletteBreadcrumb(project: "Work", parent: "Coordinator"))
-    #expect(
-      PaletteBreadcrumb.nested(FamilyFixture.coordinator, project: "Work", loadedTitle: loaded)
-        == nil)
-  }
-}
-
-@Suite("Sidebar families: sections, groups and order")
-@MainActor
-struct SidebarFamilySectionsTests {
-  private let ids = FamilyFixture.ids
-  private let work = SessionProject(
-    id: "work", name: "Work", sessionIds: ["impl", "solo", "coord", "review"])
-
-  @Test("Pinned families leave folders; legacy member pins stay nested; shared stays flat")
-  func pinnedAndFolders() {
-    var pinned = FamilyFixture.pinnedState
-    pinned.projects = [SessionProject(id: "work", name: "Work", sessionIds: ["impl", "review"])]
-    let sections = SidebarSections.sections(pinned)
-    #expect(sections.first?.isPinned == true)
-    #expect(ids(sections.first?.sessions ?? []) == ["coord", "impl", "review"])
-    #expect(SidebarSections.sessions(of: pinned.projects[0], in: pinned).isEmpty)
-    #expect(ids(sections.last?.sessions ?? []) == ["solo"])
-
-    let memberPin = FamilyFixture.member("impl", "Implementation", updatedAt: 900, isPinned: true)
-    let legacy = FamilyFixture.state([
-      FamilyFixture.coordinator, memberPin, FamilyFixture.solo, FamilyFixture.review,
-    ])
-    #expect(!SidebarSections.sections(legacy).contains { $0.isPinned })
-    #expect(ids(SidebarSections.sections(legacy).last?.sessions ?? []) == [
-      "coord", "impl", "review", "solo",
-    ])
-
-    var shared = FamilyFixture.state()
-    shared.projects = [work]
-    shared.rowInfo["other", default: SessionRowInfo()].isShared = true
-    shared.list.sessions.append(SessionSummary(id: "other", title: "Theirs", updatedAt: 1))
-    #expect(
-      ids(SidebarSections.sessions(of: work, in: shared)) == ["coord", "impl", "review", "solo"])
-    #expect(
-      ids(SidebarSections.sections(shared).first { $0.title == "Shared" }?.sessions ?? []) == [
-        "other",
-      ])
-  }
-
-  @Test("Folder paging, keyboard navigation and collapsed family skipping")
-  func pagingAndNavigation() {
-    let loose = (1..<ProjectFolderPaging.pageSize).map {
-      SessionSummary(id: "s\($0)", title: "S\($0)", updatedAt: Int64(2000 - $0))
+    fileprivate func clickSidebarBarButton(_ id: String) throws {
+      try click(try sidebarBarButton(id))
     }
-    var paged = FamilyFixture.state(
-      loose + [FamilyFixture.coordinator, FamilyFixture.implementation, FamilyFixture.review])
-    paged.projects = [
-      SessionProject(
-        id: "work", name: "Work", sessionIds: loose.map(\.id) + ["coord", "impl", "review"])
-    ]
-    #expect(
-      SidebarNavigationOrder.sessionIDs(paged, collapsed: [], expandedProjects: ["work"])
-        == loose.map(\.id) + ["coord"])
-    #expect(
-      SidebarNavigationOrder.sessionIDs(
-        paged, collapsed: [], expandedProjects: ["work"],
-        shownInProject: ["work": ProjectFolderPaging.pageSize * 2])
-        == loose.map(\.id) + ["coord", "impl", "review"])
-
-    var state = FamilyFixture.state()
-    state.collapsedFamilies = [SidebarFamilyScope.section("Sessions").key(family: "coord")]
-    #expect(
-      SidebarNavigationOrder.sessionIDs(state, collapsed: [], expandedProjects: []) == [
-        "coord", "solo",
-      ])
   }
 
-  @Test("Status, date, harness and custom project order each keep families intact")
-  func groupingsAndCustomOrder() throws {
-    let waiting = FamilyFixture.member("review", "Review", updatedAt: 300, attention: .needsYou)
-    var status = FamilyFixture.state([
-      FamilyFixture.implementation, FamilyFixture.solo, FamilyFixture.coordinator, waiting,
-    ])
-    status.display.groupBy = .status
-    let statusSections = SidebarSections.sections(status)
-    #expect(
-      ids(statusSections.first { $0.title == "Needs attention" }?.sessions ?? []) == [
-        "coord", "impl", "review",
-      ])
-
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
-    let day: Int64 = 86_400
-    let now = 40 * day + day / 2
-    var timed = FamilyFixture.state([
-      FamilyFixture.member("impl", "Implementation", updatedAt: now - 60),
-      FamilyFixture.member("coord", "Coordinator", updatedAt: now - 20 * day),
-    ])
-    timed.list.now = Date(timeIntervalSince1970: TimeInterval(now))
-    timed.rowInfo = [
-      "coord": SessionRowInfo(harness: "claude-code", createdAt: now - 20 * day),
-      "impl": SessionRowInfo(harness: "codex", createdAt: now - 60),
-    ]
-    timed.display.groupBy = .created
-    #expect(
-      SidebarSections.sections(timed, calendar: calendar).first?.title
-        == "Created in the last 30 days")
-    timed.display.groupBy = .updated
-    #expect(SidebarSections.sections(timed, calendar: calendar).first?.title == "Updated today")
-
-    let family = SessionFamilyInfo(id: "origin", representativeID: "coord")
-    var custom = FamilyFixture.state([
-      FamilyFixture.member("impl", "Implementation", updatedAt: 900, family: family),
-      FamilyFixture.solo,
-      FamilyFixture.member("coord", "Coordinator", updatedAt: 500, family: family),
-    ])
-    custom.projects = [work]
-    let key = SessionGroup.project("work").key
-    custom.groupSorts = SessionGroupSorts(
-      chosen: [key: .custom], customOrder: [key: ["solo", "origin"]])
-    #expect(ids(SidebarSections.sessions(of: work, in: custom)) == ["solo", "coord", "impl"])
+  @MainActor private func withSidebar(
+    _ spy: SidebarSpy, actions: SidebarActions? = nil, width: CGFloat = 320, height: CGFloat = 800,
+    in ctx: NativeViewContext = .init(),
+    _ body: (OffscreenWindow<NSView>) async throws -> Void
+  ) async throws {
+    try await withWindow(
+      SidebarHarness(spy: spy, actions: actions, in: ctx), width: width, height: height, body)
   }
 
-  @Test("Nested member drops are ignored; representative moves/orders family and layout toggles disclosure")
-  func dropsAndLayout() {
-    var pinned = FamilyFixture.pinnedState
-    let home = SessionProject(id: "home", name: "Home", sessionIds: [])
-    pinned.projects = [home]
-    pinned.list.sessions.append(SessionSummary(id: "lone", title: "Lone", isPinned: true))
-    var calls: [String] = []
-    var actions = SidebarActions(sessions: SessionListActions())
-    actions.dropSession = { calls.append("drop \($0.id) \($1)") }
-    actions.reorderGroup = { calls.append("order \($0.key) \($1.joined(separator: ","))") }
-    let handler = SidebarDropHandler(state: pinned, actions: actions)
-    #expect(!handler.drop(.session("impl"), on: .project(home)))
-    #expect(handler.drop(.session("lone"), on: .pinSlot("coord")))
-    #expect(handler.drop(.session("coord"), on: .project(home)))
-    #expect(
-      calls == [
-        "order pinned lone,coord",
-        "drop coord \(SidebarDropAction.move(to: home, unpin: true))",
-      ])
-
-    var state = FamilyFixture.state()
-    let rows = SidebarSections.sections(state).last?.sessions ?? []
-    let scope = SidebarFamilyScope.section("Sessions")
-    var toggled: [String] = []
-    let layout = SidebarFamilyLayout(rows: rows, scope: scope, state: state) { key, collapsed in
-      toggled.append("\(collapsed) \(key)")
+  @Suite("Sidebar UI: sort, families, nests & bars", .serialized)
+  @MainActor
+  struct SidebarSortFamiliesAndBarsTests {
+    private typealias Fam = FamilyFixture
+    private typealias Fix = SidebarFixture
+    private static let work = SessionProject(
+      id: "work", name: "Work", sessionIds: ["w1", "w2", "w3"])
+    private static let home = SessionProject(id: "home", name: "Home", sessionIds: ["h1"])
+    private static let team = SessionFamilyInfo(
+      id: "team", representativeID: "lead", representativeTitle: "Team lead")
+    private static var lead: SessionSummary {
+      Fam.member("lead", "Team lead", updatedAt: 400, family: team)
     }
-    if case .head(_, let toggle) = layout.family(of: rows[0]) { toggle() }
-    #expect(toggled == ["true \(scope.key(family: "coord"))"])
-    state.collapsedFamilies = [scope.key(family: "coord")]
-    let collapsed = SidebarFamilyLayout(rows: rows, scope: scope, state: state) { _, _ in }
-    #expect(ids(collapsed.visible) == ["coord", "solo"])
-  }
-}
+    private static var helper: SessionSummary {
+      Fam.member("helper", "Helper", updatedAt: 800, family: team)
+    }
 
-@Suite("Sidebar: moving sessions between nests", .serialized)
-@MainActor
-struct SidebarNestMoveTests {
-  private static let team = SessionFamilyInfo(
-    id: "team", representativeID: "lead", representativeTitle: "Team lead")
-
-  private static var lead: SessionSummary {
-    FamilyFixture.member("lead", "Team lead", updatedAt: 400, family: team)
-  }
-
-  private static var helper: SessionSummary {
-    FamilyFixture.member("helper", "Helper", updatedAt: 800, family: team)
-  }
-
-  @Test("Nest destinations list owned non-archived families and merge live server search results")
-  func destinationsAndSearch() {
-    let archived = SessionSummary(
-      id: "old", title: "Old", isArchived: true,
-      family: SessionFamilyInfo(id: "old", representativeID: "old"))
-    let theirs = SessionSummary(
-      id: "theirs", title: "Theirs", family: SessionFamilyInfo(id: "theirs"))
-    let sessions = [
-      Self.helper, FamilyFixture.implementation, FamilyFixture.solo, Self.lead,
-      FamilyFixture.coordinator, archived, theirs,
-    ]
-    let shared: (String) -> Bool = { $0 == "theirs" }
-    #expect(
-      SidebarFamilies.nestDestinations(
-        for: FamilyFixture.solo, among: sessions, isShared: shared
-      ).map(\.id) == ["lead", "coord"])
-    #expect(
-      SidebarFamilies.nestDestinations(
-        for: FamilyFixture.review, among: sessions, isShared: shared
-      ).map(\.id) == ["lead"])
-
-    let far = SessionSummary(
-      id: "far", title: "Lead review",
-      family: SessionFamilyInfo(id: "far", representativeID: "far", representativeTitle: "Far"))
-    let loaded = [Self.lead, FamilyFixture.coordinator]
-    let results = NestSearchResults(found: [far, Self.helper], query: "LEAD")
-    #expect(
-      NestPickerSheet.destinations(
-        for: FamilyFixture.solo, local: loaded, results: results, query: " LEAD ",
-        isShared: { _ in false }
-      ).map(\.id) == ["lead", "far"])
-    #expect(
-      NestPickerSheet.destinations(
-        for: FamilyFixture.solo, local: loaded, results: results, query: "lea",
-        isShared: { _ in false }
-      ).map(\.id) == ["lead"])
-  }
-
-  #if os(macOS)
-    private func sidebar(canJoin: Bool = true) -> (SidebarSpy, OffscreenWindow<NSView>) {
-      let state = FamilyFixture.state([
-        FamilyFixture.coordinator, FamilyFixture.implementation, Self.lead, Self.helper,
-        FamilyFixture.solo,
-      ])
-      let spy = SidebarSpy(state)
-      var actions = spy.actions
-      actions.sessions.moveToNest = { [spy] session, destination in
-        spy.calls.append("nest \(session.id) \(destination?.id ?? "none")")
+    private func groupSortSpy(_ edit: (inout SidebarViewState) -> Void = { _ in }) -> SidebarSpy {
+      let pins = [("p1", "Cherry"), ("p2", "Apple"), ("p3", "Banana")].map {
+        SessionSummary(id: $0.0, title: $0.1, isPinned: true)
       }
-      actions.sessions.canJoinNests = canJoin
-      actions.sessions.searchNests = { [spy] session in spy.calls.append("search \(session.id)") }
-      return (
-        spy, OffscreenWindow(SidebarHarness(spy: spy, actions: actions), width: 300, height: 700)
-      )
+      let rest = [("w1", "Walnut"), ("w2", "Almond"), ("w3", "Pecan"), ("h1", "Hazel")].map {
+        SessionSummary(id: $0.0, title: $0.1)
+      }
+      var state = SidebarViewState(
+        list: SessionListViewState(
+          sessions: pins + rest + [SessionSummary(id: "loose", title: "Loose")]))
+      state.projects = [Self.work, Self.home]
+      edit(&state)
+      UserDefaults.standard.set("work", forKey: SidebarNavigationOrder.expandedProjectsKey)
+      return SidebarSpy(state)
     }
 
-    private func nests(
-      in screen: OffscreenWindow<NSView>, where matches: (NSMenu) -> Bool
-    ) throws -> NSMenu {
-      let list = try #require(screen.list)
-      for row in 0..<list.numberOfRows {
-        if let menu = try screen.menu(ofRow: row),
-          let nests = menu.item(named: "Move session")?.submenu?.item(named: "Nests")?.submenu,
-          matches(nests)
-        {
-          return nests
+    @Test func groupSortUIAndDrag() async throws {
+      let dropSpy = groupSortSpy()
+      let handler = SidebarDropHandler(state: dropSpy.state, actions: dropSpy.actions)
+      let workMove = try #require(handler.move(in: .project("work")))
+      #expect(
+        handler.drop(.session("p3"), on: .pinSlot("p1"))
+          && handler.drop(.session("w3"), on: .projectSlot(Self.work, "w1"))
+          && !handler.drop(.session("w1"), on: .projectSlot(Self.work, "w1"))
+          && handler.drop(.session("loose"), on: .pinSlot("p2"))
+          && handler.drop(.session("h1"), on: .projectSlot(Self.work, "w1"))
+          && dropSpy.calls == [
+            "order pinned p3,p1,p2", "order project:work w3,w1,w2",
+            "drop loose pin(slotOf: Optional(\"p2\"))",
+            "drop h1 \(SidebarDropAction.move(to: Self.work, unpin: false))",
+          ] && workMove.rows().map(\.id) == ["w1", "w2", "w3"]
+          && handler.move(in: .project("home")) == nil)
+      let spy = groupSortSpy {
+        $0.groupSorts = SessionGroupSorts(
+          chosen: [
+            SessionGroup.pinned.key: .custom, SessionGroup.project("work").key: .custom,
+            SessionGroup.project("home").key: .name,
+          ], customOrder: [SessionGroup.project("work").key: ["w3", "w1", "w2"]])
+      }
+      func asked() -> [String] { spy.take().filter { !$0.hasPrefix("load project") } }
+      try await withSidebar(spy, height: 900) { screen in
+        let titles = ["Cherry", "Apple", "Banana", "Walnut", "Almond", "Pecan"]
+        let list = try #require(screen.list)
+        @MainActor func shown() throws -> [String?] {
+          try [6, 7, 8, 11, 12, 13].map { row in
+            try screen.shownText(
+              under: try #require(list.rowView(atRow: row, makeIfNecessary: false))
+            ).first(where: titles.contains)
+          }
         }
+        #expect(try shown() == ["Cherry", "Apple", "Banana", "Pecan", "Walnut", "Almond"])
+        let sortBtn = try #require(
+          screen.views(MacSidebarHeadingButton.self).first {
+            $0.accessibilityIdentifier() == "sidebar-sort-pinned" && list.row(for: $0) == 5
+          })
+        let pinHeaderMenu = try screen.openMenu(sortBtn)
+        let checksOK = SessionGroupSort.allCases.allSatisfy {
+          pinHeaderMenu.item(named: $0.title)?.state == ($0 == .custom ? .on : .off)
+        }
+        try screen.choose(SessionGroupSort.name.title, in: pinHeaderMenu)
+        let sorts = try #require(try screen.rowMenu(10).item(named: "Sort sessions by")?.submenu)
+        let sortAsked = asked()
+        let customOn = sorts.item(named: SessionGroupSort.custom.title)?.state == .on
+        try screen.choose(SessionGroupSort.recent.title, in: sorts)
+        #expect(
+          checksOK && sortAsked == ["sort pinned name"] && customOn
+            && asked() == ["sort project:work recent"])
+        let rowMenu = try screen.rowMenu(6)
+        let reorder = try #require(rowMenu.item(named: "Reorder")?.submenu)
+        rowMenu.update()
+        reorder.update()
+        #expect(reorder.item(named: ProjectMove.upOne.title)?.isEnabled == false)
+        try screen.choose(ProjectMove.downOne.title, in: reorder)
+        let looseMenu = try screen.rowMenu(16)
+        #expect(asked() == ["order pinned p2,p1,p3"] && looseMenu.item(named: "Reorder") == nil)
+        try await screen.drop(
+          SidebarDragItem.session("p3").payload, at: try screen.center(ofRow: 6))
+        try await screen.drop(
+          SidebarDragItem.session("w2").payload, at: try screen.center(ofRow: 11))
+        #expect(asked() == ["order pinned p3,p1,p2", "order project:work w2,w1,w3"])
+        spy.state.groupSorts.chosen = [
+          SessionGroup.pinned.key: .name, SessionGroup.project("work").key: .name,
+        ]
+        screen.settle()
+        #expect(try shown() == ["Apple", "Banana", "Cherry", "Almond", "Pecan", "Walnut"])
+        try screen.clickListElement("toggle-selection-mode")
+        #expect(
+          screen.views(MacSidebarHeadingButton.self).first {
+            $0.accessibilityIdentifier() == "sidebar-sort-pinned"
+          } == nil)
       }
-      throw OffscreenWindowError.notFound("a matching Nests menu")
     }
 
-    @Test("A drag joins a row's nest or leaves its own; others' sessions and own nests refuse")
-    func dragsBetweenNests() {
+    @Test func nestsDragsAndMenus() async throws {
       let theirs = SessionSummary(
         id: "theirs", title: "Theirs", family: SessionFamilyInfo(id: "theirs"))
-      var state = FamilyFixture.state([Self.lead, Self.helper, FamilyFixture.solo, theirs])
-      state.rowInfo = ["theirs": SessionRowInfo(isShared: true)]
-      let spy = SidebarSpy(state)
-      var actions = spy.actions
-      actions.sessions.moveToNest = { [spy] session, destination in
-        spy.calls.append("nest \(session.id) \(destination?.id ?? "none")")
+      var nestState = Fam.state([Self.lead, Self.helper, Fam.solo, theirs])
+      nestState.rowInfo = ["theirs": SessionRowInfo(isShared: true)]
+      let dragSpy = SidebarSpy(nestState)
+      var dragActions = dragSpy.actions
+      dragActions.sessions.moveToNest = {
+        dragSpy.calls.append("nest \($0.id) \($1?.id ?? "none")")
       }
-      actions.sessions.canJoinNests = true
-      let handler = SidebarDropHandler(state: state, actions: actions)
-      #expect(handler.rowDrag(Self.lead, movesWithFamily: false).joinsNest)
-      #expect(handler.rowDrag(theirs, movesWithFamily: true).payload == nil)
-      #expect(handler.drop(.session("solo"), on: .nest(Self.lead)))
-      #expect(!handler.drop(.session("helper"), on: .nest(Self.lead)))
-      #expect(handler.drop(.session("helper"), on: .leaveNest))
+      dragActions.sessions.canJoinNests = true
+      let handler = SidebarDropHandler(state: nestState, actions: dragActions)
       #expect(
-        handler.rowDrop(.session("helper"), on: FamilyFixture.solo, zone: .row, target: .sessions))
-      #expect(handler.rowDrop(.session("solo"), on: Self.lead, zone: .nest, target: .sessions))
+        handler.rowDrag(Self.lead, movesWithFamily: false).joinsNest
+          && handler.rowDrag(theirs, movesWithFamily: true).payload == nil
+          && handler.drop(.session("solo"), on: .nest(Self.lead))
+          && !handler.drop(.session("helper"), on: .nest(Self.lead))
+          && handler.drop(.session("helper"), on: .leaveNest)
+          && handler.rowDrop(.session("helper"), on: Fam.solo, zone: .row, target: .sessions)
+          && handler.rowDrop(.session("solo"), on: Self.lead, zone: .nest, target: .sessions)
+          && dragSpy.calls == [
+            "nest solo lead", "nest helper none", "nest helper none", "nest solo lead",
+          ])
+      dragActions.sessions.canJoinNests = false
       #expect(
-        spy.calls == ["nest solo lead", "nest helper none", "nest helper none", "nest solo lead"])
-
-      actions.sessions.canJoinNests = false
-      let leaveOnly = SidebarDropHandler(state: state, actions: actions)
-      #expect(!leaveOnly.drop(.session("solo"), on: .nest(Self.lead)))
-    }
-
-    @Test("Move session > Nests joins another nest, opens Search Nests, and leaves its own nest")
-    func nestMenus() throws {
-      let (spy, screen) = sidebar()
-      defer { screen.close() }
-      let soloMenu = try nests(in: screen) { $0.item(named: "Remove from nest") == nil }
-      try screen.choose("Team lead", in: soloMenu)
-      try screen.choose("Search Nests\u{2026}", in: soloMenu)
-      let nestedMenu = try nests(in: screen) { $0.item(named: "Coordinator") != nil }
-      #expect(nestedMenu.item(named: "Team lead") == nil)
-      try screen.choose("Remove from nest", in: nestedMenu)
-      #expect(spy.calls.prefix(2) == ["nest solo lead", "search solo"])
-      #expect(["nest lead none", "nest helper none"].contains(spy.calls.last ?? ""))
-
-      let (leaveSpy, leaveScreen) = sidebar(canJoin: false)
-      defer { leaveScreen.close() }
-      let leaveMenu = try nests(in: leaveScreen) { $0.item(named: "Remove from nest") != nil }
-      #expect(leaveMenu.item(named: "Coordinator") == nil && leaveMenu.item(named: "Search Nests\u{2026}") == nil)
-      try leaveScreen.choose("Remove from nest", in: leaveMenu)
-      #expect(leaveSpy.calls.last?.hasSuffix(" none") == true)
-    }
-  #endif
-}
-
-#if os(macOS)
-  @Suite("Sidebar families: interactive rows and disclosure", .serialized)
-  @MainActor
-  struct SidebarFamilyViewTests {
-    private let home = SessionProject(id: "home", name: "Home", sessionIds: [])
-
-    private func sidebar(_ state: SidebarViewState = FamilyFixture.state()) -> (
-      SidebarSpy, OffscreenWindow<NSView>
-    ) {
-      let spy = SidebarSpy(state)
-      return (spy, OffscreenWindow(SidebarHarness(spy: spy), width: 320, height: 700))
-    }
-
-    private func rowFrame(_ id: String, _ screen: OffscreenWindow<NSView>) throws -> CGRect {
-      try screen.withAccessibilityTree { try screen.listElementFrame("session-row-\(id)") }
-    }
-
-    private func center(_ frame: CGRect) -> CGPoint { CGPoint(x: frame.midX, y: frame.midY) }
-
-    @Test("Clicking a family chevron collapses/expands members and keeps the head selected")
-    func chevronAndSelection() async throws {
-      var state = FamilyFixture.state()
-      state.display.groupBy = .harness
-      let spy = SidebarSpy(state)
-      spy.selection = .session("coord")
-      let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 320, height: 800)
-      defer { screen.close() }
-      let table = try #require(screen.list as? MacSidebarListView)
-      let expandedCount = table.numberOfRows
-      try screen.clickListElement("session-family-toggle-coord")
-      await screen.settleTasks()
-      #expect(table.numberOfRows == expandedCount - 2 && spy.selection == .session("coord"))
-      try screen.clickListElement("session-family-toggle-coord")
-      await screen.settleTasks()
-      #expect(table.numberOfRows == expandedCount && spy.selection == .session("coord"))
-    }
-
-    @Test("Member menus omit Pin/Add to project; only representative files a drop or enables bulk move")
-    func memberVsRepresentativeActions() async throws {
-      var state = FamilyFixture.state()
-      state.projects = [home]
-      let (spy, screen) = sidebar(state)
-      defer { screen.close() }
-      let head = try #require(try screen.contextMenu(at: center(try rowFrame("coord", screen))))
-      #expect(head.titles.contains("Pin") && head.titles.contains("Add to project"))
-      let member = try #require(try screen.contextMenu(at: center(try rowFrame("impl", screen))))
-      #expect(!member.titles.contains("Pin") && !member.titles.contains("Add to project"))
-
-      let folder = try screen.withAccessibilityTree {
-        try screen.listElementFrame("sidebar-project-home")
+        !SidebarDropHandler(state: nestState, actions: dragActions).drop(
+          .session("solo"), on: .nest(Self.lead)))
+      try withSlot(width: 300, height: 700) { screen in
+        for canJoin in [true, false] {
+          let spy = SidebarSpy(
+            Fam.state([Fam.coordinator, Fam.implementation, Self.lead, Self.helper, Fam.solo]))
+          var acts = spy.actions
+          acts.sessions.moveToNest = { spy.calls.append("nest \($0.id) \($1?.id ?? "none")") }
+          acts.sessions.canJoinNests = canJoin
+          acts.sessions.searchNests = { spy.calls.append("search \($0.id)") }
+          screen.show(SidebarHarness(spy: spy, actions: acts))
+          let list = try #require(screen.list)
+          @MainActor func findNests(_ pred: (NSMenu) -> Bool) throws -> NSMenu {
+            for row in 0..<list.numberOfRows {
+              if let menu = try screen.menu(ofRow: row),
+                let nests = menu.item(named: "Move session")?.submenu?.item(named: "Nests")?
+                  .submenu, pred(nests)
+              {
+                return nests
+              }
+            }
+            throw OffscreenWindowError.notFound("nests menu")
+          }
+          if canJoin {
+            let soloMenu = try findNests { $0.item(named: "Remove from nest") == nil }
+            try screen.choose("Team lead", in: soloMenu)
+            try screen.choose("Search Nests\u{2026}", in: soloMenu)
+            let nested = try findNests { $0.item(named: "Coordinator") != nil }
+            #expect(nested.item(named: "Team lead") == nil)
+            try screen.choose("Remove from nest", in: nested)
+            #expect(
+              spy.calls.prefix(2) == ["nest solo lead", "search solo"]
+                && ["nest lead none", "nest helper none"].contains(spy.calls.last ?? ""))
+          } else {
+            let leave = try findNests { $0.item(named: "Remove from nest") != nil }
+            #expect(
+              leave.item(named: "Coordinator") == nil
+                && leave.item(named: "Search Nests\u{2026}") == nil)
+            try screen.choose("Remove from nest", in: leave)
+            #expect(spy.calls.last?.hasSuffix(" none") == true)
+          }
+        }
       }
-      try await screen.drop(SidebarDragItem.session("impl").payload, at: center(folder))
-      #expect(spy.calls.isEmpty)
-      try await screen.drop(SidebarDragItem.session("coord").payload, at: center(folder))
-      #expect(spy.calls == ["drop coord \(SidebarDropAction.move(to: home, unpin: false))"])
+    }
 
-      let bulkSpy = SidebarSpy(state)
-      let bar = { (selected: [SessionSummary]) in
+    @Test func familyChevronsScopesAndAutomationFolder() async throws {
+      var famState = Fam.state()
+      famState.projects = [SessionProject(id: "home", name: "Home", sessionIds: [])]
+      let famSpy = SidebarSpy(famState)
+      famSpy.selection = .session("coord")
+      try await withSlot(SidebarHarness(spy: famSpy), width: 320, height: 850) { screen in
+        let table = try #require(screen.list as? MacSidebarListView)
+        let expanded = table.numberOfRows
+        try screen.clickListElement("session-family-toggle-coord")
+        await screen.settleTasks()
+        #expect(table.numberOfRows == expanded - 2 && famSpy.selection == .session("coord"))
+        try screen.clickListElement("session-family-toggle-coord")
+        await screen.settleTasks()
+        #expect(table.numberOfRows == expanded)
+        let (headFrame, memFrame, folder) = try screen.withAccessibilityTree {
+          (
+            try screen.listElementFrame("session-row-coord"),
+            try screen.listElementFrame("session-row-impl"),
+            try screen.listElementFrame("sidebar-project-home")
+          )
+        }
+        let headMenu = try #require(try screen.contextMenu(at: headFrame.center))
+        let memMenu = try #require(try screen.contextMenu(at: memFrame.center))
+        #expect(
+          headMenu.titles.contains("Pin") && headMenu.titles.contains("Add to project")
+            && !memMenu.titles.contains("Pin") && !memMenu.titles.contains("Add to project"))
+        try await screen.drop(SidebarDragItem.session("impl").payload, at: folder.center)
+        #expect(famSpy.calls.isEmpty)
+        try await screen.drop(SidebarDragItem.session("coord").payload, at: folder.center)
+        #expect(
+          famSpy.calls == [
+            "drop coord \(SidebarDropAction.move(to: famState.projects[0], unpin: false))"
+          ])
+        var scopedState = Fam.state()
+        scopedState.projects = [
+          SessionProject(id: "work", name: "Work", sessionIds: ["impl", "coord", "review"])
+        ]
+        let scopedSpy = SidebarSpy(scopedState)
+        UserDefaults.standard.set("work", forKey: SidebarNavigationOrder.expandedProjectsKey)
+        screen.show(SidebarHarness(spy: scopedSpy))
+        try screen.clickListElement("session-family-toggle-coord")
+        await screen.settleTasks()
+        #expect(
+          scopedSpy.state.collapsedFamilies == [
+            SidebarFamilyScope.project("work").key(family: "coord")
+          ])
+        try screen.expectShows("Coordinator", "Solo", hidden: ["Implementation"])
+        let autoSpy = SidebarSpy(Fam.state())
+        var autoFolder = SessionProject(
+          id: "runs", name: "Omnigent Automation", sessionIds: ["solo"])
+        autoFolder.isPlaceholder = true
+        (autoSpy.state.projects, autoSpy.selection) = ([autoFolder], .session("coord"))
+        let autoDefs = try makeScratchDefaults("sidebar-auto")
+        await screen.showAsync(
+          SidebarHarness(
+            spy: autoSpy, in: NativeViewContext().setting(\.settingsDefaults, autoDefs)))
+        let coord = try #require(
+          (screen.list as? MacSidebarListView)?.delegate as? MacSidebarTable.Coordinator)
+        autoSpy.state.list.sessions.append(SessionSummary(id: "new-run", title: "New run"))
+        autoSpy.state.projects[0].sessionIds.append("new-run")
+        await screen.settleTasks()
+        #expect(!coord.outline.destinations.contains(.session("new-run")))
+        try screen.clickButton(id: "sidebar-project-toggle-runs")
+        await screen.settleTasks()
+        #expect(
+          coord.outline.destinations.contains(.session("new-run"))
+            && autoSpy.selection == .session("coord"))
+        let bulkSpy = SidebarSpy(famState)
+        @MainActor func showBulk(_ items: [SessionSummary]) {
+          screen.show(
+            BulkActionBar(
+              selected: items, state: bulkSpy.state, actions: bulkSpy.actions,
+              exit: { bulkSpy.calls.append("exit") }, clear: {}, confirmDelete: { _ in }
+            ).bar.makeView())
+        }
+        screen.window.setContentSize(NSSize(width: 320, height: 60))
+        showBulk([Fam.implementation])
+        let enabled = try screen.sidebarBarButton("bulk-move-to-project").isEnabled
+        #expect(!enabled)
+        showBulk([Fam.coordinator, Fam.implementation, Fam.solo])
+        try screen.choose(
+          "Home", in: try screen.openMenu(try screen.sidebarBarButton("bulk-move-to-project")))
+        #expect(bulkSpy.calls == ["move many coord,impl,solo home", "exit"])
+      }
+    }
+
+    @Test func bulkUndoAccountAndSearchBars() async throws {
+      let (one, two) = (
+        SessionSummary(id: "one", title: "One"), SessionSummary(id: "two", title: "Two")
+      )
+      let done = SessionSummary(id: "done", title: "Done", isArchived: true)
+      var (mutedOne, mutedTwo) = (one, two)
+      (mutedOne.isMuted, mutedTwo.isMuted) = (true, true)
+      let spy = SidebarSpy(Fix.state)
+      func bulkBar(_ items: [SessionSummary], _ target: SidebarSpy) -> NSView {
         BulkActionBar(
-          selected: selected, state: bulkSpy.state, actions: bulkSpy.actions,
-          exit: { bulkSpy.calls.append("exit") }, clear: {}, confirmDelete: { _ in }
+          selected: items, state: target.state, actions: target.actions,
+          exit: { target.calls.append("exit") }, clear: { target.calls.append("clear") },
+          confirmDelete: { target.calls.append("confirm \($0.map(\.id).joined(separator: ","))") }
         ).bar.makeView()
       }
-      let partial = OffscreenWindow(bar([FamilyFixture.implementation]), width: 320, height: 60)
-      defer { partial.close() }
-      #expect(try !partial.sidebarBarButton("bulk-move-to-project").isEnabled)
-      let whole = OffscreenWindow(
-        bar([FamilyFixture.coordinator, FamilyFixture.implementation, FamilyFixture.solo]),
-        width: 320, height: 60)
-      defer { whole.close() }
-      let move = try whole.sidebarBarButton("bulk-move-to-project")
-      try whole.choose("Home", in: try whole.openMenu(move))
-      #expect(bulkSpy.calls == ["move many coord,impl,solo home", "exit"])
+      try withSlot(bulkBar([one, two], spy), width: 320, height: 90) { screen in
+        #expect(screen.sidebarBarButtons.count == 4)
+        try screen.expectShows("2 selected")
+        try screen.clickSidebarBarButton("bulk-exit")
+        try screen.clickSidebarBarButton("bulk-archive")
+        #expect(spy.take() == ["exit", "archive many one,two true", "clear"])
+        screen.show(bulkBar([done], spy))
+        try screen.clickSidebarBarButton("bulk-unarchive")
+        #expect(spy.take() == ["archive many done false", "clear"])
+        var unreadState = Fix.state
+        unreadState.list.unreadIds = ["one"]
+        let unreadSpy = SidebarSpy(unreadState)
+        screen.show(bulkBar([one, two], unreadSpy))
+        try screen.clickSidebarBarButton("bulk-mark-read")
+        #expect(unreadSpy.calls == ["unread one false", "exit"])
+        let mutedSpy = SidebarSpy(Fix.state)
+        screen.show(bulkBar([mutedOne, two], mutedSpy))
+        try screen.clickSidebarBarButton("bulk-mark-unread")
+        #expect(mutedSpy.calls == ["unread two true", "exit"])
+        screen.show(bulkBar([mutedOne, mutedTwo], mutedSpy))
+        let unreadEnabled = try screen.sidebarBarButton("bulk-mark-unread").isEnabled
+        #expect(!unreadEnabled)
+        var sharedState = Fix.state
+        sharedState.rowInfo = ["two": SessionRowInfo(isShared: true)]
+        sharedState.projects = [SessionProject(id: "p", name: "Work", sessionIds: [])]
+        let sharedSpy = SidebarSpy(sharedState)
+        screen.show(bulkBar([one, two], sharedSpy))
+        let label = try screen.sidebarBarButton("bulk-delete").accessibilityLabel()
+        try screen.clickSidebarBarButton("bulk-delete")
+        try screen.choose(
+          "Work", in: try screen.openMenu(try screen.sidebarBarButton("bulk-move-to-project")))
+        #expect(
+          label == "Delete 1" && sharedSpy.calls == ["confirm one", "move many one p", "exit"])
+        screen.show(
+          UndoBar(
+            banner: UndoBanner(id: "u", kind: .archived(count: 1), note: "Keeps the worktree"),
+            actions: spy.actions
+          ).bar.makeView())
+        try screen.expectShows("Keeps the worktree")
+        for id in ["undo-view-archived", "undo-action", "undo-dismiss"] {
+          try screen.clickSidebarBarButton(id)
+        }
+        #expect(spy.take() == ["view archived", "undo u", "dismiss undo"])
+        try screen.press(keyCode: 6, characters: "z", modifiers: .command)
+        screen.show(
+          UndoBar(banner: UndoBanner(id: "u", kind: .pinned), actions: spy.actions).bar.makeView())
+        #expect(spy.take() == ["undo u"] && screen.sidebarBarButtons.count == 2)
+        let searchText = NativeValue.local("")
+        screen.show(SidebarSearchBox(text: searchText).makeView())
+        let box = try screen.firstSearch()
+        try screen.click(box)
+        try screen.type("zeta")
+        #expect(box.placeholderString == "Search sessions" && searchText.value == "zeta")
+        let cell = try #require(box.cell as? NSSearchFieldCell)
+        try screen.click(
+          box.convert(cell.cancelButtonRect(forBounds: box.bounds), to: screen.host).center)
+        #expect(searchText.value.isEmpty && box.stringValue.isEmpty)
+        let accSpy = SidebarSpy(Fix.state)
+        accSpy.state.account = SignedInAccount(
+          baseUrl: "https://omnigent.example.com", serverName: "Example Agents", userId: "ada",
+          accountId: "a1", mode: .oidc)
+        screen.window.setContentSize(NSSize(width: 300, height: 600))
+        screen.show(SidebarHarness(spy: accSpy))
+        try screen.expectShows("ada", "Example Agents")
+        let menu = try screen.openMenu(try #require(screen.controlFrames.last).center)
+        #expect(menu.items.map(\.title).contains("Signed in as ada"))
+        try screen.choose("Sign Out", in: menu)
+        #expect(accSpy.calls == ["sign out"])
+      }
     }
 
-    @Test("An open folder scopes family disclosure separately; collapsed automation folders hide new runs")
-    func folderScopedDisclosureAndAutomation() async throws {
-      var state = FamilyFixture.state()
-      state.projects = [
-        SessionProject(id: "work", name: "Work", sessionIds: ["impl", "coord", "review"])
-      ]
-      let spy = SidebarSpy(state)
-      UserDefaults.standard.set("work", forKey: SidebarNavigationOrder.expandedProjectsKey)
-      let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 320, height: 700)
-      defer { screen.close() }
-      try screen.clickListElement("session-family-toggle-coord")
-      await screen.settleTasks()
-      #expect(
-        spy.state.collapsedFamilies == [SidebarFamilyScope.project("work").key(family: "coord")])
-      #expect(try !screen.shows("Implementation") && screen.shows("Coordinator") && screen.shows("Solo"))
+    @Test func filterAutoloadScrollPagingAndDisclosureRestart() async throws {
+      var emptyRun = SidebarViewState(list: SessionListViewState(sessions: []))
+      (emptyRun.quickFilter, emptyRun.display.groupBy) = (.running, .harness)
+      (emptyRun.paging.hasMore, emptyRun.paging.loadedCount) = (true, 50)
+      let pageSpy = SidebarSpy(emptyRun)
+      try await withSlot(SidebarHarness(spy: pageSpy), width: 360, height: 740) { screen in
+        await screen.settleTasks()
+        try screen.expectShows("No loaded sessions are running")
+        #expect(pageSpy.calls == ["load more"])
+        pageSpy.state.paging.isLoading = true
+        await screen.settleTasks()
+        (pageSpy.state.paging.isLoading, pageSpy.state.paging.loadedCount) = (false, 100)
+        await screen.settleTasks()
+        #expect(pageSpy.calls == ["load more", "load more"])
+        let (sAllSpy, presenter) = (
+          SidebarSpy(SidebarViewState(list: SessionListViewState(sessions: []))), PalettePresenter()
+        )
+        sAllSpy.search = "old message"
+        var searched: [String] = []
+        presenter.open = { searched.append($0) }
+        screen.show(
+          SidebarHarness(
+            spy: sAllSpy,
+            in: NativeViewContext().setting(
+              \.openCommandPalette, OpenCommandPaletteAction(presenter: presenter))))
+        try screen.clickListElement("sidebar-search-all")
+        #expect(searched == ["old message"] && sAllSpy.selection == nil)
+        let many = (0..<80).map {
+          SessionSummary(id: "s\($0)", title: "Session \($0)", updatedAt: Int64(1_000 - $0))
+        }
+        var scrollState = SidebarViewState(list: SessionListViewState(sessions: many))
+        (scrollState.paging.hasMore, scrollState.paging.loadedCount) = (true, many.count)
+        let scrollSpy = SidebarSpy(scrollState)
+        screen.window.setContentSize(NSSize(width: 300, height: 580))
+        await screen.showAsync(SidebarHarness(spy: scrollSpy))
+        let table = try #require(screen.list as? MacSidebarListView)
+        let coord = try #require(table.delegate as? MacSidebarTable.Coordinator)
+        let footer = try #require(coord.outline.ids.firstIndex(of: .paging))
+        #expect(scrollSpy.calls.isEmpty)
+        table.scrollRowToVisible(footer)
+        #expect(await screen.waitUntil { scrollSpy.calls == ["load more"] })
+        try screen.selectRow(
+          try #require(coord.outline.destinations.firstIndex(of: .session("s77"))))
+        let anchor = coord.outline.ids[table.rows(in: table.visibleRect).location]
+        scrollSpy.state.list.sessions += (0..<20).map {
+          SessionSummary(id: "older\($0)", title: "Older \($0)", updatedAt: Int64(100 - $0))
+        }
+        scrollSpy.state.paging.loadedCount += 20
+        #expect(await screen.waitUntil { coord.outline.ids.lastIndex(of: .paging) == footer + 20 })
+        #expect(
+          coord.outline.ids[table.rows(in: table.visibleRect).location] == anchor
+            && coord.outline.destinations[table.selectedRow] == .session("s77"))
+        try await withScratchDefaults("disc") { defs in
+          let account = "https://example.test\nviewer"
+          var disc = Fix.state
+          (disc.disclosureAccount, disc.grids) = (account, [.init(id: "grid", title: "Grid")])
+          var autoProj = SessionProject(id: "runs", name: "Automation", sessionIds: ["beta"])
+          autoProj.isPlaceholder = true
+          disc.projects = [autoProj]
+          let ctx = NativeViewContext().setting(\.settingsDefaults, defs)
+          var emptyAcc = SidebarViewState(list: SessionListViewState(sessions: []))
+          emptyAcc.disclosureAccount = account
+          let restSpy = SidebarSpy(emptyAcc)
+          screen.window.setContentSize(NSSize(width: 320, height: 850))
+          screen.show(SidebarHarness(spy: SidebarSpy(disc), in: ctx))
+          for id in [
+            "sidebar-project-toggle-runs", "sidebar-disclosure-Pinned", "sidebar-disclosure-Grids",
+          ] {
+            try screen.button(id).performClick(nil)
+            await screen.settleTasks()
+          }
+          screen.show(SidebarHarness(spy: restSpy, in: ctx))
+          let restCoord = try #require(screen.list?.delegate as? MacSidebarTable.Coordinator)
+          restSpy.state = disc
+          await screen.settleTasks()
+          #expect(
+            restCoord.outline.destinations.contains(.session("beta"))
+              && !restCoord.outline.destinations.contains(.session("pinned"))
+              && !restCoord.outline.destinations.contains(.grid("grid")))
+          restSpy.state.disclosureAccount = "https://example.test\nother"
+          await screen.settleTasks()
+          #expect(
+            !restCoord.outline.destinations.contains(.session("beta"))
+              && restCoord.outline.destinations.contains(.session("pinned")))
+        }
+      }
+      try withScratchDefaults("disc-legacy") { legDefs in
+        legDefs.set("Pinned\nProjects", forKey: SidebarNavigationOrder.collapsedSectionsKey)
+        legDefs.set("one", forKey: SidebarNavigationOrder.expandedProjectsKey)
+        ProjectShowAll.set("one", true, in: legDefs)
+        for acc in ["a", "b", "a"] {
+          SidebarNavigationOrder.adoptLegacyDisclosures(for: acc, defaults: legDefs)
+        }
+        var legState = Fix.state
+        legState.disclosureAccount = "a"
+        let legacyOK =
+          SidebarNavigationOrder.expandedProjects(account: "a", defaults: legDefs) == ["one"]
+          && ProjectShowAll.shows("one", account: "a", in: legDefs)
+          && !ProjectShowAll.shows("one", account: "b", in: legDefs)
+          && SidebarNavigationOrder.pinnedIDs(legState, defaults: legDefs).isEmpty
+        legState.projects = [SessionProject(id: "two", name: "Work", sessionIds: ["beta"])]
+        _ = SidebarNavigationOrder.reveal("beta", in: legState, defaults: legDefs)
+        #expect(
+          legacyOK
+            && SidebarNavigationOrder.sessionIDs(legState, defaults: legDefs).contains("beta")
+        )
+      }
+    }
+  }
 
-      let autoSpy = SidebarSpy(FamilyFixture.state())
-      var folder = SessionProject(id: "runs", name: "Omnigent Automation", sessionIds: ["solo"])
-      folder.isPlaceholder = true
-      autoSpy.state.projects = [folder]
-      autoSpy.selection = .session("coord")
-      let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
-      var context = NativeViewContext()
-      context.settingsDefaults = defaults
-      let autoScreen = OffscreenWindow(SidebarHarness(spy: autoSpy, in: context), width: 320, height: 850)
-      defer { autoScreen.close() }
-      await autoScreen.settleTasks()
-      let table = try #require(autoScreen.list as? MacSidebarListView)
-      let coordinator = try #require(table.delegate as? MacSidebarTable.Coordinator)
-      autoSpy.state.list.sessions.append(SessionSummary(id: "new-run", title: "New run"))
-      autoSpy.state.projects[0].sessionIds.append("new-run")
-      await autoScreen.settleTasks()
-      #expect(!coordinator.outline.destinations.contains(.session("new-run")))
-      let button = try #require(
-        autoScreen.allViews.compactMap { $0 as? NSButton }.first {
-          $0.accessibilityIdentifier() == "sidebar-project-toggle-runs"
-        })
-      try autoScreen.click(button)
-      await autoScreen.settleTasks()
-      #expect(coordinator.outline.destinations.contains(.session("new-run")))
-      #expect(autoSpy.selection == .session("coord"))
+  @Suite("Sidebar UI: dialogs, menus & projects", .serialized)
+  @MainActor
+  struct SidebarDialogsMenusAndProjectsTests {
+    private typealias Fix = SidebarFixture
+
+    @Test func deleteArchiveDialogsAndRowMenus() async throws {
+      let (beta, gamma, dSpy) = (Fix.beta, Fix.gamma, SidebarSpy(Fix.state))
+      let delSlot = LiveSlot<([SessionSummary], [String: String])>(([beta], [:])) { pair, ctx in
+        DeleteSessionsSheet(
+          sessions: pair.0, branches: pair.1,
+          delete: { dSpy.calls.append("delete \($0.sorted().joined(separator: ","))") },
+          cancel: { dSpy.calls.append("cancel") }
+        ).makeView(in: ctx)
+      }
+      try withWindow(delSlot, width: 480, height: 500) { screen in
+        #expect(screen.controlFrames.count == 2)
+        try screen.clickControl(at: 0)
+        try screen.pressReturn()
+        #expect(dSpy.take() == ["cancel", "delete "])
+        delSlot.show(([beta, gamma], ["beta": "b", "gamma": "g"]), on: screen)
+        try screen.clickControl(at: 0)
+        try screen.pressReturn()
+        #expect(dSpy.calls.last == "delete beta,gamma")
+        try screen.clickControl(at: 1)
+        try screen.pressReturn()
+        #expect(dSpy.calls.last == "delete gamma")
+        for _ in 0..<2 { try screen.clickControl(at: 0) }
+        try screen.pressReturn()
+        #expect(dSpy.calls.last == "delete ")
+        let promptSpy = SidebarSpy(Fix.state)
+        let req = ArchiveWorktreeRequest(sessionIDs: ["a"], worktreeSessionIDs: ["a"])
+        for (ans, expected) in [
+          (NSApplication.ModalResponse.alertFirstButtonReturn, [#"choose ["a"] true true"#]),
+          (.alertThirdButtonReturn, []),
+        ] {
+          SystemSideEffects.answer(alert: ans, ticksSuppression: true)
+          let ok = NativeViewContext(view: screen.host).archiveWorktreePrompt(.local(req)) {
+            promptSpy.calls.append("choose \($0.sessionIDs) \($1) \($2)")
+          }
+          #expect(ok && promptSpy.take() == expected)
+        }
+        var forkActs = promptSpy.sessionActions
+        forkActs.forkUnavailableReason = { _ in "Busy" }
+        let forkItem = try #require(
+          SessionRowMenu(
+            session: beta, isUnread: false, isShared: false, pinLimitReached: false, projects: [],
+            actions: forkActs, rename: {}, confirmDelete: {}, confirmLeave: {}, confirmStop: {}
+          ).nativeMenu(in: .init()).item(named: "Fork"))
+        #expect(!forkItem.isEnabled && forkItem.subtitle == "Busy")
+      }
+      var wtState = Fix.state
+      wtState.rowInfo = ["beta": SessionRowInfo(branch: "feature/b")]
+      let wtSpy = SidebarSpy(wtState)
+      var wtActs = wtSpy.actions
+      wtActs.sessions.deleteWithBranch = { wtSpy.calls.append("delete \($0.id) branch \($1)") }
+      var menuState = Fix.state
+      menuState.list.unreadIds = ["gamma"]
+      let menuSpy = SidebarSpy(menuState)
+      try withSlot(SidebarHarness(spy: wtSpy, actions: wtActs), width: 300, height: 800) {
+        screen in
+        let menu = try screen.rowMenu(Fix.betaRow)
+        try screen.choose("Delete\u{2026}", in: menu)
+        #expect(screen.window.attachedSheet != nil && wtSpy.calls.isEmpty)
+        try screen.clickControl(at: 1)
+        #expect(wtSpy.calls.isEmpty && screen.window.attachedSheet == nil)
+        try screen.choose("Delete\u{2026}", in: menu)
+        try screen.clickControl(at: 0)
+        try screen.pressReturn()
+        #expect(wtSpy.calls == ["delete beta branch true"])
+        screen.show(SidebarHarness(spy: menuSpy))
+        let betaMenu = try screen.rowMenu(Fix.betaRow)
+        #expect(
+          betaMenu.titles == [
+            "Pin", "Share", "Fork", "Rename\u{2026}", "Mark as unread", "Add to project", "Archive",
+            "Delete\u{2026}", "Open in New Window", "Open in Split View", "Copy Link",
+            "Copy Session ID",
+          ])
+        for (title, row) in [
+          ("Pin", Fix.betaRow), ("Unpin", Fix.pinnedRow), ("Archive", Fix.betaRow),
+          ("Fork", Fix.betaRow), ("Share", Fix.betaRow), ("Mark as unread", Fix.betaRow),
+          ("Mark as read", Fix.gammaRow), ("Open in New Window", Fix.betaRow),
+          ("Open in Split View", Fix.betaRow),
+        ] { try screen.choose(title, in: try screen.rowMenu(row)) }
+        #expect(
+          menuSpy.calls == [
+            "pin beta true", "pin pinned false", "archive beta true", "fork beta", "share beta",
+            "unread beta true", "unread gamma false", "window beta", "split beta",
+          ])
+        for (title, want) in [
+          ("Copy Session ID", "beta"), ("Copy Link", "https://example.test/s/beta"),
+        ] {
+          try screen.choose(title, in: try screen.rowMenu(Fix.betaRow))
+          #expect(copiedText() == want)
+        }
+      }
+    }
+
+    @Test func muteConfirmationsArchivedAndProjectFolders() async throws {
+      var muteState = Fix.state
+      muteState.list.sessions[1].isMuted = true
+      muteState.list.sessions[2].isMutedByProject = true
+      let muteSpy = SidebarSpy(muteState)
+      (muteSpy.offersMute, muteSpy.mutedUnseen) = (true, ["beta"])
+      var confState = Fix.state
+      (confState.pinLimit, confState.list.sessions[1].canStop) = (1, true)
+      confState.list.sessions[1].automationSourceID = "task_1"
+      confState.rowInfo["gamma"] = SessionRowInfo(isShared: true)
+      let confSpy = SidebarSpy(confState)
+      confSpy.deletesSourceAutomations = true
+      var archState = SidebarViewState(
+        list: SessionListViewState(sessions: [
+          SessionSummary(id: "old", title: "Old", isArchived: true)
+        ]))
+      archState.display.show = .archived
+      let archSpy = SidebarSpy(archState)
+      try await withSlot(SidebarHarness(spy: muteSpy), width: 300, height: 700) { screen in
+        let bMenu = try screen.rowMenu(Fix.betaRow)
+        try screen.choose("Mark as read", in: bMenu)
+        try screen.choose("Unmute", in: bMenu)
+        let gMenu = try screen.rowMenu(Fix.gammaRow)
+        #expect(
+          bMenu.item(named: "Unmute") != nil && bMenu.item(named: "Mark as unread") == nil
+            && gMenu.item(named: "Muted with project")?.isEnabled == false
+            && muteSpy.calls == ["unread beta false", "mute beta false"])
+        SystemSideEffects.reset()
+        screen.show(SidebarHarness(spy: confSpy))
+        let betaRow = 12
+        let (pinMenu, sharedMenu) = (try screen.rowMenu(betaRow), try screen.rowMenu(10))
+        #expect(
+          pinMenu.item(named: "Pin")?.isEnabled == false
+            && sharedMenu.item(named: "Delete\u{2026}") == nil
+            && sharedMenu.item(named: "Share") == nil
+            && sharedMenu.item(named: "Add to project") == nil)
+        let confirms = [
+          ("Delete\u{2026}", betaRow), ("Rename\u{2026}", betaRow), ("Stop session", betaRow),
+          ("Leave session\u{2026}", 10),
+        ]
+        SystemSideEffects.answer(alert: .alertSecondButtonReturn)
+        for (title, row) in confirms { try screen.choose(title, in: try screen.rowMenu(row)) }
+        #expect(
+          SystemSideEffects.record.alertMessages == [
+            "Delete session and automation?", "Rename Session", "Stop session?",
+            "Leave this session?",
+          ] && confSpy.calls.isEmpty)
+        SystemSideEffects.answer(alert: .alertFirstButtonReturn)
+        for (title, row) in confirms { try screen.choose(title, in: try screen.rowMenu(row)) }
+        let cell = try #require(
+          screen.list?.view(atColumn: 0, row: betaRow, makeIfNecessary: true)
+            as? MacSidebarSessionCell)
+        confSpy.state.pinLimit = 2
+        let canPinNow = await screen.waitUntil {
+          cell.face.accessibilityCustomActions()?.contains { $0.name == "Pin" } == true
+        }
+        screen.show(SidebarHarness(spy: archSpy))
+        let archMenu = try screen.rowMenu(8)
+        try screen.choose("Unarchive", in: archMenu)
+        #expect(
+          confSpy.calls == ["delete beta", "rename beta Beta", "stop beta", "leave gamma"]
+            && canPinNow && archMenu.item(named: "Pin") == nil
+            && archMenu.item(named: "Open in Split View") == nil
+            && archSpy.calls == ["archive old false"])
+      }
+    }
+
+    @Test func projectFolderMenusAndGrids() async throws {
+      var projState = Fix.state
+      projState.projects = [
+        SessionProject(id: "p1", name: "Work", sessionIds: ["beta"], icon: "\u{1F680}"),
+        SessionProject(id: "p2", name: "Home", sessionIds: []),
+      ]
+      (projState.projectSort, projState.projects[0].isMuted) = (.alphabetical, false)
+      let pSpy = SidebarSpy(projState)
+      var pActs = pSpy.actions
+      pActs.setProjectMuted = { pSpy.calls.append("mute \($0.id) \($1)") }
+      var gridDest = SidebarGrid(id: "first", title: "First grid")
+      pActs.sessions.gridTargetsForMenu = { [weak pSpy] in
+        pSpy?.calls.append("grid targets")
+        return [gridDest]
+      }
+      pActs.sessions.openInGrid = { row, target, _ in pSpy.calls.append("open \(row) \(target)") }
+      try await withSidebar(pSpy, actions: pActs, width: 350, height: 820) { screen in
+        await screen.settleTasks()
+        let fMenu = try screen.rowMenu(8)
+        for item in ["Mute project", "New session", "Project settings\u{2026}"] {
+          try screen.choose(item, in: fMenu)
+        }
+        let move = try #require(fMenu.item(named: "Move")?.submenu)
+        fMenu.update()
+        move.update()
+        #expect(move.item(named: ProjectMove.upOne.title)?.isEnabled == false)
+        try screen.choose(ProjectMove.downOne.title, in: move)
+        SystemSideEffects.answer(alert: .alertFirstButtonReturn)
+        try screen.choose("Delete project\u{2026}", in: fMenu)
+        #expect(
+          pSpy.calls == [
+            "mute p1 true", "new in p1", "project settings p1", "reorder p2,p1",
+            "delete project p1",
+          ])
+        let cell = try #require(
+          screen.list?.view(atColumn: 0, row: 8, makeIfNecessary: false) as? MacSidebarProjectCell)
+        cell.mouseEntered(with: NSEvent())
+        screen.settle()
+        try screen.click(
+          try #require(
+            cell.subviews.compactMap { $0 as? NSButton }.first {
+              $0.accessibilityIdentifier() == "project-new-session"
+            }))
+        #expect(pSpy.calls.last == "new in p1")
+        let coord = try #require(screen.list?.delegate as? MacSidebarTable.Coordinator)
+        let gRow = try #require(coord.outline.ids.firstIndex(of: .session("gamma")))
+        let gMenu = try screen.rowMenu(gRow)
+        let firstGrid = try #require(gMenu.item(named: "First grid")?.submenu)
+        gridDest = SidebarGrid(id: "second", title: "Second grid")
+        let nextMenu = try screen.rowMenu(gRow)
+        try screen.choose("Home", in: gMenu)
+        firstGrid.performActionForItem(at: 0)
+        #expect(
+          nextMenu.item(named: "First grid") == nil && nextMenu.item(named: "Second grid") != nil
+            && pSpy.calls.contains("move gamma p2") && pSpy.calls.contains("open gamma first"))
+        let rowsBefore = try #require(screen.list).numberOfRows
+        try screen.clickListElement("sidebar-project-toggle-p1")
+        #expect(MainLoop.settle(until: { screen.list?.numberOfRows == rowsBefore + 1 }))
+        try screen.clickListElement("sidebar-project-toggle-p1")
+      }
+    }
+
+    @Test func projectShowAllAndSettingsSheet() async throws {
+      let projOne = SessionProject(id: "p1", name: "Work", sessionIds: ["beta"], icon: "\u{1F680}")
+      defer { ProjectShowAll.set("p1", false) }
+      var (shownCalls, loads, paging): ([Int], Int, SidebarPaging) = ([], 0, SidebarPaging())
+      paging.projectsWithMore = ["p1"]
+      let pSessions = (0..<ProjectFolderPaging.pageSize + 2).map {
+        SessionSummary(id: "s\($0)", title: "S\($0)")
+      }
+      ProjectFolderPages(
+        project: projOne, sessions: pSessions, paging: paging, shown: nil, selection: nil,
+        load: { _ in loads += 1 }, setShown: { shownCalls.append($0) }
+      ).setShowsAll(true)
+      let keptPages = ProjectFolderPages(
+        project: projOne, sessions: pSessions, paging: paging, shown: nil, selection: nil,
+        load: { _ in loads += 1 }, setShown: { shownCalls.append($0) })
+      #expect(
+        shownCalls == [ProjectFolderPaging.all] && loads == 1 && keptPages.showsAll
+          && keptPages.visibleCount == pSessions.count)
+      var loaded = ProjectSettingsViewState(projectName: "Work", phase: .loaded)
+      loaded.hosts = [.init(id: "mac", title: "My Mac")]
+      loaded.agents = [
+        .init(id: "a", title: "Agent A"),
+        .init(id: "b", title: "Agent B (Needs sign-in)", isDisabled: true),
+      ]
+      loaded.models = [.init(id: "m", title: "Model M")]
+      loaded.efforts = [.init(id: "high", title: "High")]
+      (loaded.showsModel, loaded.showsEffort, loaded.hostTakesFolder) = (true, true, true)
+      var saving = loaded
+      saving.isSaving = true
+      let slot = ViewSlot(NSView())
+      try await withWindow(NSView(), width: 700, height: 700) { screen in
+        #expect(
+          NativeViewContext(view: screen.host).presentSheet(
+            "Project Settings", size: CGSize(width: 540, height: 620), showsDone: false
+          ) { _ in slot } != nil)
+        screen.settle()
+        @MainActor func showSheet(
+          _ state: ProjectSettingsViewState, draft: EditedValue<ProjectSettingsDraft>,
+          calls: ActionLog
+        ) {
+          slot.show(
+            ProjectSettingsSheet(
+              state: state, draft: draft.binding,
+              actions: ProjectSettingsActions(save: calls.tap("save"), cancel: calls.tap("cancel"))
+            ).makeView(in: .init()), on: screen)
+        }
+        for sheetState in [
+          ProjectSettingsViewState(projectName: "Work", phase: .loading),
+          .init(projectName: "Work", phase: .failed("boom")), saving,
+        ] {
+          let log = ActionLog()
+          showSheet(sheetState, draft: EditedValue(ProjectSettingsDraft()), calls: log)
+          let enabled = try screen.button("project-settings-save", visibleOnly: true).isEnabled
+          try screen.click(
+            try #require(
+              screen.views(NSButton.self).first {
+                !$0.isHiddenOrHasHiddenAncestor && $0.title == "Cancel"
+              }))
+          #expect(!enabled && log.entries == ["cancel"])
+        }
+        let (draft, sLog) = (EditedValue(ProjectSettingsDraft()), ActionLog())
+        var fullSettings = loaded
+        fullSettings.saveError = "Couldn't save"
+        showSheet(fullSettings, draft: draft, calls: sLog)
+        try screen.expectShows("Couldn't save")
+        let hostMenu = try screen.openMenu(screen.popUps[0])
+        try screen.choose("My Mac", in: hostMenu)
+        let agentMenu = try screen.openMenu(screen.popUps[1])
+        try screen.choose("Agent A", in: agentMenu)
+        try screen.choose("Model M", inPopUp: screen.popUps[2])
+        try screen.choose("High", inPopUp: screen.popUps[3])
+        try screen.typeIntoField("/repo")
+        try screen.clickButton(id: "project-settings-worktree", visibleOnly: true)
+        await screen.settleTasks()
+        try screen.click(try #require(screen.fields.last))
+        try screen.type("main")
+        try screen.clickButton(id: "project-settings-save", visibleOnly: true)
+        #expect(
+          screen.popUps.count == 4 && hostMenu.titles == ["No default", "My Mac"]
+            && agentMenu.item(named: "Agent B (Needs sign-in)")?.isEnabled == false
+            && draft.value.hostID == "mac" && draft.value.agentID == "a" && draft.value.model == "m"
+            && draft.value.effort == "high" && draft.value.workspace == "/repo"
+            && draft.value.useWorktree && draft.value.baseBranch == "main"
+            && sLog.entries == ["save"])
+      }
     }
   }
 #endif

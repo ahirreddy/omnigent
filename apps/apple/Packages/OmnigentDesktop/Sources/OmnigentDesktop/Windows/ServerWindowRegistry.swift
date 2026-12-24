@@ -4,9 +4,6 @@ public import Observation
 public import OmnigentPlatform
 
 /// Live state of every server window: binding, readiness, viewed session and unread count.
-///
-/// Windows report through ServerWindowContent. The registry feeds deep-link
-/// routing, notification suppression and the Dock badge.
 @Observable
 public final class ServerWindowRegistry {
   /// One open window.
@@ -43,7 +40,6 @@ public final class ServerWindowRegistry {
   /// Runs when AppKit closes the server window, including while its content is unmounted.
   @ObservationIgnored public var windowDidClose: (UUID) -> Void = { _ in }
   @ObservationIgnored private(set) var windows: [UUID: AppKitServerWindow] = [:]
-  /// The windows' Settings pages, for Omnigent > Settings and the menu bar.
   @ObservationIgnored let settingsPages = WindowSettingsPages()
 
   /// Creates an empty registry.
@@ -76,17 +72,14 @@ public final class ServerWindowRegistry {
   }
 
   /// Sets what shows a window's routes, and applies one already waiting if the window can.
-  public func setRouteHandler(
-    for instance: UUID, _ handler: @escaping (DeepLinkRoute) -> Void
-  ) {
+  public func setRouteHandler(for instance: UUID, _ handler: @escaping (DeepLinkRoute) -> Void) {
     routeHandlers[instance] = handler
     applyPendingRoute(for: instance)
   }
 
   /// The registered workspace that can receive a menu command for this native window.
   public func commandWindow(for window: NSWindow?) -> UUID? {
-    guard let window, window.sheetParent == nil, window.attachedSheet == nil
-    else { return nil }
+    guard let window, window.sheetParent == nil, window.attachedSheet == nil else { return nil }
     if let keyWindow, windows[keyWindow]?.window === window { return keyWindow }
     return windows.first { $0.value.window === window }?.key
   }
@@ -175,8 +168,7 @@ public final class ServerWindowRegistry {
     publishUnreadTotal()
   }
 
-  /// Registers a window's Settings page. Settings asked for while no window was open shows in
-  /// this one at once.
+  /// Registers a window's Settings page.
   public func setSettingsPage(for instance: UUID, _ page: WindowSettingsPage) {
     settingsPages.register(page, for: instance)
   }
@@ -192,9 +184,7 @@ public final class ServerWindowRegistry {
   }
 
   /// The entry for an instance.
-  public func entry(_ instance: UUID) -> Entry? {
-    entries.first { $0.id.instance == instance }
-  }
+  public func entry(_ instance: UUID) -> Entry? { entries.first { $0.id.instance == instance } }
 
   /// Queues a route for a window, which shows it through its route handler once it is ready.
   public func deliver(_ route: DeepLinkRoute, to instance: UUID) {
@@ -202,26 +192,21 @@ public final class ServerWindowRegistry {
     applyPendingRoute(for: instance)
   }
 
-  /// Hands a waiting route to the window's handler when the window can take it.
   private func applyPendingRoute(for instance: UUID) {
-    guard let handler = routeHandlers[instance], let route = takePendingRoute(for: instance)
-    else { return }
+    guard let handler = routeHandlers[instance], let route = takePendingRoute(for: instance) else {
+      return
+    }
     handler(route)
   }
 
   /// The route waiting for a window.
-  public func pendingRoute(for instance: UUID) -> DeepLinkRoute? {
-    pendingRoutes[instance]
-  }
+  public func pendingRoute(for instance: UUID) -> DeepLinkRoute? { pendingRoutes[instance] }
 
-  /// Removes and returns the route waiting for a ready window, or for any open window when the
-  /// route applies before sign-in (an invite).
+  /// Removes and returns the route waiting for a ready window.
   public func takePendingRoute(for instance: UUID) -> DeepLinkRoute? {
     guard let entry = entry(instance), let route = pendingRoutes[instance],
       entry.isReady || route.appliesBeforeSignIn
-    else {
-      return nil
-    }
+    else { return nil }
     pendingRoutes[instance] = nil
     return route
   }
@@ -236,8 +221,7 @@ public final class ServerWindowRegistry {
   /// Distinct servers with an open window.
   public var activeOrigins: Set<ServerOrigin> { Set(entries.compactMap(\.origin)) }
 
-  /// The Dock badge total: each server's count once (the maximum across its windows, which report
-  /// the same server-wide number), summed across servers.
+  /// The Dock badge total: each server's count once, summed across servers.
   public var unreadTotal: Int {
     var perOrigin: [ServerOrigin: Int] = [:]
     for entry in entries {
@@ -250,12 +234,9 @@ public final class ServerWindowRegistry {
   /// What notification suppression needs to know about the key window.
   public func notificationContext(appIsActive: Bool) -> NotificationContext {
     let key = keyWindow.flatMap(entry)
-    let viewing: ViewedSession? =
-      if let origin = key?.origin, let session = key?.viewedSessionID {
-        ViewedSession(origin: origin, sessionID: session)
-      } else {
-        nil
-      }
+    let viewing = key?.origin.flatMap { origin in
+      key?.viewedSessionID.map { ViewedSession(origin: origin, sessionID: $0) }
+    }
     return NotificationContext(
       appIsActive: appIsActive, viewing: viewing, activeServerCount: activeOrigins.count)
   }
@@ -268,8 +249,7 @@ public final class ServerWindowRegistry {
   }
 }
 
-/// A restorable window identity. Separate windows may use the same server.
-/// Only the instance and bound URL are persisted, never credentials or navigation state.
+/// A restorable window identity.
 nonisolated public struct ServerWindowID: Hashable, Codable, Sendable, Identifiable {
   /// Stable identity of the window across server changes and relaunches.
   public var instance: UUID
@@ -283,32 +263,23 @@ nonisolated public struct ServerWindowID: Hashable, Codable, Sendable, Identifia
   }
 
   /// A new window on `serverURL`, or on the connect screen when `nil`.
-  public static func newWindow(serverURL: URL?) -> Self {
-    Self(serverURL: serverURL)
-  }
+  public static func newWindow(serverURL: URL?) -> Self { Self(serverURL: serverURL) }
 
   /// The window's identity for `Identifiable`; unchanged when the server changes.
   public var id: UUID { instance }
 
   /// The bound server's origin, or `nil` on the connect screen.
   public var origin: ServerOrigin? {
-    get throws(ServerOriginError) {
-      guard let serverURL else { return nil }
-      return try ServerOrigin(url: serverURL)
-    }
+    get throws(ServerOriginError) { try serverURL.map(ServerOrigin.init(url:)) }
   }
 
   /// The same window bound to another server.
-  public func rebound(to serverURL: URL?) -> Self {
-    Self(instance: instance, serverURL: serverURL)
-  }
+  public func rebound(to serverURL: URL?) -> Self { Self(instance: instance, serverURL: serverURL) }
 }
 
 /// Determines who attaches the native window and provides the router's window opener.
 nonisolated public enum ServerWindowOwner: Sendable {
-  /// The scene attaches when its content reaches a window.
   case scene
-  /// The application delegate and window controller manage the window directly.
   case appKit
 }
 
@@ -332,34 +303,6 @@ public struct ServerWindowStatus {
     self.viewedSessionID = viewedSessionID
     self.unreadCount = unreadCount
     self.actions = actions
-  }
-}
-
-/// Associates loading content with a window before that content can receive routes.
-final class ServerWindowAttachment: NSView {
-  var onWindow: ((NSWindow) -> Void)? {
-    didSet { attach() }
-  }
-
-  override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-  override func viewDidMoveToWindow() {
-    super.viewDidMoveToWindow()
-    attach()
-  }
-
-  private func attach() {
-    guard let window = unsafe self.window else { return }
-    onWindow?(window)
-  }
-
-  static func autosave(_ name: String) -> ServerWindowAttachment {
-    let view = ServerWindowAttachment(frame: .zero)
-    view.onWindow = { window in
-      guard window.frameAutosaveName != name, window.setFrameAutosaveName(name) else { return }
-      _ = window.setFrameUsingName(name)
-    }
-    return view
   }
 }
 
@@ -414,9 +357,6 @@ public final class ServerWindowContent: NativeLayoutView {
     self.onRoute = onRoute
     super.init(frame: .zero)
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   /// The menu bar resolves this on demand for the active window.
   public var focusedServerWindow: FocusedServerWindow {
@@ -484,8 +424,15 @@ public final class ServerWindowContent: NativeLayoutView {
   }
 }
 
-/// Tracks one server window and its sheets independently of mounted workspace views.
 final class AppKitServerWindow: NSObject {
+  private static let keyNotifications: [Notification.Name] = [
+    NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
+  ]
+  private static let frameNotifications: [Notification.Name] = [
+    NSWindow.didMoveNotification, NSWindow.didResizeNotification,
+    NSWindow.didEndLiveResizeNotification,
+  ]
+
   weak var window: NSWindow?
   let instance: UUID
   private weak var registry: ServerWindowRegistry?
@@ -500,10 +447,9 @@ final class AppKitServerWindow: NSObject {
     self.registry = registry
     super.init()
     let center = NotificationCenter.default
-    center.addObserver(
-      self, selector: #selector(keyChanged), name: NSWindow.didBecomeKeyNotification, object: nil)
-    center.addObserver(
-      self, selector: #selector(keyChanged), name: NSWindow.didResignKeyNotification, object: nil)
+    for name in Self.keyNotifications {
+      center.addObserver(self, selector: #selector(keyChanged), name: name, object: nil)
+    }
     center.addObserver(
       self, selector: #selector(closed), name: NSWindow.willCloseNotification, object: window)
   }
@@ -528,26 +474,18 @@ final class AppKitServerWindow: NSObject {
     frameName = name
     pendingRestore = restoring
     savedFrame = window.frame
+    if restoring { DispatchQueue.main.async { [weak self] in self?.restoreFrame() } }
     let center = NotificationCenter.default
-    if restoring {
-      DispatchQueue.main.async { [weak self] in self?.restoreFrame() }
+    for name in Self.frameNotifications {
+      center.addObserver(self, selector: #selector(frameChanged), name: name, object: window)
     }
-    center.addObserver(
-      self, selector: #selector(frameChanged), name: NSWindow.didMoveNotification, object: window)
-    center.addObserver(
-      self, selector: #selector(frameChanged), name: NSWindow.didResizeNotification, object: window)
-    center.addObserver(
-      self, selector: #selector(frameChanged), name: NSWindow.didEndLiveResizeNotification,
-      object: window)
   }
 
   func endFrameSaving() {
     guard let window, frameName != nil else { return }
     frameChanged()
     let center = NotificationCenter.default
-    center.removeObserver(self, name: NSWindow.didResizeNotification, object: window)
-    center.removeObserver(self, name: NSWindow.didMoveNotification, object: window)
-    center.removeObserver(self, name: NSWindow.didEndLiveResizeNotification, object: window)
+    for name in Self.frameNotifications { center.removeObserver(self, name: name, object: window) }
     frameName = nil
   }
 
@@ -578,9 +516,7 @@ final class AppKitServerWindow: NSObject {
     }
   }
 
-  @objc private func closed(_: Notification) {
-    registry?.closed(self, instance: instance)
-  }
+  @objc private func closed(_: Notification) { registry?.closed(self, instance: instance) }
 }
 
 extension NSWindow {
@@ -589,13 +525,12 @@ extension NSWindow {
     if !NSApp.isActive { NSApp.activate() }
     var target: NSWindow = self
     while let sheet = target.attachedSheet { target = sheet }
-    if !target.isKeyWindow {
-      if let modal = NSApp.modalWindow, !containsSheet(modal) {
-        orderFront(nil)
-        modal.makeKeyAndOrderFront(nil)
-      } else {
-        target.makeKeyAndOrderFront(nil)
-      }
+    guard !target.isKeyWindow else { return }
+    if let modal = NSApp.modalWindow, !containsSheet(modal) {
+      orderFront(nil)
+      modal.makeKeyAndOrderFront(nil)
+    } else {
+      target.makeKeyAndOrderFront(nil)
     }
   }
 
@@ -620,9 +555,6 @@ public final class WindowMinimumSize: NativeLayoutView {
     addSubview(content())
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
   public override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     MinimumSizeLayout.size(for: limit, minimum: minimum)
   }
@@ -642,15 +574,11 @@ public struct WindowSettingsPage {
   }
 }
 
-/// Every server window's Settings page, and which of the windows is in front.
 final class WindowSettingsPages {
   private var pages: [UUID: WindowSettingsPage] = [:]
-  /// The windows from back to front: one that becomes key, or opens, goes last.
   private(set) var recency: [UUID] = []
-  /// Settings was asked for with no window open; the next window shows it.
   private(set) var awaitsWindow = false
 
-  /// The front window that has a Settings page.
   var front: (instance: UUID, page: WindowSettingsPage)? {
     for instance in recency.reversed() {
       if let page = pages[instance] { return (instance, page) }
@@ -658,7 +586,6 @@ final class WindowSettingsPages {
     return nil
   }
 
-  /// The Settings page of the window `instance`.
   func page(of instance: UUID) -> WindowSettingsPage? { pages[instance] }
 
   func register(_ page: WindowSettingsPage, for instance: UUID) {
@@ -679,7 +606,5 @@ final class WindowSettingsPages {
     recency.removeAll { $0 == instance }
   }
 
-  func showInNextWindow() {
-    awaitsWindow = true
-  }
+  func showInNextWindow() { awaitsWindow = true }
 }

@@ -4,21 +4,13 @@ import OmnigentStores
 import OmnigentUIComponents
 
 // MARK: - Harness Catalog
-
-/// The harness page's MCP servers, Skills and Plugins tabs and its skill page, from the core's
-/// reads, worded as the web's `HarnessCatalog`.
 enum HarnessCatalogAdapter {
-  /// Whether `detail`'s page shows the tabs: a Claude, Codex, Cursor or Pi harness that is
-  /// ready, or that the user can set up from here.
   static func offersCatalog(_ detail: HarnessDetail) -> Bool {
     offersCatalog(harness: detail.harness, ready: detail.ready, canFix: detail.canFix)
   }
-
   static func offersCatalog(harness: String, ready: Bool, canFix: Bool) -> Bool {
     harnessInventoryFamily(harness: harness) != nil && (ready || canFix)
   }
-
-  /// The tabs' state; `nil` where the page lists none.
   static func catalog(_ load: CreationLoad<HarnessInventoryRecord>?, detail: HarnessDetail)
     -> HarnessCatalogState?
   {
@@ -26,8 +18,6 @@ enum HarnessCatalogAdapter {
       load, harness: detail.harness, ready: detail.ready, canFix: detail.canFix,
       host: detail.hostName)
   }
-
-  /// The tabs' state for `harness` on `host`; `nil` where the page lists none.
   static func catalog(
     _ load: CreationLoad<HarnessInventoryRecord>?, harness: String, ready: Bool, canFix: Bool,
     host: String
@@ -49,8 +39,7 @@ enum HarnessCatalogAdapter {
       return state
     }
     state.skillsOpen = harnessInventoryFamily(harness: harness).map(harnessSkillPagesOpen) ?? false
-    state.servers = read.mcpServers
-    state.skills = read.skills
+    (state.servers, state.skills) = (read.mcpServers, read.skills)
     state.plugins = read.plugins.map { plugin($0, host: host) }
     state.serversNotice = notice(
       read.mcpRead, noun: "MCP servers", empty: state.servers.isEmpty, host: host)
@@ -60,22 +49,16 @@ enum HarnessCatalogAdapter {
       read.pluginsRead, noun: "plugins", empty: state.plugins.isEmpty, host: host)
     return state
   }
-
   private static func notice(
     _ read: InventoryReadState, noun: String, empty: Bool, host: String
   ) -> String? {
     switch read {
     case .unsupported where noun == "MCP servers":
-      return "Please update host \(host) to list MCP servers."
-    case .failed, .unsupported:
-      return "Couldn\u{2019}t load \(noun) from \(host)."
-    case .loaded:
-      return empty ? "No \(noun) found on \(host)." : nil
+      "Please update host \(host) to list MCP servers."
+    case .failed, .unsupported: "Couldn\u{2019}t load \(noun) from \(host)."
+    case .loaded: empty ? "No \(noun) found on \(host)." : nil
     }
   }
-
-  /// `catalog` with the switch changes in flight shown as asked, as the web keeps a pending
-  /// row's state.
   static func switching(
     _ catalog: HarnessCatalogState, _ switching: [String: Bool], prefix: String
   ) -> HarnessCatalogState {
@@ -92,21 +75,18 @@ enum HarnessCatalogAdapter {
     }
     return shown
   }
-
   private static func plugin(_ row: InventoryPlugin, host: String) -> InventoryPlugin {
     var resolved = row
     resolved.skillsNotice = row.skillsNotice?.replacingOccurrences(of: "{host}", with: host)
     resolved.mcpNotice = row.mcpNotice?.replacingOccurrences(of: "{host}", with: host)
     return resolved
   }
-
-  /// The open skill's page: loading, its contents, or why it can't show.
   static func skillPage(
     _ skill: InventorySkill, load: CreationLoad<SkillContentRecord>?, host: String
   ) -> HarnessSkillPageState {
     let plugin = skill.name.split(separator: ":", maxSplits: 1).first.map(String.init)
-    let back = skill.name.contains(":") ? plugin ?? "Skills" : "Skills"
-    var page = HarnessSkillPageState(name: skill.name, backTitle: back)
+    var page = HarnessSkillPageState(
+      name: skill.name, backTitle: skill.name.contains(":") ? plugin ?? "Skills" : "Skills")
     switch load {
     case .loaded(let content):
       page.description = content.description
@@ -121,14 +101,8 @@ enum HarnessCatalogAdapter {
     }
     return page
   }
-}
 
-// MARK: - MCP Probe
-
-/// The MCP rows' tool probe, worded as the web's `McpRow`.
-extension HarnessCatalogAdapter {
-  /// `catalog` with its MCP rows opening to their tools, where the harness's family is probed
-  /// (Claude, Codex, Cursor); every row stays static once the server lacks the probe route.
+  // MARK: MCP Probe
   static func probing(
     _ catalog: HarnessCatalogState, tools: [String: CreationLoad<McpToolsRead>], prefix: String,
     harness: String, host: String
@@ -147,26 +121,20 @@ extension HarnessCatalogAdapter {
     }
     return probed
   }
-
-  /// What an opened row shows and its badge.
   static func probe(_ load: CreationLoad<McpToolsRead>?, title: String, host: String)
     -> (HarnessMcpProbe?, HarnessMcpStatus?)
   {
     switch load {
-    case nil, .idle: return (nil, nil)
-    case .loading: return (.loading, nil)
-    case .failed: return (.notice("Couldn\u{2019}t reach \(title)."), nil)
-    case .loaded(.routeMissing): return (nil, nil)
-    case .loaded(.hostOutdated): return (.notice("Update \(host) to list tools."), nil)
+    case nil, .idle, .loaded(.routeMissing): (nil, nil)
+    case .loading: (.loading, nil)
+    case .failed: (.notice("Couldn\u{2019}t reach \(title)."), nil)
+    case .loaded(.hostOutdated): (.notice("Update \(host) to list tools."), nil)
     case .loaded(.busy):
-      return (
-        .notice("Host is busy probing other MCP servers. Collapse and reopen to retry."), nil
-      )
+      (.notice("Host is busy probing other MCP servers. Collapse and reopen to retry."), nil)
     case .loaded(.probed(let tools, let connection, let truncated)):
-      return probed(tools, connection: connection, truncated: truncated)
+      probed(tools, connection: connection, truncated: truncated)
     }
   }
-
   private static func probed(_ tools: [McpTool], connection: McpConnection, truncated: Bool)
     -> (HarnessMcpProbe?, HarnessMcpStatus?)
   {
@@ -184,8 +152,7 @@ extension HarnessCatalogAdapter {
       return (
         .notice(
           "Authentication required. Harness sign-in credentials cannot be reused for this probe."
-        ),
-        HarnessMcpStatus(label: "Needs auth", tone: .attention)
+        ), HarnessMcpStatus(label: "Needs auth", tone: .attention)
       )
     case .unreachable: return (.notice("Couldn\u{2019}t reach this MCP server."), failed)
     case .timeout: return (.notice("MCP probe timed out."), failed)
@@ -196,11 +163,7 @@ extension HarnessCatalogAdapter {
 }
 
 // MARK: - Harness Fix
-
-/// Maps the core's harness details and the fix store to Settings > Harnesses > a harness and
-/// the fix sheet.
 enum HarnessFixAdapter {
-  /// The details page.
   static func detail(
     _ detail: HarnessDetail, startup: CreationLoad<HarnessStartupRead>?, notice: String?
   ) -> HarnessDetailState {
@@ -216,7 +179,6 @@ enum HarnessFixAdapter {
       credentialAction: detail.credentialAction.map(actionLabel), notice: notice,
       startup: startupSection(startup, hostName: detail.hostName))
   }
-
   static func actionLabel(_ action: HarnessCredentialAction) -> String {
     switch action {
     case .switchAccount: "Switch Account"
@@ -224,12 +186,9 @@ enum HarnessFixAdapter {
     case .reconfigure: "Reconfigure"
     }
   }
-
-  /// The fix the credential row's button runs.
   static func mode(for action: HarnessCredentialAction, detail: HarnessDetail) -> HarnessFixMode {
     action == .switchAccount ? .switch : detail.mode
   }
-
   static func startupSection(_ load: CreationLoad<HarnessStartupRead>?, hostName: String)
     -> HarnessDetailState.Startup
   {
@@ -241,7 +200,6 @@ enum HarnessFixAdapter {
     case .loaded(.loaded(let startup)): .loaded(startupState(startup, hostName: hostName))
     }
   }
-
   static func startupState(_ startup: HarnessStartup, hostName: String) -> HarnessStartupState {
     var environmentNote: String
     if startup.environment == nil {
@@ -272,8 +230,6 @@ enum HarnessFixAdapter {
       environmentNote: environmentNote, arguments: startup.args ?? [],
       argumentsNote: argumentsNote)
   }
-
-  /// The fix sheet for `phase`; `nil` while idle.
   static func sheet(
     _ phase: HarnessFixPhase, mode: HarnessFixMode, detail: HarnessDetail, isChecking: Bool
   ) -> HarnessFixSheetState? {
@@ -289,7 +245,7 @@ enum HarnessFixAdapter {
     case .deviceCode(let login):
       sheetPhase = .deviceCode(
         link: secureLink(login.verificationUrl), code: login.userCode,
-        expiresAt: Date(timeIntervalSince1970: TimeInterval(login.expiresAt)))
+        expiresAt: login.expiresAt.unixDate)
     case .waitingForOtherSignIn: sheetPhase = .waitingForOtherSignIn
     case .runCommand(let command, let stillNotReady):
       let hint =
@@ -310,8 +266,6 @@ enum HarnessFixAdapter {
       title: title(phase, mode: mode, name: name, host: host), hostName: host, phase: sheetPhase,
       isChecking: isChecking)
   }
-
-  /// The web's `dialogTitle`.
   static func title(_ phase: HarnessFixPhase, mode: HarnessFixMode, name: String, host: String)
     -> String
   {
@@ -324,7 +278,6 @@ enum HarnessFixAdapter {
     case .idle, .needsSetup, .done: "Set Up \(name) on \(host)"
     }
   }
-
   private static func failureTitle(_ mode: HarnessFixMode, name: String) -> String {
     switch mode {
     case .update: "Couldn\u{2019}t Update \(name)"
@@ -332,7 +285,6 @@ enum HarnessFixAdapter {
     case .reconfigure, .switch: "Couldn\u{2019}t Reconfigure \(name)"
     }
   }
-
   private static func workingTitle(_ mode: HarnessFixMode, name: String) -> String {
     switch mode {
     case .switch: "Switching \(name) Account\u{2026}"
@@ -341,8 +293,6 @@ enum HarnessFixAdapter {
     case .reconfigure: "Reconfiguring \(name)\u{2026}"
     }
   }
-
-  /// `text` as a URL only when it is `https` with a host; the core already checked.
   static func secureLink(_ text: String) -> URL? {
     guard let url = URL(string: text), url.scheme == "https", url.host() != nil else { return nil }
     return url
@@ -350,11 +300,7 @@ enum HarnessFixAdapter {
 }
 
 // MARK: - Harness Setup
-
-/// Maps the core's harness setup plan and inventory to the setup sheet and the Settings rows.
 enum HarnessSetupAdapter {
-  /// What the store says besides the plan: the catalog load, detected credentials, writes in
-  /// flight and the last write's outcome.
   struct Progress {
     var catalog: CreationLoad<HarnessSetupCatalog>
     var detected: [DetectedCredential] = []
@@ -363,8 +309,6 @@ enum HarnessSetupAdapter {
     var notice: String?
     var error: String?
   }
-
-  /// The setup sheet for `plan`, or a loading or failed sheet before it exists.
   static func sheet(_ plan: HarnessSetupPlan?, progress: Progress) -> HarnessSetupSheetState {
     guard let plan else {
       let loadError = progress.catalog.errorMessage
@@ -380,7 +324,6 @@ enum HarnessSetupAdapter {
         harness: plan.harness, detected: progress.detected)?.source,
       notice: progress.notice, errorMessage: progress.error)
   }
-
   static func step(_ step: ResolvedSetupStep) -> HarnessSetupStepState {
     let status: HarnessSetupStepState.Status =
       switch step.status {
@@ -399,25 +342,18 @@ enum HarnessSetupAdapter {
       id: step.kind, title: step.title, detail: step.detail, status: status, control: control,
       loginCommand: step.command)
   }
-
-  /// The credential to write for `choice`; `nil` for adopting when nothing adoptable was found.
   static func credential(
     _ choice: HarnessCredentialChoice, harness: String, detected: [DetectedCredential]
   ) -> HarnessCredentialInput? {
     switch choice {
-    case .apiKey(let key):
-      return .key(secret: key)
-    case .gateway(let url, let key):
-      return .gateway(baseUrl: url, secret: key)
+    case .apiKey(let key): .key(secret: key)
+    case .gateway(let url, let key): .gateway(baseUrl: url, secret: key)
     case .adopt:
-      guard
-        let variable = adoptableHarnessCredential(harness: harness, detected: detected)?.envVar
-      else { return nil }
-      return .adopt(envVar: variable)
+      adoptableHarnessCredential(harness: harness, detected: detected)?.envVar.map {
+        .adopt(envVar: $0)
+      }
     }
   }
-
-  /// The Settings rows.
   static func rows(_ inventory: [HarnessInventoryRow]) -> [HarnessesSettingsRow] {
     inventory.map {
       HarnessesSettingsRow(
@@ -428,15 +364,10 @@ enum HarnessSetupAdapter {
 }
 
 // MARK: - Custom Agents
-
-/// Maps the core's custom agents to the create sheet and Settings, and the forms back.
 enum CustomAgentsAdapter {
-  /// The harnesses a custom agent can run on, the default first.
   static var harnesses: [AgentHarnessOption] {
     agentHarnessChoices().map { AgentHarnessOption(id: $0.id, label: $0.label) }
   }
-
-  /// The core's draft for the form.
   static func draft(_ form: AgentForm) -> AgentDraft {
     AgentDraft(
       name: form.name, description: form.description, instructions: form.instructions,
@@ -447,20 +378,14 @@ enum CustomAgentsAdapter {
           arguments: $0.arguments, environment: $0.environment, url: $0.url, headers: $0.headers)
       })
   }
-
-  /// Why the form cannot be saved yet.
-  static func problem(_ form: AgentForm) -> String? {
-    agentDraftProblem(draft: draft(form))
-  }
-
+  static func problem(_ form: AgentForm) -> String? { agentDraftProblem(draft: draft(form)) }
   static func rows(_ agents: [ManagedAgent]) -> [CustomAgentRow] {
     agents.map {
       CustomAgentRow(
         id: $0.id, name: $0.name, description: $0.description, harness: $0.harnessLabel,
-        created: $0.createdAt.map(date), edited: $0.updatedAt.map(date))
+        created: $0.createdAt?.unixDate, edited: $0.updatedAt?.unixDate)
     }
   }
-
   static func form(_ config: AgentConfig) -> CustomAgentConfigForm {
     CustomAgentConfigForm(
       id: config.id, name: config.name, description: config.description ?? "",
@@ -473,8 +398,6 @@ enum CustomAgentsAdapter {
           edit: $0.editable ? serverEdit($0) : nil)
       })
   }
-
-  /// What the MCP server editor starts from for a stored server; credentials by name only.
   static func serverEdit(_ server: AgentMcpServer) -> MCPServerEdit {
     MCPServerEdit(
       name: server.name, originalName: server.name, isNew: false, transport: server.transport,
@@ -482,7 +405,6 @@ enum CustomAgentsAdapter {
       arguments: server.args.joined(separator: " "),
       credentials: server.credentialNames.map { MCPCredentialEdit(name: $0, existing: true) })
   }
-
   static func edit(_ form: CustomAgentConfigForm) -> AgentConfigEdit {
     AgentConfigEdit(
       description: form.description, instructions: form.instructions, model: form.model,
@@ -492,29 +414,21 @@ enum CustomAgentsAdapter {
         .sorted { $0.name < $1.name }
         .map(mcpEdit))
   }
-
-  /// The core's patch input for an added or changed server.
   static func mcpEdit(_ edit: MCPServerEdit) -> McpServerEdit {
     McpServerEdit(
       name: edit.name, transport: edit.transport, description: edit.description, url: edit.url,
       command: edit.command,
       args: edit.arguments.split(whereSeparator: \.isWhitespace).map(String.init),
-      credentials: edit.credentials.map { credential in
+      credentials: edit.credentials.map {
         CredentialEdit(
-          name: credential.name, value: credential.value, action: action(credential.action),
-          existing: credential.existing)
+          name: $0.name, value: $0.value, action: action($0.action), existing: $0.existing)
       })
   }
-
   private static func action(_ action: MCPCredentialEdit.Action) -> CredentialAction {
     switch action {
     case .keep: .keep
     case .replace: .replace
     case .remove: .remove
     }
-  }
-
-  private static func date(_ seconds: UInt64) -> Date {
-    Date(timeIntervalSince1970: TimeInterval(seconds))
   }
 }

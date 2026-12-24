@@ -12,11 +12,7 @@ public nonisolated enum SessionHostAvailability: Equatable, Sendable {
   case offline
 }
 
-// MARK: - Content Search & Changes Models
-
-/// Content search: the query being edited, and the last search's results. Editing the query
-/// does not clear the results; they stay labeled with the query that produced them until the
-/// next search finishes, as in the web panel.
+/// Content search: the query being edited, and the last search's results.
 @Observable
 public final class ContentSearchModel {
   private let source: any WorkspaceDataSource
@@ -34,10 +30,7 @@ public final class ContentSearchModel {
   public var selection: String?
 
   /// A search model over `source`.
-  /// - Parameter source: Where results come from.
-  public init(source: any WorkspaceDataSource) {
-    self.source = source
-  }
+  public init(source: any WorkspaceDataSource) { self.source = source }
 
   /// Runs the current query. A search started later wins over one still in flight.
   public func search() async {
@@ -59,7 +52,6 @@ public final class ContentSearchModel {
   }
 
   /// Shows `result` as the last search of the current query, for previews and restored state.
-  /// - Parameter result: The result to show.
   public func restore(_ result: ContentSearchResult) {
     generation += 1
     state = .loaded(result)
@@ -70,17 +62,16 @@ public final class ContentSearchModel {
   /// All matches in display order, for keyboard navigation.
   public var matches: [ContentMatch] { state.value?.files.flatMap(\.matches) ?? [] }
 
-  /// Moves the selection `offset` matches, clamped to the ends.
-  /// - Parameter offset: Positive moves down.
+  /// Moves the selection by `offset`, clamped to the ends.
   public func moveSelection(by offset: Int) {
-    let all = matches
-    guard !all.isEmpty else { return }
-    guard let selection, let index = all.firstIndex(where: { $0.id == selection }) else {
-      self.selection = all.first?.id
-      return
-    }
-    self.selection = all[min(max(index + offset, 0), all.count - 1)].id
+    selection = stepSelection(selection, in: matches.map(\.id), by: offset)
   }
+}
+
+private func stepSelection(_ current: String?, in items: [String], by offset: Int) -> String? {
+  guard !items.isEmpty else { return current }
+  guard let current, let index = items.firstIndex(of: current) else { return items.first }
+  return items[min(max(index + offset, 0), items.count - 1)]
 }
 
 /// The changed-files list.
@@ -95,10 +86,7 @@ public final class ChangesModel {
   public var selection: String?
 
   /// A list over `source`.
-  /// - Parameter source: Where changes come from.
-  public init(source: any WorkspaceDataSource) {
-    self.source = source
-  }
+  public init(source: any WorkspaceDataSource) { self.source = source }
 
   /// The host's available revision choices.
   public private(set) var features = WorkspaceComparisonFeatures()
@@ -127,7 +115,6 @@ public final class ChangesModel {
     try await source.revisionSuggestions(commits: commits)
   }
 
-  /// Ordinary changes or the precise active snapshot; unavailable comparisons stay unavailable.
   func fileDiff(_ path: String) async throws(WorkspaceFailure) -> FileDiff {
     if case .idle = state, source.comparisonPreferenceKey != nil { await load(notify: false) }
     if let snapshot { return try await snapshot.readDiff(path) }
@@ -202,20 +189,11 @@ public final class ChangesModel {
     if notify { await onListingChanged?() }
   }
 
-  /// Moves the selection `offset` files, clamped to the ends.
-  /// - Parameter offset: Positive moves down.
+  /// Moves the selection by `offset`, clamped to the ends.
   public func moveSelection(by offset: Int) {
-    let files = state.value?.files ?? []
-    guard !files.isEmpty else { return }
-    guard let selection, let index = files.firstIndex(where: { $0.path == selection }) else {
-      self.selection = files.first?.path
-      return
-    }
-    self.selection = files[min(max(index + offset, 0), files.count - 1)].path
+    selection = stepSelection(selection, in: (state.value?.files ?? []).map(\.path), by: offset)
   }
 }
-
-// MARK: - Workspace Browser Model
 
 /// What the document area shows.
 nonisolated public enum WorkspaceDocument: Hashable, Sendable {
@@ -271,7 +249,6 @@ nonisolated public enum WorkspaceTab: String, Hashable, Sendable, CaseIterable, 
   public var id: String { rawValue }
 }
 
-/// Navigation within a file tab, including the line it opened at.
 struct WorkspaceFileVisits {
   var entries: [WorkspaceDocument]
   var index: Int
@@ -334,7 +311,6 @@ public final class WorkspaceBrowserModel {
   }
 
   /// A browser over `source`.
-  /// - Parameter source: Where everything is read from.
   public init(source: any WorkspaceDataSource) {
     self.source = source
     tree = FileTreeModel(source: source)
@@ -406,9 +382,7 @@ public final class WorkspaceBrowserModel {
     reveal(line: line)
   }
 
-  /// Marks `line` in the shown file without reading it again (a file comment's position, once
-  /// the file's text is known).
-  /// - Parameter line: A 1-based line.
+  /// Highlights `line` in the open file without re-reading its contents.
   public func reveal(line: UInt64) {
     guard case .file(let path, let shown) = document, shown != line else { return }
     let revealed = WorkspaceDocument.file(path: path, line: line)
@@ -428,9 +402,7 @@ public final class WorkspaceBrowserModel {
     hideDocument()
   }
 
-  /// Closes `document`'s tab. When it was shown, the tab after it (else the last) shows, or
-  /// the panel when no tab is left.
-  /// - Parameter document: The document.
+  /// Closes `document`'s tab.
   public func close(_ document: WorkspaceDocument) async {
     guard let index = openDocuments.firstIndex(where: { $0.tabID == document.tabID }) else {
       return
@@ -490,8 +462,7 @@ public final class WorkspaceBrowserModel {
     changes.selection = nil
   }
 
-  /// Handles `session.changed_files.invalidated`: reloads changes and the tree, and the open
-  /// document when it may have changed.
+  /// Handles `session.changed_files.invalidated`, reloading changes, tree, and open file.
   public func changedFilesInvalidated() async {
     await changes.reload()
     await tree.refresh()
@@ -499,11 +470,8 @@ public final class WorkspaceBrowserModel {
   }
 }
 
-// MARK: - Review, Editing & Unsaved Close
-
 extension WorkspaceBrowserModel {
   /// Whether a file's text can be edited here: complete text with one kind of line break.
-  /// - Parameter file: The file.
   public static func editableText(of file: WorkspaceFile) -> TextPreview? {
     guard case .text(let text) = file.preview, !text.clipped, !text.serverTruncated,
       text.lineEnding != .mixed
@@ -511,7 +479,6 @@ extension WorkspaceBrowserModel {
     return text
   }
 
-  /// Keeps an editor for every opened text file; a file read again updates its editor.
   func prepareEditor(for file: WorkspaceFile) {
     guard let text = Self.editableText(of: file) else { return }
     if let editor = editors[file.path] {
@@ -527,7 +494,6 @@ extension WorkspaceBrowserModel {
     }
   }
 
-  /// Reads the open review comments on `file`: a text file's, or a PDF's on its selected text.
   func loadComments(for file: WorkspaceFile) async {
     let text: String
     switch file.preview {
@@ -568,10 +534,7 @@ extension WorkspaceBrowserModel {
     await reloadComments(on: path)
   }
 
-  /// Sends `path`'s open comments to the agent as one message ("Address All"), then reads them
-  /// again. A failed send leaves them open, so the comments are read again then too.
-  /// - Parameter path: The file.
-  /// - Throws: The failure to show.
+  /// Sends `path`'s open comments to the agent ("Address All") and reloads them.
   public func sendOpenComments(on path: String) async throws(WorkspaceFailure) {
     let ids = (comments[path]?.value ?? []).filter(\.isOpen).map(\.id)
     guard !ids.isEmpty else { return }
@@ -588,16 +551,13 @@ extension WorkspaceBrowserModel {
     if let file = file.value, file.path == path { await loadComments(for: file) }
   }
 
-  /// Finishes the close `pendingClose` waits on: saves first (the tab stays open when that
-  /// fails or conflicts), or discards the edits.
-  /// - Parameter save: Save the edits rather than discard them.
+  /// Completes `pendingClose` by saving (keeping the tab open on error) or discarding.
   public func finishPendingClose(saving save: Bool) async {
     guard let closeRequest else { return }
     await finishClose(closeRequest, saving: save)
   }
 
-  /// Finishes closing `document` after the question was answered. The answer's button passes the
-  /// document, since dismissing the question clears `pendingClose` before its task runs.
+  /// Finishes closing `document` after the question was answered.
   public func finishClose(of document: WorkspaceDocument, saving save: Bool) async {
     await finishClose(DocumentClose(tabs: [document], kept: nil, edited: [document]), saving: save)
   }
@@ -620,12 +580,9 @@ extension WorkspaceBrowserModel {
   }
 
   /// Paths with edits not yet saved.
-  public var unsavedPaths: [String] {
-    editors.values.filter(\.isDirty).map(\.path).sorted()
-  }
+  public var unsavedPaths: [String] { editors.values.filter(\.isDirty).map(\.path).sorted() }
 
-  /// Saves every unsaved edit now, as when a window closes or the app quits or goes to the
-  /// background. Edits held by a conflict stay unsaved.
+  /// Saves all unsaved edits immediately (e.g., on window close or app background).
   @discardableResult
   public func saveAll() async -> [String] {
     for editor in editors.values where editor.isDirty && editor.conflict == nil {
@@ -640,15 +597,12 @@ extension WorkspaceBrowserModel {
   }
 }
 
-// MARK: - File Tab Visit History
-
 extension WorkspaceBrowserModel {
   var currentFileVisits: WorkspaceFileVisits? {
     guard let document else { return nil }
     return fileVisits[document.tabID] ?? WorkspaceFileVisits(entries: [document], index: 0)
   }
 
-  /// Opens a sibling in the same tab. Explicit file links elsewhere still open their own tabs.
   func chooseFile(_ path: String) async {
     guard let document, path != document.path, var trail = currentFileVisits else { return }
     let target = WorkspaceDocument.file(path: path, line: nil)

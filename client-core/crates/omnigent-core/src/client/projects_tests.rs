@@ -1,14 +1,19 @@
 //! Projects: dual-read list and membership, create, rename (with promotion), order, and delete.
 
-use futures::executor::block_on;
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use super::super::SessionError;
+use super::super::SessionError as E;
 use super::super::sessions::{SessionChange, SessionSummary};
 use super::super::test_support::{
-    Reply, RouteTransport, connected, lines_after_connect, path_of, query_value, record,
+    RouteTransport, connected, core_ok, json_str, lines_after_connect, path_of, query_value,
+    record, run,
 };
 use super::{ProjectSummary, project_members};
+
+const SESS: &str = "/v1/sessions";
+const PROJ: &str = "/v1/projects";
+const ONE: &str = r#"{"data":[{"id":"m1","status":"idle","created_at":1}],"has_more":false}"#;
+const M1: &str = r#"{"id":"m1","status":"idle","created_at":1}"#;
 
 fn project(id: Option<&str>, name: &str) -> ProjectSummary {
     ProjectSummary {
@@ -19,364 +24,167 @@ fn project(id: Option<&str>, name: &str) -> ProjectSummary {
     }
 }
 
-fn members_page(transport: &RouteTransport) {
-    transport.respond(
-        Some("GET"),
-        "/v1/sessions",
-        None,
-        Reply::json(
-            200,
-            r#"{"data":[{"id":"m1","status":"idle","created_at":1}],"has_more":false}"#,
-        ),
-    );
-}
-
 #[test]
-fn lists_projects_with_legacy_fallback_and_rejects_malformed() {
-    let transport = RouteTransport::local();
-    transport.ok("/v1/sessions/projects", r#"[{"id":"p1","name":"Alpha","icon":"🔥","muted":true},{"id":null,"name":"Legacy","muted":true}]"#);
-    let projects = block_on(connected(transport).projects()).unwrap();
+fn list_and_membership_dual_read_owner_only() {
+    let raw = r#"[{"id":"p1","name":"Alpha","icon":"🔥","muted":true},{"id":null,"name":"Legacy","muted":true}]"#;
+    let p = run(core_ok("/v1/sessions/projects", raw).projects()).unwrap();
+    let alpha = ProjectSummary {
+        icon: Some("🔥".into()),
+        muted: true,
+        ..project(Some("p1"), "Alpha")
+    };
+    assert_eq!(p, [alpha, project(None, "Legacy")]);
     assert_eq!(
-        projects,
-        [
-            ProjectSummary {
-                icon: Some("🔥".into()),
-                muted: true,
-                ..project(Some("p1"), "Alpha")
-            },
-            project(None, "Legacy")
-        ]
-    );
-    assert_eq!(
-        block_on(connected(RouteTransport::local()).projects()),
+        run(connected(RouteTransport::local()).projects()),
         Ok(Vec::new())
     );
-    let bad = RouteTransport::local();
-    bad.ok("/v1/sessions/projects", r#"{"data":[]}"#);
-    assert!(matches!(
-        block_on(connected(bad).projects()),
-        Err(SessionError::MalformedResponse { .. })
-    ));
-}
-
-#[test]
-fn membership_is_dual_read_owner_only_and_follows_representative() {
-    let root = SessionSummary {
-        project_id: Some("p1".into()),
-        ..SessionSummary::new("root", "Root", "")
+    let bad = run(core_ok("/v1/sessions/projects", r#"{"data":[]}"#).projects());
+    assert!(matches!(bad, Err(E::MalformedResponse { .. })));
+    let sum = |id, t| SessionSummary::new(id, t, "");
+    let fam = omnigent_protocol::sessions::SessionFamily {
+        id: "root".into(),
+        representative_id: Some("root".into()),
+        representative_title: None,
+        pinned: false,
+        pinned_at: None,
     };
-    let child = SessionSummary {
-        family: Some(omnigent_protocol::sessions::SessionFamily {
-            id: "root".into(),
-            representative_id: Some("root".into()),
-            representative_title: None,
-            pinned: false,
-            pinned_at: None,
-        }),
-        ..SessionSummary::new("child", "Child", "")
-    };
-    let by_label = SessionSummary {
-        project_label: Some("Alpha".into()),
-        owner: Some("me".into()),
-        ..SessionSummary::new("b", "B", "")
-    };
-    let shared = SessionSummary {
-        project_id: Some("p1".into()),
-        owner: Some("someone".into()),
-        ..SessionSummary::new("c", "C", "")
-    };
-    let members = project_members(
-        &[project(Some("p1"), "Alpha"), project(None, "Other")],
-        &[
-            child,
-            root,
-            by_label,
-            shared,
-            SessionSummary::new("d", "D", ""),
-        ],
-        Some("me"),
-    );
-    assert_eq!(members, [vec!["child", "root", "b"], vec![]]);
-}
-
-#[test]
-fn sessions_decode_project_fields_and_moving_clears_legacy_label() {
-    let transport = RouteTransport::local();
-    transport.ok("/v1/sessions", r#"{"data":[{"id":"a","status":"idle","created_at":7,"owner":"me","project_id":"p1","labels":{"omni_project":"Old"}}],"has_more":false}"#);
-    transport.ok(
-        "/v1/sessions/conv_a",
-        r#"{"id":"conv_a","status":"idle","created_at":1,"permission_level":4}"#,
-    );
-    let core = connected(transport);
-    let sessions = block_on(core.sessions()).unwrap();
-    let s = &sessions[0];
+    let rows = [
+        SessionSummary {
+            family: Some(fam),
+            ..sum("child", "Child")
+        },
+        SessionSummary {
+            project_id: Some("p1".into()),
+            ..sum("root", "Root")
+        },
+        SessionSummary {
+            project_label: Some("Alpha".into()),
+            owner: Some("me".into()),
+            ..sum("b", "B")
+        },
+        SessionSummary {
+            project_id: Some("p1".into()),
+            owner: Some("someone".into()),
+            ..sum("c", "C")
+        },
+        sum("d", "D"),
+    ];
+    let ps = [project(Some("p1"), "Alpha"), project(None, "Other")];
     assert_eq!(
-        (
-            s.created_at,
-            s.owner.as_deref(),
-            s.project_id.as_deref(),
-            s.project_label.as_deref()
-        ),
-        (7, Some("me"), Some("p1"), Some("Old"))
-    );
-    block_on(core.edit_session("conv_a", SessionChange::Project(Some("p1".into())))).unwrap();
-    block_on(core.edit_session("conv_a", SessionChange::Project(None))).unwrap();
-    assert_eq!(
-        core.transport().write_bodies(),
-        [
-            json!({"project_id": "p1", "labels": {"omni_project": ""}}),
-            json!({"project_id": "", "labels": {"omni_project": ""}})
-        ]
+        project_members(&ps, &rows, Some("me")),
+        [vec!["child", "root", "b"], vec![]]
     );
 }
 
 #[test]
-fn create_validates_name_and_checks_acknowledgement() {
-    let transport = RouteTransport::local();
-    transport.enqueue(
-        "POST",
-        "/v1/projects",
-        vec![
-            Reply::json(201, r#"{"id":"p9","name":"New","config":{"icon":"⭐"}}"#),
-            Reply::json(201, "[]"),
-        ],
-    );
-    let core = connected(transport);
+fn session_project_fields_move_and_create() {
+    let t = RouteTransport::local();
+    let sess_row = r#"{"data":[{"id":"a","status":"idle","created_at":7,"owner":"me","project_id":"p1","labels":{"omni_project":"Old"}}],"has_more":false}"#;
+    let conv_row = r#"{"id":"conv_a","status":"idle","created_at":1,"permission_level":4}"#;
+    let p9 = r#"{"id":"p9","name":"New","config":{"icon":"⭐"}}"#;
+    t.ok(SESS, sess_row)
+        .ok("/v1/sessions/conv_a", conv_row)
+        .queue("POST", PROJ, [(201, p9), (201, "[]")]);
+    let c = connected(t);
+    let list = run(c.sessions()).unwrap();
+    let s = &list[0];
+    assert!(s.created_at == 7 && s.owner.as_deref() == Some("me"));
+    assert!(s.project_id.as_deref() == Some("p1") && s.project_label.as_deref() == Some("Old"));
+    run(c.edit_session("conv_a", SessionChange::Project(Some("p1".into())))).unwrap();
+    run(c.edit_session("conv_a", SessionChange::Project(None))).unwrap();
     for name in ["  ".to_owned(), "x".repeat(121)] {
-        assert_eq!(
-            block_on(core.create_project(&name)),
-            Err(SessionError::InvalidTitle)
-        );
+        assert_eq!(run(c.create_project(&name)), Err(E::InvalidTitle));
     }
-    let created = block_on(core.create_project(" New ")).unwrap();
-    assert_eq!(
-        (created.id.as_deref(), created.icon.as_deref()),
-        (Some("p9"), Some("⭐"))
-    );
-    assert_eq!(core.transport().write_bodies(), [json!({"name": "New"})]);
-    assert!(matches!(
-        block_on(core.create_project("Alpha")),
-        Err(SessionError::DeliveryUncertain { .. })
-    ));
+    let created = run(c.create_project(" New ")).unwrap();
+    assert!(created.id.as_deref() == Some("p9") && created.icon.as_deref() == Some("⭐"));
+    let want = r#"[{"project_id":"p1","labels":{"omni_project":""}},{"project_id":"","labels":{"omni_project":""}},{"name":"New"}]"#;
+    assert_eq!(Value::Array(c.transport().write_bodies()), json_str(want));
+    let unc = run(c.create_project("Alpha"));
+    assert!(matches!(unc, Err(E::DeliveryUncertain { .. })));
 }
 
 #[test]
-#[allow(clippy::too_many_lines, reason = "consolidated scenario test")]
 fn rename_promotes_label_patches_first_class_and_stops_on_cycles() {
-    let transport = RouteTransport::local();
-    members_page(&transport);
-    transport.respond(
-        Some("POST"),
-        "/v1/projects",
-        None,
-        Reply::json(201, r#"{"id":"p2","name":"Renamed"}"#),
-    );
-    transport.respond(
-        Some("PATCH"),
-        "/v1/sessions/m1",
-        None,
-        Reply::json(200, r#"{"id":"m1","status":"idle","created_at":1}"#),
-    );
-    let core = connected(transport);
-    assert_eq!(
-        block_on(core.rename_project(&project(None, "Legacy"), "Renamed"))
-            .unwrap()
-            .id
-            .as_deref(),
-        Some("p2")
-    );
-    assert_eq!(
-        core.transport().write_bodies(),
-        [
-            json!({"name": "Renamed"}),
-            json!({"project_id": "p2", "labels": {"omni_project": ""}})
-        ]
-    );
-    let list = core
-        .transport()
-        .taken()
-        .into_iter()
-        .find(|r| path_of(r) == "/v1/sessions")
-        .unwrap();
-    assert_eq!(query_value(&list, "project").as_deref(), Some("Legacy"));
-
-    // First-class rename patches project and refiles across pages.
-    let paged = RouteTransport::local();
-    paged.enqueue(
-        "GET",
-        "/v1/sessions",
-        vec![
-            Reply::json(200, r#"{"data":[{"id":"m1","status":"idle","created_at":1}],"has_more":true,"last_id":"m1"}"#),
-            Reply::json(200, r#"{"data":[{"id":"m2","status":"idle","created_at":1}],"has_more":false}"#),
-        ],
-    );
-    paged.respond(
-        Some("PATCH"),
-        "/v1/projects/p1",
-        None,
-        Reply::json(200, r#"{"id":"p1","name":"New"}"#),
-    );
-    for id in ["m1", "m2"] {
-        paged.respond(
-            Some("PATCH"),
-            &format!("/v1/sessions/{id}"),
-            None,
-            Reply::json(
-                200,
-                format!(r#"{{"id":"{id}","status":"idle","created_at":1}}"#),
-            ),
-        );
-    }
-    let core = connected(paged);
-    assert_eq!(
-        block_on(core.rename_project(&project(Some("p1"), "Old"), "New"))
-            .unwrap()
-            .name,
-        "New"
-    );
-    assert_eq!(
-        lines_after_connect(&core)
-            .iter()
-            .filter(|l| l.starts_with("PATCH"))
-            .count(),
-        3
-    );
-
-    // Cycling pagination cursors cannot loop forever.
+    let t = RouteTransport::local();
+    t.on_ok("GET", SESS, ONE)
+        .on("POST", PROJ, 201, r#"{"id":"p2","name":"Renamed"}"#);
+    t.on_ok("PATCH", "/v1/sessions/m1", M1);
+    let c = connected(t);
+    let ren = run(c.rename_project(&project(None, "Legacy"), "Renamed")).unwrap();
+    assert_eq!(ren.id.as_deref(), Some("p2"));
+    let want = r#"[{"name":"Renamed"},{"project_id":"p2","labels":{"omni_project":""}}]"#;
+    assert_eq!(Value::Array(c.transport().write_bodies()), json_str(want));
+    let taken = c.transport().taken();
+    let list = taken.iter().find(|r| path_of(r) == SESS).unwrap();
+    assert_eq!(query_value(list, "project").as_deref(), Some("Legacy"));
+    let multi_page = RouteTransport::local();
+    let pages = [
+        r#"{"data":[{"id":"m1","status":"idle","created_at":1}],"has_more":true,"last_id":"m1"}"#,
+        r#"{"data":[{"id":"m2","status":"idle","created_at":1}],"has_more":false}"#,
+    ];
+    multi_page.queue_ok("GET", SESS, pages);
+    multi_page.on_ok("PATCH", "/v1/projects/p1", r#"{"id":"p1","name":"New"}"#);
+    multi_page.on_ok("PATCH", "/v1/sessions/m1", M1);
+    let m2 = r#"{"id":"m2","status":"idle","created_at":1}"#;
+    multi_page.on_ok("PATCH", "/v1/sessions/m2", m2);
+    let c = connected(multi_page);
+    let ren = run(c.rename_project(&project(Some("p1"), "Old"), "New")).unwrap();
+    let patches = lines_after_connect(&c)
+        .iter()
+        .filter(|l| l.starts_with("PATCH"))
+        .count();
+    assert!(ren.name == "New" && patches == 3);
     let cycling = RouteTransport::local();
-    let page = |last: &str| {
-        Reply::json(
-            200,
-            format!(
-                r#"{{"data":[{{"id":"m1","status":"idle","created_at":1}}],"has_more":true,"last_id":"{last}"}}"#
-            ),
-        )
-    };
-    cycling.enqueue("GET", "/v1/sessions", vec![page("a"), page("b"), page("a")]);
-    cycling.respond(
-        Some("POST"),
-        "/v1/projects",
-        None,
-        Reply::json(201, r#"{"id":"p2","name":"New"}"#),
-    );
-    assert_eq!(
-        block_on(connected(cycling).rename_project(&project(None, "Old"), "New")),
-        Err(SessionError::InvalidPagination)
-    );
+    let pg = |last| format!(r#"{{"data":[{M1}],"has_more":true,"last_id":"{last}"}}"#);
+    cycling.queue_ok("GET", SESS, [pg("a"), pg("b"), pg("a")]);
+    cycling.on("POST", PROJ, 201, r#"{"id":"p2","name":"New"}"#);
+    let res = run(connected(cycling).rename_project(&project(None, "Old"), "New"));
+    assert_eq!(res, Err(E::InvalidPagination));
 }
 
 #[test]
-fn working_members_and_project_pages_filter_and_publish() {
-    let transport = RouteTransport::local();
-    transport.enqueue(
-        "GET",
-        "/v1/sessions",
-        vec![
-            Reply::json(200, r#"{"data":[{"id":"run","status":"running","created_at":1},{"id":"ask","status":"idle","created_at":2,"pending_elicitations_count":1},{"id":"bg","status":"failed","created_at":3,"background_work_running":true}],"has_more":true,"last_id":"bg"}"#),
-            Reply::json(200, r#"{"data":[{"id":"idle","status":"idle","created_at":4,"archived":true},{"id":"wait","status":"waiting","created_at":5}],"has_more":false}"#),
-            Reply::json(200, r#"{"data":[{"id":"m1","status":"idle","created_at":1},{"id":"m2","status":"idle","created_at":1,"archived":true}],"has_more":true,"last_id":"m2"}"#),
-            Reply::json(200, r#"{"data":[],"has_more":false}"#),
-        ],
+fn working_members_pages_delete_and_save_order() {
+    let t = RouteTransport::local();
+    let pages = [
+        r#"{"data":[{"id":"run","status":"running","created_at":1},{"id":"ask","status":"idle","created_at":2,"pending_elicitations_count":1},{"id":"bg","status":"failed","created_at":3,"background_work_running":true}],"has_more":true,"last_id":"bg"}"#,
+        r#"{"data":[{"id":"idle","status":"idle","created_at":4,"archived":true},{"id":"wait","status":"waiting","created_at":5}],"has_more":false}"#,
+        r#"{"data":[{"id":"m1","status":"idle","created_at":1},{"id":"m2","status":"idle","created_at":1,"archived":true}],"has_more":true,"last_id":"m2"}"#,
+        r#"{"data":[],"has_more":false}"#,
+    ];
+    t.queue_ok("GET", SESS, pages);
+    let c = connected(t);
+    let alpha = project(Some("p1"), "Alpha");
+    assert_eq!(run(c.project_working_sessions(&alpha)), Ok(3));
+    let rec = record(&c);
+    let page = run(c.project_session_page("Alpha", None, 10)).unwrap();
+    let ids: Vec<_> = page.sessions.iter().map(|r| r.id.as_str()).collect();
+    assert!(ids == ["m1"] && page.next_cursor.as_deref() == Some("m2") && rec.take().len() == 1);
+    let req = c.transport().taken().pop().unwrap();
+    assert_eq!(query_value(&req, "project").as_deref(), Some("Alpha"));
+    assert_eq!(query_value(&req, "visibility").as_deref(), Some("mine"));
+    run(c.project_session_page("Alpha", None, 10)).unwrap();
+    assert_eq!(rec.take(), []);
+    let t = RouteTransport::local();
+    t.on_ok("GET", SESS, ONE)
+        .on_ok("PATCH", "/v1/sessions/m1", M1);
+    t.on_ok("DELETE", "/v1/projects/p1", "{}").on(
+        "POST",
+        PROJ,
+        201,
+        r#"{"id":"p2","name":"Legacy"}"#,
     );
-    let core = connected(transport);
-    assert_eq!(
-        block_on(core.project_working_sessions(&project(Some("p1"), "Alpha"))),
-        Ok(3)
-    );
-    let recorder = record(&core);
-    let page = block_on(core.project_session_page("Alpha", None, 10)).unwrap();
-    assert_eq!(
-        page.sessions
-            .iter()
-            .map(|r| r.id.as_str())
-            .collect::<Vec<_>>(),
-        ["m1"]
-    );
-    assert_eq!(
-        (page.next_cursor.as_deref(), recorder.take().len()),
-        (Some("m2"), 1)
-    );
-    let req = core.transport().taken().pop().unwrap();
-    assert_eq!(
-        (
-            query_value(&req, "project").as_deref(),
-            query_value(&req, "visibility").as_deref()
-        ),
-        (Some("Alpha"), Some("mine"))
-    );
-    block_on(core.project_session_page("Alpha", None, 10)).unwrap();
-    assert_eq!(recorder.take(), []);
-}
-
-#[test]
-fn delete_and_save_order_handle_members_promotion_and_failures() {
-    let transport = RouteTransport::local();
-    members_page(&transport);
-    transport.respond(
-        Some("PATCH"),
-        "/v1/sessions/m1",
-        None,
-        Reply::json(200, r#"{"id":"m1","status":"idle","created_at":1}"#),
-    );
-    transport.respond(
-        Some("DELETE"),
-        "/v1/projects/p1",
-        None,
-        Reply::json(200, "{}"),
-    );
-    transport.respond(
-        Some("POST"),
-        "/v1/projects",
-        None,
-        Reply::json(201, r#"{"id":"p2","name":"Legacy"}"#),
-    );
-    transport.respond(
-        Some("PUT"),
-        "/v1/projects/order",
-        None,
-        Reply::json(
-            200,
-            r#"{"sort_mode":"manual","ordered_project_ids":["p2","p1"]}"#,
-        ),
-    );
-    let core = connected(transport);
-    block_on(core.delete_project(&project(Some("p1"), "Alpha"))).unwrap();
-    let saved =
-        block_on(core.save_project_order(&[project(None, "Legacy"), project(Some("p1"), "Alpha")]))
-            .unwrap();
-    assert_eq!(
-        saved,
-        [project(Some("p2"), "Legacy"), project(Some("p1"), "Alpha")]
-    );
-    assert_eq!(
-        core.transport().write_bodies(),
-        [
-            json!({"archived": true, "project_id": "", "labels": {"omni_project": ""}}),
-            Value::Null,
-            json!({"name": "Legacy"}),
-            json!({"project_id": "p2", "labels": {"omni_project": ""}}),
-            json!({"ordered_project_ids": ["p2", "p1"]}),
-        ]
-    );
-
-    // Refused member patch aborts project DELETE.
-    let failing = RouteTransport::local();
-    members_page(&failing);
-    failing.respond(
-        Some("PATCH"),
-        "/v1/sessions/m1",
-        None,
-        Reply::json(403, "{}"),
-    );
-    let core = connected(failing);
-    assert_eq!(
-        block_on(core.delete_project(&project(Some("p1"), "Alpha"))),
-        Err(SessionError::Forbidden)
-    );
-    assert!(
-        core.transport()
-            .writes()
-            .iter()
-            .all(|r| r.method != "DELETE")
-    );
+    let ord = r#"{"sort_mode":"manual","ordered_project_ids":["p2","p1"]}"#;
+    t.on_ok("PUT", "/v1/projects/order", ord);
+    let c = connected(t);
+    run(c.delete_project(&alpha)).unwrap();
+    let saved = run(c.save_project_order(&[project(None, "Legacy"), alpha.clone()])).unwrap();
+    assert_eq!(saved, [project(Some("p2"), "Legacy"), alpha.clone()]);
+    let want = r#"[{"archived":true,"project_id":"","labels":{"omni_project":""}},null,{"name":"Legacy"},{"project_id":"p2","labels":{"omni_project":""}},{"ordered_project_ids":["p2","p1"]}]"#;
+    assert_eq!(Value::Array(c.transport().write_bodies()), json_str(want));
+    let fail = RouteTransport::local();
+    fail.on_ok("GET", SESS, ONE)
+        .on("PATCH", "/v1/sessions/m1", 403, "{}");
+    let c = connected(fail);
+    assert_eq!(run(c.delete_project(&alpha)), Err(E::Forbidden));
+    assert!(c.transport().writes().iter().all(|r| r.method != "DELETE"));
 }

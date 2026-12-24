@@ -107,54 +107,37 @@ mod tests {
 
     use super::*;
 
-    fn labels(value: Option<&str>) -> BTreeMap<String, String> {
-        value
-            .map(|value| BTreeMap::from([(TERMINAL_UI_LABEL.to_owned(), value.to_owned())]))
-            .unwrap_or_default()
-    }
-
     #[test]
-    fn discovers_the_harness_terminal_like_the_web_client() {
-        let mut inventory = TerminalInventory::new("conv_1");
+    fn harness_terminal_discovery_and_typing_permissions() {
+        use HarnessTerminal as H;
+
+        let labels = |v: Option<&str>| {
+            v.map(|s| BTreeMap::from([(TERMINAL_UI_LABEL.to_owned(), s.to_owned())]))
+                .unwrap_or_default()
+        };
+        let mut inv = TerminalInventory::new("conv_1");
+        let tf = labels(Some("terminal"));
         assert_eq!(
-            inventory.harness_terminal(&labels(None), true),
-            HarnessTerminal::NotTerminalFirst
+            inv.harness_terminal(&labels(None), true),
+            H::NotTerminalFirst
         );
         assert_eq!(
-            inventory.harness_terminal(&labels(Some("chat")), true),
-            HarnessTerminal::NotTerminalFirst
+            inv.harness_terminal(&labels(Some("chat")), true),
+            H::NotTerminalFirst
         );
-        let terminal_first = labels(Some("terminal"));
-        assert_eq!(
-            inventory.harness_terminal(&terminal_first, true),
-            HarnessTerminal::StartingUp
-        );
-        assert_eq!(
-            inventory.harness_terminal(&terminal_first, false),
-            HarnessTerminal::Unavailable
-        );
+        assert_eq!(inv.harness_terminal(&tf, true), H::StartingUp);
+        assert_eq!(inv.harness_terminal(&tf, false), H::Unavailable);
         let shell = TerminalResource::decode(json!({"id": "terminal_zsh_u-1"})).unwrap();
         let tui = TerminalResource::decode(json!({"id": "terminal_codex_main"})).unwrap();
-        inventory.apply_snapshot(vec![shell, tui.clone()]);
-        assert_eq!(
-            inventory.harness_terminal(&terminal_first, false),
-            HarnessTerminal::Ready { terminal: tui }
-        );
-    }
+        inv.apply_snapshot(vec![shell, tui.clone()]);
+        assert_eq!(inv.harness_terminal(&tf, false), H::Ready { terminal: tui });
 
-    #[test]
-    fn only_owners_type() {
-        assert!(can_type(None));
-        assert!(can_type(Some(4)));
-        assert!(!can_type(Some(3)));
-        assert!(!can_type(Some(1)));
-        assert_eq!(
-            attach_options(Some(2), Some("host_1")),
-            AttachOptions {
-                read_only: true,
-                slice_key: Some("host_1".into())
-            }
-        );
+        assert!(can_type(None) && can_type(Some(4)) && !can_type(Some(3)) && !can_type(Some(1)));
+        let ro = AttachOptions {
+            read_only: true,
+            slice_key: Some("host_1".into()),
+        };
+        assert_eq!(attach_options(Some(2), Some("host_1")), ro);
         assert_eq!(attach_options(None, Some("")), AttachOptions::default());
     }
 }

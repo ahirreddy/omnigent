@@ -11,11 +11,17 @@ import OmnigentWorkspaceUI
   import UIKit
 #endif
 
+extension TabMenuEntry {
+  static func item(
+    _ title: String, symbol: String? = nil, enabled: Bool = true,
+    _ action: @escaping @MainActor () -> Void = {}
+  ) -> Self {
+    .action(.init(title: title, symbol: symbol, enabled: enabled, run: action))
+  }
+}
+
 // MARK: - Pull Request Panel Slots
 
-/// The Pull Requests tab's detail, choices and actions over ``SessionPanelStore``: the open PR
-/// read live from the session's host, its files as a stacked diff, and the web panel's changes
-/// (link and unlink, labels, reviewers, merge, comments).
 enum PullRequestPanelSlots {
   static func imageReader(_ panel: SessionPanelStore) -> PullRequestImageReader? {
     guard let url = panel.openPullRequest, let scope = panel.attachmentViewer(for: url) else {
@@ -31,17 +37,16 @@ enum PullRequestPanelSlots {
       },
       read: { image in
         try await panel.readPullRequestImage(
-          image, on: url, scope: scope, readsThroughHost: usesHost,
-          publicReader: { address in
-            guard let attachment = PullRequestMarkdownAttachment(address) else {
-              throw CoreError.InvalidState(message: "Unsupported pull request image.")
-            }
-            return try await PublicPullRequestImage.read(attachment.id)
-          })
+          image, on: url, scope: scope, readsThroughHost: usesHost
+        ) { address in
+          guard let attachment = PullRequestMarkdownAttachment(address) else {
+            throw CoreError.InvalidState(message: "Unsupported pull request image.")
+          }
+          return try await PublicPullRequestImage.read(attachment.id)
+        }
       })
   }
 
-  /// The tab's extras.
   static func extras(
     _ panel: SessionPanelStore, canEdit: Bool, sandbox: PullRequestSandbox = .awake,
     openCommitInTab: (@MainActor (String) -> Void)? = nil,
@@ -79,18 +84,17 @@ enum PullRequestPanelSlots {
     extras.mergeMethods = choices(panel.mergeOptions, mergeMethods)
     extras.isBusy = panel.isPullRequestBusy
     if panel.hasUnconfirmedPullRequestWrite {
-      extras.acknowledgeWrite = { panel.acknowledgePullRequestWrite() }
+      extras.acknowledgeWrite = panel.acknowledgePullRequestWrite
     }
     extras.showsLastLoadedDetail = panel.showsLastLoadedHostDetail
     extras.hostAvailability = panel.reportedHostAvailability
     extras.hostStatusChanged = { availability in
-      if panel.observeHostAvailability(availability) {
-        Task {
-          if panel.pullRequests == .idle {
-            await panel.reloadDetail()
-          } else {
-            await panel.refreshPullRequestsIfShown()
-          }
+      guard panel.observeHostAvailability(availability) else { return }
+      Task {
+        if panel.pullRequests == .idle {
+          await panel.reloadDetail()
+        } else {
+          await panel.refreshPullRequestsIfShown()
         }
       }
     }
@@ -109,8 +113,9 @@ enum PullRequestPanelSlots {
         systemImage: $0.selected ? "checkmark" : nil)
     }
     extras.setBaseRemote = { name in
-      guard let remote = remotes.first(where: { $0.name == name }) else { return }
-      Task { await panel.setBaseRemote(remote) }
+      if let remote = remotes.first(where: { $0.name == name }) {
+        Task { await panel.setBaseRemote(remote) }
+      }
     }
   }
 
@@ -118,17 +123,15 @@ enum PullRequestPanelSlots {
     to extras: inout PullRequestPanelExtras, panel: SessionPanelStore, canEdit: Bool,
     openStackMember: (@MainActor (String) -> Void)?, in context: NativeViewContext
   ) {
+    let openMember = openStackMember ?? { url in Task { await panel.showPullRequest(url) } }
     if panel.offersPullRequestStack || (canEdit && !panel.offeredLifecycleChanges.isEmpty) {
       extras.lifecycle = PullRequestLifecycleMenu(
-        panel: panel, canEdit: canEdit,
-        open: openStackMember ?? { url in Task { await panel.showPullRequest(url) } }
+        panel: panel, canEdit: canEdit, open: openMember
       ).makeView(in: context)
     }
     if panel.usesHostPullRequests {
-      extras.discovery = PullRequestDiscoveryControl(
-        panel: panel,
-        open: openStackMember ?? { url in Task { await panel.showPullRequest(url) } }
-      ).makeView(in: context)
+      extras.discovery = PullRequestDiscoveryControl(panel: panel, open: openMember)
+        .makeView(in: context)
       if canEdit, panel.servesPullRequestMethod("SearchReviewers") {
         extras.searchReviewers = { await panel.searchReviewers($0) }
       }
@@ -141,21 +144,19 @@ enum PullRequestPanelSlots {
         return rows.map { PullRequestMarkdownChoice(insert: $0.insert, title: $0.title) }
       }
     }
-    var environment = context
-    environment.pullRequestMarkdownSearch = extras.markdownSearch
-    extras.commentTools = { id in
-      PublishedCommentControl.view(panel, canEdit: canEdit, thread: nil, id: id, in: environment)
+    let env = context.setting(\.pullRequestMarkdownSearch, extras.markdownSearch)
+    extras.commentTools = {
+      PublishedCommentControl.view(panel, canEdit: canEdit, thread: nil, id: $0, in: env)
     }
     if canEdit, panel.offersEnableAutoMerge {
-      extras.autoMerge = EnableAutoMergeControl(panel: panel).makeView(in: environment)
+      extras.autoMerge = EnableAutoMergeControl(panel: panel).makeView(in: env)
     }
     if panel.offersPendingReview || !panel.immediateReviewEvents.isEmpty {
-      extras.pendingReview = PendingReviewMenu(panel: panel, canEdit: canEdit).makeView(
-        in: environment)
+      extras.pendingReview = PendingReviewMenu(panel: panel, canEdit: canEdit).makeView(in: env)
     }
     if panel.replacesDirectMerge {
-      extras.mergeQueue = PullRequestMergeQueueControl(panel: panel, canEdit: canEdit).makeView(
-        in: environment)
+      extras.mergeQueue = PullRequestMergeQueueControl(panel: panel, canEdit: canEdit)
+        .makeView(in: env)
     }
   }
 
@@ -163,43 +164,40 @@ enum PullRequestPanelSlots {
   {
     var actions = PullRequestPanelActions()
     actions.select = { url in Task { await panel.showPullRequest(url) } }
-    actions.showList = { panel.showPullRequestList() }
+    actions.showList = panel.showPullRequestList
     actions.refresh = {
       Task {
         await panel.reloadPullRequests()
         await panel.reloadDetail()
       }
     }
-    actions.dismissError = { panel.dismissEditError() }
-    actions.changesOpened = { panel.changesTabOpened() }
-    actions.watch = { resumed in await panel.watch(.panel, resumed: resumed) }
+    actions.dismissError = panel.dismissEditError
+    actions.changesOpened = panel.changesTabOpened
+    actions.watch = { await panel.watch(.panel, resumed: $0) }
     guard canEdit else { return actions }
-    actions.link = { url, done in
-      Task { done(await panel.linkPullRequest(url)) }
-    }
+    actions.link = { url, done in Task { done(await panel.linkPullRequest(url)) } }
     actions.unlink = { url in Task { await panel.unlinkPullRequest(url) } }
     actions.loadLabels = { Task { await panel.loadRepositoryLabels() } }
     actions.setLabel = { name, add in Task { await panel.setLabel(name, added: add) } }
     actions.loadReviewers = { Task { await panel.loadReviewCandidates() } }
     actions.setReviewer = { id, request in
-      guard let target = PullRequestDetailAdapter.reviewerTarget(id) else { return }
-      Task { await panel.setReviewer(target, requested: request) }
+      if let target = PullRequestDetailAdapter.reviewerTarget(id) {
+        Task { await panel.setReviewer(target, requested: request) }
+      }
     }
     actions.loadMergeMethods = { Task { await panel.loadMergeOptions() } }
     actions.merge = { id in
-      guard let method = mergeMethod(id) else { return }
-      Task { await panel.mergePullRequest(method) }
+      if let method = mergeMethod(id) { Task { await panel.mergePullRequest(method) } }
     }
     actions.mergeAs = { id, account in
-      guard let method = mergeMethod(id) else { return }
-      Task { await panel.mergePullRequest(method, as: account) }
+      if let method = mergeMethod(id) {
+        Task { await panel.mergePullRequest(method, as: account) }
+      }
     }
     actions.setAccount = { account in Task { await panel.setAccount(account) } }
     actions.disableAutoMerge = { Task { await panel.disableAutoMerge() } }
     actions.commentProblem = { reviewCommentProblem(body: $0) }
-    actions.comment = { body, done in
-      Task { done(await panel.postComment(body)) }
-    }
+    actions.comment = { body, done in Task { done(await panel.postComment(body)) } }
     actions.editDetails = { title, body, done in
       Task { done(await panel.updateDetails(title: title, body: body)) }
     }
@@ -209,13 +207,12 @@ enum PullRequestPanelSlots {
     return actions
   }
 
-  /// The merge methods, the repository's default first, named as GitHub's merge menu names them.
   static func mergeMethods(_ options: MergeOptions) -> [PullRequestChip] {
     let ordered =
       options.defaultMethod.map { method in [method] + options.methods.filter { $0 != method } }
       ?? options.methods
-    return ordered.map { method in
-      switch method {
+    return ordered.map {
+      switch $0 {
       case .squash: PullRequestChip(id: "squash", title: "Squash and Merge")
       case .merge: PullRequestChip(id: "merge", title: "Create a Merge Commit")
       case .rebase: PullRequestChip(id: "rebase", title: "Rebase and Merge")
@@ -246,7 +243,6 @@ enum PullRequestPanelSlots {
 
 // MARK: - Discovery Control
 
-/// The checked-out branch's candidates, a read-only PR lookup and provider list sorts.
 struct PullRequestDiscoveryControl {
   let panel: SessionPanelStore
   let open: @MainActor (String) -> Void
@@ -287,44 +283,34 @@ struct PullRequestDiscoveryControl {
   }
 
   private func sortMenu(in context: NativeViewContext) -> NativeView {
-    let orders: [PullRequestListOrder] = [.session, .diff, .updated]
-    func label(_ order: PullRequestListOrder) -> String {
-      switch order {
-      case .session: "Session order"
-      case .diff: "Diff size"
-      case .updated: "Last updated"
-      }
-    }
+    let orders: [(PullRequestListOrder, String)] = [
+      (.session, "Session order"), (.diff, "Diff size"), (.updated, "Last updated"),
+    ]
+    let current = orders.first { $0.0 == panel.listOrder }?.1 ?? ""
     let button = contentMenu(
-      label(panel.listOrder), symbol: "arrow.up.arrow.down", iconOnly: false, in: context
+      current, symbol: "arrow.up.arrow.down", iconOnly: false, in: context
     ) {
-      orders.map { order in
-        .action(
-          .init(title: label(order), symbol: order == panel.listOrder ? "checkmark" : nil) {
-            panel.listOrder = order
-          })
+      orders.map { order, title in
+        .item(title, symbol: order == panel.listOrder ? "checkmark" : nil) {
+          panel.listOrder = order
+        }
       }
     }
-    button.describeContent("Sort, " + label(panel.listOrder))
+    button.describeContent("Sort, " + current)
     return button
   }
 
   private var branchEntries: [TabMenuEntry] {
     guard let result = panel.branchCandidates.value else { return [] }
-    var entries: [TabMenuEntry] = []
-    if result.hasMore {
-      entries.append(
-        .action(.init(title: "The host listed only the latest pull requests.", enabled: false) {}))
+    var entries: [TabMenuEntry] =
+      result.hasMore
+      ? [.item("The host listed only the latest pull requests.", enabled: false)] : []
+    entries += result.candidates.map { row in
+      .item("#\(row.number) \(row.title)") { panel.chooseBranchPullRequest(row.url) }
     }
-    for row in result.candidates {
-      entries.append(
-        .action(
-          .init(title: "#\(row.number) \(row.title)") { panel.chooseBranchPullRequest(row.url) }))
-    }
-    entries.append(
-      .action(.init(title: "None of these pull requests") { panel.chooseBranchPullRequest(nil) }))
+    entries.append(.item("None of these pull requests") { panel.chooseBranchPullRequest(nil) })
     if panel.declinedBranchCandidates || panel.chosenBranchPullRequest != nil {
-      entries.append(.action(.init(title: "Clear branch choice") { panel.forgetBranchChoice() }))
+      entries.append(.item("Clear branch choice") { panel.forgetBranchChoice() })
     }
     return entries
   }
@@ -334,7 +320,7 @@ private final class PullRequestLookup {
   let control: PullRequestDiscoveryControl
   let context: NativeViewContext
   private let popover = PullRequestPopover()
-  private let result = NativeSlot()
+  private let result = NativeSlot(frame: .zero)
   private let find: ContentAction
   private var input = ""
   private var pending: Task<Void, Never>?
@@ -348,8 +334,8 @@ private final class PullRequestLookup {
   }
 
   func present(from button: NativeView) {
-    let prompt = "Pull request URL or #number"
-    let field = ContentField(prompt, value: input, in: context) { [weak self] input in
+    let field = ContentField("Pull request URL or #number", value: input, in: context) {
+      [weak self] input in
       self?.pending?.cancel()
       self?.pending = nil
       self?.input = input
@@ -382,16 +368,15 @@ private final class PullRequestLookup {
           symbol: "exclamationmark.triangle", in: context)
       }
       guard !Task.isCancelled, let self else { return }
-      self.pending = nil
-      self.result.content = view
-      self.find.isEnabled = true
+      pending = nil
+      result.content = view
+      find.isEnabled = true
     }
   }
 }
 
 // MARK: - Lifecycle Menu
 
-/// The actions this session host offers for the currently displayed PR.
 struct PullRequestLifecycleMenu {
   let panel: SessionPanelStore
   let canEdit: Bool
@@ -399,36 +384,32 @@ struct PullRequestLifecycleMenu {
 
   func makeView(in context: NativeViewContext) -> NativeView {
     let bar = NativeStack(.horizontal, spacing: 6)
-    var environment = context
-    environment.presentationAnchor = bar
+    let env = context.setting(\.presentationAnchor, bar)
     if canEdit, !panel.offeredLifecycleChanges.isEmpty,
       let pullRequest = panel.detail.value?.pullRequest
     {
-      let button = contentMenu("Pull request actions", symbol: "ellipsis.circle", in: environment) {
+      let button = contentMenu("Pull request actions", symbol: "ellipsis.circle", in: env) {
         panel.offeredLifecycleChanges.map { change in
-          .action(
-            .init(title: Self.title(change), symbol: change == .close ? "xmark" : nil) {
-              environment.confirm(
-                "Change pull request #\(pullRequest.number)?", message: Self.explanation(change),
-                accept: Self.title(change), destructive: change == .close
-              ) {
-                Task { await panel.changeLifecycle(change, on: pullRequest.url) }
-              }
-            })
+          .item(Self.title(change), symbol: change == .close ? "xmark" : nil) {
+            env.confirm(
+              "Change pull request #\(pullRequest.number)?", message: Self.explanation(change),
+              accept: Self.title(change), destructive: change == .close
+            ) { Task { await panel.changeLifecycle(change, on: pullRequest.url) } }
+          }
         }
       }
       button.isEnabled = context.isEnabled && !panel.isPullRequestBusy
       bar.append(button)
     }
     if panel.offersPullRequestStack {
-      let stack = contentMenu("Pull request stack", symbol: "square.stack.3d.up", in: context) {
-        stackContents
-      }
-      bar.append(stack)
+      bar.append(
+        contentMenu("Pull request stack", symbol: "square.stack.3d.up", in: context) {
+          stackContents
+        })
     }
-    let commands = panel.stackDiffBasis.map { basis in
+    let commands = panel.stackDiffBasis.map {
       PullRequestTabCommands.stack(
-        StackDiffMenuCommand(panel: panel, basis: basis, selected: panel.stackDiffChoice))
+        StackDiffMenuCommand(panel: panel, basis: $0, selected: panel.stackDiffChoice))
     }
     let anchor = ReviewMenuAnchor(bar, menu: commands, in: context)
     if panel.offersPullRequestStack {
@@ -448,34 +429,30 @@ struct PullRequestLifecycleMenu {
 
   private var stackContents: [TabMenuEntry] {
     var entries: [TabMenuEntry] = []
-    func note(_ text: String) {
-      entries.append(.action(.init(title: text, enabled: false) {}))
-    }
     switch panel.pullRequestStack {
-    case .idle, .loading: note("Loading stack…")
-    case .failed(let error): note(error.message)
+    case .idle, .loading: entries.append(.item("Loading stack…", enabled: false))
+    case .failed(let error): entries.append(.item(error.message, enabled: false))
     case .loaded(let stack):
       if let stack, stack.members.count > 1 || stack.partial {
-        if stack.partial { note("Some stack members are unavailable.") }
-        for member in stack.members {
+        if stack.partial {
+          entries.append(.item("Some stack members are unavailable.", enabled: false))
+        }
+        entries += stack.members.map { member in
           let current = member.url == panel.openPullRequest
-          entries.append(
-            .action(
-              .init(
-                title: "#\(member.number) \(member.title)",
-                symbol: current ? "checkmark" : nil, enabled: !current
-              ) { if !current { open(member.url) } }))
+          return .item(
+            "#\(member.number) \(member.title)", symbol: current ? "checkmark" : nil,
+            enabled: !current
+          ) { if !current { open(member.url) } }
         }
       } else {
-        note("No linked stack members")
+        entries.append(.item("No linked stack members", enabled: false))
       }
     }
     entries.append(.divider)
     entries.append(
-      .action(
-        .init(title: "Refresh stack", symbol: "arrow.clockwise") {
-          Task { await panel.refreshPullRequestStack() }
-        }))
+      .item("Refresh stack", symbol: "arrow.clockwise") {
+        Task { await panel.refreshPullRequestStack() }
+      })
     return entries
   }
 
@@ -500,7 +477,6 @@ struct PullRequestLifecycleMenu {
 
 // MARK: - Merge Queue Control
 
-/// Joining a queue must refer to the revision shown when the user asked to join it.
 struct PullRequestMergeQueueControl {
   let panel: SessionPanelStore
   let canEdit: Bool
@@ -508,35 +484,36 @@ struct PullRequestMergeQueueControl {
   func makeView(in context: NativeViewContext) -> NativeView {
     if panel.providerHandlesStackMerge, let url = panel.openPullRequest.flatMap(URL.init(string:)) {
       switch panel.pullRequestStack {
-      case .idle, .loading: return status("Checking how it merges…", in: context)
+      case .idle, .loading: return loading("Checking how it merges…")
       default: return ContentAction("Merge on GitHub", in: context) { context.openURL(url) }
       }
     }
-    let enabled = context.isEnabled && !panel.isPullRequestBusy
-    let environment = context.setting(\.isEnabled, enabled)
+    let env = context.setting(\.isEnabled, context.isEnabled && !panel.isPullRequestBusy)
     switch panel.mergeQueue {
-    case .idle, .loading: return status("Checking the merge queue…", in: context)
-    case .failed: return retry("The merge queue couldn’t be read.", in: environment)
+    case .idle, .loading: return loading("Checking the merge queue…")
+    case .failed: return retry("The merge queue couldn’t be read.", in: env)
     case .loaded(let queue):
       if queue.queued == true {
         let line = NativeStack(
           spacing: 6, views: [contentLabel(Self.membership(queue), font: context.font(.body))])
         if canEdit, panel.canLeaveMergeQueue, let url = panel.openPullRequest {
           line.append(
-            ContentAction("Remove from Queue", in: environment) {
+            ContentAction("Remove from Queue", in: env) {
               Task { await panel.changeMergeQueue(on: url, addingHead: nil) }
             })
         }
         return line
       }
       if queue.enabled == true, queue.queued == false {
-        if canEdit, panel.servesPullRequestMethod("EnqueuePullRequest") {
-          return enqueue(in: environment)
-        }
+        if canEdit, panel.servesPullRequestMethod("EnqueuePullRequest") { return enqueue(in: env) }
         return contentLabel("This branch uses a merge queue.", font: context.font(.body))
       }
-      return retry("The host couldn’t confirm merge queue membership.", in: environment)
+      return retry("The host couldn’t confirm merge queue membership.", in: env)
     }
+  }
+
+  private func loading(_ title: String) -> NativeView {
+    SizedContent(LoadingCaptionView(title: title), height: 60)
   }
 
   private func enqueue(in context: NativeViewContext) -> NativeView {
@@ -551,15 +528,9 @@ struct PullRequestMergeQueueControl {
         "Add pull request #\(request.number) to the merge queue?",
         message: "The queue merges “\(request.title)” into \(base) once its requirements pass.",
         accept: "Add to Merge Queue"
-      ) {
-        Task { await panel.changeMergeQueue(on: request.url, addingHead: head) }
-      }
+      ) { Task { await panel.changeMergeQueue(on: request.url, addingHead: head) } }
     }
     return add
-  }
-
-  private func status(_ message: String, in context: NativeViewContext) -> NativeView {
-    SizedContent(LoadingCaptionView(title: message), height: 60)
   }
 
   private func retry(_ message: String, in context: NativeViewContext) -> NativeView {
@@ -573,13 +544,12 @@ struct PullRequestMergeQueueControl {
   static func membership(_ queue: PullRequestMergeQueue) -> String {
     let position = queue.position.map { "Position \($0)" }
     let state = queue.state?.replacingOccurrences(of: "_", with: " ").capitalized
-    return ["In the merge queue", position, state].compactMap { $0 }.joined(separator: " · ")
+    return ["In the merge queue", position, state].compactMap(\.self).joined(separator: " · ")
   }
 }
 
 // MARK: - Stack Base Control
 
-/// The previous-member comparison is available only for a confirmed, complete provider stack.
 struct PullRequestStackBaseControl {
   let panel: SessionPanelStore
   let basis: PullRequestStackDiffBasis
@@ -587,17 +557,16 @@ struct PullRequestStackBaseControl {
   func makeView(in context: NativeViewContext) -> NativeView {
     let line = NativeStack(.horizontal, spacing: 8, insets: .init(horizontal: 8, vertical: 0))
     line.append(contentLabel("Diff base", font: context.font(.body)))
-    let picker = contentMenu(
-      panel.stackDiffChoice.title, symbol: "chevron.up.chevron.down", iconOnly: false, in: context
-    ) {
-      PullRequestStackDiffChoice.allCases.map { choice in
-        .action(
-          .init(title: choice.title, symbol: choice == panel.stackDiffChoice ? "checkmark" : nil) {
+    line.append(
+      contentMenu(
+        panel.stackDiffChoice.title, symbol: "chevron.up.chevron.down", iconOnly: false, in: context
+      ) {
+        PullRequestStackDiffChoice.allCases.map { choice in
+          .item(choice.title, symbol: choice == panel.stackDiffChoice ? "checkmark" : nil) {
             panel.chooseStackDiff(choice)
-          })
-      }
-    }
-    line.append(picker)
+          }
+        }
+      })
     if let notice = panel.stackDiffNotice {
       line.append(contentLabel(notice, font: context.font(.caption1)), share: 1)
       line.append(
@@ -650,7 +619,6 @@ struct StackDiffMenuCommand: Equatable {
 
 // MARK: - Tab Commands
 
-/// Only commands belonging to the currently displayed PR list or detail are dispatched.
 enum PullRequestTabCommands: Equatable {
   case branch(BranchPullRequestMenuCommand)
   case stack(StackDiffMenuCommand)
@@ -717,12 +685,11 @@ struct BranchPullRequestMenuCommand: Equatable {
 
 // MARK: - Enable Auto Merge Control
 
-/// Capture the exact revision when the user opens the menu, even if the branch then changes.
 struct EnableAutoMergeControl {
   let panel: SessionPanelStore
 
   func makeView(in context: NativeViewContext) -> NativeView {
-    let row = NativeSlot()
+    let row = NativeSlot(frame: .zero)
     guard let options = panel.mergeOptions.value, let selected = options.defaultMethod,
       options.methods.contains(selected), let pullRequest = panel.detail.value?.pullRequest
     else {
@@ -735,24 +702,20 @@ struct EnableAutoMergeControl {
       }
       return row
     }
-    var environment = context
-    environment.presentationAnchor = row
-    let button = contentMenu("Enable auto-merge…", symbol: nil, iconOnly: false, in: environment) {
+    let env = context.setting(\.presentationAnchor, row)
+    let button = contentMenu("Enable auto-merge…", symbol: nil, iconOnly: false, in: env) {
       PullRequestPanelSlots.mergeMethods(options).map { choice in
-        .action(
-          .init(title: choice.title) {
-            guard let head = pullRequest.headSha,
-              let method = PullRequestPanelSlots.mergeMethod(choice.id)
-            else { return }
-            environment.confirm(
-              "Turn on auto-merge for #\(pullRequest.number)?",
-              message:
-                "GitHub will merge this revision automatically after the branch’s requirements are met.",
-              accept: choice.title
-            ) {
-              Task { await panel.enableAutoMerge(method, on: pullRequest.url, head: head) }
-            }
-          })
+        .item(choice.title) {
+          guard let head = pullRequest.headSha,
+            let method = PullRequestPanelSlots.mergeMethod(choice.id)
+          else { return }
+          env.confirm(
+            "Turn on auto-merge for #\(pullRequest.number)?",
+            message:
+              "GitHub will merge this revision automatically after the branch’s requirements are met.",
+            accept: choice.title
+          ) { Task { await panel.enableAutoMerge(method, on: pullRequest.url, head: head) } }
+        }
       }
     }
     button.isEnabled = context.isEnabled && pullRequest.headSha != nil && !panel.isPullRequestBusy

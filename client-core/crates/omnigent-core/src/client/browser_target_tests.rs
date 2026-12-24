@@ -1,62 +1,40 @@
 //! Session browser target label and browser relay permission guard.
 
-use futures::executor::block_on;
-use serde_json::json;
+use super::{BROWSER_TARGET_LABEL, BrowserTarget as T};
+use crate::client::test_support::{RouteTransport, connected, json_str, run};
 
-use super::{BROWSER_TARGET_LABEL, BrowserTarget};
-use crate::client::test_support::{Reply, RouteTransport, body_json, connected};
-
-const SESSION: &str = "/v1/sessions/conv_a";
+const SESS: &str = "/v1/sessions/conv_a";
 
 #[test]
-fn browser_target_reads_and_writes_session_label() {
-    let core = connected(RouteTransport::local());
-    for (labels, expected) in [
-        (
-            r#"{"omnigent.browser_target":"local"}"#,
-            BrowserTarget::Local,
-        ),
-        (
-            r#"{"omnigent.browser_target":"phone"}"#,
-            BrowserTarget::Auto,
-        ),
-        ("{}", BrowserTarget::Auto),
-    ] {
-        core.transport()
-            .ok(SESSION, format!(r#"{{"id":"conv_a","labels":{labels}}}"#));
-        assert_eq!(block_on(core.browser_target("conv_a")).unwrap(), expected);
+fn browser_target_and_relay_permission_guard() {
+    let c = connected(RouteTransport::local());
+    let set = |k: &str, v: &str| {
+        let lbl = if v.is_empty() {
+            "{}".into()
+        } else {
+            format!(r#"{{"{k}":"{v}"}}"#)
+        };
+        c.transport()
+            .ok(SESS, format!(r#"{{"id":"conv_a","labels":{lbl}}}"#));
+    };
+    for (v, want) in [("local", T::Local), ("phone", T::Auto), ("", T::Auto)] {
+        set(BROWSER_TARGET_LABEL, v);
+        assert_eq!(run(c.browser_target("conv_a")).unwrap(), want);
     }
-    core.transport()
-        .respond(Some("PATCH"), SESSION, None, Reply::json(200, "{}"));
-    block_on(core.set_browser_target("conv_a", BrowserTarget::Remote)).unwrap();
-    block_on(core.set_browser_target("conv_a", BrowserTarget::Auto)).unwrap();
-    let values: Vec<_> = core
-        .transport()
-        .writes()
-        .iter()
-        .map(|r| body_json(r)["labels"][BROWSER_TARGET_LABEL].clone())
-        .collect();
-    assert_eq!(values, ["remote", ""]);
-}
-
-#[test]
-fn advanced_relay_inputs_require_local_switch_and_session_grant() {
-    let core = connected(RouteTransport::local());
-    let click = json!({"button": "right"});
-    let verify =
-        |enabled| block_on(core.browser_relay_refusal("conv_a", "click", &click, enabled)).unwrap();
-    assert!(verify(false).is_some());
-    for (labels, allowed) in [
-        ("{}", false),
-        (r#"{"omnigent.browser_agent_tools":"trusted"}"#, false),
-        (r#"{"omnigent.browser_agent_tools":"on"}"#, true),
-    ] {
-        core.transport()
-            .ok(SESSION, format!(r#"{{"id":"conv_a","labels":{labels}}}"#));
-        assert_eq!(verify(true).is_none(), allowed);
+    c.transport().on_ok("PATCH", SESS, "{}");
+    run(c.set_browser_target("conv_a", T::Remote)).unwrap();
+    run(c.set_browser_target("conv_a", T::Auto)).unwrap();
+    let b = c.transport().write_bodies();
+    assert_eq!(b[0]["labels"][BROWSER_TARGET_LABEL], "remote");
+    assert_eq!(b[1]["labels"][BROWSER_TARGET_LABEL], "");
+    let click = json_str(r#"{"button":"right"}"#);
+    let check = |on| run(c.browser_relay_refusal("conv_a", "click", &click, on)).unwrap();
+    assert!(check(false).is_some());
+    for (v, ok) in [("", false), ("trusted", false), ("on", true)] {
+        set("omnigent.browser_agent_tools", v);
+        assert_eq!(check(true).is_none(), ok);
     }
-    assert_eq!(
-        block_on(core.browser_relay_refusal("conv_a", "click", &json!({"ref": 1}), false)).unwrap(),
-        None
-    );
+    let plain = json_str(r#"{"ref":1}"#);
+    let r = run(c.browser_relay_refusal("conv_a", "click", &plain, false));
+    assert_eq!(r, Ok(None));
 }

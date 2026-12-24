@@ -15,10 +15,7 @@ import os
 /// The platform view type.
 public typealias RemotePlatformView = NativeView
 
-/// Shows a remote tab: hardware-decoded video in an `AVSampleBufferDisplayLayer`, letterboxed
-/// and scaled to fit (then zoomed and panned locally on iOS), a JPEG still until the first
-/// frame, the page's cursor, and a scroll indicator for mobile pages; input goes to the store in
-/// viewport CSS pixels. Input handling is in the platform extensions.
+/// Shows a remote tab.
 public final class RemoteBrowserView: RemotePlatformView {
   /// The tab.
   public let store: RemoteBrowserStore
@@ -32,16 +29,12 @@ public final class RemoteBrowserView: RemotePlatformView {
   private var indicatorFade: Task<Void, Never>?
   private var lastViewport: RemoteViewport?
   private var zoomResets = 0
-  /// Local zoom and pan (design doc section 16.3); identity on macOS.
   var zoom = RemoteZoomState()
-  /// The rubber-band displacement at the page's edges, view points.
   var rubberBand = CGPoint.zero
   #if os(iOS)
     var touchInput: RemoteTouchController?
     let keyboardProxy = RemoteKeyboardProxy()
-    /// When the user last tapped the page; a field focused soon after shows the keyboard.
     var lastTapAt: ContinuousClock.Instant?
-    /// When the keyboard was last hidden because the page's field lost focus.
     var keyboardHiddenAt: ContinuousClock.Instant?
     var keyboardHide: Task<Void, Never>?
   #endif
@@ -158,7 +151,6 @@ public final class RemoteBrowserView: RemotePlatformView {
     updateAccessibilityValue()
   }
 
-  /// The page title, and the zoom when zoomed, for VoiceOver (and UI tests).
   private func updateAccessibilityValue() {
     var value = store.navigation.title
     let percent = zoom.isZoomed ? Int((zoom.scale * 100).rounded()) : nil
@@ -167,17 +159,10 @@ public final class RemoteBrowserView: RemotePlatformView {
     configureAccessibility(value: value)
   }
 
-  /// Tells the store the view's size, for the viewport modes that follow it.
   private func reportSize() {
-    #if os(macOS)
-      let scale = hostWindowScale
-    #else
-      let scale = traitCollection.displayScale
-    #endif
-    store.viewChanged(size: bounds.size, scale: scale)
+    store.viewChanged(size: bounds.size, scale: Double(displayScale))
   }
 
-  /// The mobile page's scroll indicator (its own overlay scroll bars are hidden).
   private func updateIndicator(content: CGRect) {
     guard store.viewportMode.isMobile, let metrics = store.snapshot.scroll,
       let indicator = RemoteScrollIndicator(metrics: metrics, content: content)
@@ -188,7 +173,6 @@ public final class RemoteBrowserView: RemotePlatformView {
     indicatorLayer.frame = indicator.thumb
   }
 
-  /// The scroll indicator for the current metrics, when the page scrolls.
   var scrollIndicator: RemoteScrollIndicator? {
     guard let metrics = store.snapshot.scroll, let rect = displayGeometry?.contentRect else {
       return nil
@@ -196,7 +180,6 @@ public final class RemoteBrowserView: RemotePlatformView {
     return RemoteScrollIndicator(metrics: metrics, content: rect)
   }
 
-  /// Shows the scroll indicator while the page scrolls, then fades it.
   func flashIndicator() {
     guard store.viewportMode.isMobile, scrollIndicator != nil else { return }
     indicatorLayer.opacity = 1
@@ -255,8 +238,6 @@ public final class RemoteBrowserView: RemotePlatformView {
 }
 
 #if os(macOS)
-  /// macOS input: the shared `InputTranslator` for mouse, trackpad and keys, the shared
-  /// `TextInputComposer` for IME, mapped to the remote viewport by `RemoteInputMapping`.
   extension RemoteBrowserView {
     override public var acceptsFirstResponder: Bool { true }
 
@@ -334,10 +315,6 @@ public final class RemoteBrowserView: RemotePlatformView {
       sendKeys(event)
     }
 
-    /// Editing chords go to the page while it has focus; other shortcuts stay with the app,
-    /// since the remote page cannot hand back keys it did not handle. With a v1.1 host they
-    /// become edit commands that use this Mac's pasteboard (a Linux page would read ⌘C as
-    /// Meta+C, and a macOS runner would copy to its own pasteboard).
     override public func performKeyEquivalent(with event: NSEvent) -> Bool {
       guard event.type == .keyDown, hostWindow?.firstResponder === self, store.canSendInput,
         event.modifierFlags.intersection([.command, .control, .option]) == .command,
@@ -361,9 +338,6 @@ public final class RemoteBrowserView: RemotePlatformView {
       }
       return true
     }
-
-    /// The window's backing scale.
-    var hostWindowScale: Double { hostWindow.map { Double($0.backingScaleFactor) } ?? 1 }
 
     private static let pageEditingKeys: Set<String> = ["a", "c", "v", "x", "z"]
 
@@ -400,8 +374,6 @@ public final class RemoteBrowserView: RemotePlatformView {
       return store.snapshot.cursor.pageCursor.nsCursor
     }
 
-    /// `NSView.window` is `unowned(unsafe)`; AppKit keeps it valid while the view is in a
-    /// window, and this view only reads it on the main thread during its own callbacks.
     var hostWindow: NSWindow? { unsafe window }
   }
 
@@ -517,10 +489,6 @@ public final class RemoteBrowserView: RemotePlatformView {
 #endif
 
 #if os(iOS)
-  /// iOS input: touch gestures (`RemoteTouchController`), pointer hover, the software keyboard
-  /// (`RemoteKeyboardProxy`) while a remote field has focus, hardware keys, and the edit
-  /// actions (Copy, Cut, Paste, Select All from the edit menu or ⌘ shortcuts), which use this
-  /// device's pasteboard.
   extension RemoteBrowserView {
     func installGestures() {
       touchInput = RemoteTouchController(view: self)
@@ -535,7 +503,6 @@ public final class RemoteBrowserView: RemotePlatformView {
 
     // MARK: Software keyboard
 
-    /// The Chrome runner doesn't send field-focus messages.
     func toggleChromeKeyboard() {
       guard store.isChrome, store.canSendInput else { return }
       if keyboardProxy.isFirstResponder {
@@ -556,8 +523,6 @@ public final class RemoteBrowserView: RemotePlatformView {
       }
     }
 
-    /// Shows the keyboard when the page focuses an editable field right after the user tapped
-    /// it, and hides it when the field loses focus.
     func textInputChanged() {
       if store.isChrome {
         if !store.canSendInput { keyboardProxy.resignFirstResponder() }
@@ -583,8 +548,6 @@ public final class RemoteBrowserView: RemotePlatformView {
       }
     }
 
-    /// Hides the keyboard once the page's field has stayed unfocused for 400 ms: in Mobile
-    /// Size the keyboard resizes the remote, and Chromium briefly reports no focus meanwhile.
     private func hideKeyboardIfStillUnfocused() {
       guard keyboardProxy.isFirstResponder, keyboardHide == nil else { return }
       keyboardHide = Task { [weak self] in
@@ -602,7 +565,6 @@ public final class RemoteBrowserView: RemotePlatformView {
       }
     }
 
-    /// Types software-keyboard text: Return and Tab as keys, everything else committed as text.
     func typeText(_ text: String) {
       var pending = ""
       func flush() {
@@ -625,7 +587,6 @@ public final class RemoteBrowserView: RemotePlatformView {
       flush()
     }
 
-    /// A key down, its character when it types one, and a key up.
     func pressNamedKey(_ name: String, hidUsage: UInt32, text: String? = nil) {
       let base = KeyInput(
         kind: .rawKeyDown, macKeyCode: nil, hidUsage: hidUsage, code: nil, key: name, text: nil,
@@ -658,8 +619,6 @@ public final class RemoteBrowserView: RemotePlatformView {
       }
     }
 
-    /// Sends hardware keys to the page; ⌘ editing chords are left to the edit actions when
-    /// the host has them. Returns whether the presses were handled.
     func sendKeys(_ presses: Set<UIPress>, down: Bool) -> Bool {
       guard store.canSendInput else { return false }
       var handled = false

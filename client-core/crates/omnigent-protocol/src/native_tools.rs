@@ -156,33 +156,20 @@ mod tests {
 
     use super::*;
 
-    fn item(value: &Value) -> NativeToolItem {
-        NativeToolItem::from_fields(value.as_object().unwrap().clone()).unwrap()
-    }
-
     #[test]
-    fn identity_fields_read_back() {
-        let mcp = item(&json!({"type": "mcp_call", "id": "m1", "server_label": "docs"}));
-        assert_eq!(mcp.id(), Some("m1"));
-        assert_eq!(mcp.server_label(), Some("docs"));
-    }
-
-    #[test]
-    fn an_unknown_tool_has_no_summary_field() {
+    fn identity_unknown_summary_and_generated_image() {
+        let item = |v: Value| NativeToolItem::from_fields(v.as_object().unwrap().clone()).unwrap();
+        let mcp = item(json!({"type": "mcp_call", "id": "m1", "server_label": "docs"}));
+        assert_eq!((mcp.id(), mcp.server_label()), (Some("m1"), Some("docs")));
         assert_eq!(
-            item(&json!({"type": "brand_new", "code": "x"})).summary_value(),
+            item(json!({"type": "brand_new", "code": "x"})).summary_value(),
             None
         );
-    }
-
-    #[test]
-    fn a_generated_image_may_be_any_non_empty_result() {
-        let image = |result: Value| {
-            item(&json!({"type": "image_generation_call", "result": result})).has_generated_image()
+        let img = |r: Value| {
+            item(json!({"type": "image_generation_call", "result": r})).has_generated_image()
         };
-        assert!(image(json!("data")));
-        assert!(image(json!({"url": "x"})));
-        assert!(!image(json!("")));
-        assert!(!image(Value::Null));
+        assert!(
+            img(json!("data")) && img(json!({"url": "x"})) && !img(json!("")) && !img(Value::Null)
+        );
     }
 }

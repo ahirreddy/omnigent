@@ -393,76 +393,103 @@ mod tests {
     }
 
     #[test]
-    fn first_move_goes_out_and_later_ones_collapse_until_the_timer() {
-        let mut coalescer = InputCoalescer::new(16);
-        let first = coalescer.mouse(100, mouse(MouseKind::Move, 1.0));
-        assert_eq!(first.send.len(), 1);
-        assert_eq!(first.arm_timer_ms, None);
-        let second = coalescer.mouse(104, mouse(MouseKind::Move, 2.0));
-        assert_eq!(second.send, []);
-        assert_eq!(second.arm_timer_ms, Some(12));
-        let third = coalescer.mouse(108, mouse(MouseKind::Move, 3.0));
-        assert_eq!(third, Coalesced::default(), "no second timer");
-        let flushed = coalescer.timer_fired(116).unwrap();
-        assert!((flushed.x - 3.0).abs() < f64::EPSILON, "latest move wins");
-        assert!(coalescer.timer_fired(132).is_none());
-        let late = coalescer.mouse(140, mouse(MouseKind::Move, 4.0));
-        assert_eq!(late.send.len(), 1, "a quiet interval sends at once");
-    }
+    fn coalescer_moves_wheels_and_flushes() {
+        let mut c = InputCoalescer::new(16);
+        assert_eq!(c.interval_ms(), 16);
+        let first = c.mouse(100, mouse(MouseKind::Move, 1.0));
+        assert_eq!((first.send.len(), first.arm_timer_ms), (1, None));
+        let second = c.mouse(104, mouse(MouseKind::Move, 2.0));
+        assert_eq!((second.send, second.arm_timer_ms), (vec![], Some(12)));
+        assert_eq!(
+            c.mouse(108, mouse(MouseKind::Move, 3.0)),
+            Coalesced::default()
+        );
+        assert!((c.timer_fired(116).unwrap().x - 3.0).abs() < f64::EPSILON);
+        assert!(c.timer_fired(132).is_none());
+        assert_eq!(c.mouse(140, mouse(MouseKind::Move, 4.0)).send.len(), 1);
 
-    #[test]
-    fn wheel_deltas_sum_and_discrete_events_flush_first() {
-        let mut coalescer = InputCoalescer::new(16);
-        coalescer.mouse(0, wheel(10.0));
-        coalescer.mouse(2, wheel(15.0));
-        coalescer.mouse(4, wheel(-5.0));
+        let mut w = InputCoalescer::new(16);
+        for (t, dy) in [(0, 10.0), (2, 15.0), (4, -5.0)] {
+            w.mouse(t, wheel(dy));
+        }
         let mut down = mouse(MouseKind::Down, 5.0);
-        down.button = Some(MouseButton::Left);
-        down.clicks = Some(1);
-        let out = coalescer.mouse(6, down.clone());
-        assert_eq!(out.send.len(), 2);
-        assert_eq!(out.send[0].dy, Some(10.0));
+        (down.button, down.clicks) = (Some(MouseButton::Left), Some(1));
+        let out = w.mouse(6, down.clone());
+        assert_eq!((out.send.len(), out.send[0].dy), (2, Some(10.0)));
         assert_eq!(out.send[1], down);
-        assert!(coalescer.timer_fired(16).is_none());
-    }
+        assert!(w.timer_fired(16).is_none());
 
-    #[test]
-    fn a_move_after_a_wheel_sends_the_wheel_first() {
-        let mut coalescer = InputCoalescer::new(16);
-        coalescer.mouse(0, wheel(1.0));
-        coalescer.mouse(1, wheel(2.0));
-        let out = coalescer.mouse(2, mouse(MouseKind::Move, 9.0));
-        assert_eq!(out.send.len(), 1);
-        assert_eq!(out.send[0].kind, MouseKind::Wheel);
-        assert_eq!(out.send[0].dy, Some(2.0));
-        assert_eq!(coalescer.flush(3).unwrap().kind, MouseKind::Move);
-    }
-
-    #[test]
-    fn commands_outside_the_checked_shapes_are_accepted_and_bad_ones_refused() {
+        let mut m = InputCoalescer::new(16);
+        m.mouse(0, wheel(1.0));
+        m.mouse(1, wheel(2.0));
+        let o = m.mouse(2, mouse(MouseKind::Move, 9.0));
         assert_eq!(
+            (o.send.len(), &o.send[0].kind, o.send[0].dy),
+            (1, &MouseKind::Wheel, Some(2.0))
+        );
+        assert_eq!(m.flush(3).unwrap().kind, MouseKind::Move);
+
+        let mut quiet = wheel(0.0);
+        (quiet.dx, quiet.dy) = (None, None);
+        let Merge::Merged(mg) = merge(quiet.clone(), quiet) else {
+            panic!("merge")
+        };
+        assert_eq!((mg.dx, mg.dy), (None, None));
+    }
+
+    #[test]
+    fn mouse_key_and_ime_validation() {
+        let mut down = mouse(MouseKind::Down, 1.0);
+        assert!(validate_mouse(&down).is_err());
+        (down.button, down.clicks) = (Some(MouseButton::Right), Some(1));
+        assert_eq!(validate_mouse(&down), Ok(()));
+        down.modifiers = 1 << 20;
+        assert!(matches!(
+            validate_mouse(&down),
+            Err(InputError::UnknownModifiers { .. })
+        ));
+        assert!(validate_mouse(&mouse(MouseKind::Move, f64::NAN)).is_err());
+
+        let ch = KeyEvent {
+            kind: KeyKind::Char,
+            code: "KeyA".into(),
+            key: "a".into(),
+            text: None,
+            modifiers: 0,
+            repeat: false,
+        };
+        assert_eq!(validate_key(&ch), Err(InputError::MissingText));
+        let ime = |op, text: Option<&str>, selection| {
             validate_ime(&ImeEvent {
-                op: ImeOp::Commit,
-                text: None,
-                selection: None,
+                op,
+                text: text.map(str::to_owned),
+                selection,
                 replacement: None,
-            }),
-            Err(InputError::MissingText)
-        );
-        assert_eq!(
+            })
+        };
+        assert_eq!(ime(ImeOp::Commit, None, None), Err(InputError::MissingText));
+        let rev = Some(TextRange { start: 2, end: 1 });
+        assert!(ime(ImeOp::SetComposition, Some("a"), rev).is_err());
+    }
+
+    #[test]
+    fn nav_edit_touch_and_viewport_validation() {
+        let nav = |op, u: Option<&str>| {
             validate_nav(&NavCommand {
-                op: NavOp::Reload,
-                url: None,
-            }),
-            Ok(())
-        );
-        assert_eq!(
-            validate_edit(&EditCommand {
-                op: EditOp::Paste,
-                text: Some("hi".to_owned()),
-            }),
-            Ok(())
-        );
+                op,
+                url: u.map(str::to_owned),
+            })
+        };
+        assert_eq!(nav(NavOp::Reload, None), Ok(()));
+        assert!(nav(NavOp::Navigate, Some("https://example.com")).is_ok());
+        assert!(nav(NavOp::Navigate, Some("javascript:alert(1)")).is_err());
+        assert!(nav(NavOp::Navigate, None).is_err());
+        let paste = EditCommand {
+            op: EditOp::Paste,
+            text: Some("hi".into()),
+        };
+        assert_eq!(validate_edit(&paste), Ok(()));
+
         let touch = TouchEvent {
             kind: TouchKind::Start,
             id: 1,
@@ -473,95 +500,24 @@ mod tests {
             modifiers: 0,
         };
         assert_eq!(validate_touch(&touch), Ok(()));
-        for pressure in [-0.5, 1.5, f64::NAN] {
+        for p in [-0.5, 1.5, f64::NAN] {
+            let mut t = touch.clone();
+            t.pressure = Some(p);
             assert_eq!(
-                validate_touch(&TouchEvent {
-                    pressure: Some(pressure),
-                    ..touch.clone()
-                }),
+                validate_touch(&t),
                 Err(InputError::BadTouch { field: "pressure" })
             );
         }
-        for radius in [-1.0, f64::INFINITY, f64::NAN] {
+        for r in [-1.0, f64::INFINITY, f64::NAN] {
+            let mut t = touch.clone();
+            t.radius = Some(r);
             assert_eq!(
-                validate_touch(&TouchEvent {
-                    radius: Some(radius),
-                    ..touch.clone()
-                }),
+                validate_touch(&t),
                 Err(InputError::BadTouch { field: "radius" })
             );
         }
-    }
-
-    #[test]
-    fn the_coalescer_reports_its_interval_and_wheels_without_deltas_stay_empty() {
-        assert_eq!(InputCoalescer::new(16).interval_ms(), 16);
-        let mut quiet = wheel(0.0);
-        quiet.dx = None;
-        quiet.dy = None;
-        let Merge::Merged(merged) = merge(quiet.clone(), quiet) else {
-            panic!("two wheels merge");
-        };
-        assert_eq!((merged.dx, merged.dy), (None, None));
-    }
-
-    #[test]
-    fn validation_rejects_what_the_host_would_refuse() {
-        let mut down = mouse(MouseKind::Down, 1.0);
-        assert!(validate_mouse(&down).is_err());
-        down.button = Some(MouseButton::Right);
-        down.clicks = Some(1);
-        assert_eq!(validate_mouse(&down), Ok(()));
-        down.modifiers = 1 << 20;
-        assert!(matches!(
-            validate_mouse(&down),
-            Err(InputError::UnknownModifiers { .. })
-        ));
-        assert!(validate_mouse(&mouse(MouseKind::Move, f64::NAN)).is_err());
-        let char_event = KeyEvent {
-            kind: KeyKind::Char,
-            code: "KeyA".into(),
-            key: "a".into(),
-            text: None,
-            modifiers: 0,
-            repeat: false,
-        };
-        assert_eq!(validate_key(&char_event), Err(InputError::MissingText));
-        let ime = ImeEvent {
-            op: ImeOp::SetComposition,
-            text: Some("a".into()),
-            selection: Some(TextRange { start: 2, end: 1 }),
-            replacement: None,
-        };
-        assert!(validate_ime(&ime).is_err());
-        let navigate = |url: &str| NavCommand {
-            op: NavOp::Navigate,
-            url: Some(url.into()),
-        };
-        assert!(validate_nav(&navigate("https://example.com")).is_ok());
-        assert!(validate_nav(&navigate("javascript:alert(1)")).is_err());
-        assert!(
-            validate_nav(&NavCommand {
-                op: NavOp::Navigate,
-                url: None
-            })
-            .is_err()
-        );
-        assert!(
-            validate_viewport(&Viewport {
-                w: 1280,
-                h: 800,
-                dpr: 2.0
-            })
-            .is_ok()
-        );
-        assert!(
-            validate_viewport(&Viewport {
-                w: 100,
-                h: 800,
-                dpr: 1.0
-            })
-            .is_err()
-        );
+        for (w, h, dpr, ok) in [(1280, 800, 2.0, true), (100, 800, 1.0, false)] {
+            assert_eq!(validate_viewport(&Viewport { w, h, dpr }).is_ok(), ok);
+        }
     }
 }

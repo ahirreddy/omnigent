@@ -9,9 +9,6 @@ public import OmnigentPlatform
 #endif
 
 /// Owns the tab for one browser surface and handles engine selection and failure.
-///
-/// The controller never swaps engines on its own. If the preferred engine cannot start, the
-/// content becomes `.engineUnavailable` until the user picks another engine.
 @Observable
 public final class BrowserController {
   /// What the browser surface should display.
@@ -32,15 +29,13 @@ public final class BrowserController {
   /// Answers the prompts, popups and downloads of this controller's tabs.
   public let presenter: BrowserPromptPresenter
 
-  /// The engine this surface keeps whatever the preference, e.g. Chromium for a tab an agent
-  /// drives over DevTools; `nil` follows the preference. Choosing an engine clears it.
+  /// Engine pinned for this surface (e.g. Chromium for agent DevTools), or `nil`.
   public private(set) var pinnedEngine: BrowserEngineKind?
   /// Current content.
   public private(set) var content: Content = .idle
   /// The URL to restore when a tab is (re)created.
   public private(set) var requestedURL: URL?
-  /// Gives a new tab its first content instead of loading `requestedURL` (session restore,
-  /// carrying history across an engine switch). Called after the tab is installed.
+  /// Initializes a newly created tab (e.g. restoring history across engine switches).
   @ObservationIgnored public var prepareTab: ((any BrowserTab) -> Void)?
   /// Called with the tab an engine switch or retry is about to close.
   @ObservationIgnored public var willReplaceTab: ((any BrowserTab) -> Void)?
@@ -123,9 +118,7 @@ public final class BrowserController {
   /// Creates a tab for the wanted engine if none matches it yet.
   public func activate() {
     let wanted = wantedEngine
-    if activeEngine == wanted, case .tab = content {
-      return
-    }
+    if activeEngine == wanted, case .tab = content { return }
     replaceTab(with: wanted)
   }
 
@@ -137,9 +130,7 @@ public final class BrowserController {
   }
 
   /// Retries the wanted engine after a failure.
-  public func retry() {
-    replaceTab(with: wantedEngine)
-  }
+  public func retry() { replaceTab(with: wantedEngine) }
 
   /// Loads `url` in the live tab, or remembers it for the next tab.
   public func load(_ url: URL) {
@@ -148,7 +139,6 @@ public final class BrowserController {
   }
 
   /// Parses user input from an address field and loads it.
-  /// - Throws: `BrowserError.invalidURL` when the text cannot be a URL.
   public func load(addressText: String) throws(BrowserError) {
     load(try Self.url(fromAddressText: addressText))
   }
@@ -162,24 +152,18 @@ public final class BrowserController {
   /// Turns address-bar text into a URL, adding `https://` when no scheme is given.
   public nonisolated static func url(fromAddressText text: String) throws(BrowserError) -> URL {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty, !trimmed.contains(" ") else {
-      throw .invalidURL(text)
-    }
+    guard !trimmed.isEmpty, !trimmed.contains(" ") else { throw .invalidURL(text) }
     let candidate =
       trimmed.contains("://") || trimmed.hasPrefix("about:")
         || trimmed.hasPrefix("data:") ? trimmed : "https://\(trimmed)"
-    guard let url = URL(string: candidate), url.scheme != nil else {
-      throw .invalidURL(text)
-    }
+    guard let url = URL(string: candidate), url.scheme != nil else { throw .invalidURL(text) }
     return url
   }
 
   private func replaceTab(with kind: BrowserEngineKind) {
     if let current = tab {
       willReplaceTab?(current)
-      if let url = current.state.url {
-        requestedURL = url
-      }
+      if let url = current.state.url { requestedURL = url }
       current.close()
     }
     do {
@@ -227,11 +211,7 @@ public final class BrowserView: NativeLayoutView {
 
   /// Only the toolbar reserves space above the active engine.
   public override func arrange(in rect: CGRect) {
-    #if os(macOS)
-      let body = rect
-    #else
-      let body = rect.inset(by: safeAreaInsets)
-    #endif
+    let body = safeContentRect(in: rect)
     let height = toolbar?.contentSizeThatFits(width: body.width).height ?? 0
     toolbar?.place(in: CGRect(x: body.minX, y: body.minY, width: body.width, height: height))
     page.place(
@@ -241,7 +221,6 @@ public final class BrowserView: NativeLayoutView {
   }
 }
 
-/// Swaps engines independently of the transient UI above them.
 final class BrowserPageView: NativeLayoutView {
   private let controller: BrowserController
   private let contentObservation = NativeObservation()
@@ -335,12 +314,8 @@ final class BrowserPageView: NativeLayoutView {
   }
 }
 
-/// Holds a tab's page view for one host. A rebuild can briefly make a second host for the same
-/// tab, which takes the page; when that host goes, the page returns to a host still in use
-/// instead of leaving the screen blank.
 final class BrowserPageContainer: NativeLayoutView {
   private struct Weak { weak var container: BrowserPageContainer? }
-  /// Each page's containers, the newest last.
   private static var containers: [ObjectIdentifier: [Weak]] = [:]
 
   let page: BrowserPlatformView
@@ -367,7 +342,6 @@ final class BrowserPageContainer: NativeLayoutView {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-  /// Leaves the page's containers, handing the page to the newest other one.
   func release() {
     guard registered else { return }
     registered = false
@@ -383,32 +357,22 @@ final class BrowserPageContainer: NativeLayoutView {
   }
 }
 
-/// Links with schemes no engine renders (Okta Verify's `com-okta-authenticator:`, `zoommtg:`,
-/// `mailto:`) leave the browser for the app that registered them, after the user confirms. Agent
-/// tabs never confirm, so they never launch apps.
 package enum BrowserExternalApplication {
-  /// Schemes that stay in the browser, even when an engine reports them as unhandled.
   nonisolated static let browserSchemes: Set<String> = [
     "http", "https", "file", "ftp", "data", "blob", "about", "javascript", "view-source",
     "filesystem", "ws", "wss", "chrome", "chrome-extension", "devtools",
   ]
 
-  /// Whether `url` should be handed to another app.
   nonisolated package static func isExternal(_ url: URL) -> Bool {
     guard let scheme = url.scheme?.lowercased(), !scheme.isEmpty else { return false }
     return !browserSchemes.contains(scheme)
   }
 
-  /// What the confirmation says.
   nonisolated package static func message(appName: String?, scheme: String) -> String {
-    guard let appName else {
-      return "This page wants to open a \(scheme): link in another app."
-    }
+    guard let appName else { return "This page wants to open a \(scheme): link in another app." }
     return "This page wants to open a \(scheme): link in \(appName)."
   }
 
-  /// Asks through `delegate`, then opens `url`. Reports on `tab` when nothing can open it or
-  /// nobody can ask.
   package static func request(
     _ url: URL, origin: URL?, from tab: any BrowserTab, delegate: (any BrowserTabDelegate)?
   ) {
@@ -457,13 +421,7 @@ package enum BrowserExternalApplication {
   private static func open(_ url: URL, reportingTo tab: any BrowserTab) {
     Task { [weak tab] in
       do {
-        #if os(macOS)
-          _ = try await NSWorkspace.shared.open(url, configuration: NSWorkspace.OpenConfiguration())
-        #else
-          guard await UIApplication.shared.open(url) else {
-            throw CocoaError(.fileReadUnsupportedScheme)
-          }
-        #endif
+        try await ExternalURLOpener.open(url)
       } catch {
         tab?.state.report(
           .engineError(
@@ -473,7 +431,6 @@ package enum BrowserExternalApplication {
     }
   }
 
-  /// Lets the answer closure find its own prompt.
   private final class PromptHolder {
     weak var prompt: BrowserPromptBase?
   }

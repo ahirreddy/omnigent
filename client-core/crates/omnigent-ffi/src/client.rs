@@ -1,9 +1,4 @@
 //! [`ClientCore`]: the object Swift holds per server window.
-//!
-//! Calls that answer one question (`discover_server`, `send_message`, ...) are async methods
-//! that throw [`CoreError`]. Everything that changes over time (the connection phase, the
-//! session list, transcripts, decisions, notifications, background failures) arrives through
-//! [`CoreListener`] as [`CoreEvent`]s, in order.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -13,9 +8,10 @@ use futures::channel::mpsc::UnboundedSender;
 use futures::future::AbortHandle;
 use omnigent_core as core;
 use omnigent_core::SessionError;
-use omnigent_core::attachments::{UploadFile, UploadState};
+use omnigent_core::attachments::{UploadAttempt, UploadFile, UploadState};
 use omnigent_core::auth::account_creation::{self, AccountCreation};
 use omnigent_core::auth::accounts::{self, AccountLoginOptions};
+use omnigent_core::auth::endpoint::ServerEndpoint;
 use omnigent_core::auth::errors::HostedAuthError;
 use omnigent_core::auth::mode::AuthenticationMode as CoreMode;
 use omnigent_core::auth::oidc::{self, OidcCredentials, OidcServer, OidcSignInAttempt};
@@ -37,87 +33,62 @@ use crate::events::{
 };
 use crate::host::{
     Clock, EntropySource, EventStreamTransport, ForeignEntropy, ForeignHttp, ForeignStore,
-    HttpTransport, Scheduler, SecureStore, WebSocketTransport,
+    HttpRequest, HttpResponse, HttpTransport, Scheduler, SecureStore, TransportError,
+    WebSocketTransport,
 };
-use crate::macros::session_methods;
-use crate::message_cache::MessageCache;
+use crate::list_driver::ListMsg;
+use crate::macros::{debug_name, export_fns, ffi_records, session_methods};
+use crate::message_cache::{CacheFailureScope, MessageCache};
 use crate::runtime::{CoreTransport, Host, Sessions, post};
+use crate::sessions::ProjectSummary;
+use crate::stream_driver::HistoryMsg;
 
+pub use omnigent_core::auth::account_creation::invite_token as invite_token_from_link;
+pub use omnigent_core::paired_workspace::PairedRequestKind;
 pub use omnigent_core::{AuthMode, ServerDiscovery};
 
-/// A sent message and the composer text to show after it.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct MessageSent {
-    /// The message was persisted or queued.
-    pub queued: bool,
-    /// The persisted item id; it arrives again in `session.input.consumed`.
-    pub item_id: Option<String>,
-    /// A native-terminal pending input id.
-    pub pending_id: Option<String>,
-    /// The composer text now: cleared unless the user kept typing meanwhile.
-    pub draft: String,
+ffi_records! {
+    /// A sent message and the composer text to show after it.
+    [Clone, PartialEq, Eq]
+    pub struct MessageSent {
+        queued: bool,
+        item_id: Option<String>,
+        pending_id: Option<String>,
+        draft: String,
+    }
+    /// One staged file.
+    [Clone, PartialEq]
+    pub struct DraftAttachment {
+        id: u64,
+        filename: String,
+        media_type: String,
+        byte_count: u64,
+        is_image: bool,
+        status: UploadStatus,
+    }
+    /// A message attachment's bytes, for an inline preview.
+    [Clone, PartialEq, Eq]
+    pub struct AttachmentPreview {
+        data: Vec<u8>,
+        file_extension: String,
+    }
+    /// A session's composer attachments.
+    [Clone, PartialEq]
+    pub struct AttachmentDraft {
+        items: Vec<DraftAttachment>,
+        selection_error: Option<String>,
+    }
 }
 
 /// Where one staged file's upload stands.
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+#[allow(missing_docs, reason = "variants mirror upload state")]
 pub enum UploadStatus {
-    /// Staged, not uploaded.
     Staged,
-    /// Uploading.
-    Uploading {
-        /// 0 to 1.
-        progress: f64,
-    },
-    /// Uploaded.
-    Uploaded {
-        /// The session file id.
-        file_id: String,
-    },
-    /// Failed; it may be retried.
-    Failed {
-        /// Why, for display.
-        message: String,
-    },
-    /// The file may already be stored; review before retrying.
-    Uncertain {
-        /// Why, for display.
-        message: String,
-    },
-}
-
-/// One staged file.
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct DraftAttachment {
-    /// Identifies it in this draft.
-    pub id: u64,
-    /// File name.
-    pub filename: String,
-    /// Resolved media type.
-    pub media_type: String,
-    /// Size in bytes.
-    pub byte_count: u64,
-    /// An image.
-    pub is_image: bool,
-    /// Upload state.
-    pub status: UploadStatus,
-}
-
-/// A message attachment's bytes, for an inline preview.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct AttachmentPreview {
-    /// The exact bytes the server returned.
-    pub data: Vec<u8>,
-    /// The safe extension for its media type (`png`, `pdf`, ...).
-    pub file_extension: String,
-}
-
-/// A session's composer attachments.
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct AttachmentDraft {
-    /// Staged files, in order.
-    pub items: Vec<DraftAttachment>,
-    /// Why the last selection was refused.
-    pub selection_error: Option<String>,
+    Uploading { progress: f64 },
+    Uploaded { file_id: String },
+    Failed { message: String },
+    Uncertain { message: String },
 }
 
 impl From<&core::attachments::DraftItem> for DraftAttachment {
@@ -156,27 +127,48 @@ impl From<core::attachments::AttachmentDraft> for AttachmentDraft {
     }
 }
 
-/// How long a renewal that failed for a passing reason waits before the next attempt.
+/// One platform request, owned by the composer for cancellation.
+#[uniffi::export(with_foreign)]
+#[async_trait::async_trait]
+pub trait AttachmentTransport: Send + Sync {
+    /// Sends the multipart body and reports its byte progress.
+    async fn send_upload(
+        &self,
+        request: HttpRequest,
+        progress: Arc<AttachmentProgress>,
+    ) -> Result<HttpResponse, TransportError>;
+}
+
+/// Progress sink scoped to one attempt at uploading one attachment.
+#[derive(Debug, uniffi::Object)]
+pub struct AttachmentProgress {
+    sessions: Arc<Sessions>,
+    attempt: UploadAttempt,
+}
+
+#[uniffi::export]
+impl AttachmentProgress {
+    /// Records a fraction between zero and one. Late callbacks from older attempts are ignored.
+    pub fn report(&self, fraction: f64) -> bool {
+        self.sessions
+            .report_attachment_progress(&self.attempt, fraction)
+    }
+}
+
 pub(crate) const RENEWAL_RETRY_MS: u64 = 60_000;
 
-/// Sign-in work tied to the current connection; replaced by every connect.
 #[derive(Default)]
 pub(crate) struct AuthState {
     pub(crate) generation: u64,
     pub(crate) resolved: Option<Resolved>,
     pub(crate) connected_user: Option<String>,
-    /// A core using the paired transport stays bound to this account for its lifetime.
     pub(crate) paired_account: Option<String>,
-    /// The account the current connect asked for, whose saved copy shows if it fails offline.
     expected_user: Option<String>,
     attempts: HashMap<u64, OidcSignInAttempt>,
     next_attempt: u64,
-    /// The browser ticket whose poller is current; a new ticket or a connection retires it.
     browser_ticket: u64,
     pub(crate) renewal: Option<AbortHandle>,
-    /// The manifest the last discovery read, which the connect after it reuses once.
     recent_manifest: Option<RecentManifest>,
-    /// The next connect turns the admin view off (see `ClientCore::set_admin_view`).
     pub(crate) admin_view_off: bool,
 }
 
@@ -191,12 +183,9 @@ pub(crate) struct Inner {
     tx: UnboundedSender<Msg>,
     oidc: Option<OidcCredentials<CoreTransport, ForeignStore>>,
     pub(crate) databricks: Option<Arc<DatabricksAuth>>,
-    /// The WebSocket transport, for terminal attaches; absent in the demo.
     pub(crate) sockets: Option<Arc<dyn WebSocketTransport>>,
     demo: Option<Arc<DemoTransport>>,
     pub(crate) auth: Mutex<AuthState>,
-    /// This device's saved copy of sessions, which the engine reads and writes; a connect reads
-    /// the server's saved API root from it, and tests flush it.
     cache: Option<Arc<MessageCache>>,
 }
 
@@ -206,11 +195,7 @@ pub struct ClientCore {
     pub(crate) inner: Arc<Inner>,
 }
 
-impl fmt::Debug for ClientCore {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("ClientCore")
-    }
-}
+debug_name!(ClientCore);
 
 impl Drop for ClientCore {
     fn drop(&mut self) {
@@ -246,8 +231,6 @@ impl Inner {
         self.entropy.as_ref().ok_or_else(demo_only_error)
     }
 
-    /// A multipart boundary for uploading `item_id`: random, or fixed in the offline demo,
-    /// which has no entropy source and ignores upload bodies.
     pub(crate) fn upload_boundary(&self, item_id: u64) -> Result<String, CoreError> {
         let Some(entropy) = self.entropy.as_ref() else {
             return Ok(format!("omnigent-demo-{item_id}"));
@@ -261,7 +244,16 @@ impl Inner {
         self.oidc.as_ref().ok_or_else(demo_only_error)
     }
 
-    /// Starts a new connection generation, cancelling sign-in work of the old one.
+    fn direct_auth(&self) -> Result<MutexGuard<'_, AuthState>, CoreError> {
+        let auth = lock(&self.auth);
+        if auth.paired_account.is_some() {
+            return Err(CoreError::invalid_state(
+                "Reconnect through the paired Mac.",
+            ));
+        }
+        Ok(auth)
+    }
+
     fn begin_generation(&self) -> u64 {
         self.advance_generation(lock(&self.auth))
     }
@@ -322,7 +314,6 @@ impl Inner {
         phase
     }
 
-    /// The API root `server_url`'s manifest named on an earlier connect, as this device saved it.
     fn saved_endpoint(&self, server_url: &str) -> Option<String> {
         let cache = self.cache.as_ref()?;
         let server = core::message_cache::server_key(server_url)?;
@@ -330,7 +321,7 @@ impl Inner {
             Ok(base_url) => base_url,
             Err(error) => {
                 self.post(Msg::Saved(SavedMsg::Failed {
-                    failure: crate::message_cache::CacheFailureScope::Connection,
+                    failure: CacheFailureScope::Connection,
                     error,
                 }));
                 None
@@ -338,18 +329,15 @@ impl Inner {
         }
     }
 
-    /// Saves the API root `server_url`'s manifest names, for the next connect.
     fn save_endpoint(&self, server_url: &str, base_url: &str) {
-        let Some(cache) = self.cache.as_ref() else {
-            return;
-        };
-        if let Some(server) = core::message_cache::server_key(server_url) {
+        if let Some(cache) = self.cache.as_ref()
+            && let Some(server) = core::message_cache::server_key(server_url)
+        {
             cache.save_endpoint(&server, base_url, self.host.unix_ms());
         }
     }
 
     pub(crate) fn fail(&self, server_url: &str, error: CoreError) -> CoreError {
-        // Ahead of the phase, so the app shows the saved copy instead of the failure screen.
         if error.is_unreachable() {
             let expected_user_id = lock(&self.auth).expected_user.clone();
             self.post(Msg::Saved(SavedMsg::Unreachable {
@@ -364,7 +352,6 @@ impl Inner {
         error
     }
 
-    /// Confirms identity with `bearer` and hands the connection to the engine.
     pub(crate) async fn establish(
         &self,
         generation: u64,
@@ -376,7 +363,6 @@ impl Inner {
         self.post(Msg::Phase(ConnectionPhase::Connecting {
             base_url: base_url.clone(),
         }));
-        // The `/v1/info` the mode came from a moment ago also answers the identity check's.
         let info = resolved.recent_info(self.host.now_ms());
         let result = self
             .sessions
@@ -434,17 +420,14 @@ impl Inner {
                 server_url: server_url.to_owned(),
             },
         });
-        // The saved list shows while the connect runs, before its first read.
         self.post(Msg::Saved(SavedMsg::Connecting {
             server_url: server_url.to_owned(),
             expected_user_id: expected_user_id.clone(),
         }));
-        // Until a new connection is up, nothing may still reach the server being left.
         self.sessions.disconnect();
         if self.demo.is_some() {
             return self.connect_demo(generation).await;
         }
-        // The manifest the discovery before this connect read is not read again.
         let recent = lock(&self.auth).recent_manifest.take();
         let saved_base_url = self.saved_endpoint(server_url);
         let resolved = match connection::resolve(
@@ -472,30 +455,14 @@ impl Inner {
             self.save_endpoint(server_url, resolved.endpoint.base_url());
         }
         lock(&self.auth).resolved = Some(resolved.clone());
-        // The server's auth mode decides, never the host: `resolve_mode` reports the local
-        // runtime (`none` or `header` plus `single_user`) as `LocalSingleUser`, and an accounts or
-        // OIDC server on 127.0.0.1 signs in like a hosted one.
         match &resolved.mode {
             CoreMode::LocalSingleUser => self
                 .establish(generation, &resolved, None, None)
                 .await
                 .map(|server| ConnectionPhase::Connected { server }),
             CoreMode::Accounts => {
-                let Some(user_id) = expected_user_id else {
-                    return Ok(self.sign_in_required(&resolved, None));
-                };
-                let scope = resolved.endpoint.identity_scope(&user_id);
-                let loaded =
-                    accounts::load_credential(self.store()?, &scope, self.host.unix_ms()).await;
-                self.check_generation(generation)?;
-                match loaded {
-                    Ok(Some(credential)) => self
-                        .establish(generation, &resolved, Some(credential.token), Some(user_id))
-                        .await
-                        .map(|server| ConnectionPhase::Connected { server }),
-                    Ok(None) => Ok(self.sign_in_required(&resolved, None)),
-                    Err(error) => Ok(self.sign_in_required(&resolved, Some(error.into()))),
-                }
+                self.connect_accounts(generation, &resolved, expected_user_id)
+                    .await
             }
             CoreMode::Oidc => {
                 self.connect_oidc(generation, &resolved, expected_user_id)
@@ -512,6 +479,28 @@ impl Inner {
         }
     }
 
+    async fn connect_accounts(
+        &self,
+        generation: u64,
+        resolved: &Resolved,
+        expected_user_id: Option<String>,
+    ) -> Result<ConnectionPhase, CoreError> {
+        let Some(user_id) = expected_user_id else {
+            return Ok(self.sign_in_required(resolved, None));
+        };
+        let scope = resolved.endpoint.identity_scope(&user_id);
+        let loaded = accounts::load_credential(self.store()?, &scope, self.host.unix_ms()).await;
+        self.check_generation(generation)?;
+        match loaded {
+            Ok(Some(credential)) => self
+                .establish(generation, resolved, Some(credential.token), Some(user_id))
+                .await
+                .map(|server| ConnectionPhase::Connected { server }),
+            Ok(None) => Ok(self.sign_in_required(resolved, None)),
+            Err(error) => Ok(self.sign_in_required(resolved, Some(error.into()))),
+        }
+    }
+
     async fn connect_oidc(
         self: &Arc<Self>,
         generation: u64,
@@ -524,22 +513,23 @@ impl Inner {
         match stored {
             Ok(true) => {}
             Ok(false) => return Ok(self.sign_in_required(resolved, None)),
-            Err(error) => {
-                return Ok(self.sign_in_required(resolved, Some(error.into())));
-            }
+            Err(error) => return Ok(self.sign_in_required(resolved, Some(error.into()))),
         }
         let refreshed = self.oidc()?.refresh(&server, self.host.unix_ms()).await;
         self.check_generation(generation)?;
         match refreshed {
             Ok(session) => {
-                let token = session.token.clone();
                 let connected = self
-                    .establish(generation, resolved, Some(token), expected_user_id)
+                    .establish(
+                        generation,
+                        resolved,
+                        Some(session.token.clone()),
+                        expected_user_id,
+                    )
                     .await?;
                 self.schedule_renewal(generation, resolved, &server, &session);
                 Ok(ConnectionPhase::Connected { server: connected })
             }
-            // Not reaching the server says nothing about the grant: offer Retry, not sign-in.
             Err(error) if error.is_network_failure() => {
                 Err(self.fail(resolved.endpoint.base_url(), error.into()))
             }
@@ -571,7 +561,6 @@ impl Inner {
             .map(|server| ConnectionPhase::Connected { server })
     }
 
-    /// Renews the OIDC session before it expires, then reconnects with the new token.
     fn schedule_renewal(
         self: &Arc<Self>,
         generation: u64,
@@ -579,10 +568,9 @@ impl Inner {
         server: &OidcServer,
         session: &oidc::OidcSession,
     ) {
-        let Some(delay) = session.renewal_delay_ms(self.host.unix_ms()) else {
-            return;
-        };
-        self.schedule_renewal_after(generation, resolved, server, delay);
+        if let Some(delay) = session.renewal_delay_ms(self.host.unix_ms()) {
+            self.schedule_renewal_after(generation, resolved, server, delay);
+        }
     }
 
     fn schedule_renewal_after(
@@ -602,7 +590,6 @@ impl Inner {
         self.install_renewal(generation, timer);
     }
 
-    /// Makes `timer` the one pending renewal of `generation`.
     pub(crate) fn install_renewal(&self, generation: u64, timer: AbortHandle) {
         let mut auth = lock(&self.auth);
         if auth.generation == generation {
@@ -640,8 +627,6 @@ impl Inner {
                 }
             }
             Err(error) => {
-                // A dead grant needs the user; anything else (the network, a locked store) passes,
-                // and the session in hand keeps working meanwhile.
                 let dead = matches!(
                     error.failure(),
                     core::auth::errors::AuthFailure::Expired
@@ -665,11 +650,6 @@ impl Inner {
         }
     }
 
-    /// Puts a renewed bearer for the same identity in place without a reconnect: the REST
-    /// client signs later requests with it, and the engine opens later stream and socket
-    /// attempts with it (live ones keep running). When the connection already ended (a `401`
-    /// raced the renewal), connects again with the new bearer instead. Returns whether the
-    /// credential is in use.
     pub(crate) async fn rotate_credential(
         &self,
         generation: u64,
@@ -719,7 +699,6 @@ impl Inner {
         }
     }
 
-    /// One poll of a browser login's ticket.
     async fn poll_ticket(
         &self,
         resolved: &Resolved,
@@ -735,13 +714,11 @@ impl Inner {
         ticket::poll_status_from_response(login, &response)
     }
 
-    /// Whether a browser ticket is still the one being waited for.
     fn ticket_is_current(&self, generation: u64, ticket_id: u64) -> bool {
         let auth = lock(&self.auth);
         auth.generation == generation && auth.browser_ticket == ticket_id
     }
 
-    /// Saves an accounts-style credential.
     async fn save_credential(
         &self,
         resolved: &Resolved,
@@ -817,7 +794,7 @@ impl Inner {
         }
     }
 
-    pub(crate) fn draft_item(
+    fn draft_item(
         &self,
         session_id: &str,
         item_id: u64,
@@ -835,6 +812,81 @@ impl Inner {
                 ))
             })
     }
+
+    fn begin_paired_generation(&self, account_id: &str) -> Result<u64, CoreError> {
+        let mut auth = lock(&self.auth);
+        if matches!(self.transport, CoreTransport::Demo(_))
+            || auth
+                .paired_account
+                .as_deref()
+                .map_or(auth.generation != 0, |account| account != account_id)
+        {
+            return Err(CoreError::invalid_state(
+                "Open a dedicated connection for this paired workspace.",
+            ));
+        }
+        auth.paired_account = Some(account_id.to_owned());
+        Ok(self.advance_generation(auth))
+    }
+
+    async fn attach_paired(&self, server: ConnectedServer) -> Result<ConnectedServer, CoreError> {
+        let endpoint = ServerEndpoint::new(&server.base_url)?;
+        if endpoint.base_url() != server.base_url
+            || server.user_id.trim().is_empty()
+            || server.user_id.chars().any(char::is_control)
+            || endpoint.identity_scope(&server.user_id).account_id() != server.account_id
+            || matches!(server.mode, CoreMode::Unsupported { .. })
+        {
+            return Err(CoreError::invalid_state(
+                "The paired workspace identity is invalid.",
+            ));
+        }
+        let generation = self.begin_paired_generation(&server.account_id)?;
+        self.post(Msg::Disconnected {
+            phase: ConnectionPhase::Connecting {
+                base_url: server.base_url.clone(),
+            },
+        });
+        let result = self
+            .sessions
+            .connect_paired_workspace(
+                endpoint.clone(),
+                server.user_id.clone(),
+                server.mode == CoreMode::LocalSingleUser,
+            )
+            .await;
+        // Check and publish under the same lock so a later disconnect wins.
+        let auth = lock(&self.auth);
+        if auth.generation != generation {
+            return Err(CoreError::invalid_state(
+                "The paired workspace connection was replaced.",
+            ));
+        }
+        let confirmed = result.map_err(|error| {
+            let error = CoreError::from(error);
+            self.post(Msg::Phase(ConnectionPhase::Failed {
+                server_url: server.base_url.clone(),
+                error: error.clone(),
+            }));
+            error
+        })?;
+        let connected = ConnectedServer {
+            account_id: confirmed.scope.account_id(),
+            user_id: confirmed.user_id,
+            base_url: confirmed.base_url,
+            ..server
+        };
+        self.post(Msg::Connected {
+            link: Link {
+                endpoint,
+                bearer: None,
+            },
+            server: connected.clone(),
+            sign_in: None,
+        });
+        drop(auth);
+        Ok(connected)
+    }
 }
 
 #[uniffi::export]
@@ -843,7 +895,7 @@ impl ClientCore {
     ///
     /// # Errors
     ///
-    /// [`CoreError::Entropy`] when the host RNG fails while seeding reconnect jitter.
+    /// Returns [`CoreError::Entropy`] when seeding reconnect jitter fails.
     #[uniffi::constructor]
     #[allow(
         clippy::too_many_arguments,
@@ -885,12 +937,11 @@ impl ClientCore {
         ))
     }
 
-    /// A core over the offline sample server: no network, no sign-in. `connect` ignores its URL
-    /// and opens the sample sessions; replies stream on the scheduler.
+    /// A core over the offline sample server.
     ///
     /// # Errors
     ///
-    /// [`CoreError::Decode`] when the bundled sample does not load.
+    /// Returns [`CoreError::Decode`] when the bundled sample fails to load.
     #[uniffi::constructor]
     pub fn new_demo(
         clock: Arc<dyn Clock>,
@@ -931,71 +982,19 @@ impl ClientCore {
         self.inner.listeners.remove(id)
     }
 
-    /// Normalizes `server_url` and reads its `/.well-known/omnigent.json`. A 404 is not an
-    /// error: it yields a discovery with no auth mode.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::InvalidUrl`], [`CoreError::Transport`], [`CoreError::HttpStatus`],
-    /// [`CoreError::Decode`].
-    pub async fn discover_server(&self, server_url: String) -> Result<ServerDiscovery, CoreError> {
-        drop(self.inner.direct_auth()?);
-        let (url, discovery) = connection::discover(
-            &self.inner.transport,
-            &server_url,
-            self.inner.config.url_policy,
-        )
-        .await?;
-        lock(&self.inner.auth).recent_manifest = Some(RecentManifest {
-            url,
-            discovery: discovery.clone(),
-            read_at_ms: self.inner.host.now_ms(),
-        });
-        Ok(discovery)
+    /// Whether the server uses accounts mode and needs its first administrator.
+    pub fn needs_account_setup(&self) -> bool {
+        lock(&self.inner.auth)
+            .resolved
+            .as_ref()
+            .is_some_and(|resolved| resolved.mode == CoreMode::Accounts && resolved.needs_setup)
     }
 
-    /// Connects to `server_url`: discovery, then a saved credential if there is one (OIDC grant,
-    /// or the accounts credential of `expected_user_id`), then identity confirmation. Returns
-    /// `Connected`, or `SignInRequired` with the methods to offer. Progress is also reported
-    /// as `ConnectionChanged` events, all published by the time this answers: a host that
-    /// takes the answer is not then sent an earlier phase.
+    /// Starts a native OIDC sign-in redirecting to `redirect_uri`.
     ///
     /// # Errors
     ///
-    /// Discovery and connect failures (the phase becomes `Failed`), and
-    /// [`CoreError::InvalidState`] when a newer connect replaced this one.
-    pub async fn connect(
-        &self,
-        server_url: String,
-        expected_user_id: Option<String>,
-    ) -> Result<ConnectionPhase, CoreError> {
-        let answer = self.inner.connect(&server_url, expected_user_id).await;
-        self.events_published().await;
-        answer
-    }
-
-    /// Signs in with a username and password (accounts mode), saves the credential and
-    /// connects.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Auth`] for a refused sign-in, then connect failures.
-    pub async fn sign_in_with_password(
-        &self,
-        username: String,
-        password: String,
-    ) -> Result<ConnectedServer, CoreError> {
-        self.password_flow(PasswordFlow::SignIn, username, password)
-            .await
-    }
-
-    /// Starts a native OIDC sign-in redirecting to `redirect_uri` (the app's registered scheme,
-    /// or the loopback URI of a listener the host just started). Present `authorize_url` and pass
-    /// the callback to [`Self::complete_oidc_sign_in`].
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Oidc`] for a redirect the server does not accept or a failed RNG.
+    /// Returns [`CoreError::Oidc`] for an unaccepted redirect or failed RNG.
     pub fn begin_oidc_sign_in(&self, redirect_uri: String) -> Result<OidcChallenge, CoreError> {
         let inner = &self.inner;
         let resolved = inner.resolved()?;
@@ -1032,13 +1031,11 @@ impl ClientCore {
         })
     }
 
-    /// Finishes a native OIDC sign-in with the callback URL the sheet or listener received,
-    /// saves the refresh grant and connects.
+    /// Finishes a native OIDC sign-in with the callback URL, saves the grant and connects.
     ///
     /// # Errors
     ///
-    /// [`CoreError::Oidc`] for an invalid callback, a refusal or a failed exchange;
-    /// [`CoreError::InvalidState`] for an unknown attempt.
+    /// Returns [`CoreError`] for an unknown attempt, invalid callback, or exchange failure.
     pub async fn complete_oidc_sign_in(
         &self,
         attempt_id: u64,
@@ -1084,7 +1081,7 @@ impl ClientCore {
         Ok(connected)
     }
 
-    /// Abandons a native OIDC sign-in (the user closed the sheet).
+    /// Abandons a native OIDC sign-in.
     pub fn cancel_oidc_sign_in(&self, attempt_id: u64) {
         let inner = &self.inner;
         let removed = lock(&inner.auth).attempts.remove(&attempt_id).is_some();
@@ -1093,12 +1090,11 @@ impl ClientCore {
         }
     }
 
-    /// Starts the OIDC browser-ticket sign-in: open `login_url`; the core polls in the background
-    /// and connects once it is approved (phase `AwaitingBrowserLogin`, then `Connected`).
+    /// Starts the OIDC browser-ticket sign-in and polls in the background.
     ///
     /// # Errors
     ///
-    /// [`CoreError::Auth`] when the server refuses to issue a ticket.
+    /// Returns [`CoreError::Auth`] when the server refuses to issue a ticket.
     pub async fn begin_browser_login(&self) -> Result<BrowserLoginInfo, CoreError> {
         let inner = &self.inner;
         let generation = lock(&inner.auth).generation;
@@ -1133,26 +1129,23 @@ impl ClientCore {
             auth.browser_ticket = auth.browser_ticket.wrapping_add(1);
             auth.browser_ticket
         };
-        let poller = Arc::clone(inner);
         inner
             .host
-            .spawn(poller.poll_browser_login(generation, ticket_id, resolved, login));
+            .spawn(Arc::clone(inner).poll_browser_login(generation, ticket_id, resolved, login));
         Ok(info)
     }
 
-    /// Signs out: forgets and revokes the OIDC grant or the accounts credential, then
-    /// disconnects. Revocation failures are reported as events; the local sign-out still holds.
+    /// Signs out: forgets and revokes the saved grant, then disconnects.
     ///
     /// # Errors
     ///
-    /// [`CoreError::Oidc`] or [`CoreError::Auth`] when the saved credential could not be deleted.
+    /// Returns [`CoreError`] when the saved credential could not be deleted.
     pub async fn sign_out(&self) -> Result<(), CoreError> {
         let inner = &self.inner;
         if lock(&inner.auth).paired_account.is_some() {
             self.disconnect();
             return Ok(());
         }
-        // Whatever else fails, the account's saved copy of its sessions goes.
         inner.post(Msg::Saved(SavedMsg::ForgetAccount));
         let resolved = inner.resolved()?;
         let user = lock(&inner.auth).connected_user.clone();
@@ -1200,23 +1193,13 @@ impl ClientCore {
             }
             CoreMode::LocalSingleUser | CoreMode::Proxy | CoreMode::Unsupported { .. } => Ok(()),
         };
-        // A connect that began during a slow revoke owns the phase now.
         if inner.check_generation(generation).is_ok() {
             inner.sign_in_required(&resolved, None);
         }
         result
     }
 
-    /// Deletes this device's saved copy of `server_url`'s sessions, for every account, as
-    /// removing the server from the app should. Saving for it stops if it is the server in use.
-    /// A failure arrives as an `Error` event.
-    pub fn forget_saved_server(&self, server_url: String) {
-        self.inner
-            .post(Msg::Saved(SavedMsg::ForgetServer(server_url)));
-    }
-
-    /// Ends the connection and every stream. Open sessions keep their state for the next
-    /// connect.
+    /// Ends the connection and every stream while keeping open session state.
     pub fn disconnect(&self) {
         self.inner.begin_generation();
         self.inner.post(Msg::Disconnected {
@@ -1225,149 +1208,11 @@ impl ClientCore {
         self.inner.sessions.disconnect();
     }
 
-    /// Reloads the session list, keeping every page already loaded.
-    pub fn refresh_sessions(&self) {
-        self.inner
-            .post(Msg::List(crate::list_driver::ListMsg::Refresh));
-    }
-
-    /// Loads the page of sessions after the list's rows. It arrives as a `SessionListChanged`
-    /// upsert; `SessionListPagingChanged` reports progress and whether more remain.
-    pub fn load_more_sessions(&self) {
-        self.inner
-            .post(Msg::List(crate::list_driver::ListMsg::LoadMore));
-    }
-
-    /// Whether the sidebar shows archived sessions. The list holds unarchived sessions only, as
-    /// the web's sidebar reads them, until it does; a change reads its first page again.
-    pub fn set_sidebar_shows_archived(&self, shown: bool) {
-        self.inner
-            .post(Msg::List(crate::list_driver::ListMsg::ShowArchived(shown)));
-    }
-
-    /// The project folders the sidebar shows open (`project_folder_id`s). The core reads each
-    /// one's first page as soon as the projects are known, and again with each list reload; the
-    /// sessions arrive as `SessionListChanged` upserts, the pages as `ProjectFoldersChanged`.
-    pub fn set_open_project_folders(&self, folder_ids: Vec<String>) {
-        self.inner
-            .post(Msg::List(crate::list_driver::ListMsg::OpenFolders(
-                folder_ids.into_iter().collect(),
-            )));
-    }
-
-    /// Reads `project`'s folder's first page, or with `next` the page after its loaded ones (a
-    /// folder's Show more). Nothing is read while a page loads, for a first page already loaded
-    /// or read, or once every member is loaded.
-    pub fn load_project_folder(&self, project: crate::sessions::ProjectSummary, next: bool) {
-        self.inner
-            .post(Msg::List(crate::list_driver::ListMsg::LoadFolder(
-                project, next,
-            )));
-    }
-
-    /// Starts watching `session_id`: a `TranscriptReset`, then its stream and history.
-    pub fn open_session(&self, session_id: String) {
-        self.inner.post(Msg::Open(session_id));
-    }
-
-    /// Loads the page of history above an open session's rows. It arrives as a
-    /// `TranscriptChanged` that inserts rows at the top; `HistoryPagingChanged` reports progress.
-    pub fn load_older_history(&self, session_id: String) {
-        self.inner
-            .post(Msg::History(crate::history_driver::HistoryMsg::Load(
-                session_id,
-            )));
-    }
-
-    /// Stops watching `session_id`.
-    pub fn close_session(&self, session_id: String) {
-        self.inner.post(Msg::Close(session_id));
-    }
-
-    /// The app returned to the foreground: reopen streams and reconcile.
-    pub fn foreground(&self) {
-        self.inner.post(Msg::Foreground);
-    }
-
-    /// The session the user is looking at, and whether its window is focused.
-    pub fn set_view(&self, active_session_id: Option<String>, window_focused: bool) {
-        self.inner.post(Msg::View(View {
-            active_session_id,
-            focused: window_focused,
-        }));
-    }
-
-    /// Whether the app may show notifications.
-    pub fn set_notifications_allowed(&self, allowed: bool) {
-        self.inner.post(Msg::NotificationsAllowed(allowed));
-    }
-
-    /// Sends the composer text and the uploaded attachments of `session_id`. Never retried: an
-    /// uncertain outcome blocks the next send until [`Self::acknowledge_uncertain_send`].
+    /// Stages a file in `session_id`'s draft; returns its id.
     ///
     /// # Errors
     ///
-    /// [`CoreError::Session`]; check `delivery_uncertain`.
-    pub async fn send_message(
-        &self,
-        session_id: String,
-        text: String,
-    ) -> Result<MessageSent, CoreError> {
-        let sent = self.inner.sessions.send_message(&session_id, &text).await;
-        self.finish_send(sent).await
-    }
-
-    /// Sends like [`Self::send_message`], with the `@`-tagged workspace `paths` as marker lines
-    /// ahead of the text (worded for `harness`). The composer keeps only `text`.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]; check `delivery_uncertain`.
-    pub async fn send_message_mentioning(
-        &self,
-        session_id: String,
-        text: String,
-        harness: Option<String>,
-        paths: Vec<String>,
-    ) -> Result<MessageSent, CoreError> {
-        let sent = self
-            .inner
-            .sessions
-            .send_message_mentioning(&session_id, &text, harness.as_deref(), &paths)
-            .await;
-        self.finish_send(sent).await
-    }
-
-    /// The decisions `session_id` is waiting on now, read fresh from the server whether or not
-    /// the session is open. Check a request shown outside the app (a notification) against it
-    /// before acting; [`Self::resolve_decision`] re-checks again before it writes.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`].
-    pub async fn pending_decisions(
-        &self,
-        session_id: String,
-    ) -> Result<Vec<DecisionCard>, CoreError> {
-        let decisions = self
-            .inner
-            .sessions
-            .pending_decisions(&session_id)
-            .await
-            .map_err(CoreError::from)?;
-        Ok(decisions
-            .into_iter()
-            .map(|decision| DecisionCard::from_core(decision, false))
-            .collect())
-    }
-
-    /// Stages a file in `session_id`'s draft; returns its id. Archives, Office documents and
-    /// databases go as files under the server's filesystem policy ([`Self::attachment_policy`]).
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Attachment`] for a file type or size the server will not take,
-    /// [`CoreError::Session`] for draft limits.
+    /// Returns [`CoreError`] when the file violates attachment or draft policy.
     pub fn add_attachment(
         &self,
         session_id: String,
@@ -1389,7 +1234,7 @@ impl ClientCore {
     ///
     /// # Errors
     ///
-    /// [`CoreError::Session`].
+    /// Returns [`CoreError::Session`] when the item is unknown.
     pub fn remove_attachment(&self, session_id: String, item_id: u64) -> Result<(), CoreError> {
         let item = self.inner.draft_item(&session_id, item_id)?;
         self.inner
@@ -1398,71 +1243,41 @@ impl ClientCore {
             .map_err(CoreError::from)
     }
 
-    /// Reads a projected message-image reference or a file of `session_id` on this server.
+    /// Pin Mac sharing to the current direct account and connection.
     ///
     /// # Errors
     ///
-    /// [`CoreError::Session`] (kind `Preview` for a reference that is not a session file, a
-    /// refused media type or size, or a refused status; or the read errors).
-    pub async fn attachment_preview(
-        &self,
-        session_id: String,
-        reference: String,
-    ) -> Result<AttachmentPreview, CoreError> {
-        self.inner
+    /// Returns a connection error when the account is unavailable.
+    pub fn paired_workspace_generation(&self, account_id: String) -> Result<u64, CoreError> {
+        self.require_non_demo()?;
+        Ok(self
+            .inner
             .sessions
-            .attachment_preview(&session_id, &reference)
-            .await
-            .map(|preview| AttachmentPreview {
-                data: preview.data,
-                file_extension: preview.file_extension.to_owned(),
-            })
-            .map_err(CoreError::from)
+            .paired_workspace_generation(&account_id)?)
     }
 
-    /// Uploads one staged file. Never uploads a file twice.
+    /// Build an authorized upstream HTTP, event stream, or socket request for the Mac transport.
     ///
     /// # Errors
     ///
-    /// [`CoreError::Session`] (kind `Upload` or `Draft`).
-    pub async fn upload_attachment(
+    /// Returns a connection or permission error for a stale link or a disallowed request.
+    pub fn prepare_paired_workspace_request(
         &self,
-        session_id: String,
-        item_id: u64,
-    ) -> Result<(), CoreError> {
-        let item = self.inner.draft_item(&session_id, item_id)?;
-        let boundary = self.inner.upload_boundary(item_id)?;
-        self.inner
-            .sessions
-            .upload_attachment(&session_id, item, &boundary)
-            .await
-            .map(|_| ())
-            .map_err(CoreError::from)
+        account_id: String,
+        generation: u64,
+        kind: PairedRequestKind,
+        request: HttpRequest,
+    ) -> Result<HttpRequest, CoreError> {
+        self.require_non_demo()?;
+        Ok(self.inner.sessions.prepare_paired_workspace_request(
+            &account_id,
+            generation,
+            kind,
+            request,
+        )?)
     }
 
-    /// Uploads one staged file to a session just created with `create_session`, before its
-    /// live stream opens, for its first message. Never uploads a file twice.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`] (kind `Upload` or `Draft`).
-    pub async fn upload_first_attachment(
-        &self,
-        session_id: String,
-        item_id: u64,
-    ) -> Result<(), CoreError> {
-        let item = self.inner.draft_item(&session_id, item_id)?;
-        let boundary = self.inner.upload_boundary(item_id)?;
-        self.inner
-            .sessions
-            .upload_first_attachment(&session_id, item, &boundary)
-            .await
-            .map(|_| ())
-            .map_err(CoreError::from)
-    }
-
-    /// Stops every connection, sign-in and renewal, and the engine. The core is unusable
-    /// afterwards.
+    /// Stops every connection, sign-in, renewal, and the engine.
     pub fn shutdown(&self) {
         self.inner.begin_generation();
         self.inner.post(Msg::Shutdown);
@@ -1470,8 +1285,101 @@ impl ClientCore {
 }
 
 session_methods! {
+    /// Normalizes `server_url` and reads its `/.well-known/omnigent.json`.
+    async fn discover_server(server_url: String) -> ServerDiscovery => raw |this| {
+        drop(this.inner.direct_auth()?);
+        let (url, discovery) = connection::discover(&this.inner.transport, &server_url, this.inner.config.url_policy).await?;
+        lock(&this.inner.auth).recent_manifest = Some(RecentManifest { url, discovery: discovery.clone(), read_at_ms: this.inner.host.now_ms() });
+        Ok(discovery)
+    };
+    /// Connects to `server_url` and confirms identity or requests sign-in.
+    async fn connect(server_url: String, expected_user_id: Option<String>) -> ConnectionPhase => raw |this| {
+        let answer = this.inner.connect(&server_url, expected_user_id).await;
+        this.events_published().await;
+        answer
+    };
+    /// Signs in with a username and password (accounts mode), saves the credential and connects.
+    async fn sign_in_with_password(username: String, password: String) -> ConnectedServer => raw |this|
+        this.password_flow(PasswordFlow::SignIn, username, password).await;
+    /// Creates the server's first administrator (`POST /auth/setup`), saves the credential and connects.
+    async fn create_first_admin(username: String, password: String) -> ConnectedServer => raw |this|
+        this.password_flow(PasswordFlow::Create(AccountCreation::FirstAdmin), username, password).await;
+    /// Creates an invited account (`POST /auth/register`), saves the credential and connects.
+    async fn register_account(invite: String, username: String, password: String) -> ConnectedServer => raw |this|
+        this.password_flow(PasswordFlow::Create(AccountCreation::Invited { invite }), username, password).await;
+    /// Sends the composer text and uploaded attachments of `session_id`.
+    async fn send_message(session_id: String, text: String) -> MessageSent => raw |this| {
+        let sent = this.inner.sessions.send_message(&session_id, &text).await;
+        this.finish_send(sent).await
+    };
+    /// Sends a message with `@`-tagged workspace `paths` prepended for `harness`.
+    async fn send_message_mentioning(session_id: String, text: String, harness: Option<String>, paths: Vec<String>) -> MessageSent => raw |this| {
+        let sent = this.inner.sessions.send_message_mentioning(&session_id, &text, harness.as_deref(), &paths).await;
+        this.finish_send(sent).await
+    };
+    /// The decisions `session_id` is currently waiting on, read fresh from the server.
+    async fn pending_decisions(session_id: String) -> Vec<DecisionCard> => raw |this| {
+        let decisions = this.inner.sessions.pending_decisions(&session_id).await.map_err(CoreError::from)?;
+        Ok(decisions.into_iter().map(|d| DecisionCard::from_core(d, false)).collect())
+    };
+    /// Reads a projected message-image reference or session file on this server.
+    async fn attachment_preview(session_id: String, reference: String) -> AttachmentPreview => raw |this|
+        this.inner.sessions.attachment_preview(&session_id, &reference).await
+            .map(|p| AttachmentPreview { data: p.data, file_extension: p.file_extension.to_owned() })
+            .map_err(CoreError::from);
+    /// Uploads one staged file. Never uploads a file twice.
+    async fn upload_attachment(session_id: String, item_id: u64) -> () => raw |this|
+        this.upload_staged(&session_id, item_id, false).await;
+    /// Uploads one staged file to a newly created session before its live stream opens.
+    async fn upload_first_attachment(session_id: String, item_id: u64) -> () => raw |this|
+        this.upload_staged(&session_id, item_id, true).await;
+    /// Uploads a staged file through a platform-owned transfer with progress callbacks.
+    async fn transfer_attachment(session_id: String, item_id: u64, first_message: bool, transport: Arc<dyn AttachmentTransport>) -> () => raw |this| {
+        let (item, boundary) = this.prepare_upload(&session_id, item_id)?;
+        let sessions = &this.inner.sessions;
+        sessions.upload_attachment_using(&session_id, item, &boundary, !first_message, |request, attempt| {
+            let progress = Arc::new(AttachmentProgress { sessions: Arc::clone(sessions), attempt });
+            async move { transport.send_upload(request, progress).await }
+        }).await.map(|_| ()).map_err(CoreError::from)
+    };
+    /// Connect a dedicated phone core through its pinned Mac transports.
+    async fn connect_paired_workspace(server: ConnectedServer) -> ConnectedServer => raw |this| {
+        let result = this.inner.attach_paired(server).await;
+        this.events_published().await;
+        result
+    };
+}
+
+session_methods! {
+    /// Deletes this device's saved copy of `server_url`'s sessions for every account.
+    post forget_saved_server(server_url: String) => Msg::Saved(SavedMsg::ForgetServer(server_url));
+    /// Reloads the session list, keeping every page already loaded.
+    post refresh_sessions() => Msg::List(ListMsg::Refresh);
+    /// Loads the next page of sessions after the list's rows.
+    post load_more_sessions() => Msg::List(ListMsg::LoadMore);
+    /// Sets whether the sidebar shows archived sessions.
+    post set_sidebar_shows_archived(shown: bool) => Msg::List(ListMsg::ShowArchived(shown));
+    /// Sets the project folders the sidebar shows open.
+    post set_open_project_folders(folder_ids: Vec<String>)
+        => Msg::List(ListMsg::OpenFolders(folder_ids.into_iter().collect()));
+    /// Reads `project`'s folder's first page, or with `next` the page after its loaded ones.
+    post load_project_folder(project: ProjectSummary, next: bool)
+        => Msg::List(ListMsg::LoadFolder(project, next));
+    /// Starts watching `session_id`.
+    post open_session(session_id: String) => Msg::Open(session_id);
+    /// Loads the page of history above an open session's rows.
+    post load_older_history(session_id: String) => Msg::History(HistoryMsg::Load(session_id));
+    /// Stops watching `session_id`.
+    post close_session(session_id: String) => Msg::Close(session_id);
+    /// Reopens streams and reconciles after returning to the foreground.
+    post foreground() => Msg::Foreground;
+    /// Sets the active session and window focus for read state and notifications.
+    post set_view(active_session_id: Option<String>, window_focused: bool)
+        => Msg::View(View { active_session_id, focused: window_focused });
+    /// Sets whether the app may show notifications.
+    post set_notifications_allowed(allowed: bool) => Msg::NotificationsAllowed(allowed);
     /// Cancels the session's active turn.
-    async fn interrupt(session_id: String) -> () => |s| s.interrupt(&session_id);
+    fwd interrupt(session_id: String = r) -> ();
     /// Answers a decision card on the dedicated resolve route.
     async fn resolve_decision(
         session_id: String,
@@ -1490,7 +1398,7 @@ session_methods! {
     /// `session_id`'s staged files.
     fn attachment_draft(session_id: String) -> Result<AttachmentDraft>
         => |s| s.attachment_draft(&session_id).map(Into::into);
-    /// The user reviewed an uncertain send; sending is allowed again.
+    /// Marks an uncertain send reviewed so sending is allowed again.
     fn acknowledge_uncertain_send(session_id: String) -> Result<bool>
         => |s| s.acknowledge_uncertain_send(&session_id);
     /// Whether a send to `session_id` is in flight or awaiting review.
@@ -1498,16 +1406,13 @@ session_methods! {
         => |s| s.is_send_blocked(&session_id);
 }
 
-/// What a username and password are for: signing in, or creating the account first.
-pub(crate) enum PasswordFlow {
+enum PasswordFlow {
     SignIn,
     Create(AccountCreation),
 }
 
 impl ClientCore {
-    /// Sends the password request for `flow`, saves the credential it answers and connects.
-    /// A refusal returns the phase to `SignInRequired` with the reason.
-    pub(crate) async fn password_flow(
+    async fn password_flow(
         &self,
         flow: PasswordFlow,
         username: String,
@@ -1516,7 +1421,6 @@ impl ClientCore {
         let inner = &self.inner;
         let generation = lock(&inner.auth).generation;
         let resolved = inner.resolved()?;
-        // The password goes only to a server whose auth mode is accounts.
         if resolved.mode != CoreMode::Accounts {
             return Err(HostedAuthError::UnsupportedAuthentication.into());
         }
@@ -1565,8 +1469,6 @@ impl ClientCore {
             }
         };
         if let Err(error) = inner.save_credential(&resolved, &credential).await {
-            // Leave `SigningIn` (unless a newer connect owns the phase): the sign-in screen shows
-            // why the credential was not kept. The caller gets the save error either way.
             if inner.check_generation(generation).is_ok() {
                 inner.sign_in_required(&resolved, Some(error.clone()));
             }
@@ -1578,30 +1480,65 @@ impl ClientCore {
             .establish(generation, &resolved, Some(credential.token), user)
             .await
     }
-}
 
-impl ClientCore {
-    /// The REST session client.
     pub(crate) fn sessions(&self) -> &Sessions {
         &self.inner.sessions
     }
 
-    /// The host's wall-clock time, in ms since the Unix epoch.
     pub(crate) fn unix_ms(&self) -> u64 {
         self.inner.host.unix_ms()
     }
 
-    /// Posts `message` to the engine.
     pub(crate) fn post(&self, message: Msg) {
         self.inner.post(message);
     }
 
-    /// Whether this is the offline demo.
     pub(crate) fn is_demo(&self) -> bool {
         self.inner.demo.is_some()
     }
 
-    /// Flushes events after a send, kicks the offline demo on success, and maps the receipt.
+    fn require_non_demo(&self) -> Result<(), CoreError> {
+        if self.is_demo() {
+            Err(CoreError::invalid_state(
+                "Sharing needs a connected server.",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn prepare_upload(
+        &self,
+        session_id: &str,
+        item_id: u64,
+    ) -> Result<(core::attachments::DraftItemId, String), CoreError> {
+        Ok((
+            self.inner.draft_item(session_id, item_id)?,
+            self.inner.upload_boundary(item_id)?,
+        ))
+    }
+
+    async fn upload_staged(
+        &self,
+        session_id: &str,
+        item_id: u64,
+        first_message: bool,
+    ) -> Result<(), CoreError> {
+        let (item, boundary) = self.prepare_upload(session_id, item_id)?;
+        let res = if first_message {
+            self.inner
+                .sessions
+                .upload_first_attachment(session_id, item, &boundary)
+                .await
+        } else {
+            self.inner
+                .sessions
+                .upload_attachment(session_id, item, &boundary)
+                .await
+        };
+        res.map(|_| ()).map_err(CoreError::from)
+    }
+
     pub(crate) async fn finish_send(
         &self,
         result: Result<core::events::MessageSent, SessionError>,
@@ -1675,7 +1612,6 @@ impl ClientCore {
         })
     }
 
-    /// Waits until the saved copy's writes so far are on disk.
     #[cfg(test)]
     pub(crate) fn flush_message_cache(&self) {
         if let Some(cache) = &self.inner.cache {
@@ -1684,16 +1620,13 @@ impl ClientCore {
     }
 }
 
-/// The secure-store key the core uses for a namespace and account, for hosts that inspect or
-/// migrate Keychain items.
-#[must_use]
-#[uniffi::export]
-pub fn secure_store_namespaces() -> Vec<String> {
-    vec![
+export_fns! {
+    /// Secure-store namespaces the core uses for Keychain inspection or migration.
+    fn secure_store_namespaces() -> Vec<String> => vec![
         SecureStoreKey::OIDC_NAMESPACE.to_owned(),
         SecureStoreKey::ACCOUNTS_NAMESPACE.to_owned(),
         SecureStoreKey::DATABRICKS_NAMESPACE.to_owned(),
-    ]
+    ];
 }
 
 #[cfg(test)]

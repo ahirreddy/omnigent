@@ -8,7 +8,6 @@ public import Foundation
 
 /// Failures of the platform shims.
 public enum PlatformError: Error, Equatable, CustomStringConvertible {
-  /// The system refused to open the URL.
   case cannotOpenURL(URL)
 
   /// A user-facing description.
@@ -23,7 +22,6 @@ public enum PlatformError: Error, Equatable, CustomStringConvertible {
 @MainActor
 public enum Pasteboard {
   /// Replaces the pasteboard contents with `string`.
-  /// - Parameter string: The text to copy.
   public static func copy(_ string: String) { _ = write(string) }
 
   /// Replaces the pasteboard text and returns whether the platform accepted it.
@@ -48,12 +46,22 @@ public enum Pasteboard {
   }
 }
 
+/// Application-level cross-platform notification constants.
+public enum NativeApplication {
+  /// Posted when the application becomes active.
+  public static var didBecomeActiveNotification: Notification.Name {
+    #if os(macOS)
+      NSApplication.didBecomeActiveNotification
+    #else
+      UIApplication.didBecomeActiveNotification
+    #endif
+  }
+}
+
 /// Opens URLs in the system's default handler (browser, Mail, another app).
 @MainActor
 public enum ExternalURLOpener {
   /// Opens `url` outside the app.
-  /// - Parameter url: The URL to open.
-  /// - Throws: ``PlatformError/cannotOpenURL(_:)`` when no handler accepted it.
   public static func open(_ url: URL) async throws(PlatformError) {
     #if os(iOS)
       let opened = await UIApplication.shared.open(url)
@@ -61,6 +69,17 @@ public enum ExternalURLOpener {
       let opened = NSWorkspace.shared.open(url)
     #endif
     guard opened else { throw .cannotOpenURL(url) }
+  }
+
+  /// Opens `url` immediately via the platform handler, returning whether launch succeeded.
+  @discardableResult
+  public static func openImmediately(_ url: URL) -> Bool {
+    #if os(macOS)
+      return NSWorkspace.shared.open(url)
+    #else
+      UIApplication.shared.open(url)
+      return true
+    #endif
   }
 }
 

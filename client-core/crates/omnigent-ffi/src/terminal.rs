@@ -1,12 +1,6 @@
-//! Session terminals.
-//!
-//! Records mirroring `omnigent_core::terminal`, the REST calls (list, create, delete), the
-//! session's terminal inventory as [`CoreEvent::TerminalsChanged`], and
-//! [`TerminalAttachDriver`], which runs the core's `TerminalAttach` machine over the host's
-//! WebSocket and timer traits.
+//! Session terminals, terminal inventory driver, and interactive WebSocket attach driver.
 
-use std::collections::HashMap;
-use std::fmt;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use futures::StreamExt;
@@ -18,34 +12,32 @@ pub use omnigent_core::terminal::{
     ClosedReason as TerminalClosedReason, DropReason as TerminalInputDropReason, ShellActivity,
     TerminalStatus, can_type as terminal_can_type,
 };
+use omnigent_protocol::ServerStreamEvent;
 
 use crate::client::ClientCore;
+use crate::engine::{Engine, Msg};
 use crate::errors::{CoreError, error_kind_map};
-use crate::events::CoreEvent;
+use crate::events::{CoreEvent, ErrorScope};
 use crate::host::{MessageSink, SocketEvent, WebSocketHandle, WebSocketTransport};
-use crate::macros::{map_struct, session_methods};
+use crate::macros::{debug_name, export_fns, ffi_records, map_vec, session_methods, struct_from};
 use crate::runtime::{Host, Sessions, post};
 
+const TERMINAL_EVENTS: [&str; 4] = [
+    "session.resource.created",
+    "session.resource.deleted",
+    "session.terminal.activity",
+    "session.terminal_pending",
+];
+
+pub(crate) type TerminalView = (Vec<core::TerminalRow>, HarnessTerminal);
+
 error_kind_map! {
-    /// [`core::TerminalError`]'s variants.
+    /// `TerminalError` variants.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-    #[allow(
-        missing_docs,
-        reason = "each variant mirrors the TerminalError variant of the same name"
-    )]
     pub enum TerminalErrorKind => terminal_kind(&core::TerminalError) {
-        NotConnected,
-        InvalidIdentifier { .. },
-        InvalidRequest { .. },
-        Unauthorized { .. },
-        Forbidden { .. },
-        NotFound { .. },
-        RunnerUnavailable { .. },
-        Rejected { .. },
-        Redirected { .. },
-        HttpStatus { .. },
-        Transport(_),
-        MalformedResponse { .. },
+        NotConnected, InvalidIdentifier { .. }, InvalidRequest { .. }, Unauthorized { .. },
+        Forbidden { .. }, NotFound { .. }, RunnerUnavailable { .. }, Rejected { .. },
+        Redirected { .. }, HttpStatus { .. }, Transport(_), MalformedResponse { .. },
     }
 }
 
@@ -57,48 +49,71 @@ pub(crate) fn terminal_error(error: core::TerminalError) -> CoreError {
     }
 }
 
-/// One terminal resource of a session.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct TerminalResource {
-    /// Opaque id used in every terminal route, for example `terminal_bash_s1`.
-    pub id: String,
-    /// The owning session, when the payload names one.
-    pub session_id: Option<String>,
-    /// The declared terminal name, for example `bash`.
-    pub terminal_name: String,
-    /// The session key, for example `s1` or `main`; empty when absent.
-    pub session_key: String,
-    /// Whether the tmux session is running; `None` when the runner did not say.
-    pub running: Option<bool>,
-    /// The environment the terminal runs in, if reported.
-    pub environment: Option<String>,
-    /// A validated loopback attach URL (owner-only, same machine).
-    pub direct_attach_url: Option<String>,
-    /// The agent's own terminal rather than a user shell.
-    pub is_agent_terminal: bool,
-    /// `bash · s1`, or the name alone.
-    pub display_label: String,
-}
-
-impl From<core::TerminalResource> for TerminalResource {
-    fn from(resource: core::TerminalResource) -> Self {
-        let (is_agent_terminal, display_label) =
-            (resource.is_agent_terminal(), resource.display_label());
-        map_struct!(resource => Self {
-            same: [id, session_id, terminal_name, session_key, running, environment, direct_attach_url],
-            set: { is_agent_terminal: is_agent_terminal, display_label: display_label },
-        })
+ffi_records! {
+    /// One terminal resource of a session.
+    pub struct TerminalResource {
+        id: String, session_id: Option<String>, terminal_name: String, session_key: String,
+        running: Option<bool>, environment: Option<String>, direct_attach_url: Option<String>,
+        is_agent_terminal: bool, display_label: String,
     }
+    /// One row of a session's terminal list.
+    pub struct TerminalRow { terminal: TerminalResource, status: TerminalStatus }
 }
 
-/// One row of a session's terminal list.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct TerminalRow {
-    /// The terminal.
-    pub terminal: TerminalResource,
-    /// Its badge.
-    pub status: TerminalStatus,
+/// What the session's Terminal view can show.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
+#[allow(missing_docs, reason = "variants mirror core HarnessTerminal")]
+pub enum HarnessTerminal {
+    NotTerminalFirst,
+    StartingUp,
+    Unavailable,
+    Ready { terminal: TerminalResource },
 }
+
+/// Fatal failure stopping a terminal attach until restarted.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+#[allow(missing_docs, reason = "variants mirror core AttachFailure")]
+pub enum TerminalAttachFailure {
+    AuthenticationRequired { detail: String },
+    AccessDenied { detail: String, read_only: bool },
+    ServerError { reason: String },
+    WrongReplica,
+    ReconnectBudgetExhausted { last: CoreError, attempts: u32 },
+    Unrecoverable { error: CoreError },
+}
+
+/// User-visible terminal attach state.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+#[allow(missing_docs, reason = "variants mirror core AttachState")]
+pub enum TerminalAttachState {
+    Idle,
+    Connecting,
+    Attached {
+        read_only: bool,
+    },
+    Reconnecting {
+        reason: CoreError,
+        failures: u32,
+        delay_ms: u64,
+    },
+    Closed {
+        reason: TerminalClosedReason,
+    },
+    Stopped,
+    Failed {
+        failure: TerminalAttachFailure,
+        message: String,
+        requires_sign_in: bool,
+    },
+}
+
+struct_from!(core::TerminalResource => TerminalResource {
+    same: [id, session_id, terminal_name, session_key, running, environment, direct_attach_url],
+    pre(resource): {
+        is_agent_terminal: resource.is_agent_terminal(),
+        display_label: resource.display_label(),
+    },
+});
 
 impl From<core::TerminalRow> for TerminalRow {
     fn from(row: core::TerminalRow) -> Self {
@@ -107,22 +122,6 @@ impl From<core::TerminalRow> for TerminalRow {
             status: row.status,
         }
     }
-}
-
-/// What the session's Terminal view can show.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum HarnessTerminal {
-    /// Not a terminal-first session: there is no Terminal view.
-    NotTerminalFirst,
-    /// Terminal-first, and the runner is creating the pane.
-    StartingUp,
-    /// Terminal-first, and the pane is not there: show the stopped state with Resume.
-    Unavailable,
-    /// The pane to attach to.
-    Ready {
-        /// The agent terminal.
-        terminal: TerminalResource,
-    },
 }
 
 impl From<core::HarnessTerminal> for HarnessTerminal {
@@ -136,116 +135,6 @@ impl From<core::HarnessTerminal> for HarnessTerminal {
             },
         }
     }
-}
-
-/// The labels map that marks a terminal-first session, for [`core::TerminalInventory`].
-fn terminal_first_labels(terminal_first: bool) -> std::collections::BTreeMap<String, String> {
-    let mut labels = std::collections::BTreeMap::new();
-    if terminal_first {
-        labels.insert(
-            core::TERMINAL_UI_LABEL.to_owned(),
-            core::TERMINAL_UI_VALUE.to_owned(),
-        );
-    }
-    labels
-}
-
-/// What an inventory shows for a session (`terminal_first` from its summary, `terminal_pending`
-/// from its snapshot or stream).
-pub(crate) fn harness_of(
-    inventory: &core::TerminalInventory,
-    terminal_first: bool,
-    terminal_pending: bool,
-) -> HarnessTerminal {
-    inventory
-        .harness_terminal(&terminal_first_labels(terminal_first), terminal_pending)
-        .into()
-}
-
-/// Whether session `labels` mark a terminal-first session (`omnigent.ui = terminal`).
-#[must_use]
-#[uniffi::export]
-#[allow(
-    clippy::implicit_hasher,
-    reason = "UniFFI maps records to HashMap with the default hasher"
-)]
-pub fn is_terminal_first(labels: HashMap<String, String>) -> bool {
-    core::is_terminal_first(&labels.into_iter().collect())
-}
-
-/// A failure that stops the attach until it is started again.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum TerminalAttachFailure {
-    /// Sign in again.
-    AuthenticationRequired {
-        /// What the server or platform said.
-        detail: String,
-    },
-    /// Not allowed to attach this way (typing needs owner access).
-    AccessDenied {
-        /// What the server said.
-        detail: String,
-        /// The denied attach was already read-only.
-        read_only: bool,
-    },
-    /// The server's bridge failed.
-    ServerError {
-        /// The reason.
-        reason: String,
-    },
-    /// No server replica could reach the terminal's host.
-    WrongReplica,
-    /// The reconnect budget ran out; foreground or start again to retry.
-    ReconnectBudgetExhausted {
-        /// Why the last attempt ended.
-        last: CoreError,
-        /// Attempts made.
-        attempts: u32,
-    },
-    /// A failure retrying cannot fix.
-    Unrecoverable {
-        /// Why.
-        error: CoreError,
-    },
-}
-
-/// The user-visible attach state.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum TerminalAttachState {
-    /// Never started.
-    Idle,
-    /// The first attempt is in flight.
-    Connecting,
-    /// Streaming.
-    Attached {
-        /// Input is disabled.
-        read_only: bool,
-    },
-    /// The connection was lost; another attempt is pending or in flight.
-    Reconnecting {
-        /// Why the last attempt ended.
-        reason: CoreError,
-        /// Consecutive failed attempts.
-        failures: u32,
-        /// The wait before the next attempt, in ms.
-        delay_ms: u64,
-    },
-    /// The server ended the attach deliberately.
-    Closed {
-        /// Why.
-        reason: TerminalClosedReason,
-    },
-    /// Stopped by the app.
-    Stopped,
-    /// A failure.
-    Failed {
-        /// The failure.
-        failure: TerminalAttachFailure,
-        /// For display.
-        message: String,
-        /// The user must sign in again.
-        requires_sign_in: bool,
-    },
 }
 
 impl From<core::AttachState> for TerminalAttachState {
@@ -296,38 +185,58 @@ impl From<core::AttachState> for TerminalAttachState {
     }
 }
 
-/// Receives one attach's output, on a background thread, in order. Implementations must
-/// return quickly and hop to their own executor, keeping the order.
+fn harness_of(
+    inventory: &core::TerminalInventory,
+    terminal_first: bool,
+    terminal_pending: bool,
+) -> HarnessTerminal {
+    let mut labels = BTreeMap::new();
+    if terminal_first {
+        labels.insert(
+            core::TERMINAL_UI_LABEL.to_owned(),
+            core::TERMINAL_UI_VALUE.to_owned(),
+        );
+    }
+    inventory.harness_terminal(&labels, terminal_pending).into()
+}
+
+export_fns! {
+    /// Returns whether session `labels` mark a terminal-first session.
+    #[allow(
+        clippy::implicit_hasher,
+        reason = "UniFFI maps records to HashMap with the default hasher"
+    )]
+    fn is_terminal_first(labels: HashMap<String, String>) -> bool
+        => core::is_terminal_first(&labels.into_iter().collect());
+}
+
+/// Receives one terminal attach's state, output, and notices in order.
 #[uniffi::export(with_foreign)]
 pub trait TerminalAttachListener: Send + Sync {
-    /// The attach state changed.
+    /// Delivers updated attach state.
     fn on_state(&self, state: TerminalAttachState);
-    /// Pane output for the emulator.
+    /// Delivers raw pane output bytes.
     fn on_output(&self, bytes: Vec<u8>);
-    /// A reattach is starting: clear the screen before the next output (the server reseeds it).
+    /// Clears the terminal screen before reseeded reattach output.
     fn on_reset_screen(&self);
-    /// tmux copied a selection: offer it to the local clipboard.
+    /// Offers tmux clipboard text to the local clipboard.
     fn on_clipboard_write(&self, text: String);
-    /// Input was not sent.
+    /// Reports dropped terminal input and why.
     fn on_input_dropped(&self, byte_count: u64, reason: TerminalInputDropReason);
-    /// A frame the client could not use (unknown, malformed, or a clipboard write that is not
-    /// UTF-8). The attach continues; show or log it.
+    /// Delivers a non-fatal protocol or decoding notice.
     fn on_notice(&self, message: String);
 }
 
-/// One input for an attach driver's loop.
 enum AttachMsg {
     Input(core::AttachInput),
     Shutdown,
 }
 
-/// The socket of one attempt and its write queue.
 struct AttachSocket {
     handle: Arc<dyn WebSocketHandle>,
     outbox: UnboundedSender<omnigent_core::realtime::SocketMessage>,
 }
 
-/// The loop's state; only the loop task touches it.
 struct AttachLoop {
     machine: core::TerminalAttach<SplitMix64>,
     sessions: Arc<Sessions>,
@@ -358,7 +267,6 @@ impl AttachLoop {
     }
 
     fn handle(&mut self, input: core::AttachInput) {
-        // An ended socket and a fired timer have nothing left to close or cancel.
         match &input {
             core::AttachInput::Ended { attempt, .. } => {
                 self.sockets.remove(attempt);
@@ -368,8 +276,7 @@ impl AttachLoop {
             }
             _ => {}
         }
-        let outputs = self.machine.handle(self.host.now_ms(), input);
-        for output in outputs {
+        for output in self.machine.handle(self.host.now_ms(), input) {
             self.output(output);
         }
     }
@@ -410,7 +317,6 @@ impl AttachLoop {
             O::StateChanged { state } => self.listener.on_state(state.into()),
             O::ResetScreen => self.listener.on_reset_screen(),
             O::Output { bytes } => self.listener.on_output(bytes),
-            // tmux answers these terminal queries itself; nothing for the renderer to do.
             O::TmuxReplies { .. } => {}
             O::ClipboardWrite { data } => match String::from_utf8(data) {
                 Ok(text) => self.listener.on_clipboard_write(text),
@@ -418,12 +324,14 @@ impl AttachLoop {
                     .listener
                     .on_notice(format!("a clipboard write was not UTF-8 text: {error}")),
             },
-            O::UnknownFrame { frame_type, .. } => self
-                .listener
-                .on_notice(format!("unknown terminal frame {frame_type:?}")),
-            O::FrameRejected { error } => self
-                .listener
-                .on_notice(format!("unreadable terminal frame: {error}")),
+            O::UnknownFrame { frame_type, .. } => {
+                self.listener
+                    .on_notice(format!("unknown terminal frame {frame_type:?}"));
+            }
+            O::FrameRejected { error } => {
+                self.listener
+                    .on_notice(format!("unreadable terminal frame: {error}"));
+            }
             O::InputDropped { len, reason } => self
                 .listener
                 .on_input_dropped(u64::try_from(len).unwrap_or(u64::MAX), reason),
@@ -482,21 +390,13 @@ impl AttachLoop {
     }
 }
 
-/// One terminal attach.
-///
-/// The core's `TerminalAttach` machine, run over the host's WebSocket and timers, with requests
-/// carrying the connection's current bearer and org header. Output goes to its
-/// [`TerminalAttachListener`]. Dropping it detaches.
+/// Active terminal attach driver.
 #[derive(uniffi::Object)]
 pub struct TerminalAttachDriver {
     tx: UnboundedSender<AttachMsg>,
 }
 
-impl fmt::Debug for TerminalAttachDriver {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("TerminalAttachDriver")
-    }
-}
+debug_name!(TerminalAttachDriver);
 
 impl Drop for TerminalAttachDriver {
     fn drop(&mut self) {
@@ -506,7 +406,7 @@ impl Drop for TerminalAttachDriver {
 
 #[uniffi::export]
 impl TerminalAttachDriver {
-    /// Attaches (or reattaches after closing, stopping or failing) with a fresh reconnect budget.
+    /// Starts or restarts attaching with a fresh reconnect budget.
     pub fn start(&self) {
         post(&self.tx, AttachMsg::Input(core::AttachInput::Start));
     }
@@ -516,14 +416,12 @@ impl TerminalAttachDriver {
         post(&self.tx, AttachMsg::Input(core::AttachInput::Stop));
     }
 
-    /// The app or window became visible: a pending reconnect dials now, and an exhausted budget
-    /// starts over.
+    /// Signals foreground visibility to redial immediately or reset reconnect budget.
     pub fn foreground(&self) {
         post(&self.tx, AttachMsg::Input(core::AttachInput::Foreground));
     }
 
-    /// Bytes the user typed, pasted or produced with the mouse, encoded by the renderer. Input
-    /// while not attached or on a read-only attach is reported with `on_input_dropped`.
+    /// Sends encoded terminal input bytes.
     pub fn send_input(&self, bytes: Vec<u8>) {
         post(
             &self.tx,
@@ -531,11 +429,11 @@ impl TerminalAttachDriver {
         );
     }
 
-    /// The renderer's grid size changed; sent once per change and first on every attach.
+    /// Updates the terminal grid dimensions.
     ///
     /// # Errors
     ///
-    /// [`CoreError::InvalidState`] for a zero or oversized dimension.
+    /// Returns [`CoreError::InvalidState`] for zero or oversized dimensions.
     pub fn resize(&self, cols: u16, rows: u16) -> Result<(), CoreError> {
         let size = core::GridSize::new(cols, rows).ok_or_else(|| {
             CoreError::invalid_state(format!("{cols}x{rows} is not a usable terminal size"))
@@ -549,25 +447,22 @@ impl TerminalAttachDriver {
 }
 
 session_methods! {
-    /// The terminal names `session_id`'s agent declares, in declaration order.
-    async fn declared_terminal_names(session_id: String) -> Option<Vec<String>>
-        => |s| s.declared_terminal_names(&session_id);
-    /// Reads the active shell jobs immediately before a close.
-    async fn terminal_shell_activity(
-        session_id: String,
-        terminal_id: String,
-    ) -> ShellActivity
-        => err(terminal_error) |s| s.terminal_shell_activity(&session_id, &terminal_id);
+    /// Lists declared terminal names for `session_id`'s agent.
+    fwd declared_terminal_names(session_id: String = r) -> Option<Vec<String>>;
+    /// Reads active shell jobs for `terminal_id` before closing.
+    fwd terminal_shell_activity(session_id: String = r, terminal_id: String = r) -> ShellActivity
+        => err(terminal_error);
+    /// Refreshes `session_id`'s terminals in the background.
+    post refresh_terminals(session_id: String) => Msg::RefreshTerminals { session_id };
 }
 
 #[uniffi::export]
 impl ClientCore {
-    /// Every terminal of `session_id`, oldest first. An open session's inventory is replaced
-    /// and published as `TerminalsChanged`.
+    /// Lists every terminal of `session_id` and updates an open session's inventory.
     ///
     /// # Errors
     ///
-    /// [`CoreError::Terminal`].
+    /// Returns [`CoreError::Terminal`].
     pub async fn list_terminals(
         &self,
         session_id: String,
@@ -577,25 +472,18 @@ impl ClientCore {
             .list_terminals(&session_id)
             .await
             .map_err(terminal_error)?;
-        self.post(crate::engine::Msg::TerminalsLoaded {
+        self.post(Msg::TerminalsLoaded {
             session_id,
             terminals: terminals.clone(),
         });
-        Ok(terminals.into_iter().map(Into::into).collect())
+        Ok(map_vec(terminals))
     }
 
-    /// Re-reads `session_id`'s terminals in the background; the result arrives as
-    /// `TerminalsChanged`, a failure as an `Error` event for the session.
-    pub fn refresh_terminals(&self, session_id: String) {
-        self.post(crate::engine::Msg::RefreshTerminals { session_id });
-    }
-
-    /// Launches the declared terminal `terminal_name` (for example a host shell such as `zsh`)
-    /// with a fresh session key.
+    /// Launches a declared terminal with a fresh session key.
     ///
     /// # Errors
     ///
-    /// [`CoreError::Terminal`], [`CoreError::Entropy`].
+    /// Returns [`CoreError::Terminal`] or [`CoreError::Entropy`].
     pub async fn create_terminal(
         &self,
         session_id: String,
@@ -614,18 +502,18 @@ impl ClientCore {
             .create_terminal(&session_id, &create)
             .await
             .map_err(terminal_error)?;
-        self.post(crate::engine::Msg::TerminalUpserted {
+        self.post(Msg::TerminalUpserted {
             session_id,
             terminal: resource.clone(),
         });
         Ok(resource.into())
     }
 
-    /// Closes a terminal. Returns `false` when it was already gone.
+    /// Closes a terminal; returns `false` if already gone.
     ///
     /// # Errors
     ///
-    /// [`CoreError::Terminal`].
+    /// Returns [`CoreError::Terminal`].
     pub async fn delete_terminal(
         &self,
         session_id: String,
@@ -636,16 +524,14 @@ impl ClientCore {
             .delete_terminal(&session_id, &terminal_id)
             .await
             .map_err(terminal_error)?;
-        self.post(crate::engine::Msg::TerminalRemoved {
+        self.post(Msg::TerminalRemoved {
             session_id,
             terminal_id,
         });
         Ok(outcome == core::DeleteOutcome::Deleted)
     }
 
-    /// An attach driver for `terminal_id` of `session_id`, idle until `start`. A caller below
-    /// owner `permission_level` attaches read-only; `host_id` routes the socket on sharded
-    /// deployments.
+    /// Creates a terminal attach driver for `terminal_id` of `session_id`.
     pub fn terminal_attach(
         &self,
         session_id: String,
@@ -656,12 +542,11 @@ impl ClientCore {
     ) -> Arc<TerminalAttachDriver> {
         let (tx, rx) = mpsc::unbounded();
         let host = self.inner.host.clone();
-        let seed = self.unix_ms();
         let attach = AttachLoop {
             machine: core::TerminalAttach::new(
                 core::AttachConfig::default(),
                 core::attach_options(permission_level, host_id.as_deref()),
-                SplitMix64::new(seed),
+                SplitMix64::new(self.unix_ms()),
             ),
             sessions: Arc::clone(&self.inner.sessions),
             host: host.clone(),
@@ -678,16 +563,137 @@ impl ClientCore {
     }
 }
 
-/// The `TerminalsChanged` event for an inventory's rows and harness view.
-pub(crate) fn terminals_event(
-    session_id: &str,
-    rows: Vec<core::TerminalRow>,
-    harness: HarnessTerminal,
-) -> CoreEvent {
-    CoreEvent::TerminalsChanged {
-        session_id: session_id.to_owned(),
-        terminals: rows.into_iter().map(Into::into).collect(),
-        harness,
+impl Engine {
+    pub(crate) fn terminal_event(&mut self, session_id: &str, event: &ServerStreamEvent) {
+        if !TERMINAL_EVENTS.contains(&event.event_type()) {
+            return;
+        }
+        let now = self.host.now_ms();
+        let Some(driver) = self.drivers.get_mut(session_id) else {
+            return;
+        };
+        match driver.terminals.apply_event(event, now) {
+            Ok(_) => self.publish_terminals(session_id),
+            Err(error) => {
+                self.error(
+                    ErrorScope::Session {
+                        session_id: session_id.to_owned(),
+                    },
+                    CoreError::Sync {
+                        message: error.to_string(),
+                    },
+                );
+                self.refresh_terminals(session_id);
+            }
+        }
+    }
+
+    pub(crate) fn publish_terminals(&mut self, session_id: &str) {
+        let now = self.host.now_ms();
+        let terminal_first = self
+            .sessions
+            .cached_summary(session_id)
+            .is_some_and(|summary| summary.terminal_first);
+        let Some(driver) = self.drivers.get_mut(session_id) else {
+            return;
+        };
+        let rows = driver.terminals.rows(now);
+        let harness = harness_of(
+            &driver.terminals,
+            terminal_first,
+            driver.sync.terminal_pending_raw(),
+        );
+        if let Some(tick) = driver.terminal_tick.take() {
+            tick.abort();
+        }
+        if let Some(expiry) = driver.terminals.next_activity_expiry(now) {
+            let tx = self.tx.clone();
+            let id = session_id.to_owned();
+            driver.terminal_tick = Some(self.host.after(expiry.saturating_sub(now), move || {
+                post(&tx, Msg::TerminalTick { session_id: id });
+            }));
+        }
+        let view = (rows, harness);
+        if driver.terminal_view.as_ref() == Some(&view) {
+            return;
+        }
+        driver.terminal_view = Some(view.clone());
+        self.emit(CoreEvent::TerminalsChanged {
+            session_id: session_id.to_owned(),
+            terminals: map_vec(view.0),
+            harness: view.1,
+        });
+    }
+
+    pub(crate) fn refresh_terminals(&self, session_id: &str) {
+        if !self.is_connected() || self.is_demo() {
+            return;
+        }
+        let sessions = Arc::clone(&self.sessions);
+        let tx = self.sender();
+        let id = session_id.to_owned();
+        self.host.spawn(async move {
+            let result = sessions.list_terminals(&id).await;
+            post(
+                &tx,
+                Msg::TerminalsListed {
+                    session_id: id,
+                    result,
+                },
+            );
+        });
+    }
+
+    pub(crate) fn terminals_listed(
+        &mut self,
+        session_id: &str,
+        result: Result<Vec<core::TerminalResource>, core::TerminalError>,
+    ) {
+        match result {
+            Ok(terminals) => self.terminals_loaded(session_id, terminals),
+            Err(error) => self.error(
+                ErrorScope::Session {
+                    session_id: session_id.to_owned(),
+                },
+                terminal_error(error),
+            ),
+        }
+    }
+
+    pub(crate) fn terminals_loaded(
+        &mut self,
+        session_id: &str,
+        terminals: Vec<core::TerminalResource>,
+    ) {
+        if let Some(driver) = self.drivers.get_mut(session_id) {
+            driver.terminals.apply_snapshot(terminals);
+            self.publish_terminals(session_id);
+        }
+    }
+
+    pub(crate) fn terminal_upserted(&mut self, session_id: &str, terminal: core::TerminalResource) {
+        if let Some(driver) = self.drivers.get_mut(session_id) {
+            driver.terminals.upsert(terminal);
+            self.publish_terminals(session_id);
+        }
+    }
+
+    pub(crate) fn terminal_removed(&mut self, session_id: &str, terminal_id: &str) {
+        if let Some(driver) = self.drivers.get_mut(session_id) {
+            driver.terminals.remove(terminal_id);
+            self.publish_terminals(session_id);
+        }
+    }
+
+    pub(crate) fn terminals_after_hydration(&mut self, session_id: &str) {
+        self.publish_terminals(session_id);
+        let terminal_first = self
+            .sessions
+            .cached_summary(session_id)
+            .is_some_and(|summary| summary.terminal_first);
+        if terminal_first {
+            self.refresh_terminals(session_id);
+        }
     }
 }
 

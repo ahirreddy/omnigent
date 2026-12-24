@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Observation
 import OmnigentCoreFFI
 import OmnigentPlatform
 import OmnigentTestSupport
@@ -7,639 +8,728 @@ import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
 import OmnigentWorkspaceUI
+import Synchronization
 import Testing
 
 @testable import OmnigentAppUI
 @testable import OmnigentStores
 @testable import OmnigentTerminalStores
 
-/// What the conversation's controls do to the session, with the header a test gives it.
-@MainActor
-@Suite("Conversation wiring", .serialized, .timeLimit(.minutes(1)))
+@MainActor @Observable private final class RevisionSource { var revision = 0 }
+
+@MainActor @Suite("Conversation wiring", .serialized, .timeLimit(.minutes(1)))
 struct ConversationWiringTests {
-  final class Opened {
-    var urls: [URL] = []
-    var sessions: [String] = []
-    var succeeds = true
-  }
-
-  struct Wired {
-    let container: ConversationContainer
-    let store: ConversationStore
-    let opened: Opened
-    let server: AppServer
-    let sheets: SessionLivenessSheets
-  }
-
-  /// The owner's session `conv_a`, on a machine the server knows, with `settings`.
-  func wired(
-    _ server: AppServer = threeSessionServer(), settings: OmnigentCoreFFI.SessionSettings? = nil,
-    tabRoutes: ConversationTabRoutes? = nil
-  ) async throws -> Wired {
+  private typealias Fix = ConversationFixtures
+  private let base = "/v1/sessions/conv_a"
+  private func wired(
+    _ srv: AppServer = threeSessionServer(), conn: ConnectionStore? = nil,
+    cfg: SessionSettings? = nil, routes: ConversationTabRoutes? = nil,
+    terms: TerminalStore? = nil, files: WorkspaceBrowserModel? = nil,
+    rev: @escaping @MainActor () -> Int = { 0 }, split: Bool = false,
+    splits: TerminalSplitRegistry? = nil
+  ) async throws -> (
+    container: ConversationContainer, store: ConversationStore, opened: Opened,
+    sheets: SessionLivenessSheets
+  ) {
     SystemSideEffects.install()
-    let connection = try await signedInStore(server)
-    try await eventually("the list") { connection.sessionList.isLoaded }
-    let store = ConversationStore(sessionID: "conv_a", core: try #require(connection.core))
-    let header = SessionHeader(
-      id: "conv_a", title: "A", status: .idle, readOnly: false, archived: false,
-      workspaceFilesAllowed: true, permissionLevel: 4, failureMessage: nil,
-      settings: settings ?? ConversationFixtures.settings())
-    store.apply(revision: 1, change: TranscriptChange(rows: [], header: header, sections: []))
-    let opened = Opened()
-    let sheets = SessionLivenessSheets()
-    let container = ConversationContainer(
-      conversation: store, summary: connection.sessionList.session("conv_a"), terminals: nil,
-      workspace: nil, panel: nil, changedFilesRevision: { 0 }, navigation: SessionCommandActions(),
-      opener: OmnigentAppUI.ExternalURLOpener { url in
-        opened.urls.append(url)
-        return opened.succeeds
-      },
-      openSession: { opened.sessions.append($0) }, retry: {},
-      server: connection.connectedServer, tabRoutes: tabRoutes,
-      makeForkStore: { connection.makeForkStore() }, failureList: ConversationFailures(),
-      forkFlow: ForkFlow(), livenessSheets: sheets)
-    return Wired(
-      container: container, store: store, opened: opened, server: server, sheets: sheets)
+    let storeConn = if let conn { conn } else { try await signedInStore(srv, listLoaded: true) }
+    let store = ConversationStore(sessionID: "conv_a", core: try #require(storeConn.core))
+    let hdr = Fix.header(id: "conv_a", settings: cfg ?? Fix.settings(), permission: 4)
+    store.apply(revision: 1, change: .init(rows: [], header: hdr, sections: []))
+    let (opened, sheets) = (Opened(), SessionLivenessSheets())
+    let cont = ConversationContainer(
+      conversation: store, summary: storeConn.sessionList.session("conv_a"), terminals: terms,
+      workspace: files, panel: nil, changedFilesRevision: rev, navigation: SessionCommandActions(),
+      opener: opened.opener, openSession: { opened.sessions.append($0) }, retry: {},
+      server: storeConn.connectedServer, tabRoutes: routes,
+      makeForkStore: { storeConn.makeForkStore() }, offersTerminalSplit: split,
+      terminalSplits: try splits ?? TerminalSplitRegistry(defaults: scratchDefaults()),
+      failureList: ConversationFailures(), forkFlow: ForkFlow(), livenessSheets: sheets)
+    return (cont, store, opened, sheets)
   }
-
-  private func settings(hostID: String?, hostOnline: Bool, runnerBound: Bool)
-    -> OmnigentCoreFFI.SessionSettings
-  {
-    OmnigentCoreFFI.SessionSettings(
-      agentId: "ag_claude", harness: "claude-native", wrapper: nil, modelOverride: .notReported,
-      baseModel: nil, reasoningEffort: .notReported, modelOptions: [], hostId: hostID,
-      hostOnline: hostOnline, runnerOnline: false, runnerBound: runnerBound, hostResumable: nil,
-      parentId: nil, sideChatSourceId: nil, routingMode: nil)
-  }
-
-  private func row(recovery: OmnigentCoreFFI.FailureRecovery?) -> OmnigentUIComponents.Row {
-    let activity = OmnigentCoreFFI.Activity(
+  private func errorRow(_ rec: FailureRecovery? = nil) -> OmnigentUIComponents.Row {
+    let act = Activity(
       kind: .error, title: "Response error", summary: "", status: "failed", details: [],
-      isFailure: true, recovery: recovery)
-    return OmnigentUIComponents.Row(
-      OmnigentCoreFFI.Row(
-        id: "e", role: .tool, text: "", isStreaming: false, activity: activity, attachments: [],
-        callId: nil, responseId: nil, interrupted: false, author: nil, agent: nil, createdAt: 1,
-        isEphemeral: false, isActivityOnly: false))
+      isFailure: true, recovery: rec)
+    return .init(Fix.row("e", "", role: .tool, activity: act, createdAt: 1))
   }
 
-  @Test("Switch Host lists the hosts, browses them and moves the session")
-  func switchingHost() async throws {
-    let server = threeSessionServer()
-    server.route(
-      "/v1/hosts/mac/runners", method: "POST", .json(#"{"runner_id":"r2"}"#, status: 201))
-    let wired = try await wired(
-      server, settings: settings(hostID: "box", hostOnline: false, runnerBound: true))
-    var live = SessionLivenessActions()
-    wired.container.addHostMoves(to: &live, sheets: SessionLivenessSheets())
-    let route = try #require(live.switchHost)
-    #expect(live.resume == nil)
-    if case .switchHost(let current) = route.kind {
-      #expect(current == "box")
-    } else {
-      Issue.record("the route must be Switch Host")
+  @Test func hostSwitchResumeSignInRetryAndComposerControls() async throws {
+    let srv = threeSessionServer()
+    let runners = "/v1/hosts/mac/runners"
+    let events = "\(base)/events"
+    srv.post(runners, #"{"runner_id":"r2"}"#, 201)
+    srv.post(events, #"{"queued":false}"#, 202)
+    let claude = Fix.settings(
+      agentID: "ag_claude", harness: "claude-native", hostID: "box", hostOnline: false)
+    let item = try await wired(srv, cfg: claude)
+    let cont = item.container
+    func setHdr(
+      _ rev: UInt64, host: String? = "host", online: Bool = true, bound: Bool = true,
+      status: TurnStatus = .idle
+    ) {
+      let cfg = Fix.settings(
+        agentID: "ag_claude", harness: "claude-native", hostID: host, hostOnline: online,
+        runnerBound: bound)
+      let hdr = Fix.header(id: "conv_a", settings: cfg, status: status)
+      item.store.apply(revision: rev, change: .init(rows: [], header: hdr, sections: []))
     }
-
-    let hosts = try await route.actions.loadHosts().get()
-    #expect(hosts.map(\.id) == ["mac", "box"])
-    #expect(await route.actions.home("nowhere") == nil, "no home starts the directory empty")
-    let listing = try await route.actions.browse("mac", nil).get()
-    #expect(listing.folders.map(\.name) == ["src"])
-    #expect((try? await route.actions.browse("nowhere", nil).get()) == nil)
-
-    let outcome = await route.actions.submit(HostMoveChoice(hostID: "mac", workspace: "/work"))
-    #expect(outcome == .moved)
-    #expect(!server.requests("POST", "/v1/hosts/mac/runners").isEmpty)
-  }
-
-  @Test("A send into a session on no machine opens Resume, and the draft goes once it starts")
-  func resumingSendsTheDraft() async throws {
-    let server = threeSessionServer()
-    server.route(
-      "/v1/hosts/mac/runners", method: "POST", .json(#"{"runner_id":"r2"}"#, status: 201))
-    let wired = try await wired(
-      server, settings: settings(hostID: nil, hostOnline: false, runnerBound: false))
-    let sheets = wired.sheets
     var live = SessionLivenessActions()
-    wired.container.addHostMoves(to: &live, sheets: sheets)
-    let route = try #require(live.resume)
-    #expect(live.switchHost == nil)
-
-    wired.container.composerActions.send()
-    #expect(sheets.shown == .resume)
-    #expect(sheets.sendsDraftOnResume)
-
+    cont.addHostMoves(to: &live, sheets: item.sheets)
+    let route = try #require(live.switchHost)
+    if case .switchHost(let cur) = route.kind { #expect(cur == "box") } else { Issue.record("sw") }
+    let hosts = try await route.actions.loadHosts().get()
+    let listing = try await route.actions.browse("mac", nil).get()
+    let miss = try? await route.actions.browse("nowhere", nil).get()
     var choice = HostMoveChoice(hostID: "mac", workspace: "/work")
+    let moved = await route.actions.submit(choice)
+    #expect(live.resume == nil && hosts.map(\.id) == ["mac", "box"] && miss == nil)
+    let missingHome = await route.actions.home("nowhere")
+    #expect(missingHome == nil && listing.folders.map(\.name) == ["src"])
+    #expect(moved == .moved && srv.count("POST", runners) == 1)
+    setHdr(2, host: nil, online: false, bound: false)
+    var resLive = SessionLivenessActions()
+    cont.addHostMoves(to: &resLive, sheets: item.sheets)
+    let resRoute = try #require(resLive.resume)
+    cont.composerActions.send()
+    #expect(resLive.switchHost == nil && item.sheets.shown == .resume)
+    #expect(item.sheets.sendsDraftOnResume)
     choice.branch = "feature"
     choice.baseBranch = "main"
-    #expect(await route.actions.submit(choice) == .moved)
-    #expect(!sheets.sendsDraftOnResume, "the draft went")
-    let launch = try #require(try server.posted("/v1/hosts/mac/runners").last)
-    #expect("\(launch)".contains("feature"))
-  }
-
-  @Test("Open Sign-In Link opens the waiting page and shows its code; or says it's over")
-  func signInLink() async throws {
-    let server = threeSessionServer()
-    let wired = try await wired(server)
+    let outcome = await resRoute.actions.submit(choice)
+    let launch = try #require(try srv.posted(runners).last)
+    #expect(outcome == .moved && !item.sheets.sendsDraftOnResume && "\(launch)".contains("feature"))
+    setHdr(3)
     let signInPages = Opened()
-    var container = wired.container
-    container.signInOpener = OmnigentAppUI.ExternalURLOpener { url in
-      signInPages.urls.append(url)
-      return signInPages.succeeds
-    }
-    let open = container.openSignIn
-
-    server.route("/v1/sessions/conv_a/sign-in-link", .json(#"{"detail":"no"}"#, status: 500))
-    if case .failed = await open() {} else { Issue.record("a failed read must say so") }
-
-    server.route("/v1/sessions/conv_a/sign-in-link", .json(#"{"pending":false}"#))
-    #expect(await open() == .notPending)
-
-    server.route(
-      "/v1/sessions/conv_a/sign-in-link",
-      .json(#"{"pending":true,"url":"https://login.example/x","code":"ABCD"}"#))
-    #expect(await open() == .opened(code: "ABCD"))
+    var copy = cont
+    copy.signInOpener = signInPages.opener
+    let linkPath = "\(base)/sign-in-link"
+    srv.json(linkPath, #"{"detail":"no"}"#, 500)
+    if case .failed = await copy.openSignIn() {} else { Issue.record("expected failed") }
+    srv.json(linkPath, #"{"pending":false}"#)
+    #expect(await copy.openSignIn() == .notPending)
+    srv.json(linkPath, #"{"pending":true,"url":"https://login.example/x","code":"ABCD"}"#)
+    let signInResult = await copy.openSignIn()
+    #expect(signInResult == .opened(code: "ABCD") && item.opened.urls.isEmpty)
     #expect(signInPages.urls.map(\.absoluteString) == ["https://login.example/x"])
-    #expect(wired.opened.urls.isEmpty, "the in-app links opener must not get a sign-in page")
-
     signInPages.succeeds = false
-    #expect(await open() == .failed("The browser did not open https://login.example/x."))
-  }
-
-}
-
-extension ConversationWiringTests {
-  @Test("Retry on a failed turn waits for a running one, or asks to carry on")
-  func retryingATurn() async throws {
-    let server = threeSessionServer()
-    server.route(
-      "/v1/sessions/conv_a/events", method: "POST", .json(#"{"queued":false}"#, status: 202))
-    let wired = try await wired(server)
-    let actions = wired.container.actions
-    actions.retryFailedTurn?(row(recovery: nil))
-    #expect(server.requests("POST", "/v1/sessions/conv_a/events").isEmpty, "nothing to recover")
-
-    actions.retryFailedTurn?(row(recovery: .continue))
-    try await eventually("the retry") {
-      !server.requests("POST", "/v1/sessions/conv_a/events").isEmpty
-    }
-    wired.store.apply(
-      revision: 2,
-      change: TranscriptChange(
-        rows: [],
-        header: SessionHeader(
-          id: "conv_a", title: "A", status: .running, readOnly: false, archived: false,
-          permissionLevel: 4, failureMessage: nil, settings: ConversationFixtures.settings()),
-        sections: []))
-    actions.retryFailedTurn?(row(recovery: .resume))
-    #expect(wired.container.failures == ["Wait for the current turn to finish before retrying."])
-  }
-
-  @Test("Stop reaches the session; a file that can't be read is reported; a bad chip is ignored")
-  func composerControls() async throws {
-    let server = threeSessionServer()
-    server.route(
-      "/v1/sessions/conv_a/events", method: "POST", .json(#"{"queued":false}"#, status: 202))
-    let wired = try await wired(server)
-    let actions = wired.container.composerActions
-    actions.interrupt?()
-    try await eventually("the stop") {
-      !server.requests("POST", "/v1/sessions/conv_a/events").isEmpty
-    }
+    #expect(await copy.openSignIn() == .failed("The browser did not open https://login.example/x."))
+    cont.actions.retryFailedTurn?(errorRow())
+    #expect(!srv.has("POST", events))
+    cont.actions.retryFailedTurn?(errorRow(.continue))
+    await eventually("retry") { srv.has("POST", events) }
+    cont.composerActions.interrupt?()
+    await eventually("stop") { srv.count("POST", events) >= 2 }
+    setHdr(4, status: .running)
+    cont.actions.retryFailedTurn?(errorRow(.resume))
+    #expect(cont.failures == ["Wait for the current turn to finish before retrying."])
     let missing = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).txt")
-    actions.addAttachments?([.file(url: missing)])
-    try await eventually("the report") { !wired.container.failures.isEmpty }
-    #expect(wired.container.failures.first?.contains(missing.lastPathComponent) == true)
-    actions.dismissDeliveryError?()
+    cont.composerActions.addAttachments?([.file(url: missing)])
+    await eventually("attach err") { cont.failures.count >= 2 }
+    #expect(cont.failures.last?.contains(missing.lastPathComponent) == true)
+    cont.composerActions.dismissDeliveryError?()
   }
 
-  @Test("Fork from a message opens the sheet at that message; forking opens the copy")
-  func forkingFromAMessage() async throws {
-    let server = threeSessionServer()
-    let source = sessionRow("conv_a", host: "mac", workspace: "/w", updatedAt: 9)
-    server.route(
-      "/v1/sessions", method: "GET",
-      .json(
-        #"{"object":"list","data":[\#(source.replacingOccurrences(of: "\"host_id\"", with: "\"agent_id\":\"ag_claude\",\"host_id\""))],"has_more":false}"#
-      ))
-    server.route(
-      "/v1/sessions/conv_a/fork", method: "POST",
-      .json(#"{"id":"conv_f","status":"idle","created_at":5,"permission_level":4}"#, status: 201))
-    let wired = try await wired(server)
-    let forkable = wired.container.forkable(ConversationActions())
-    #expect(forkable.forkFrom != nil)
-    #expect(forkable.forkToRecover != nil)
-    #expect(wired.container.forkSession != nil)
-
-    wired.container.forkSession?()
-    try await Task.sleep(for: .milliseconds(30))
-    let actions = wired.container.forkActions
-    let choices = ForkChoices(agentID: "ag_claude", directory: "/w", start: false, hostID: "mac")
-    actions.selectionChanged?(choices.selection)
-    actions.forkWith(choices)
-    try await eventually("the copy") { wired.opened.sessions == ["conv_f"] }
-    actions.cancel()
-  }
-
-  @Test("A row's side question and a sub-agent open as tabs where tabs route them")
-  func routedRows() async throws {
-    final class Routed {
-      var sideChats: [String] = []
-      var sessions: [String] = []
-    }
-    let routed = Routed()
+  @Test func forkingRoutedRowsMentionsChangedFilesAndMCP() async throws {
+    let srv = threeSessionServer()
+    let mcpPath = "/v1/mcp-registry/services"
+    let row = sessionRow("conv_a", host: "mac", workspace: "/w", updatedAt: 9)
+      .replacingOccurrences(of: "\"host_id\"", with: "\"agent_id\":\"ag_claude\",\"host_id\"")
+    srv.routeGet([
+      "/v1/sessions": #"{"object":"list","data":[\#(row)],"has_more":false}"#,
+      "/v1/agents/agent": #"{"mcp_servers":[{"name":"search","transport":"registry"}]}"#,
+      "/v1/hosts/host/mcp-servers":
+        #"{"mcp_servers":[{"name":"chrome-devtools","harness":"codex"}]}"#,
+      "/v1/info": #"{"single_user":true,"accounts_enabled":false,"enabled_connections":["mcp"]}"#,
+      mcpPath: #"{"data":[{"id":"search","title":"Search","auth":"oauth","connected":false}]}"#,
+    ])
+    srv.post(
+      "\(base)/fork", #"{"id":"conv_f","status":"idle","created_at":5,"permission_level":4}"#, 201)
+    var sideChats: [String] = []
+    var sessions: [String] = []
     let routes = ConversationTabRoutes(
-      openHarness: {}, openTerminal: { _ in },
-      openSideChat: { id, _ in routed.sideChats.append(id) },
-      openNewSideChat: nil, openSession: { routed.sessions.append($0) })
-    let wired = try await wired(tabRoutes: routes)
-    let actions = wired.container.routed(ConversationActions())
-    actions.openSideChat?(row(recovery: nil))
-    actions.openChild?("conv_child")
-    actions.openSession?("conv_b")
-    #expect(routed.sideChats == ["e"])
-    #expect(routed.sessions == ["conv_child", "conv_b"])
-    wired.container.toolRoutes.showPullRequests()
-    wired.container.toolRoutes.showGoal()
-    wired.container.toolRoutes.report("A problem")
-    #expect(wired.container.failures == ["A problem"])
-  }
-
-  @Test("The @ menu lists the browsed folder, and deeper paths for a filter")
-  func mentionSearch() async throws {
-    let workspace = WorkspaceBrowserModel(source: SampleWorkspaceDataSource())
-    let search = ConversationContainer.mentionSearch(workspace)
-    #expect(try await !search("").isEmpty)
-    await #expect(throws: CoreError.self) { try await search("nowhere/at/all") }
-  }
-}
-
-// MARK: - More Actions
-
-/// The connection's count of file changes, moved from outside the container.
-@MainActor
-@Observable
-private final class RevisionSource {
-  var revision = 0
-}
-
-extension ConversationWiringTests {
-  @Test("A file change the agent made refreshes the changed files the panel shows")
-  func changedFilesRefresh() async throws {
-    let wired = try await wired()
+      openHarness: {}, openTerminal: { _ in }, openSideChat: { id, _ in sideChats.append(id) },
+      openNewSideChat: nil, openSession: { sessions.append($0) })
     let data = SampleWorkspaceDataSource()
     let workspace = WorkspaceBrowserModel(source: data)
-    let source = RevisionSource()
-    let store = wired.store
-    // Nothing above the container renders for the count: the container follows it by itself.
-    let screen = OffscreenWindow(
-      ConversationContainer(
-        conversation: store, summary: nil, terminals: nil, workspace: workspace, panel: nil,
-        changedFilesRevision: { source.revision }, navigation: SessionCommandActions(),
-        opener: ExternalURLOpener { _ in true }, openSession: { _ in }, retry: {}, server: nil,
-        tabRoutes: nil, makeForkStore: { nil }, failureList: ConversationFailures(),
-        forkFlow: ForkFlow(), livenessSheets: SessionLivenessSheets()
-      ).makeView(in: .init()), width: 1000, height: 600)
+    let rev = RevisionSource()
+    let item = try await wired(
+      srv, cfg: Fix.settings(harness: "codex-native"), routes: routes, files: workspace,
+      rev: { rev.revision })
+    let cont = item.container
+    let forkable = cont.forkable(ConversationActions())
+    #expect(forkable.forkFrom != nil && forkable.forkToRecover != nil && cont.forkSession != nil)
+    cont.forkSession?()
+    try await Task.sleep(for: .milliseconds(30))
+    let choices = ForkChoices(agentID: "ag_claude", directory: "/w", start: false, hostID: "mac")
+    cont.forkActions.selectionChanged?(choices.selection)
+    cont.forkActions.forkWith(choices)
+    await eventually("fork") { item.opened.sessions == ["conv_f"] }
+    cont.forkActions.cancel()
+    let routed = cont.routed(ConversationActions())
+    routed.openSideChat?(errorRow())
+    routed.openChild?("conv_child")
+    routed.openSession?("conv_b")
+    cont.toolRoutes.showPullRequests()
+    cont.toolRoutes.showGoal()
+    cont.toolRoutes.report("A problem")
+    let search = ConversationContainer.mentionSearch(workspace)
+    let found = try await search("")
+    #expect(sideChats == ["e"] && sessions == ["conv_child", "conv_b"] && !found.isEmpty)
+    #expect(cont.failures == ["A problem"])
+    await #expect(throws: CoreError.self) { try await search("nowhere/at/all") }
+    let screen = OffscreenWindow(cont.makeView(in: .init()), width: 1000, height: 600)
     defer { screen.close() }
-    try await pause(screen)
-    let before = data.requests.count(where: { $0.hasPrefix("changes") })
-    source.revision += 1
-    try await settle(screen, until: "the changes") {
-      data.requests.count(where: { $0.hasPrefix("changes") }) > before
+    await pause(screen)
+    let before = data.requests.count { $0.hasPrefix("changes") }
+    rev.revision += 1
+    await settle(screen, until: "changes") {
+      data.requests.count { $0.hasPrefix("changes") } > before
     }
-  }
-}
-
-extension ConversationWiringTests {
-  @Test(
-    "Recovery from a child absent from the list forks the displayed child, under its own grants")
-  func unlistedChildRecovery() async throws {
-    let server = threeSessionServer()
-    let child = "conv_side"
-    let path = "/v1/sessions/\(child)"
-    let record =
-      #"{"id":"conv_side","parent_session_id":"conv_a","status":"idle","created_at":1,"agent_id":"ag_child","permission_level":1,"host_id":"mac"}"#
-    server.route(path, .json(record))
-    server.route(path + "/items", .json(#"{"data":[],"has_more":false}"#))
-    let streams = FakeEventStreamTransport()
-    let connection = try await signedInStore(server, streams: streams)
-    try await eventually("the session list") { connection.sessionList.isLoaded }
-    let session = ServerSession(connection: connection, opener: ExternalURLOpener { _ in true })
-    session.keepOpen([child])
-    let conversation = try #require(connection.openConversation(child))
-    defer { session.keepOpen([]) }
-    try await eventually("the child stream") {
-      streams.openedStreams.contains { $0.request.url.contains(path + "/stream") }
-    }
-    let opened = try #require(
-      streams.openedStreams.first { $0.request.url.contains(path + "/stream") })
-    opened.sink.response(
-      status: 200, headers: [HttpHeader(name: "Content-Type", value: "text/event-stream")])
-    opened.sink.chunk(
-      bytes: Data(#"event: session.heartbeat\#ndata: {"type":"session.heartbeat"}\#n\#n"#.utf8))
-    try await eventually("the child transcript header") {
-      conversation.isHydrated && conversation.header?.id == child
-    }
-    let view = connectedView(session, WindowSelection(.session("conv_a")))
-    let chat = try #require(view.chat(child, in: "conv_a", sideChatOf: "conv_a"))
-    #expect(chat.summary == nil)
-    let recover = try #require(chat.forkable(ConversationActions()).forkToRecover)
-    recover(true)
-    try await eventually("the child's recovery form") { chat.forkFlow.context != nil }
-    #expect(chat.forkFlow.context?.source.id == child)
-    #expect(chat.forkFlow.context?.kind == .anotherDirectory)
-    chat.forkFlow.cancel()
-    server.route(path, .json(#"{"detail":"Read access revoked"}"#, status: 403))
-    recover(false)
-    try await eventually("the failed child lookup") { !chat.failures.isEmpty }
-    #expect(chat.forkFlow.context == nil)
-    #expect(try server.posted("/v1/sessions/conv_a/fork").isEmpty)
-  }
-
-  @Test(
-    "A pending source lookup belongs to its original form and account", arguments: [true, false])
-  func abandonSourceLookup(cancel: Bool) async throws {
-    let flow = ForkFlow()
-    var isCurrent = true
-    let gate = RouteGate()
-    defer { gate.release() }
-    let resolve: @MainActor () async -> Void = {
-      await flow.resolveRecoverySource(
-        "conv_src", isCurrent: { isCurrent },
-        load: { _ in
-          await gate.pass()
-          return .failure(.InvalidUrl(message: "No access"))
-        },
-        report: { Issue.record("Reported an old lookup: \($0)") },
-        use: { _ in Issue.record("Opened the old source") })
-    }
-    let lookup = Task { await resolve() }
-    try await eventually("the source lookup") { gate.arrivals == 1 }
-    await resolve()
-    if cancel { flow.cancel() } else { isCurrent = false }
-    gate.release()
-    await lookup.value
-    #expect(gate.arrivals == 1)
-  }
-}
-
-// MARK: - Terminal Split
-
-/// The split Terminal view's actions (`splittable_terminal_view_ui`): who gets them, and what
-/// Split Right and Close Pane ask the server for.
-extension ConversationWiringTests {
-  private struct SplitPage {
-    let container: ConversationContainer
-    let terminals: TerminalStore
-    let server: AppServer
-    let defaults: UserDefaults
-  }
-
-  private func splitRow(_ id: String, isAgent: Bool) -> TerminalRow {
-    TerminalRow(
-      terminal: TerminalResource(
-        id: id, sessionId: "conv_a", terminalName: isAgent ? "agent" : "zsh", sessionKey: id,
-        running: true, environment: nil, directAttachUrl: nil, isAgentTerminal: isAgent,
-        displayLabel: isAgent ? "Agent" : "zsh"),
-      status: .idle)
-  }
-
-  private func splitServer() -> AppServer {
-    let server = threeSessionServer()
-    server.route("/v1/sessions/conv_a/agent", .json(#"{"terminals":["zsh","bash"]}"#))
-    server.route(
-      "/v1/sessions/conv_a/resources/terminals",
-      .json(#"{"object":"list","data":[],"has_more":false}"#))
-    server.route(
-      "/v1/sessions/conv_a/resources/terminals", method: "POST",
-      .json(#"{"id":"terminal_zsh_1","type":"terminal","metadata":{"running":true}}"#, status: 201))
-    return server
-  }
-
-  /// `conv_a` in Terminal view with its agent's pane up, for a viewer at `permission`.
-  private func splitPage(permission: Int64 = 4, offered: Bool = true) async throws -> SplitPage {
-    let server = splitServer()
-    let session = try await signedInSession(server)
-    // Stores of their own, so the core's reads for an open session replace neither the header
-    // nor the terminal list the test gives them.
-    let core = try #require(session.connection.core)
-    let store = ConversationStore(sessionID: "conv_a", core: core)
-    let header = SessionHeader(
-      id: "conv_a", title: "A", status: .idle, readOnly: false, archived: false,
-      permissionLevel: permission, failureMessage: nil,
-      settings: ConversationFixtures.settings(harness: "claude-native"))
-    store.apply(revision: 1, change: TranscriptChange(rows: [], header: header, sections: []))
-    let terminals = TerminalStore(terminals: SessionTerminalsStore(sessionID: "conv_a", core: core))
-    let agent = splitRow("terminal_agent", isAgent: true)
-    terminals.terminals.apply(terminals: [agent], harness: .ready(terminal: agent.terminal))
-    await terminals.terminals.loadDeclaredTerminalNames()
-    let suite = "terminal-split-\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defaults.removePersistentDomain(forName: suite)
-    let container = ConversationContainer(
-      conversation: store, summary: nil, terminals: terminals, workspace: nil, panel: nil,
-      changedFilesRevision: { 0 }, navigation: SessionCommandActions(),
-      opener: OmnigentAppUI.ExternalURLOpener { _ in true }, openSession: { _ in }, retry: {},
-      offersTerminalSplit: offered, terminalSplits: TerminalSplitRegistry(defaults: defaults),
-      failureList: ConversationFailures(), forkFlow: ForkFlow(),
-      livenessSheets: SessionLivenessSheets())
-    return SplitPage(container: container, terminals: terminals, server: server, defaults: defaults)
-  }
-
-  @Test("The Terminal view splits for its owner where the server offers it, at regular width")
-  func terminalSplitOffered() async throws {
-    let page = try await splitPage()
-    let controls = try #require(
-      page.container.terminalSplitControls(isRegularWidth: true) { _ in })
-    #expect(controls.shells == ["zsh", "bash"])
-    #expect(page.container.terminalSplitControls(isRegularWidth: false) { _ in } == nil)
-    let viewer = try await splitPage(permission: 1)
-    #expect(viewer.container.terminalSplitControls(isRegularWidth: true) { _ in } == nil)
-    let off = try await splitPage(offered: false)
-    #expect(off.container.terminalSplitControls(isRegularWidth: true) { _ in } == nil)
-    let shells = ConversationContainer.splitShells(["zsh", "bash"], preferred: "bash")
-    #expect(shells == ["bash", "zsh"])
-    #expect(ConversationContainer.splitShells(["zsh"], preferred: "fish") == ["zsh"])
-  }
-
-  @Test("Split Right starts the chosen shell beside the agent's pane and remembers it")
-  func terminalSplitRight() async throws {
-    let page = try await splitPage()
-    var reported: [String] = []
-    let controls = try #require(
-      page.container.terminalSplitControls(isRegularWidth: true) { reported.append($0) })
-    controls.split(.columns, "bash")
-    try await eventually("the split") { controls.panes.state != nil }
-    #expect(controls.panes.state?.layout.keys == [.agent, .shell("terminal_zsh_1")])
-    #expect(controls.panes.state?.focused == .shell("terminal_zsh_1"))
-    let body = try page.server.posted("/v1/sessions/conv_a/resources/terminals").last
-    #expect(String(describing: body).contains("bash"))
-    #expect(PreferredTerminal.stored(in: page.defaults) == "bash")
-    #expect(reported.isEmpty)
-
-    // A listed shell asks before it ends; one the list no longer holds just goes.
-    let agent = splitRow("terminal_agent", isAgent: true)
-    page.terminals.terminals.apply(
-      terminals: [agent, splitRow("terminal_zsh_1", isAgent: false)],
-      harness: .ready(terminal: agent.terminal))
-    controls.close(.shell("terminal_zsh_1"))
-    #expect(controls.panes.closingShell == "terminal_zsh_1")
-    controls.panes.closingShell = nil
-    controls.panes.split(with: "terminal_gone", axis: .rows)
-    controls.close(.shell("terminal_gone"))
-    #expect(controls.panes.state?.layout.keys == [.agent, .shell("terminal_zsh_1")])
-  }
-
-  @Test("A split keeps its shell panes while the agent's terminal is down, as the web's")
-  func terminalSplitKeptWhileAgentIsDown() async throws {
-    let page = try await splitPage()
-    let panes = page.container.terminalSplits.panes(of: "conv_a")
-    panes.split(with: "terminal_zsh_1", axis: .columns)
-    let shell = splitRow("terminal_zsh_1", isAgent: false)
-    page.terminals.terminals.apply(terminals: [shell], harness: .unavailable)
-    #expect(page.container.terminalSplitPanes(isRegularWidth: true) == nil)
-    #expect(page.container.keptTerminalSplit(isRegularWidth: true) === panes)
-    #expect(page.container.state.terminalKeepsPanes)
-    // With no shell of the split left running, the stopped state shows alone.
-    page.terminals.terminals.apply(terminals: [], harness: .unavailable)
-    #expect(page.container.keptTerminalSplit(isRegularWidth: true) == nil)
-    let viewer = try await splitPage(permission: 1)
-    viewer.terminals.terminals.apply(terminals: [shell], harness: .unavailable)
-    #expect(viewer.container.keptTerminalSplit(isRegularWidth: true) == nil)
-  }
-}
-
-// MARK: - MCP Panel Adapter
-
-extension ConversationWiringTests {
-  @Test("A session registry sign-in refreshes its account and offline sessions offer no actions")
-  func mcpSignInRefresh() async throws {
-    let server = threeSessionServer()
-    server.route(
-      "/v1/agents/agent", .json(#"{"mcp_servers":[{"name":"search","transport":"registry"}]}"#))
-    server.route(
-      "/v1/hosts/host/mcp-servers",
-      .json(#"{"mcp_servers":[{"name":"chrome-devtools","harness":"codex"}]}"#))
-    server.route(
-      "/v1/info",
-      .json(#"{"single_user":true,"accounts_enabled":false,"enabled_connections":["mcp"]}"#))
-    let services = "/v1/mcp-registry/services"
-    server.route(
-      services,
-      .json(#"{"data":[{"id":"search","title":"Search","auth":"oauth","connected":false}]}"#))
-    let wired = try await wired(
-      server, settings: ConversationFixtures.settings(harness: "codex-native"))
-    var container = wired.container
-    let opened = Opened()
-    container.signInOpener = OmnigentAppUI.ExternalURLOpener { url in
-      opened.urls.append(url)
-      return opened.succeeds
-    }
-    let actions = container.extras.mcp
-    await actions.watch?()
+    var mcpCont = cont
+    mcpCont.signInOpener = item.opened.opener
+    let mcp = mcpCont.extras.mcp
+    await mcp.watch?()
     func panel() -> McpServersPanelState? {
-      ComposerAdapter.mcpPanel(wired.store, server: container.server)
+      ComposerAdapter.mcpPanel(item.store, server: mcpCont.server)
     }
     #expect(panel()?.rows.map(\.name) == ["chrome-devtools", "search"])
-    let signIn = try #require(panel()?.rows.last?.action)
-    actions.perform?(signIn)
-    try await eventually("the account sign-in opens") { opened.urls.count == 1 }
-    #expect(opened.urls.first?.path == "/settings/mcp")
-    server.route(
-      services,
-      .json(#"{"data":[{"id":"search","title":"Search","auth":"oauth","connected":true}]}"#))
-    await actions.watch?()
+    mcp.perform?(try #require(panel()?.rows.last?.action))
+    await eventually("mcp sign in") { item.opened.urls.count == 1 }
+    #expect(item.opened.urls.first?.path == "/settings/mcp")
+    srv.json(
+      mcpPath, #"{"data":[{"id":"search","title":"Search","auth":"oauth","connected":true}]}"#)
+    await mcp.watch?()
     #expect(panel()?.rows.last?.account == "Connected" && panel()?.rows.last?.action == nil)
-    wired.store.offlineChanged(true)
+    item.store.offlineChanged(true)
     #expect(panel()?.rows.isEmpty == true && panel()?.scopeID == nil)
   }
-}
 
-// MARK: - Composer Adapter
+  @Test func unlistedChildRecoveryAndAbandonedLookup() async throws {
+    let srv = threeSessionServer()
+    let path = "/v1/sessions/conv_side"
+    srv.routeGet([
+      path:
+        #"{"id":"conv_side","parent_session_id":"conv_a","status":"idle","created_at":1,"agent_id":"ag_child","permission_level":1,"host_id":"mac"}"#,
+      "\(path)/items": #"{"data":[],"has_more":false}"#,
+    ])
+    let streams = FakeEventStreamTransport()
+    let conn = try await signedInStore(srv, streams: streams, listLoaded: true)
+    let session = ServerSession(connection: conn, opener: ExternalURLOpener { _ in true })
+    session.keepOpen(["conv_side"])
+    let conv = try #require(conn.openConversation("conv_side"))
+    defer { session.keepOpen([]) }
+    func childStream() -> OpenedEventStream? {
+      streams.openedStreams.first { $0.request.url.contains("\(path)/stream") }
+    }
+    await eventually("stream") { childStream() != nil }
+    sendHeartbeat(to: try #require(childStream()))
+    await eventually("header") { conv.isHydrated && conv.header?.id == "conv_side" }
+    let chat = try #require(
+      connectedView(session, WindowSelection(.session("conv_a")))
+        .chat("conv_side", in: "conv_a", sideChatOf: "conv_a"))
+    let recover = try #require(chat.forkable(ConversationActions()).forkToRecover)
+    recover(true)
+    await eventually("recovery") { chat.forkFlow.context != nil }
+    #expect(chat.summary == nil && chat.forkFlow.context?.source.id == "conv_side")
+    #expect(chat.forkFlow.context?.kind == .anotherDirectory)
+    chat.forkFlow.cancel()
+    srv.json(path, #"{"detail":"Read access revoked"}"#, 403)
+    recover(false)
+    await eventually("fail") { !chat.failures.isEmpty }
+    #expect(chat.forkFlow.context == nil && !srv.has("POST", "\(base)/fork"))
+    for cancel in [true, false] {
+      let flow = ForkFlow()
+      var current = true
+      let gate = RouteGate()
+      defer { gate.release() }
+      let resolve: @MainActor () async -> Void = {
+        await flow.resolveRecoverySource(
+          "conv_src", isCurrent: { current },
+          load: { _ in
+            await gate.pass()
+            return .failure(.InvalidUrl(message: "No access"))
+          }, report: { Issue.record("old: \($0)") }, use: { _ in Issue.record("old source") })
+      }
+      let lookup = Task { await resolve() }
+      await eventually("lookup") { gate.arrivals == 1 }
+      await resolve()
+      if cancel { flow.cancel() } else { current = false }
+      gate.release()
+      await lookup.value
+      #expect(gate.arrivals == 1)
+    }
+  }
 
-@MainActor
-@Suite("Composer adapter integration")
-struct ComposerAdapterIntegrationTests {
-  private typealias Fixtures = ConversationFixtures
+  @Test func terminalSplitOffersActionsAndAgentDown() async throws {
+    let srv = threeSessionServer()
+    let termPath = "\(base)/resources/terminals"
+    srv.routeGet([
+      "\(base)/agent": #"{"terminals":["zsh","bash"]}"#,
+      termPath: #"{"object":"list","data":[],"has_more":false}"#,
+    ])
+    srv.post(
+      termPath, #"{"id":"terminal_zsh_1","type":"terminal","metadata":{"running":true}}"#, 201)
+    let defaults = try scratchDefaults()
+    let conn = try await signedInStore(srv)
+    let terms = TerminalStore(
+      terminals: SessionTerminalsStore(sessionID: "conv_a", core: try #require(conn.core)))
+    let agent = TerminalRow(terminal: Fix.terminal("terminal_agent", isAgent: true), status: .idle)
+    let shell = TerminalRow(terminal: Fix.terminal("terminal_zsh_1"), status: .idle)
+    func setTerms(_ rows: [TerminalRow], _ harness: HarnessTerminal) {
+      terms.terminals.apply(terminals: rows, harness: harness)
+    }
+    setTerms([agent], .ready(terminal: agent.terminal))
+    await terms.terminals.loadDeclaredTerminalNames()
+    let claude = Fix.settings(harness: "claude-native")
+    let item = try await wired(
+      srv, conn: conn, cfg: claude, terms: terms, split: true,
+      splits: TerminalSplitRegistry(defaults: defaults))
+    let cont = item.container
+    var offCont = cont
+    offCont.offersTerminalSplit = false
+    var reported: [String] = []
+    let controls = try #require(
+      cont.terminalSplitControls(isRegularWidth: true) { reported.append($0) })
+    let panes = controls.panes
+    #expect(controls.shells == ["zsh", "bash"])
+    #expect(cont.terminalSplitControls(isRegularWidth: false) { _ in } == nil)
+    #expect(offCont.terminalSplitControls(isRegularWidth: true) { _ in } == nil)
+    #expect(
+      ConversationContainer.splitShells(["zsh", "bash"], preferred: "bash") == ["bash", "zsh"])
+    #expect(ConversationContainer.splitShells(["zsh"], preferred: "fish") == ["zsh"])
+    controls.split(.columns, "bash")
+    await eventually("split") { panes.state != nil }
+    let termBody = try srv.posted(termPath).last
+    #expect(panes.state?.layout.keys == [.agent, .shell("terminal_zsh_1")])
+    #expect(panes.state?.focused == .shell("terminal_zsh_1"))
+    #expect("\(String(describing: termBody))".contains("bash"))
+    #expect(PreferredTerminal.stored(in: defaults) == "bash" && reported.isEmpty)
+    setTerms([agent, shell], .ready(terminal: agent.terminal))
+    controls.close(.shell("terminal_zsh_1"))
+    #expect(panes.closingShell == "terminal_zsh_1")
+    panes.closingShell = nil
+    panes.split(with: "terminal_gone", axis: .rows)
+    controls.close(.shell("terminal_gone"))
+    #expect(panes.state?.layout.keys == [.agent, .shell("terminal_zsh_1")])
+    setTerms([shell], .unavailable)
+    #expect(cont.terminalSplitPanes(isRegularWidth: true) == nil)
+    #expect(cont.keptTerminalSplit(isRegularWidth: true) === panes && cont.state.terminalKeepsPanes)
+    func setPerm(_ rev: UInt64, _ perm: Int64) {
+      let hdr = Fix.header(id: "conv_a", settings: claude, permission: perm)
+      item.store.apply(revision: rev, change: .init(rows: [], header: hdr, sections: []))
+    }
+    setPerm(2, 1)
+    #expect(cont.keptTerminalSplit(isRegularWidth: true) == nil)
+    setTerms([agent], .ready(terminal: agent.terminal))
+    #expect(cont.terminalSplitControls(isRegularWidth: true) { _ in } == nil)
+    setPerm(3, 4)
+    setTerms([], .unavailable)
+    #expect(cont.keptTerminalSplit(isRegularWidth: true) == nil)
+  }
 
-  @Test("Queue edits, mentions, quotes, and file attachment errors flow through the adapter")
-  func queueMentionsQuotesAndFiles() async throws {
-    let composer = try await Fixtures.store().composer
+  @Test func composerAdapterQueueFilesHarnessAndPreferences() async throws {
+    let comp = try await Fix.store().composer
     let extras = ComposerAdapter.extras(
-      composer, isRunning: { true }, reconnect: {}, prompts: { ["last"] })
-    composer.text = "first"
+      comp, isRunning: { true }, reconnect: {}, prompts: { ["last"] })
+    comp.text = "first"
     extras.queueDraft?()
-    let item = try #require(composer.queue.items.first)
-    let message = QueuedMessage(id: String(item.id), text: "", state: .queued, files: [], mentions: [])
-    extras.editQueued?(message, "edited")
-    #expect(composer.queue.items.map(\.text) == ["edited"])
-    extras.removeQueued?(message)
-    #expect(composer.queue.items.isEmpty)
-
-    composer.text = "before"
-    composer.quote("selected")
+    let queued = QueuedMessage(
+      id: String(try #require(comp.queue.items.first).id), text: "", state: .queued, files: [],
+      mentions: [])
+    extras.editQueued?(queued, "edited")
+    #expect(comp.queue.items.map(\.text) == ["edited"])
+    extras.removeQueued?(queued)
+    comp.text = "before"
+    comp.quote("selected")
     extras.quotes.editLead?(0, "lead")
     extras.quotes.remove?(0)
-    #expect(composer.quotes.isEmpty && composer.text == "lead")
-
     extras.attachMention?("src/a.swift")
     extras.removeMention?("src/a.swift")
-    #expect(composer.mentions.isEmpty)
-    #expect(extras.recallPrevious?() == "last")
-
-    let directory = FileManager.default.temporaryDirectory
-      .appending(path: UUID().uuidString, directoryHint: .isDirectory)
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let readable = directory.appending(path: "notes.txt")
-    try Data("hello".utf8).write(to: readable)
-    let failures = await ComposerAdapter.add(
-      [.file(url: directory.appending(path: "missing.txt")), .file(url: readable)], to: composer)
-    #expect(failures.count == 1)
-    #expect(composer.attachments.items.contains { $0.filename == "notes.txt" })
-  }
-
-  @Test("Switching a live terminal clears the old approval menu and follows its own report")
-  func newHarnessMode() async throws {
-    let codex = Fixtures.settings(harness: "codex-native", wrapper: "codex-native-ui")
-    let codexApproval = Fixtures.section("approval", details: [("mode", "approve-for-me")])
-    let store = try await Fixtures.store(header: Fixtures.header(settings: codex))
-    store.composer.configuration = Fixtures.configuration(
-      harness: codex.harness, wrapper: codex.wrapper)
-    store.apply(revision: 2, change: .init(rows: [], header: nil, sections: [codexApproval]))
+    #expect(comp.queue.items.isEmpty && comp.quotes.isEmpty && comp.text == "lead")
+    #expect(comp.mentions.isEmpty && extras.recallPrevious?() == "last")
+    try await withTempDir("composer-attach") { dir in
+      try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+      let readable = dir.appending(path: "notes.txt")
+      try Data("hello".utf8).write(to: readable)
+      let fails = await ComposerAdapter.add(
+        [.file(url: dir.appending(path: "missing.txt")), .file(url: readable)], to: comp)
+      #expect(fails.count == 1 && comp.attachments.items.contains { $0.filename == "notes.txt" })
+    }
+    let codex = Fix.settings(harness: "codex-native", wrapper: "codex-native-ui")
+    let codexApp = Fix.section("approval", details: [("mode", "approve-for-me")])
+    let store = try await Fix.store(header: Fix.header(settings: codex))
+    store.composer.configuration = Fix.configuration(harness: codex.harness, wrapper: codex.wrapper)
+    store.apply(revision: 2, change: .init(rows: [], header: nil, sections: [codexApp]))
     #expect(store.composer.approvalModeMenu?.selected == "approve-for-me")
-    let claude = Fixtures.settings(harness: "claude-native", wrapper: "claude-code-native-ui")
+    let claude = Fix.settings(harness: "claude-native", wrapper: "claude-code-native-ui")
     store.apply(
-      revision: 3, change: .init(rows: [], header: Fixtures.header(settings: claude), sections: nil)
-    )
+      revision: 3, change: .init(rows: [], header: Fix.header(settings: claude), sections: nil))
     #expect(store.composer.approvalModeMenu == nil && store.composer.configurationRevision == 1)
-    store.composer.configuration = Fixtures.configuration(
+    store.composer.configuration = Fix.configuration(
       harness: claude.harness, wrapper: claude.wrapper)
-    let permission = Fixtures.section("permission", details: [("mode", "acceptEdits")])
-    store.apply(
-      revision: 4, change: .init(rows: [], header: nil, sections: [codexApproval, permission]))
+    let perms = Fix.section("permission", details: [("mode", "acceptEdits")])
+    store.apply(revision: 4, change: .init(rows: [], header: nil, sections: [codexApp, perms]))
     #expect(store.composer.approvalModeMenu?.selected == "acceptEdits")
-  }
-
-  @Test("Mount reads the selected suite and only changed composer settings publish")
-  func storedPreferences() async throws {
     let defaults = try scratchDefaults()
-    var value = StoredComposerPreferences(submitWithCommandReturn: true, alwaysSteer: false)
+    var val = StoredComposerPreferences(submitWithCommandReturn: true, alwaysSteer: false)
     var changes: [StoredComposerPreferences] = []
-    let reader = ComposerPreferencesReader(
-      preferences: NativeValue(
-        get: { value },
-        set: {
-          value = $0
-          changes.append($0)
-        }), defaults: defaults)
+    let prefVal = NativeValue(
+      get: { val },
+      set: {
+        val = $0
+        changes.append($0)
+      })
+    let reader = ComposerPreferencesReader(preferences: prefVal, defaults: defaults)
     defer { withExtendedLifetime(reader) {} }
     #expect(changes == [.init(submitWithCommandReturn: false, alwaysSteer: true)])
     defaults.set(true, forKey: ComposerPreferences.submitWithCommandReturnKey)
-    try await eventually("the submit key preference") { value.submitWithCommandReturn }
+    await eventually("submit key") { val.submitWithCommandReturn }
     defaults.set(false, forKey: ComposerPreferences.alwaysSteerKey)
-    try await eventually("the steer preference") { !value.alwaysSteer }
+    await eventually("steer") { !val.alwaysSteer }
     #expect(changes.count == 3)
+  }
+}
+
+@MainActor @Suite("Conversation routes, transcript and goals", .timeLimit(.minutes(1)))
+struct ConversationRoutesAndGoalsTests {
+  private typealias Fix = ConversationFixtures
+  private let goalPath = "/v1/sessions/conv/codex_goal"
+  private let cWrap = "claude-code-native-ui"
+
+  @Observable fileprivate final class GoalPlace {
+    var summary = Fix.summary("conv", title: "Conversation")
+    var selectedStore: ConversationStore?
+    let health = ConnectionHealth()
+  }
+  private final class GoalHost: NativeSlot {
+    private let obs = OmnigentAppUI.SessionGoalObservation()
+    private let changes = NativeObservation()
+    init(store: ConversationStore, place: GoalPlace) {
+      super.init(frame: .zero)
+      attachmentDidChange = { [weak self] attached in
+        guard let self else { return }
+        if !attached {
+          changes.cancel()
+          obs.stop()
+          return
+        }
+        changes.observe { [weak self] in
+          guard let self else { return }
+          let src = place.selectedStore ?? store
+          let presenter = SessionGoalPresenter(
+            conversation: src, summary: place.summary, isPresented: .constant(false),
+            health: place.health, report: { _ in })
+          var ctx = NativeViewContext(view: self)
+          ctx.windowIsActive = true
+          obs.update(presenter, in: ctx)
+          content = NSTextField(labelWithString: src.tools.goal?.objective ?? "No goal")
+        }
+      }
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
+  }
+
+  private func patch(_ store: ConversationStore, _ ops: [RowOp]) {
+    store.apply(revision: store.revision + 1, change: .init(rows: ops, header: nil, sections: nil))
+  }
+  private func makeGoal(_ objective: String, canPause: Bool = false) -> SessionGoal {
+    .init(
+      objective: objective, status: "active", tokenBudget: nil, tokensUsed: 0, timeUsedSeconds: 0,
+      canPause: canPause, canResume: false)
+  }
+  private func obs(
+    _ src: String, _ seq: Int64, _ goal: SessionGoal?
+  ) -> OmnigentCoreFFI.SessionGoalObservation {
+    .init(source: src, reportedAt: seq, goal: goal)
+  }
+  private func goalServer() -> AppServer {
+    let srv = AppServer()
+    srv.routeAll([
+      (goalPath, "GET", #"{"available":true,"goal":null}"#),
+      (
+        goalPath, "PUT",
+        #"{"goal":{"thread_id":"t","objective":"Ship it","status":"active","token_budget":40000,"tokens_used":1200,"time_used_seconds":180}}"#
+      ),
+      (goalPath, "DELETE", #"{"cleared":true}"#),
+      ("/v1/sessions/conv", "PATCH", #"{"id":"conv","status":"idle","created_at":1,"labels":{}}"#),
+    ])
+    return srv
+  }
+  private func goalStore(
+    _ conn: ConnectionStore, harness: String = "codex-native", wrapper: String = "codex-native-ui"
+  ) throws -> ConversationStore {
+    let store = ConversationStore(sessionID: "conv", core: try #require(conn.core))
+    let header = Fix.header(settings: Fix.settings(harness: harness, wrapper: wrapper))
+    let plan = Fix.section("collaboration", summary: "Plan")
+    store.apply(revision: 1, change: .init(rows: [], header: header, sections: [plan]))
+    store.hydrated()
+    return store
+  }
+
+  @Test func modePanelRoutesAndIncrementalTranscript() async throws {
+    let groups = SessionTabGroups()
+    let route = ConversationModeRoute()
+    route.remembered = groups.viewChoice("s")
+    route.mode = .terminal
+    let rebuilt = ConversationModeRoute()
+    rebuilt.remembered = groups.viewChoice("s")
+    #expect(route.mode == .terminal && groups.viewMode("s") == .terminal)
+    #expect(rebuilt.mode == .terminal && groups.viewMode("other") == .chat)
+    rebuilt.mode = .chat
+    route.mode(groups.viewChoice("s"), .constant(route)).value = .terminal
+    let alone = ConversationModeRoute()
+    alone.mode(nil, .constant(alone)).value = .terminal
+    #expect(route.mode == .terminal && groups.viewMode("s") == .terminal && alone.mode == .terminal)
+    let pRoute = ConversationPanelRoute()
+    func shown(_ def: WorkspacePanelDefault, sheet: Bool) -> Bool {
+      pRoute.isShown(default: def, isSheet: sheet, .constant(pRoute)).value
+    }
+    #expect(shown(.open, sheet: false) && !shown(.open, sheet: true))
+    pRoute.isShown = true
+    #expect(pRoute.choice == .open && shown(.collapsed, sheet: true))
+    pRoute.isShown = false
+    let untouched = ConversationPanelRoute()
+    untouched.isShown = false
+    #expect(pRoute.choice == .collapsed && untouched.choice == nil && !shown(.open, sheet: false))
+    let defaults = try scratchDefaults()
+    func panel(_ id: String, viewer: String = "viewer", srv: String = "https://example.com")
+      -> ConversationPanelRoute
+    {
+      let item = ConversationPanelRoute()
+      item.remember(
+        sessionID: id, account: .init(server: srv, viewerID: viewer, confirmedSingleUser: false),
+        defaults: defaults)
+      return item
+    }
+    let first = panel("first")
+    first.isShown = true
+    first.preferredWidth = 730.5
+    let second = panel("second")
+    second.isShown = true
+    second.preferredWidth = 215
+    second.isShown = false
+    let reopened = panel("first", srv: "https://example.com/")
+    let hidden = panel("second")
+    hidden.startsShown(true)
+    #expect(reopened.isShown && reopened.preferredWidth == 730.5 && !hidden.isShown)
+    #expect(hidden.preferredWidth == 215 && panel("first", viewer: "other").preferredWidth == nil)
+    #expect(!panel("first", srv: "https://other.example.com").isShown)
+    let history = (0..<8_000).map { Fix.row("r\($0)", "row \($0)") }
+    let streamStore = try await Fix.store(rows: history)
+    var converted = 0
+    let reader = ConversationAdapter.liveRows(
+      streamStore,
+      projection: ConversationRowsProjection {
+        converted += 1
+        return OmnigentUIComponents.Row($0)
+      })
+    #expect(reader.read().rows.count == history.count && converted == 8_000)
+    for tick in 1...12 {
+      let tail = Fix.row("r7999", "stream \(tick)", role: .assistant)
+      patch(
+        streamStore,
+        [.update(index: 0, row: Fix.row("r0", "edit \(tick)")), .update(index: 7_999, row: tail)])
+      patch(streamStore, [])
+      let shown = reader.read().rows
+      #expect(shown == streamStore.displayRows.map(OmnigentUIComponents.Row.init))
+      #expect(shown.last?.text == tail.text)
+    }
+    #expect(converted - history.count == 24)
+  }
+
+  @Test func unreadFollowUpsResetLifetimeAndPaging() async throws {
+    func state(_ store: ConversationStore) -> ConversationViewState {
+      ConversationAdapter.state(store, summary: nil)
+    }
+    for (harness, wrapper, running, unread) in [
+      ("claude-native", "", true, true), ("codex-native", "", true, true),
+      ("claude-sdk", "native-claude", true, true), ("claude-native", "", false, false),
+      ("claude-sdk", "", true, false),
+    ] {
+      let cfg = Fix.settings(harness: harness, wrapper: wrapper.isEmpty ? nil : wrapper)
+      let store = try await Fix.store(
+        header: Fix.header(settings: cfg, status: running ? .running : .idle))
+      let live = ConversationAdapter.liveRows(store)
+      _ = live.read()
+      _ = store.showSending("follow up")
+      let initial = try #require(live.read().rows.last)
+      #expect((initial.awaitingAgentSince != nil) == unread && state(store).rows == [initial])
+      patch(store, [.insert(index: 0, row: Fix.row("other", "another follow up"))])
+      #expect(live.read().rows.last == initial)
+      patch(store, [.insert(index: 1, row: Fix.row("accepted", "follow up"))])
+      let settled = live.read().rows
+      #expect(settled.map(\.id) == ["other", "accepted"] && state(store).rows == settled)
+      #expect(settled.allSatisfy { $0.awaitingAgentSince == nil })
+    }
+    let orig = Fix.row("b", "before")
+    let upd = Fix.row("b", "after")
+    let store = try await Fix.store(rows: [orig])
+    let proj = ConversationRowsProjection()
+    let reader = ConversationAdapter.liveRows(store, projection: proj)
+    _ = reader.read()
+    _ = store.showSending("sent")
+    #expect(reader.read().rows.map(\.text) == ["before", "sent"])
+    patch(
+      store,
+      [
+        .insert(index: 0, row: Fix.row("a", "earlier")),
+        .update(index: 1, row: Fix.row("b", "edited")),
+      ])
+    patch(store, [.insert(index: 2, row: Fix.row("echo", "sent"))])
+    patch(store, [.remove(id: "a")])
+    #expect(reader.read().rows == store.displayRows.map(OmnigentUIComponents.Row.init))
+    #expect(reader.read().rows.map(\.id) == ["b", "echo"])
+    patch(store, Array(repeating: .update(index: 0, row: upd), count: 600))
+    let resumed = reader.read()
+    store.reset(revision: store.revision, rows: [orig], header: nil, sections: [], decisions: [])
+    let reset = reader.read()
+    let rebound = ConversationAdapter.liveRows(try await Fix.store(rows: [upd]), projection: proj)
+      .read()
+    #expect(resumed.rows.first?.text == "after" && reset.rows.map(\.text) == ["before"])
+    #expect(reset.revision != resumed.revision && rebound.rows.map(\.text) == ["after"])
+    #expect(rebound.revision != reset.revision)
+    let screen = ConversationAdapter.screenState(store, summary: nil)
+    let screenHit = observationNotifies(
+      { _ = ConversationAdapter.screenState(store, summary: nil) },
+      when: { store.historyPagingChanged(hasOlder: true, isLoading: true) })
+    let loading = reader.applyingHistory(to: screen)
+    let histHit = observationNotifies(
+      { _ = reader.applyingHistory(to: screen) },
+      when: { store.historyPagingChanged(hasOlder: false, isLoading: false) })
+    let done = reader.applyingHistory(to: screen)
+    #expect(!screenHit && loading.hasMoreHistory && loading.isLoadingHistory && histHit)
+    #expect(!done.hasMoreHistory && !done.isLoadingHistory)
+    #expect(done.historyReads == loading.historyReads + 1)
+    #expect(done.historyReads == state(store).historyReads)
+    #expect(LiveTranscriptRows(read: reader.read).applyingHistory(to: loading) == loading)
+    let lifeStore = try await Fix.store()
+    autoreleasepool {
+      let src = ConversationAdapter.liveRows(lifeStore)
+      #expect(lifeStore.rowChangeReaders.allObjects.isEmpty)
+      _ = src.read()
+      autoreleasepool {
+        let peer = ConversationAdapter.liveRows(lifeStore)
+        _ = peer.read()
+        patch(lifeStore, [.insert(index: 0, row: Fix.row("r", "first"))])
+        #expect(peer.read().rows.first?.text == "first")
+        patch(lifeStore, [.update(index: 0, row: Fix.row("r", "edited"))])
+        #expect(src.read().rows == peer.read().rows)
+      }
+      withExtendedLifetime(src) { #expect(lifeStore.rowChangeReaders.allObjects.count == 1) }
+    }
+    #expect(lifeStore.rowChangeReaders.allObjects.isEmpty)
+  }
+
+  @Test func managedGoalPlanModeAndReportedGoalLifecycle() async throws {
+    let srv = goalServer()
+    let conn = try await signedInStore(srv)
+    let store = try goalStore(conn)
+    var dismissed = 0
+    let goalActs = SessionToolsAdapter.goalActions(
+      store, summary: nil, dismiss: { dismissed += 1 }, report: { _ in })
+    goalActs.submit("Ship it", 40_000)
+    await eventually("save") { dismissed == 1 }
+    #expect(srv.count("PUT", goalPath) == 1 && store.tools.goal?.objective == "Ship it")
+    goalActs.clear?()
+    await eventually("clear") { dismissed == 2 }
+    #expect(store.tools.goal == nil)
+    var reported: [String] = []
+    var extras = ComposerExtraActions()
+    SessionToolsAdapter.add(
+      to: &extras, store: store, summary: nil,
+      routes: .init(
+        openSession: { _ in }, openNewSideChat: nil, showPullRequests: {}, showGoal: {},
+        report: { reported.append($0) }))
+    let toggle = try #require(extras.togglePlan)
+    #expect(extras.isPlanOn && extras.setGoal != nil)
+    toggle()
+    await eventually("plan") { srv.has("PATCH", "/v1/sessions/conv") }
+    let body = try #require(try srv.patched("/v1/sessions/conv").first)
+    #expect(body["collaboration_mode"] as? String == "default")
+    await eventually("settled") { !store.tools.isBusy }
+    srv.patch("/v1/sessions/conv", #"{"detail":"no"}"#, 500)
+    toggle()
+    await eventually("report") { !reported.isEmpty }
+    #expect(reported.first?.hasPrefix("Could not exit Plan mode") == true)
+    let getsBefore = srv.count("GET", goalPath)
+    let claude = try goalStore(conn, harness: "claude-native", wrapper: cWrap)
+    let place = GoalPlace()
+    let screen = OffscreenWindow(GoalHost(store: claude, place: place), width: 400, height: 300)
+    defer { screen.close() }
+    let fixGoal = makeGoal("Ship the fix")
+    func setObs(_ seq: Int64, _ goal: SessionGoal?) {
+      place.summary.goalObservation = obs("claude-native", seq, goal)
+    }
+    setObs(1, fixGoal)
+    await settle(screen, until: "reported") { claude.tools.goal == fixGoal }
+    let showsFix = try screen.shows("Ship the fix")
+    let hasClear =
+      SessionToolsAdapter.goalActions(claude, summary: place.summary, dismiss: {}, report: { _ in })
+      .clear != nil
+    let rowGoal = SidebarAdapter.rowInfo(place.summary, isOwned: true).goal?.objective
+    let sheetGoal = SessionToolsAdapter.goalSheet(claude, summary: place.summary)?.goal?.objective
+    #expect(showsFix && rowGoal == fixGoal.objective && sheetGoal == fixGoal.objective && hasClear)
+    setObs(2, nil)
+    await settle(screen, until: "cleared") { claude.tools.goal == nil }
+    let showsNo = try screen.shows("No goal")
+    #expect(showsNo && SidebarAdapter.rowInfo(place.summary, isOwned: true).goal == nil)
+    #expect(srv.count("GET", goalPath) == getsBefore)
+    setObs(3, fixGoal)
+    await settle(screen, until: "again") { claude.tools.goal == fixGoal }
+    let other = try goalStore(conn, harness: "claude-native", wrapper: cWrap)
+    place.summary.goalObservation = nil
+    place.selectedStore = other
+    await pause(screen)
+    let showsEmpty = try screen.shows("No goal")
+    let showsOld = try screen.shows("Ship the fix")
+    #expect(!other.tools.isGoalLoaded && showsEmpty && !showsOld)
+    place.summary.id = "another-session"
+    setObs(4, fixGoal)
+    await pause(screen)
+    #expect(!other.tools.isGoalLoaded)
+    let list = conn.sessionList
+    let sidePlace = GoalPlace()
+    let goal = makeGoal("Check the index", canPause: true)
+    let first = obs("codex-native", 1, goal)
+    sidePlace.summary.goalObservation = first
+    list.apply(.upsert(sessions: [sidePlace.summary]))
+    let live = SidebarAdapter.live(list)
+    let changed = Mutex(false)
+    withObservationTracking {
+      _ = live.row(sidePlace.summary.id, false)
+    } onChange: {
+      changed.withLock { $0 = true }
+    }
+    let liveStore = try #require(conn.conversation(sidePlace.summary.id))
+    func liveGoal() -> String? { live.row(liveStore.sessionID, false)?.info.goal?.objective }
+    #expect(liveGoal() == goal.objective)
+    liveStore.tools.observeGoal(first)
+    #expect(!changed.withLock { $0 })
+    await liveStore.tools.clearGoal()
+    #expect(changed.withLock { $0 } && liveGoal() == nil)
+    sidePlace.summary.goalObservation = obs("codex-native", 2, goal)
+    list.apply(.upsert(sessions: [sidePlace.summary]))
+    #expect(liveGoal() == goal.objective)
+    let swStore = try goalStore(conn)
+    var orig = try #require(swStore.header)
+    let old = obs("codex-native", 2, goal)
+    orig.goalObservation = old
+    swStore.apply(revision: 2, change: .init(rows: [], header: orig, sections: nil))
+    #expect(swStore.tools.goal == goal)
+    var next = orig
+    next.settings = Fix.settings(harness: "claude-native", wrapper: cWrap)
+    swStore.apply(revision: 3, change: .init(rows: [], header: next, sections: nil))
+    swStore.tools.observeGoal(old)
+    var stale = Fix.summary(
+      swStore.sessionID, configuration: Fix.configuration(harness: "claude-native", wrapper: cWrap))
+    stale.goalObservation = old
+    #expect(swStore.tools.goal == nil && !swStore.tools.isGoalLoaded)
+    #expect(SidebarAdapter.rowInfo(stale, isOwned: true).goal == nil)
+    next.goalObservation = obs("claude-native", 1, goal)
+    swStore.reset(revision: 4, rows: [], header: next, sections: [], decisions: [])
+    let sheet = SessionToolsAdapter.goalSheet(swStore, summary: stale)
+    #expect(sheet?.goal?.objective == goal.objective)
+    #expect(swStore.tools.lastGoalObservation?.source == "claude-native")
   }
 }

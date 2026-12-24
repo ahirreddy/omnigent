@@ -6,19 +6,16 @@ import OmnigentStores
 import OmnigentUIComponents
 import WebKit
 
-/// The sheet and its ephemeral sign-in belong to this window's current server and viewer.
 final class GadgetsPresentation {
   private let connection: ConnectionStore
   private let revision = NativeValue.local(0)
   private var context = NativeViewContext()
-  private var webSession: GadgetWebSession?
+  private var websiteData: WKWebsiteDataStore?
   private var sheet: NativeSheet?
   private weak var current: GadgetLibrary?
   private var enabledAccount: String?
 
-  init(connection: ConnectionStore) {
-    self.connection = connection
-  }
+  init(connection: ConnectionStore) { self.connection = connection }
 
   private var account: String? {
     guard connection.pages?.offered?.gadgets == true else { return nil }
@@ -42,7 +39,7 @@ final class GadgetsPresentation {
     current = nil
     sheet?.dismiss()
     sheet = nil
-    webSession = nil
+    websiteData = nil
   }
 
   private func opener(_ viewer: String) -> OpenGadgetsAction {
@@ -68,53 +65,68 @@ final class GadgetsPresentation {
       let offered = connection.pages?.offered, let server = connection.connectedServer,
       let core = connection.core, let url = URL(string: server.baseUrl)
     else { return }
-    let session = webSession ?? GadgetWebSession()
-    webSession = session
-    let library = GadgetsSheet(
-      core: core, server: url, sessionID: sessionID, websiteData: session.data,
+    let data = websiteData ?? WKWebsiteDataStore.nonPersistent()
+    websiteData = data
+    let library = GadgetLibrary.Source(
+      core: core, server: url, sessionID: sessionID, websiteData: data,
       gadgetID: gadgetID, sharedAvailable: offered.gadgetSharedList,
       sharedFromOpened: offered.gadgetSharedFromOpened)
     sheet = context.presentSheet(
       "Gadgets", size: .init(width: 860, height: 620),
       onDismiss: { [weak self] in
-        guard let self, self.webSession === session else { return }
+        guard let self, self.websiteData === data else { return }
         sheet = nil
         current = nil
         refresh(viewer)
       },
       content: { local in
-        let view = library.makeView(in: local)
+        let view = GadgetLibrary(library, in: local)
         self.current = view
         return view
       })
   }
-}
 
-private final class GadgetWebSession {
-  let data = WKWebsiteDataStore.nonPersistent()
-}
+  private struct RepeatedPage: LocalizedError {
+    var errorDescription: String? {
+      String(localized: "The server returned a repeated page of pinned gadgets.")
+    }
+  }
 
-struct GadgetsSheet {
-  let core: ClientCore
-  let server: URL
-  let sessionID: String?
-  let websiteData: WKWebsiteDataStore
-  var gadgetID: String?
-  var sharedAvailable = false
-  var sharedFromOpened = false
-
-  func makeView(in context: NativeViewContext = .init()) -> GadgetLibrary {
-    GadgetLibrary(self, in: context)
+  static func pinnedGadgets(_ core: ClientCore) async throws -> [GadgetPin] {
+    var pins: [GadgetPin] = []
+    var cursor: String?
+    var seen: Set<String> = []
+    var ids: Set<String> = []
+    repeat {
+      let page = try await core.gadgetDirectory(directory: .pinned, after: cursor)
+      try Task.checkCancellation()
+      for entry in page.entries where ids.insert(entry.id).inserted {
+        pins.append(GadgetPin(id: entry.id, name: entry.name))
+      }
+      cursor = page.nextCursor
+      if let cursor, !seen.insert(cursor).inserted { throw RepeatedPage() }
+    } while cursor != nil
+    return pins
   }
 }
 
 final class GadgetLibrary: NativeSlot {
-  private let source: GadgetsSheet
+  struct Source {
+    let core: ClientCore
+    let server: URL
+    let sessionID: String?
+    let websiteData: WKWebsiteDataStore
+    var gadgetID: String?
+    var sharedAvailable = false
+    var sharedFromOpened = false
+  }
+
+  private let source: Source
   private let context: NativeViewContext
-  private let sections = NativeSlot()
-  private let directory = NativeSlot()
+  private let sections = NativeSlot(frame: .zero)
+  private let directory = NativeSlot(frame: .zero)
   private let table = GadgetDirectoryTable()
-  private let footer = NativeSlot()
+  private let footer = NativeSlot(frame: .zero)
   private var shared = false
   private var fromOpened = false
   private var choice: GadgetDirectory
@@ -125,7 +137,7 @@ final class GadgetLibrary: NativeSlot {
   private var error: String?
   private var load: Task<Void, Never>?
 
-  init(_ source: GadgetsSheet, in context: NativeViewContext) {
+  init(_ source: Source, in context: NativeViewContext) {
     self.source = source
     self.context = context
     choice = source.sessionID.map { .session(id: $0) } ?? .owned
@@ -143,9 +155,6 @@ final class GadgetLibrary: NativeSlot {
       if !attached { stop() } else if page == nil, !loaded { read() }
     }
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   func configure(shared: Bool, fromOpened: Bool) {
     let rebuild = sections.content == nil || self.shared != shared
@@ -175,26 +184,26 @@ final class GadgetLibrary: NativeSlot {
   private func makeDirectory() -> NativeView {
     let controls = NativeStack(.horizontal, spacing: 8, alignment: .center)
     controls.append(sections, share: 1)
-    let refresh = ContentAction("Refresh", symbol: "arrow.clockwise", iconOnly: true, in: context) {
-    }
-    refresh.invoke = { [weak self] in self?.reset() }
-    controls.append(refresh)
+    controls.append(
+      ContentAction("Refresh", symbol: "arrow.clockwise", iconOnly: true, in: context) {
+        [weak self] in self?.reset()
+      })
     let server = source.server
-    let actions = NativeStack(.horizontal, spacing: 12, alignment: .center)
-    actions.append(
+    var buttons: [NativeView] = [
       ContentAction("New Gadget…", symbol: "plus", in: context) { [weak self] in
         self?.navigate(to: server.appending(components: "gadget", "new"))
-      })
-    actions.append(
+      },
       ContentAction("Gadget Library", in: context) { [weak self] in
         self?.navigate(to: server.appending(component: "gadget"))
-      })
+      },
+    ]
     if let id = source.sessionID {
-      actions.append(
+      buttons.append(
         ContentAction("Open Session Workspace", in: context) { [weak self] in
           self?.navigate(to: server.appending(components: "c", id))
         })
     }
+    let actions = NativeStack(.horizontal, spacing: 12, alignment: .center, views: buttons)
     let body = NativeStack(spacing: 10, insets: .init(16))
     body.append(controls)
     body.append(NativeScrollPane(content: actions, axis: .horizontal))
@@ -255,9 +264,7 @@ final class GadgetLibrary: NativeSlot {
     if load != nil || !loaded && error == nil {
       footer.content = LoadingCaptionView(title: "Loading gadgets…")
     } else if let error {
-      let message = contentLabel(error, font: context.font(.body))
-      let retry = ContentAction("Retry", in: context) { [weak self] in self?.read() }
-      footer.content = NativeStack(spacing: 6, views: [message, retry])
+      footer.content = gadgetErrorView(error, in: context) { [weak self] in self?.read() }
     } else if cursor != nil {
       footer.content = ContentAction("Load More", in: context) { [weak self] in self?.read() }
     } else if table.isEmpty {
@@ -300,11 +307,10 @@ final class GadgetLibrary: NativeSlot {
   }
 }
 
-/// Keep navigation inside the account's ephemeral web session, including retries.
 private final class GadgetWebView: NativeSlot, WKNavigationDelegate {
   private let web: WKWebView
   private let url: URL
-  private let error = NativeSlot()
+  private let error = NativeSlot(frame: .zero)
   private let context: NativeViewContext
 
   init(url: URL, websiteData: WKWebsiteDataStore, in context: NativeViewContext) {
@@ -324,9 +330,6 @@ private final class GadgetWebView: NativeSlot, WKNavigationDelegate {
     }
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
   private func start() {
     error.content = nil
     web.load(URLRequest(url: url))
@@ -334,10 +337,9 @@ private final class GadgetWebView: NativeSlot, WKNavigationDelegate {
 
   private func show(_ failure: any Error) {
     guard contentIsAttached, (failure as NSError).code != NSURLErrorCancelled else { return }
-    let message = contentLabel(
-      failure.localizedDescription, font: context.font(.body), color: .secondaryText)
-    let retry = ContentAction("Retry", in: context) { [weak self] in self?.start() }
-    error.content = NativeStack(spacing: 6, views: [message, retry])
+    error.content = gadgetErrorView(
+      failure.localizedDescription, color: .secondaryText, in: context
+    ) { [weak self] in self?.start() }
   }
 
   func webView(
@@ -351,36 +353,20 @@ private final class GadgetWebView: NativeSlot, WKNavigationDelegate {
   }
 }
 
-// MARK: - Pins
-
-extension GadgetsPresentation {
-  private struct RepeatedPage: LocalizedError {
-    var errorDescription: String? {
-      String(localized: "The server returned a repeated page of pinned gadgets.")
-    }
-  }
-
-  static func pinnedGadgets(_ core: ClientCore) async throws -> [GadgetPin] {
-    var pins: [GadgetPin] = []
-    var cursor: String?
-    var seen: Set<String> = []
-    var ids: Set<String> = []
-    repeat {
-      let page = try await core.gadgetDirectory(directory: .pinned, after: cursor)
-      try Task.checkCancellation()
-      for entry in page.entries where ids.insert(entry.id).inserted {
-        pins.append(GadgetPin(id: entry.id, name: entry.name))
-      }
-      cursor = page.nextCursor
-      if let cursor, !seen.insert(cursor).inserted { throw RepeatedPage() }
-    } while cursor != nil
-    return pins
-  }
+private func gadgetErrorView(
+  _ message: String, color: NativeColor = .primaryText, in context: NativeViewContext,
+  retry: @escaping @MainActor () -> Void
+) -> NativeView {
+  NativeStack(
+    spacing: 6,
+    views: [
+      contentLabel(message, font: context.font(.body), color: color),
+      ContentAction("Retry", in: context, action: retry),
+    ])
 }
 
 // MARK: - Directory Table
 
-/// A directory may span many pages. Keep a single scrolling table across pagination.
 final class GadgetDirectoryTable: NativeSlot {
   var open: ((String) -> Void)?
   private var entriesByID: [String: GadgetEntry] = [:]
@@ -391,11 +377,11 @@ final class GadgetDirectoryTable: NativeSlot {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    #if os(macOS)
+    if AppPlatform.isMac {
       list.selectionMode = .single(allowsEmpty: true)
-    #else
+    } else {
       list.showsSeparators = true
-    #endif
+    }
     list.rowHeight = .measured(estimated: 54) { [weak self] id, _ in
       guard let row = self?.entriesByID[id] else { return 54 }
       let title = NativeFont.preferredFont(forTextStyle: .body).lineHeight
@@ -414,9 +400,6 @@ final class GadgetDirectoryTable: NativeSlot {
     list.tableView.identify("gadget-directory")
     content = list
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   func clear() {
     order.removeAll()

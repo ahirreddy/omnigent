@@ -66,23 +66,18 @@ nonisolated public struct BrowserOmniboxOpenTab: Hashable, Sendable {
 
 /// Search-or-URL detection and suggestions, Chrome-style.
 nonisolated public enum BrowserOmnibox {
-  /// Schemes typed URLs may use. `javascript:` is never navigated from the omnibox.
   static let navigableSchemes: Set<String> = [
     "http", "https", "file", "about", "data", "view-source", "ftp", "mailto", "blob",
   ]
-  /// Top-level domains that mean a local or development host, loaded over http.
   static let localTLDs: Set<String> = ["localhost", "local", "test", "internal", "lan", "home"]
 
-  /// Interprets omnibox text as a URL when it looks like one, otherwise as a search. Nil for
-  /// empty text.
+  /// Interprets omnibox text as a URL when it looks like one, otherwise as a search.
   public static func interpret(_ text: String, searchEngine: BrowserSearchEngine)
     -> BrowserOmniboxInput?
   {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return nil }
-    if let url = likelyURL(trimmed) {
-      return .url(url)
-    }
+    if let url = likelyURL(trimmed) { return .url(url) }
     let query =
       trimmed.hasPrefix("?")
       ? String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces) : trimmed
@@ -107,20 +102,15 @@ nonisolated public enum BrowserOmnibox {
       if scheme == "javascript" { return nil }
     }
     guard !trimmed.contains(where: \.isWhitespace), !trimmed.contains("@") || trimmed.contains("/")
-    else {
-      return nil
-    }
+    else { return nil }
     return hostURL(trimmed)
   }
 
-  /// `host[:port][/path]` text as a URL: http for local and IP hosts, https otherwise.
   static func hostURL(_ text: String) -> URL? {
     guard let probe = URL(string: "http://\(text)"),
       let host = probe.host(percentEncoded: false)?
         .lowercased(), !host.isEmpty
-    else {
-      return nil
-    }
+    else { return nil }
     let scheme: String
     if host == "localhost" || host.hasSuffix(".localhost") || isIPv4(host) || host.contains(":") {
       scheme = "http"
@@ -128,9 +118,7 @@ nonisolated public enum BrowserOmnibox {
       let labels = host.split(separator: ".", omittingEmptySubsequences: false)
       guard labels.allSatisfy(isHostLabel), let tld = labels.last.map(String.init),
         tld.count >= 2, tld.allSatisfy(\.isLetter) || tld.hasPrefix("xn--")
-      else {
-        return nil
-      }
+      else { return nil }
       scheme = localTLDs.contains(tld) ? "http" : "https"
     } else if probe.port != nil, isHostLabel(Substring(host)) {
       scheme = "http"  // "devbox:8080"
@@ -140,8 +128,7 @@ nonisolated public enum BrowserOmnibox {
     return URL(string: "\(scheme)://\(text)")
   }
 
-  /// Suggestions for `text`: what was typed (go or search), matching open tabs, bookmarks and
-  /// history, without duplicate URLs.
+  /// Returns deduplicated omnibox suggestions for `text` across tabs, bookmarks, and history.
   @MainActor public static func suggestions(
     for text: String, searchEngine: BrowserSearchEngine, history: BrowserHistoryStore?,
     bookmarks: BrowserBookmarkStore?, openTabs: [BrowserOmniboxOpenTab], limit: Int = 8
@@ -196,9 +183,7 @@ nonisolated public enum BrowserOmnibox {
     let scheme = text[..<colon]
     guard let first = scheme.first, first.isLetter,
       scheme.allSatisfy({ $0.isLetter || $0.isNumber || "+-.".contains($0) })
-    else {
-      return nil
-    }
+    else { return nil }
     // "localhost:3000" and "example.com:8080" have a port, not a scheme.
     let rest = text[text.index(after: colon)...]
     if !rest.hasPrefix("//"), let digit = rest.first, digit.isNumber { return nil }
@@ -219,8 +204,7 @@ nonisolated public enum BrowserOmnibox {
   }
 }
 
-/// What a compact address pill shows while it is not being edited: the domain only, as Safari
-/// does, with whether the page is secure.
+/// Compact non-editing address pill display showing domain and HTTPS security state.
 nonisolated public struct BrowserAddressDisplay: Hashable, Sendable {
   /// The domain without `www.`, or the whole address when it has no host; empty for no page.
   public var domain: String
@@ -249,7 +233,5 @@ nonisolated public struct BrowserAddressDisplay: Hashable, Sendable {
   }
 
   /// The display for a page URL; `nil` is no page.
-  public init(url: URL?) {
-    self.init(url: url?.absoluteString ?? "")
-  }
+  public init(url: URL?) { self.init(url: url?.absoluteString ?? "") }
 }

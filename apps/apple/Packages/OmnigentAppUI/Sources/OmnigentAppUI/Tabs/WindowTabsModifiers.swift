@@ -13,7 +13,6 @@ public import OmnigentUIComponents
   import UIKit
 #endif
 
-/// Commands and presentation follow the window, independent of the selected tab's lifetime.
 final class WindowTabEffects: NSObject {
   let anchor = NativeLayoutView(frame: .zero)
   private let overview = NativeSlot(frame: .zero)
@@ -39,11 +38,7 @@ final class WindowTabEffects: NSObject {
     anchor.addSubview(overview)
     anchor.addSubview(picker)
     presenter.open = { [weak self] in self?.showOverview() }
-    #if os(iOS)
-      NotificationCenter.default.addObserver(
-        self, selector: #selector(memoryWarning),
-        name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
-    #endif
+    installPlatformObservers()
   }
 
   deinit {
@@ -89,9 +84,7 @@ final class WindowTabEffects: NSObject {
     }
     context.tabCommands = published
     context.tabOverviewPresenter = presenter
-    #if os(iOS)
-      context.tabPreviewCapture = tabs.groups.previews
-    #endif
+    configurePlatform(&context, tabs: tabs)
     let values = context
     closing.observe { [weak self] in self?.confirmClosures(tabs, in: values) }
     overview.mount(
@@ -136,10 +129,6 @@ final class WindowTabEffects: NSObject {
     closeTask = Task { await prompt.present(in: context) }
   }
 
-  #if os(iOS)
-    @objc private func memoryWarning() { owner?.tabs.previews.removePictures() }
-  #endif
-
   func stop() {
     commands.cancel()
     _ = relay.publish(nil)
@@ -154,15 +143,30 @@ final class WindowTabEffects: NSObject {
     navigation.stop()
     restoration?.cancel()
     restoration = nil
-    #if os(iOS)
-      if !showingOverview.value { owner?.tabs.previews.clear() }
-    #endif
+    if !showingOverview.value { owner?.tabs.previews.clear() }
     owner = nil
     overview.content = nil
     picker.content = nil
     showingOverview.value = false
     choosingSession.value = false
   }
+
+  #if os(iOS)
+    private func installPlatformObservers() {
+      NotificationCenter.default.addObserver(
+        self, selector: #selector(memoryWarning),
+        name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+    }
+
+    private func configurePlatform(_ context: inout NativeViewContext, tabs: WindowTabs) {
+      context.tabPreviewCapture = tabs.groups.previews
+    }
+
+    @objc private func memoryWarning() { owner?.tabs.previews.removePictures() }
+  #else
+    private func installPlatformObservers() {}
+    private func configurePlatform(_ context: inout NativeViewContext, tabs: WindowTabs) {}
+  #endif
 }
 
 extension TabOverviewPresentation: PageContent {}
@@ -187,7 +191,6 @@ struct WindowTabOverview: PageAdapter {
   }
 }
 
-/// Reports only changes to the visible chat or to the window's focus.
 final class ViewedSessionReport {
   private let observation = NativeObservation()
   private var previous: Viewed?
@@ -217,7 +220,6 @@ final class ViewedSessionReport {
   }
 }
 
-/// Standalone hosts supply their own selection without a native restoration owner.
 final class WindowPageNavigation {
   private let observation = NativeObservation()
   private var previous: WindowPages?
@@ -249,7 +251,6 @@ final class WindowPageNavigation {
 }
 
 extension SessionTabGroups {
-  /// The session whose chat is on screen, for notification suppression.
   var viewedSessionID: String? {
     if currentGrid != nil { return currentSessionID }
     guard let tabs = current else { return quickViewSessionID }
@@ -263,49 +264,25 @@ extension SessionTabGroups {
 
 // MARK: - Session Chrome State
 
-/// What a window keeps of a session's toolbar controls and right panel: whether the panel shows
-/// and on which tab, and the session menu's Fork, Share and Export. Kept for the window's life,
-/// so a session that shows again has its panel as it was left.
 @Observable
 final class SessionChromeState {
-  /// Whether a window shows its session's toolbar controls and right panel around its tabs, as
-  /// a Mac window does. Elsewhere each conversation shows its own: the panel is a column of the
-  /// chat on iPad and a sheet on iPhone.
-  static let isWindowHosted: Bool = {
-    #if os(macOS)
-      return true
-    #else
-      return false
-    #endif
-  }()
+  static let isWindowHosted = AppPlatform.isMac
 
-  /// Whether the right panel shows.
   let panel: ConversationPanelRoute
   let views = WorkspacePanelViews()
-  /// Keep projecting the panel’s bindings from making the whole window follow its visibility.
   let panelIsShown: NativeValue<Bool>
   let panelWidth: NativeValue<CGFloat?>
   let panelChoice: NativeValue<WorkspacePanelDefault?>
-  /// A linked file can belong to a child while the window shows its parent’s strip.
   var linkedFileSessionID: String?
-  /// The right panel's tab.
   var inspectorTab = DefaultWorkspaceTab.stored().inspectorTab
-  /// The session menu's Fork.
   let forkFlow = ForkFlow()
-  /// What the session's alert reports.
   let failures = ConversationFailures()
-  /// The transcript the save panel is asking where to put.
   var export: TranscriptExport?
-  /// The Share sheet's grants, once the session is open.
   var shareStore: ShareStore?
-  /// The right panel's pull requests were read once; after that a turn's end reads them.
   @ObservationIgnored var hasReadPullRequests = false
-  /// The session chat's Chat or Terminal choice.
   private let viewChoice: SessionViewChoice
-  /// Brings the session's chat on screen when no pane shows it.
   private let revealChat: @MainActor () -> Void
 
-  /// Creates the state.
   init(viewChoice: SessionViewChoice, revealChat: @escaping @MainActor () -> Void) {
     self.viewChoice = viewChoice
     self.revealChat = revealChat
@@ -317,8 +294,6 @@ final class SessionChromeState {
     panelChoice = NativeValue(get: { panel.choice }, set: { panel.choice = $0 })
   }
 
-  /// Whether the session's chat shows its transcript or its agent's terminal. Choosing one
-  /// from another tab also shows the chat, so the choice is never made out of sight.
   var mode: SessionViewMode {
     get { viewChoice.mode ?? .chat }
     set {
@@ -327,7 +302,6 @@ final class SessionChromeState {
     }
   }
 
-  /// Shows the right panel on `tab`.
   func show(_ tab: InspectorTab) {
     if inspectorTab != tab { inspectorTab = tab }
     panel.isShown = true
@@ -335,7 +309,6 @@ final class SessionChromeState {
 }
 
 extension SessionTabGroups {
-  /// A session's toolbar and right-panel state in this window, for the window's life.
   func chrome(_ sessionID: String) -> SessionChromeState {
     if let chrome = chromes[sessionID] { return chrome }
     let chrome = SessionChromeState(viewChoice: viewChoice(sessionID)) { [weak self] in
@@ -345,15 +318,11 @@ extension SessionTabGroups {
     return chrome
   }
 
-  /// The window panel's binding: the shown session's own choice, so whatever the panel writes
-  /// back through it reaches that session and no other; on a page without a session, a panel
-  /// that never shows.
   var shownPanel: NativeValue<Bool> {
     guard let sessionID = currentSessionID else { return .constant(false) }
     return chrome(sessionID).panelIsShown
   }
 
-  /// Brings a session's chat on screen unless a pane already shows it.
   func revealChat(_ sessionID: String) {
     if currentGrid?.sessions.contains(sessionID) == true {
       focusGridCell(sessionID)
@@ -392,7 +361,6 @@ extension NativeViewContext {
   }
 }
 
-/// Resolve both inputs together. Separate observers can trade stale destinations indefinitely.
 struct WindowPages: Equatable {
   let selected: SidebarDestination?
   let shown: SidebarDestination?
@@ -459,7 +427,6 @@ struct ShellClosePrompt {
   let targets: @MainActor (String) -> [ShellCloseTarget?]
   let close: @MainActor (String) -> Void
 
-  /// An idle check never holds up a prompt for longer than half a second.
   func present(in context: NativeViewContext) async {
     guard let id = pending.value, !Task.isCancelled else { return }
     let targets = targets(id)
@@ -481,8 +448,9 @@ struct ShellClosePrompt {
       }
     }
     await withTaskCancellationHandler {
-      do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-      guard !finished, !reader.isCancelled, pending.value == id else { return }
+      guard (try? await Task.sleep(for: .milliseconds(500))) != nil,
+        !finished, !reader.isCancelled, pending.value == id
+      else { return }
       reader.cancel()
       confirm(id, message: Self.message(targets, readings: []), in: context)
     } onCancel: {
@@ -502,8 +470,11 @@ struct ShellClosePrompt {
     var readings: [ShellActivity] = []
     let tasks = targets.map { target in
       Task { () -> ShellActivity in
-        guard let target else { return .unknown }
-        return await target.store.terminals.shellActivity(target.terminalID)
+        if let target {
+          await target.store.terminals.shellActivity(target.terminalID)
+        } else {
+          .unknown
+        }
       }
     }
     await withTaskCancellationHandler {
@@ -534,14 +505,10 @@ struct ShellClosePrompt {
 
 // MARK: - Close Shell Confirmation
 
-/// "Close shell?" before a shell tab closes, as the web asks: closing ends the shell and any
-/// process in it, so Close Shell deletes the terminal as well as the tab.
 struct CloseShellConfirmation {
   let session: ServerSession
-  /// Reports a terminal that could not be ended.
   let fail: @MainActor (String) -> Void
 
-  /// The shown session's tabs, where a shell close is asked.
   private var tabs: TabStore? { session.tabs.current }
 
   func present(in context: NativeViewContext) async {
@@ -583,8 +550,6 @@ struct CloseShellConfirmation {
 
 // MARK: - Shared Tab Change
 
-/// The strip edits made by a window. A peer retains its selection, pane assignments and
-/// local browser pages, even when the editing window has a different split.
 struct SharedTabChange {
   var removed: Set<String>
   var positioned: Set<String>
@@ -639,9 +604,7 @@ extension TabStore {
     for index in tabs.indices {
       let id = tabs[index].id
       if let replacement = change.content[id] {
-        #if os(iOS)
-          previews?.forget(id)
-        #endif
+        previews?.forget(id)
         release(tabs[index])
         finishRemoteBrowserLaunch(id)
         clearRemoteBrowserLaunchError(id)
@@ -680,7 +643,6 @@ extension TabStore {
 }
 
 extension SessionTabGroups {
-  /// Releases a dropped group's live content (browser pages, remote tabs).
   func retire(_ group: TabStore) {
     group.onChange = nil
     for tab in group.tabs { _ = group.retire(tab) }
@@ -689,7 +651,7 @@ extension SessionTabGroups {
   func releaseGroup(_ group: TabStore) {
     if let releaseOnReset {
       group.onChange = nil
-      group.tabs.forEach(releaseOnReset)
+      for tab in group.tabs { releaseOnReset(tab) }
     } else {
       retire(group)
     }
@@ -708,8 +670,7 @@ extension SessionTabGroups {
     var previous = group.snapshot
     group.onChange = { [weak self, weak group] in
       guard let self, let group else { return }
-      let current = group.snapshot
-      let before = previous
+      let (before, current) = (previous, group.snapshot)
       previous = current
       if readingPlaces[sessionID] != nil, before.tabs != current.tabs {
         let open = Set(current.tabs.map(\.id))
@@ -722,6 +683,24 @@ extension SessionTabGroups {
       }
       groupChanged(sessionID)
     }
+  }
+
+  nonisolated static func reassigningPages(
+    _ snapshot: TabWindowSnapshot, inUse: (UUID) -> Bool
+  ) -> TabWindowSnapshot {
+    var snapshot = snapshot
+    for index in snapshot.tabs.indices {
+      if case .browser(let pageID) = snapshot.tabs[index].content, inUse(pageID) {
+        snapshot.tabs[index].content = .browser(browserID: UUID())
+      }
+    }
+    return snapshot
+  }
+
+  nonisolated static func isDefault(_ snapshot: TabWindowSnapshot) -> Bool {
+    snapshot.tabs.count == 1 && snapshot.tabs[0].content.isPrimaryChat
+      && !snapshot.tabs[0].isPinned && snapshot.closed.isEmpty && snapshot.split == nil
+      && snapshot.dismissedSideChats.isEmpty
   }
 }
 
@@ -743,29 +722,5 @@ extension TabPersistence {
       for (peer, receive) in receivers where peer != window { receive(sessionID, change) }
     }
     tabs.onChange = { [weak self] _ in self?.scheduleSave(server: server, viewerID: viewerID) }
-  }
-}
-
-extension SessionTabGroups {
-  /// Gives browser tabs whose page another window shows a new page id, restored from the saved
-  /// state, so one page is never in two windows.
-  nonisolated static func reassigningPages(
-    _ snapshot: TabWindowSnapshot, inUse: (UUID) -> Bool
-  ) -> TabWindowSnapshot {
-    var snapshot = snapshot
-    for index in snapshot.tabs.indices {
-      if case .browser(let pageID) = snapshot.tabs[index].content, inUse(pageID) {
-        snapshot.tabs[index].content = .browser(browserID: UUID())
-      }
-    }
-    return snapshot
-  }
-
-  /// Whether the group holds just its primary chat, selected, with nothing to reopen: what a
-  /// session shows by default, so there is nothing worth saving.
-  nonisolated static func isDefault(_ snapshot: TabWindowSnapshot) -> Bool {
-    snapshot.tabs.count == 1 && snapshot.tabs[0].content.isPrimaryChat
-      && !snapshot.tabs[0].isPinned && snapshot.closed.isEmpty && snapshot.split == nil
-      && snapshot.dismissedSideChats.isEmpty
   }
 }

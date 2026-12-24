@@ -8,13 +8,9 @@ public import OmnigentPlatform
 
 /// A terminal's badge in the list. Mirrors the core's `TerminalStatus`.
 public enum TerminalListStatus: Hashable, Sendable {
-  /// Output in the last moment.
   case active
-  /// Running and quiet.
   case idle
-  /// The process exited.
   case exited
-  /// The runner did not say.
   case unknown
 }
 
@@ -26,8 +22,7 @@ public struct TerminalListItem: Identifiable, Hashable, Sendable {
   public let title: String
   /// The badge.
   public let status: TerminalListStatus
-  /// Whether this is the session's harness TUI rather than a user shell. It cannot be closed
-  /// from the list.
+  /// Whether this is the session's harness TUI rather than a user shell.
   public let isAgentTerminal: Bool
 
   /// Creates a terminal list row item.
@@ -178,9 +173,7 @@ final class NewTerminalMenu: NativeLayoutView {
     button.items = {
       names.map { name in NativeMenuItem(title: name) { onCreate(name) } }
     }
-    #if os(macOS)
-      if let menu = button.menu { button.menuNeedsUpdate(menu) }
-    #endif
+    button.refreshMenu()
   }
 
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
@@ -194,7 +187,6 @@ final class NewTerminalMenu: NativeLayoutView {
 
 // MARK: - Table, row and status badge
 
-/// Native terminal inventory table backed by ``NativeListView``.
 private final class TerminalTable: NativeLayoutView {
   weak var owner: TerminalListView?
   private let list: NativeListView<Int, Int>
@@ -294,11 +286,10 @@ public final class TerminalStatusBadge: NativeLayoutView {
     addSubview(name)
     configureAccessibility(role: .staticText, isElement: true)
     name.configureAccessibility(isElement: false)
-    #if os(iOS)
-      registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (badge: Self, _) in
-        badge.update(badge.status)
-      }
-    #endif
+    onAppearanceChange { [weak self] in
+      guard let self else { return }
+      update(status)
+    }
     update(status)
   }
 
@@ -333,16 +324,8 @@ public final class TerminalStatusBadge: NativeLayoutView {
       background: status.color.withAlphaComponent(0.12), cornerRadius: bounds.midY,
       continuous: false)
   }
-
-  #if os(macOS)
-    public override func viewDidChangeEffectiveAppearance() {
-      super.viewDidChangeEffectiveAppearance()
-      applyTint()
-    }
-  #endif
 }
 
-/// Shared row content for reusable AppKit and UIKit cells.
 private final class TerminalListRow: NativeLayoutView {
   private let name = NativeLabel(lines: 1)
   private let detail = NativeLabel(
@@ -356,10 +339,8 @@ private final class TerminalListRow: NativeLayoutView {
       configureAccessibility(role: .staticText, isElement: true)
     #else
       configureAccessibility(role: .button, isElement: true)
-      registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (row: Self, _) in
-        row.refreshFont()
-      }
     #endif
+    onAppearanceChange { [weak self] in self?.refreshFont() }
     refreshFont()
     for child in [name, detail, symbol, badge] as [NativeView] { addSubview(child) }
   }

@@ -2,7 +2,6 @@ public import Foundation
 import Observation
 
 /// Keeps one native control in sync with the observable properties it reads.
-/// Hold the observer on the control and capture the control weakly in callbacks.
 @MainActor
 public final class NativeObservation {
   private var generation: UInt64 = 0
@@ -12,7 +11,6 @@ public final class NativeObservation {
   public init() {}
 
   /// Reads and delivers the initial value immediately, then only delivers changed values.
-  /// Properties read while updating the control don't become dependencies of the projection.
   public func bind<Value: Equatable>(
     _ read: @escaping @MainActor () -> Value,
     update: @escaping @MainActor (Value) -> Void
@@ -26,7 +24,6 @@ public final class NativeObservation {
   }
 
   /// Runs immediately and again on the main actor after any observed property changes.
-  /// Each pass tracks its own dependencies, including changes to conditional reads.
   public func observe(_ update: @escaping @MainActor () -> Void) {
     start(update) {}
   }

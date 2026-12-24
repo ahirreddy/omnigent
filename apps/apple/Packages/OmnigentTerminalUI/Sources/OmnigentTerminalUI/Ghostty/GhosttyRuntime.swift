@@ -7,6 +7,7 @@ import CoreText
 import Foundation
 import OSLog
 import OmnigentGhosttyKit
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
@@ -16,13 +17,9 @@ import OmnigentGhosttyKit
 
 /// Why libghostty could not start or create a surface.
 public enum GhosttyError: Error, Hashable, Sendable, CustomStringConvertible {
-  /// `ghostty_init` failed with this code.
   case initFailed(code: Int32)
-  /// `ghostty_app_new` returned NULL.
   case appCreationFailed
-  /// `ghostty_surface_new` returned NULL.
   case surfaceCreationFailed
-  /// The generated configuration has errors. Each is Ghostty's message.
   case invalidConfiguration([String])
 
   /// A readable description.
@@ -37,18 +34,12 @@ public enum GhosttyError: Error, Hashable, Sendable, CustomStringConvertible {
   }
 }
 
-/// Where a caller gets the runtime. A test swaps in one that fails, as a renderer that can't start.
 typealias GhosttyRuntimeSource = @MainActor () throws(GhosttyError) -> GhosttyRuntime
 
-/// Builds a finalized configuration for an appearance.
 typealias GhosttyConfigMaker =
   @MainActor (TerminalAppearance) throws(GhosttyError) -> ghostty_config_t
 
-/// The process-wide libghostty runtime. Every terminal surface belongs to it.
-///
-/// libghostty requires one app per process, ticked on the main thread whenever its wakeup
-/// callback fires. Configuration comes from ``TerminalAppearance``: Ghostty's own config files are
-/// never read, so a user's `~/.config/ghostty` does not leak into Omnigent.
+/// The process-wide libghostty runtime.
 @MainActor
 @safe
 public final class GhosttyRuntime {
@@ -58,8 +49,6 @@ public final class GhosttyRuntime {
   private static let logger = Logger(subsystem: "ai.omnigent", category: "terminal")
 
   /// The shared runtime, created on first use.
-  ///
-  /// - Throws: ``GhosttyError`` when libghostty cannot start or the configuration is invalid.
   public static func shared() throws(GhosttyError) -> GhosttyRuntime {
     if let instance { return instance }
     let runtime = try restoring(TerminalPreferences.load(over: TerminalAppearance.system()))
@@ -67,7 +56,6 @@ public final class GhosttyRuntime {
     return runtime
   }
 
-  /// A stored override may become incompatible with a newer renderer. Leave it editable.
   static func restoring(_ appearance: TerminalAppearance) throws(GhosttyError) -> GhosttyRuntime {
     do {
       return unsafe try GhosttyRuntime(appearance: appearance)
@@ -87,10 +75,8 @@ public final class GhosttyRuntime {
   private var config: ghostty_config_t
   /// The appearance every surface uses.
   public private(set) var appearance: TerminalAppearance
-  /// Keep the rejected text available in Settings until a valid edit is applied.
   private(set) var skippedConfiguration: (text: String, warning: String)?
   private var surfaces: [ObjectIdentifier: WeakSurface] = [:]
-  /// Builds the configuration for an appearance change. A test swaps it to model a refusal.
   var makeNextConfig: GhosttyConfigMaker = { appearance throws(GhosttyError) in
     unsafe try makeConfig(appearance)
   }
@@ -126,7 +112,6 @@ public final class GhosttyRuntime {
     unsafe ghostty_app_set_color_scheme(app, appearance.effectiveColorScheme.ghostty)
   }
 
-  /// Starts libghostty, which every configuration call needs first.
   private static func initialize() throws(GhosttyError) {
     guard !isInitialized else { return }
     // libghostty parses argv only for `ghostty +action` CLI use; the embedder passes none.
@@ -135,7 +120,6 @@ public final class GhosttyRuntime {
     isInitialized = true
   }
 
-  /// Builds and validates a finalized configuration.
   static func makeConfig(_ appearance: TerminalAppearance) throws(GhosttyError) -> ghostty_config_t
   {
     unsafe try makeConfig(
@@ -143,7 +127,6 @@ public final class GhosttyRuntime {
       overrides: appearance.customConfig)
   }
 
-  /// Builds and validates a finalized configuration from config-file text.
   static func makeConfig(text: String, overrides: String = "") throws(GhosttyError)
     -> ghostty_config_t
   {
@@ -178,8 +161,6 @@ public final class GhosttyRuntime {
   }
 
   /// Checks that libghostty accepts the configuration for `appearance`.
-  ///
-  /// - Throws: ``GhosttyError/invalidConfiguration(_:)`` with Ghostty's messages.
   public static func validate(_ appearance: TerminalAppearance) throws(GhosttyError) {
     try initialize()
     let config = unsafe try makeConfig(appearance)
@@ -187,14 +168,11 @@ public final class GhosttyRuntime {
   }
 
   /// Applies a new appearance to the runtime and every live surface.
-  ///
-  /// - Throws: ``GhosttyError/invalidConfiguration(_:)``; the old appearance stays in effect.
   public func update(appearance: TerminalAppearance) throws(GhosttyError) {
     try apply(appearance)
     skippedConfiguration = nil
   }
 
-  /// A system appearance change leaves any rejected startup overrides available for repair.
   func followColorScheme(_ scheme: TerminalColorScheme) throws(GhosttyError) {
     guard scheme != appearance.colorScheme else { return }
     var next = appearance
@@ -223,7 +201,6 @@ public final class GhosttyRuntime {
     surfaces[ObjectIdentifier(controller)] = nil
   }
 
-  /// A wakeup: ticks the shared runtime, or logs that none could start.
   static func tickAfterWakeup(from source: GhosttyRuntimeSource = shared) {
     do {
       try source().tick()
@@ -232,12 +209,10 @@ public final class GhosttyRuntime {
     }
   }
 
-  /// Runs libghostty's app-thread work. Called after every wakeup.
   func tick() {
     unsafe ghostty_app_tick(app)
   }
 
-  /// Parses remote output for `surface`, draining libghostty's mailbox until it is done.
   func parse(_ surface: ghostty_surface_t, _ bytes: UnsafeBufferPointer<CChar>) {
     unsafe Self.parser.process(surface, bytes) { tick() }
   }
@@ -265,7 +240,6 @@ extension TerminalColorScheme {
 // isolation before touching Swift state, and reports a callback on any other thread as an
 // error instead of racing.
 
-/// The surface controller registered as a surface's userdata.
 private nonisolated func controller(
   fromUserdata userdata: UnsafeMutableRawPointer?
 ) -> TerminalSurfaceController? {
@@ -297,8 +271,6 @@ private nonisolated func ghosttyAction(
   }
 }
 
-/// A pointer as a plain integer, so it can cross into a main-actor closure. The pointee is
-/// owned by libghostty (a pending clipboard request) or by a live surface controller.
 private nonisolated func address(_ pointer: UnsafeMutableRawPointer?) -> UInt {
   UInt(bitPattern: pointer)
 }
@@ -380,11 +352,6 @@ nonisolated func ghosttyCloseSurface(_: UnsafeMutableRawPointer?, _: Bool) {}
 
 // MARK: - Parser thread
 
-/// Runs libghostty's parser for remote output on a thread of its own.
-///
-/// Parsing a sequence can post many messages to the app's mailbox, which holds 64. When it is
-/// full the parser waits for a drain, and drains happen on the main thread, so parsing on the main
-/// thread would hang for good on a program that changes its title or palette many times at once.
 @safe nonisolated final class GhosttyParserThread: @unchecked Sendable {
   @unsafe private struct Output {
     let surface: ghostty_surface_t
@@ -394,7 +361,6 @@ nonisolated func ghosttyCloseSurface(_: UnsafeMutableRawPointer?, _: Bool) {}
 
   private let started = DispatchSemaphore(value: 0)
   let mailbox = GhosttyParserMailbox()
-  /// Only the main actor writes, before signaling the parser or after it reports completion.
   private var output: Output?
 
   init() {
@@ -414,8 +380,6 @@ nonisolated func ghosttyCloseSurface(_: UnsafeMutableRawPointer?, _: Bool) {}
     thread.start()
   }
 
-  /// Parses `bytes`, which stay valid as this returns only once parsing is done, calling `drain`
-  /// meanwhile.
   @MainActor func process(
     _ surface: ghostty_surface_t, _ bytes: UnsafeBufferPointer<CChar>, drain: () -> Void
   ) {
@@ -426,8 +390,6 @@ nonisolated func ghosttyCloseSurface(_: UnsafeMutableRawPointer?, _: Bool) {}
   }
 }
 
-/// One tick can drain many wakeups. While the main thread waits for the parser, it
-/// must service those wakeups itself because a full mailbox blocks the parser.
 nonisolated final class GhosttyParserMailbox: @unchecked Sendable {
   // The condition protects all three flags. Drains run unlocked and can request another tick.
   private let progress = NSCondition()
@@ -435,7 +397,6 @@ nonisolated final class GhosttyParserMailbox: @unchecked Sendable {
   private var needsTick = false
   private var scheduled = false
 
-  /// Whether the caller needs to enqueue a main-actor tick.
   func requestTick() -> Bool {
     progress.withLock {
       guard !needsTick else { return false }
@@ -447,7 +408,6 @@ nonisolated final class GhosttyParserMailbox: @unchecked Sendable {
     }
   }
 
-  /// A synchronous drain may already have handled this notification.
   @MainActor func takeScheduledTick() -> Bool {
     progress.withLock {
       scheduled = false
@@ -485,23 +445,13 @@ nonisolated final class GhosttyParserMailbox: @unchecked Sendable {
 
 // MARK: - Fonts
 
-/// The system monospaced font, resolved to a family name libghostty's CoreText font discovery
-/// can find.
 enum TerminalFonts {
-  /// The first installed family of: the platform's monospaced system font, SF Mono, Menlo.
   static let systemFamily: String? = {
-    #if os(macOS)
-      let system = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular).familyName
-    #else
-      let system: String? = UIFont.monospacedSystemFont(ofSize: 13, weight: .regular).familyName
-    #endif
+    let system: String? = NativeFont.monospaced(size: 13).familyName
     let candidates = [system, "SF Mono", "Menlo"].compactMap(\.self)
     return candidates.first { isInstalled($0) }
   }()
 
-  /// Whether CoreText resolves `family` to itself rather than a fallback. Hidden system
-  /// families (names starting with `.`) are excluded: they resolve, but discovery by name does
-  /// not find them.
   nonisolated static func isInstalled(_ family: String) -> Bool {
     guard !family.hasPrefix(".") else { return false }
     let font = CTFontCreateWithName(family as CFString, 13, nil)
@@ -509,7 +459,6 @@ enum TerminalFonts {
     return resolved.caseInsensitiveCompare(family) == .orderedSame
   }
 
-  /// Installed fixed-pitch families the platform can resolve by name.
   static func monospacedFamilies() -> [String] {
     #if os(macOS)
       let manager = NSFontManager.shared
@@ -530,8 +479,7 @@ enum TerminalFonts {
 }
 
 extension TerminalAppearance {
-  /// The default appearance for the current system: its light or dark mode, the system
-  /// monospaced font at the platform's text size.
+  /// The default appearance for the current system.
   public static func system() -> TerminalAppearance {
     #if os(macOS)
       let dark =
@@ -548,42 +496,23 @@ extension TerminalAppearance {
 
 // MARK: - Output pacing
 
-/// What the pacer reads about a surface's frames.
 struct TerminalFrameProbe {
-  /// Times libghostty's renderer has taken the terminal's state for a frame.
   var updatedFrames: @MainActor () -> Int
-  /// Frames put on the layer. The layer's IOSurface alone can't tell: the renderer's ring of
-  /// IOSurfaces brings each one back.
   var shownFrames: @MainActor () -> Int
-  /// Whether the surface is in a window, where Core Animation shows its frames.
   var isInWindow: @MainActor () -> Bool
 }
 
-/// Holds remote output while a frame libghostty drew from earlier output has not reached the
-/// layer yet.
-///
-/// On macOS libghostty draws on its own thread and hands each finished frame to the main thread
-/// to put on the layer. While the main thread runs behind (a window busy laying out a streaming
-/// chat), frames drawn meanwhile can't be shown, and the patched renderer skips them rather
-/// than draw into an IOSurface on screen (DESIGN.md, "Output"). Changing the screen only once
-/// the last frame is on the layer, and committed, makes a burst of output one frame instead.
 @MainActor
 final class TerminalOutputPacer {
-  /// How often held output checks whether the frame reached the layer.
   static let pollInterval = Duration.milliseconds(2)
-  /// The longest output is held: about two display refreshes. Output that changes nothing on
-  /// screen (a title) draws no frame, and a frame the layer refuses (a size that no longer
-  /// fits during a resize) never arrives.
   static let longestHold = Duration.milliseconds(34)
 
   private let probe: TerminalFrameProbe
   private let feed: @MainActor ([UInt8]) -> Void
   private let commit: @MainActor () -> Void
-  /// Output waiting for the frame in flight.
   private(set) var pending: [UInt8] = []
   private var updatedAtFeed = 0
   private var shownAtFeed = 0
-  /// The output so far left synchronized output on, so libghostty draws nothing from it yet.
   private var isSynchronizing = false
   private var waiter: Task<Void, Never>?
 
@@ -600,14 +529,11 @@ final class TerminalOutputPacer {
     waiter?.cancel()
   }
 
-  /// Whether output can change the screen now: no frame is on its way to the layer. Output
-  /// the renderer has not taken yet, or held in a synchronized update, joins the next frame.
   var canFeed: Bool {
     !probe.isInWindow() || isSynchronizing || probe.updatedFrames() == updatedAtFeed
       || probe.shownFrames() != shownAtFeed
   }
 
-  /// Parses `bytes` now, or once the frame in flight is on the layer. Order is kept.
   func submit(_ bytes: [UInt8]) {
     guard !bytes.isEmpty else { return }
     if pending.isEmpty {
@@ -622,7 +548,6 @@ final class TerminalOutputPacer {
     }
   }
 
-  /// Parses everything held.
   func flush() {
     guard !pending.isEmpty else { return }
     let bytes = pending
@@ -636,12 +561,8 @@ final class TerminalOutputPacer {
     feed(bytes)
   }
 
-  /// Wait for held output at a batch boundary so replay chunks do not accumulate again.
   var pendingFrame: Task<Void, Never>? { pending.isEmpty ? nil : waiter }
 
-  /// Whether synchronized output (DEC mode 2026) is on after `bytes`, given that it was
-  /// `isOn` before them. A reset (RIS) turns it off. A mode change split across two outputs,
-  /// or set together with other modes, is not seen; output then waits as for any frame.
   static func leavesSynchronizedOutputOn(_ bytes: [UInt8], from isOn: Bool) -> Bool {
     let mode = Array("[?2026".utf8)
     var state = isOn

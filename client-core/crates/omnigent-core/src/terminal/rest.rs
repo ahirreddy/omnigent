@@ -662,13 +662,11 @@ mod tests {
             assert!(TerminalEndpoint::new(Url::parse(u).unwrap(), s).is_err());
         }
         assert!(m.list_request(&ListTerminals { limit: 0, ..def }).is_err());
-        assert!(
-            m.list_request(&ListTerminals {
-                after: Some("../x".into()),
-                ..def
-            })
-            .is_err()
-        );
+        let bad_after = ListTerminals {
+            after: Some("../x".into()),
+            ..def
+        };
+        assert!(m.list_request(&bad_after).is_err());
         let empty = CreateTerminal {
             terminal: String::new(),
             session_key: "k".into(),
@@ -684,6 +682,7 @@ mod tests {
     #[test]
     fn responses_activity_delete_and_errors() {
         use TerminalError as E;
+
         let act = |b: &str| shell_activity_response(resp(200, b)).unwrap();
         assert_eq!(act(r#"{"state":"idle"}"#), ShellActivity::Idle);
         let busy = act(r#"{"state":"busy","foreground":"vi\u202em","background_jobs":1}"#);
@@ -693,12 +692,12 @@ mod tests {
         };
         assert_eq!(busy, want);
         assert_eq!(act("{}"), ShellActivity::Unknown);
+        assert!(E::NotConnected.requires_sign_in());
         assert!(
-            E::NotConnected.requires_sign_in()
-                && !E::Forbidden {
-                    reason: String::new()
-                }
-                .requires_sign_in()
+            !E::Forbidden {
+                reason: String::new()
+            }
+            .requires_sign_in()
         );
 
         let err = |s: u16, b: &str| list_response(resp(s, b)).unwrap_err();

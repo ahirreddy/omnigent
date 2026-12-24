@@ -50,9 +50,7 @@ nonisolated public struct HunkNavigator: Hashable, Sendable {
   public private(set) var current: Int?
 
   /// A navigator over `total` hunks.
-  public init(total: Int) {
-    self.total = total
-  }
+  public init(total: Int) { self.total = total }
 
   /// Moves to the next hunk, stopping at the last.
   @discardableResult
@@ -84,9 +82,7 @@ nonisolated public struct HunkNavigator: Hashable, Sendable {
   }
 }
 
-/// A changed file's diff, unified or side by side (automatically side by side on wide
-/// windows), with previous and next change navigation (Option-Command-Up and Down, or `p` and
-/// `n`). Binary, identical, approximate and too-large diffs say so instead of rendering.
+/// Displays a file diff in unified or side-by-side mode with hunk navigation.
 public struct DiffViewerView: WorkspaceScreen {
   fileprivate let diff: FileDiff
   fileprivate let source: any WorkspaceDataSource
@@ -105,16 +101,11 @@ public struct DiffViewerView: WorkspaceScreen {
   }
 
   /// Creates the native diff viewer.
-  public func makeView() -> NativeView {
-    let view = DiffPane(frame: .zero)
-    update(view)
-    return view
-  }
+  public func makeView() -> NativeView { makeBoundView(DiffPane(frame: .zero)) }
 
   /// Updates an existing diff viewer in place.
   public func update(_ view: NativeView, context: NativeViewContext?) {
-    guard let pane = view as? DiffPane else { return }
-    pane.bind(context) { [weak pane] in pane?.show(self) }
+    updateBoundView(view, as: DiffPane.self, context: context) { $0.show(self) }
   }
 
   fileprivate var subtitle: String {
@@ -161,11 +152,6 @@ struct DiffHeader {
 private final class DiffPane: WorkspaceSurface {
   private let header = DiffHeaderView(frame: .zero)
   private let divider = NativeRule()
-  #if os(macOS)
-    private let rows = MacFileDiffScroll()
-  #else
-    private let rows = MobileFileDiffCollection()
-  #endif
   private let notice = WorkspaceNotice(frame: .zero)
   private let status = WorkspaceStatus(frame: .zero)
   private var diff: FileDiff?
@@ -176,20 +162,11 @@ private final class DiffPane: WorkspaceSurface {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    #if os(macOS)
-      rows.navigate = { [weak self] event in self?.navigate(event) ?? false }
-    #else
-      let focus = UITapGestureRecognizer(target: self, action: #selector(focusPane))
-      focus.cancelsTouchesInView = false
-      addGestureRecognizer(focus)
-    #endif
+    configurePlatform()
     addSubview(header)
     addSubview(divider)
     identify("workspace.diff")
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   func show(_ next: DiffViewerView) {
     let diff = next.diff
@@ -275,14 +252,14 @@ private final class DiffPane: WorkspaceSurface {
       diff: diff, split: mode.resolved(width: width) == .split, width: width,
       current: navigator.current, navigation: navigation)
     let animated = WorkspaceTheme.animates && !context.accessibilityReduceMotion
-    #if os(macOS)
-      rows.show(body, scheme: context.colorScheme, rightToLeft: rtl, animateNavigation: animated)
-    #else
-      rows.show(body, scheme: context.colorScheme, rtl: rtl, animated: animated)
-    #endif
+    rows.show(body, scheme: context.colorScheme, rightToLeft: rtl, animated: animated)
   }
 
   #if os(macOS)
+    private let rows = MacFileDiffScroll()
+    private func configurePlatform() {
+      rows.navigate = { [weak self] event in self?.navigate(event) ?? false }
+    }
     override var acceptsFirstResponder: Bool { true }
 
     override func mouseDown(with event: NSEvent) { unsafe window?.makeFirstResponder(self) }
@@ -302,6 +279,12 @@ private final class DiffPane: WorkspaceSurface {
       return true
     }
   #else
+    private let rows = MobileFileDiffCollection()
+    private func configurePlatform() {
+      let focus = UITapGestureRecognizer(target: self, action: #selector(focusPane))
+      focus.cancelsTouchesInView = false
+      addGestureRecognizer(focus)
+    }
     override var canBecomeFirstResponder: Bool { true }
 
     @objc private func focusPane() { becomeFirstResponder() }
@@ -325,10 +308,6 @@ private final class DiffPane: WorkspaceSurface {
   #endif
 }
 
-// MARK: - Diff Rows
-
-/// The unified diff's line-number gutter: old and new columns, or on a phone-width pane one
-/// narrower column (the new number, else the old), which leaves about 60 pt more for code.
 enum DiffGutter {
   static let compactBelow: CGFloat = 520
   static let width: CGFloat = 44
@@ -341,7 +320,6 @@ enum DiffGutter {
   }
 }
 
-/// Display text for a diff line: a trailing carriage return is not drawn.
 nonisolated enum DiffText {
   static func display(_ text: String) -> String {
     text.hasSuffix("\r") ? String(text.dropLast()) : text
@@ -352,6 +330,24 @@ nonisolated enum DiffText {
   }
 }
 
+func diffCountsText(
+  added: UInt64?, removed: UInt64?, font: NativeFont = .monospaced(size: 11)
+) -> NSAttributedString {
+  let result = NSMutableAttributedString()
+  if let added {
+    result.append(
+      NSAttributedString(
+        string: "+\(added)", attributes: [.foregroundColor: NativeColor.systemGreen, .font: font]))
+  }
+  if let removed {
+    result.append(
+      NSAttributedString(
+        string: "\(added == nil ? "" : " ")-\(removed)",
+        attributes: [.foregroundColor: NativeColor.systemRed, .font: font]))
+  }
+  return result
+}
+
 extension SplitCell {
   func changedRange(in display: String) -> Range<String.Index>? {
     guard let changed, kind != .context else { return nil }
@@ -360,8 +356,6 @@ extension SplitCell {
       .utf8Range(in: display)
   }
 }
-
-// MARK: - File Diff Rows
 
 enum PatchRow {
   case header(Int, String)
@@ -434,9 +428,6 @@ struct FileDiffRows {
   }
 }
 
-// MARK: - Patch Line Face
-
-/// Source, glyphs and geometry for a code line on either side of a patch.
 enum PatchLineFace: Equatable {
   case unified(DiffLine, compact: Bool)
   case side(SplitCell?)
@@ -537,19 +528,13 @@ enum PatchLineFace: Equatable {
   }
 }
 
-/// The horizontal scroll extent follows the selected code font, including tabs and composed text.
 nonisolated struct PatchLineMeasure {
   let font: NativeFont
   private let advance: CGFloat?
 
   init(font: NativeFont) {
     self.font = font
-    #if os(macOS)
-      let monospaced = font.isFixedPitch
-    #else
-      let monospaced = font.fontDescriptor.symbolicTraits.contains(.traitMonoSpace)
-    #endif
-    advance = monospaced ? "0".size(withAttributes: [.font: font]).width : nil
+    advance = font.isMonospacedFace ? "0".size(withAttributes: [.font: font]).width : nil
   }
 
   func width(of line: DiffLine) -> CGFloat {
@@ -576,8 +561,6 @@ nonisolated struct PatchLineMeasure {
   }
 }
 
-// MARK: - Diff Header & Patch Header
-
 final class DiffHeaderView: WorkspaceDocumentHeader {
   private let counts = WorkspaceLabel(style: .caption, lines: 1)
   private let position = WorkspaceLabel(style: .caption, secondary: true, lines: 1)
@@ -586,16 +569,8 @@ final class DiffHeaderView: WorkspaceDocumentHeader {
   private var model: DiffHeader?
   #if os(macOS)
     private let arrows = NSSegmentedControl()
-  #else
-    private let previous = WorkspaceButton("Previous change", symbol: "chevron.up", iconOnly: true)
-    private let forwardButton = WorkspaceButton(
-      "Next change", symbol: "chevron.down", iconOnly: true)
-  #endif
-
-  override init(frame: CGRect) {
-    super.init(frame: frame)
-    position.font = .monospacedDigit(size: 11)
-    #if os(macOS)
+    private var navigationControls: [NativeView] { [arrows] }
+    private func setupNavigation() {
       arrows.segmentCount = 2
       arrows.trackingMode = .momentary
       arrows.target = self
@@ -607,55 +582,8 @@ final class DiffHeaderView: WorkspaceDocumentHeader {
           NSImage(systemSymbolName: symbol, accessibilityDescription: title), forSegment: index)
         arrows.setToolTip(title, forSegment: index)
       }
-    #else
-      previous.invoke = { [weak self] in self?.model?.move(false) }
-      forwardButton.invoke = { [weak self] in self?.model?.move(true) }
-    #endif
-    modes.items = DiffLayoutMode.allCases.map { layout in
-      NativeMenuItem(title: layout.title, identifier: layout.rawValue) { [weak self] in
-        self?.model?.choose(layout)
-      }
     }
-    options.show(String(localized: "File actions"), symbol: "ellipsis.circle", iconOnly: true)
-    options.items = { [weak self] in self?.model?.fileMenu().menuItems ?? [] }
-  }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
-  func show(_ next: DiffHeader, context: NativeViewContext) {
-    if model?.added != next.added || model?.removed != next.removed {
-      let font = NativeFont.monospaced(size: 11)
-      let value = NSMutableAttributedString(
-        string: "+\(next.added)", attributes: [.foregroundColor: NativeColor.systemGreen, .font: font])
-      value.append(
-        NSAttributedString(
-          string: " -\(next.removed)",
-          attributes: [.foregroundColor: NativeColor.systemRed, .font: font]))
-      counts.attributedText = value
-    }
-    position.value = next.navigator.label
-    let hasChanges = next.navigator.total > 0
-    #if os(macOS)
-      arrows.isEnabled = hasChanges
-    #else
-      previous.isEnabled = hasChanges
-      forwardButton.isEnabled = hasChanges
-    #endif
-    modes.selectedID = next.mode.rawValue
-    model = next
-    #if os(macOS)
-      let actions: [NativeView] = [counts, position, arrows, modes, options]
-    #else
-      let actions: [NativeView] = [counts, position, previous, forwardButton, modes, options]
-    #endif
-    configure(
-      symbol: next.symbol, name: next.name, path: next.path, actions: actions, context: context)
-  }
-
-  #if os(macOS)
     @objc private func moveChange() { model?.move(arrows.selectedSegment == 1) }
-
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
       let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
       if arrows.isEnabled, modifiers == [.command, .option],
@@ -666,10 +594,44 @@ final class DiffHeaderView: WorkspaceDocumentHeader {
       }
       return super.performKeyEquivalent(with: event)
     }
+  #else
+    private let previous = WorkspaceButton("Previous change", symbol: "chevron.up", iconOnly: true)
+    private let forwardButton = WorkspaceButton(
+      "Next change", symbol: "chevron.down", iconOnly: true)
+    private var navigationControls: [NativeView] { [previous, forwardButton] }
+    private func setupNavigation() {
+      previous.invoke = { [weak self] in self?.model?.move(false) }
+      forwardButton.invoke = { [weak self] in self?.model?.move(true) }
+    }
   #endif
-}
 
-typealias PatchHeader = PatchHeaderView
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    position.font = .monospacedDigit(size: 11)
+    setupNavigation()
+    modes.items = DiffLayoutMode.allCases.map { layout in
+      NativeMenuItem(title: layout.title, identifier: layout.rawValue) { [weak self] in
+        self?.model?.choose(layout)
+      }
+    }
+    options.show(String(localized: "File actions"), symbol: "ellipsis.circle", iconOnly: true)
+    options.items = { [weak self] in self?.model?.fileMenu().menuItems ?? [] }
+  }
+
+  func show(_ next: DiffHeader, context: NativeViewContext) {
+    if model?.added != next.added || model?.removed != next.removed {
+      counts.attributedText = diffCountsText(added: next.added, removed: next.removed)
+    }
+    position.value = next.navigator.label
+    let hasChanges = next.navigator.total > 0
+    for control in navigationControls { (control as? NativeControl)?.isEnabled = hasChanges }
+    modes.selectedID = next.mode.rawValue
+    model = next
+    configure(
+      symbol: next.symbol, name: next.name, path: next.path,
+      actions: [counts, position] + navigationControls + [modes, options], context: context)
+  }
+}
 
 final class PatchHeaderView: NativeLayoutView {
   private let label = WorkspaceLabel(secondary: true, lines: 1)
@@ -678,24 +640,21 @@ final class PatchHeaderView: NativeLayoutView {
   private var rightToLeft = false
   private var scheme: InterfaceScheme?
   var isCurrent = false {
-    didSet {
-      if isCurrent != oldValue { marker.isHidden = !isCurrent }
-    }
+    didSet { if isCurrent != oldValue { marker.isHidden = !isCurrent } }
   }
   var leadingInset: CGFloat = 10 { didSet { if leadingInset != oldValue { requestLayout() } } }
   var trailingInset: CGFloat = 10 { didSet { if trailingInset != oldValue { requestLayout() } } }
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    #if os(macOS)
-      label.isSelectable = true
-    #endif
+    label.setSelectable()
     label.configureAccessibility(isElement: false)
     marker.isHidden = true
     marker.setSurface(background: .controlAccent)
     addSubview(label)
     addSubview(marker)
     configureAccessibility(role: .header, isElement: true)
+    onAppearanceChange { [weak self] in self?.applyColors() }
   }
 
   func show(_ title: String, current: Bool, scheme: InterfaceScheme, rightToLeft: Bool) {
@@ -722,13 +681,6 @@ final class PatchHeaderView: NativeLayoutView {
     if let scheme { setSurface(background: WorkspaceTheme.hunkBackground(scheme)) }
     marker.setSurface(background: .controlAccent)
   }
-
-  #if os(macOS)
-    override func viewDidChangeEffectiveAppearance() {
-      super.viewDidChangeEffectiveAppearance()
-      applyColors()
-    }
-  #endif
 
   override func arrange(in rect: CGRect) {
     let height = max(14, ceil(label.font?.lineHeight ?? 14))

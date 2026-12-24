@@ -94,11 +94,7 @@ extension NativeView {
   /// Attaches `child` when `visible` is true and detaches it otherwise.
   public func display(_ child: NativeView, when visible: Bool) {
     if visible {
-      #if os(macOS)
-        if unsafe child.superview !== self { addSubview(child) }
-      #else
-        if child.superview !== self { addSubview(child) }
-      #endif
+      if child.parentView !== self { addSubview(child) }
     } else {
       child.removeFromSuperview()
     }
@@ -167,17 +163,51 @@ extension NativeView {
   }
 }
 
+/// Hit-testing behavior for ``NativeLayoutView`` containers and overlays.
+public nonisolated enum NativeHitTestBehavior: Equatable, Sendable {
+  case normal
+  case passThroughBackground
+  case ignoreAll
+}
+
 /// A top-left coordinate space for native panes, rows and overlays.
 @MainActor open class NativeLayoutView: NativeView, NativeMeasuring {
   /// Container-owned callbacks must capture their owners weakly.
   public var sizeDidChange: (() -> Void)?
   /// Receives true when the view enters a window and false when it leaves.
   public var attachmentDidChange: ((Bool) -> Void)?
+  /// Controls whether hits on empty background or the whole view pass through.
+  public var hitTestBehavior: NativeHitTestBehavior = .normal {
+    didSet {
+      #if os(iOS)
+        isUserInteractionEnabled = hitTestBehavior != .ignoreAll
+      #endif
+    }
+  }
+  private var appearanceHandler: (@MainActor () -> Void)?
+  #if os(iOS)
+    private var observesAppearanceTraits = false
+  #endif
 
   public override init(frame: CGRect) {
     super.init(frame: frame)
     #if os(macOS)
       setAccessibilityElement(false)
+    #endif
+  }
+
+  /// Registers a callback invoked when appearance, contrast, or text size traits change.
+  public func onAppearanceChange(_ handler: @escaping @MainActor () -> Void) {
+    appearanceHandler = handler
+    #if os(iOS)
+      guard !observesAppearanceTraits else { return }
+      observesAppearanceTraits = true
+      registerForTraitChanges([
+        UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self,
+        UITraitAccessibilityContrast.self,
+      ]) { (view: NativeLayoutView, _: UITraitCollection) in
+        view.appearanceHandler?()
+      }
     #endif
   }
 
@@ -196,12 +226,7 @@ extension NativeView {
     if let sizeDidChange {
       sizeDidChange()
     } else {
-      #if os(macOS)
-        let parent = unsafe superview
-      #else
-        let parent = superview
-      #endif
-      (parent as? NativeLayoutView)?.invalidateMeasurement()
+      (parentView as? NativeLayoutView)?.invalidateMeasurement()
     }
   }
 
@@ -224,6 +249,19 @@ extension NativeView {
       super.viewDidMoveToWindow()
       attachmentDidChange?(unsafe window != nil)
     }
+    open override func viewDidChangeEffectiveAppearance() {
+      super.viewDidChangeEffectiveAppearance()
+      appearanceHandler?()
+    }
+    open override func hitTest(_ point: NSPoint) -> NSView? {
+      switch hitTestBehavior {
+      case .normal: return super.hitTest(point)
+      case .ignoreAll: return nil
+      case .passThroughBackground:
+        let hit = super.hitTest(point)
+        return hit === self ? nil : hit
+      }
+    }
   #else
     open override func layoutSubviews() {
       super.layoutSubviews()
@@ -235,6 +273,15 @@ extension NativeView {
     open override func didMoveToWindow() {
       super.didMoveToWindow()
       attachmentDidChange?(window != nil)
+    }
+    open override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+      switch hitTestBehavior {
+      case .normal: return super.hitTest(point, with: event)
+      case .ignoreAll: return nil
+      case .passThroughBackground:
+        let hit = super.hitTest(point, with: event)
+        return hit === self ? nil : hit
+      }
     }
   #endif
 }

@@ -446,86 +446,64 @@ mod tests {
     use crate::http::TransportError;
 
     #[test]
-    fn errors_keep_sources_hide_decoder_detail_and_map_failure_taxonomy() {
-        assert!(
-            !HostedAuthError::MalformedResponse {
-                detail: "hidden".into()
-            }
-            .to_string()
-            .contains("hidden")
-        );
-        let transport = TransportError::Cancelled;
-        assert_eq!(
-            HostedAuthError::Transport(transport.clone())
-                .source()
-                .map(ToString::to_string),
-            Some(transport.to_string())
-        );
-        let store = SecureStoreError::Unavailable {
+    fn errors_keep_sources_hide_detail_and_map_taxonomy() {
+        use AuthFailure as F;
+        use HostedAuthError as H;
+        use OidcError as O;
+
+        let mal = H::MalformedResponse {
+            detail: "hidden".into(),
+        };
+        assert!(!mal.to_string().contains("hidden"));
+        let tr = TransportError::Cancelled;
+        let st = SecureStoreError::Unavailable {
             message: "locked".into(),
         };
         assert_eq!(
-            HostedAuthError::Store(store.clone())
-                .source()
-                .map(ToString::to_string),
-            Some(store.to_string())
+            H::Transport(tr.clone()).source().map(ToString::to_string),
+            Some(tr.to_string())
         );
-        let network = OidcError::Network {
+        assert_eq!(
+            H::Store(st.clone()).source().map(ToString::to_string),
+            Some(st.to_string())
+        );
+        let net = O::Network {
             host: "h".into(),
-            cause: NetworkCause::Transport(transport.clone()),
+            cause: NetworkCause::Transport(tr.clone()),
         };
-        assert_eq!(
-            network.source().map(ToString::to_string),
-            Some(transport.to_string())
-        );
-        assert!(OidcError::Cancelled.source().is_none());
+        assert_eq!(net.source().map(ToString::to_string), Some(tr.to_string()));
+        assert!(O::Cancelled.source().is_none());
 
-        let host = "h".to_owned();
-        assert_eq!(
-            OidcError::GrantExpired { host: host.clone() }.failure(),
-            AuthFailure::Expired
-        );
-        assert_eq!(
-            OidcError::GrantRejected { host: host.clone() }.failure(),
-            AuthFailure::EndedByServer
-        );
-        assert_eq!(
-            OidcError::NoStoredGrant { host: host.clone() }.failure(),
-            AuthFailure::SignInRequired
-        );
-        assert_eq!(
-            OidcError::SignInRefused {
-                host: host.clone(),
-                description: Some("denied".into())
-            }
-            .failure(),
-            AuthFailure::Refused {
-                reason: Some("denied".into())
-            }
-        );
-        assert_eq!(
-            OidcError::Network {
-                host,
-                cause: NetworkCause::Status(500)
-            }
-            .failure(),
-            AuthFailure::Transport
-        );
-        assert_eq!(
-            HostedAuthError::IdentityMismatch.failure(),
-            AuthFailure::EndedByServer
-        );
-        assert_eq!(
-            HostedAuthError::Unauthorized { reason: None }.failure(),
-            AuthFailure::SignInRequired
-        );
-        assert_eq!(
-            HostedAuthError::CredentialExpired.failure(),
-            AuthFailure::Expired
-        );
-        assert_eq!(
-            HostedAuthError::Transport(TransportError::Cancelled).failure(),
-            AuthFailure::Transport
-        );
+        let h = "h".to_owned();
+        let refused = O::SignInRefused {
+            host: h.clone(),
+            description: Some("denied".into()),
+        };
+        let net500 = O::Network {
+            host: h.clone(),
+            cause: NetworkCause::Status(500),
+        };
+        for (err, want) in [
+            (O::GrantExpired { host: h.clone() }, F::Expired),
+            (O::GrantRejected { host: h.clone() }, F::EndedByServer),
+            (O::NoStoredGrant { host: h }, F::SignInRequired),
+            (
+                refused,
+                F::Refused {
+                    reason: Some("denied".into()),
+                },
+            ),
+            (net500, F::Transport),
+        ] {
+            assert_eq!(err.failure(), want);
+        }
+        for (err, want) in [
+            (H::IdentityMismatch, F::EndedByServer),
+            (H::Unauthorized { reason: None }, F::SignInRequired),
+            (H::CredentialExpired, F::Expired),
+            (H::Transport(TransportError::Cancelled), F::Transport),
+        ] {
+            assert_eq!(err.failure(), want);
+        }
     }
 }

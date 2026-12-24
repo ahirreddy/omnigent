@@ -1,226 +1,182 @@
 //! Queued messages: held composer files, lost-ack recovery, native submission modes, and reviewed
 //! retries.
 
-use futures::executor::block_on;
 use omnigent_protocol::FromWire;
 use omnigent_protocol::events::ServerStreamEvent;
 use serde_json::{Value, json};
 
 use super::events::SendPayload;
 use super::test_support::{
-    Reply, RouteTransport, TOKEN, body_json, core as make_core, lines_after_connect, live,
+    RouteTransport, TOKEN, body_json, core as make_core, json_str, lines_after_connect, live, run,
     still_pending,
 };
-use super::{SessionError, lock};
-use crate::attachments::{DraftError, DraftKey, UploadFile};
+use super::{ClientCore, SessionError as E, lock};
+use crate::attachments::{DraftError, DraftItemId, DraftKey, HoldId, UploadFile};
 use crate::auth::SecretString;
 use crate::auth::endpoint::ServerEndpoint;
 use crate::ledger::SubmissionOutcome;
 
+type Core = ClientCore<RouteTransport>;
+
+const SESS: &str = "/v1/sessions/conv_a";
+const ITEMS: &str = "/v1/sessions/conv_a/items";
 const UPLOAD: &str = "/v1/sessions/conv_a/resources/files";
-const EVENT_ROUTE: &str = "/v1/sessions/conv_a/events";
-const FIRST_SEND_ID: &str = "00000000000000ab0000000000000000";
-const HARNESS_RECEIPT: &str = r#"{"queued":true,"acknowledged_by":"harness"}"#;
+const EV: &str = "/v1/sessions/conv_a/events";
+const ROW: &str = r#"{"id":"conv_a","status":"idle","created_at":1,"permission_level":4}"#;
+const FIRST_ID: &str = "00000000000000ab0000000000000000";
+const HARNESS_ACK: &str = r#"{"queued":true,"acknowledged_by":"harness"}"#;
 
 fn transport() -> RouteTransport {
-    let transport = RouteTransport::local();
-    transport.ok(EVENT_ROUTE, r#"{"queued":true}"#).respond(
-        Some("POST"),
-        UPLOAD,
-        None,
-        Reply::json(201, r#"{"id":"file_1","session_id":"conv_a"}"#),
-    );
-    transport
+    let t = RouteTransport::local();
+    let f1 = r#"{"id":"file_1","session_id":"conv_a"}"#;
+    t.ok(EV, r#"{"queued":true}"#).on("POST", UPLOAD, 201, f1);
+    t
 }
-
 fn file(name: &str) -> UploadFile {
     UploadFile::new(name, Some("text/plain"), b"notes".to_vec()).unwrap()
 }
-
-#[test]
-fn queued_message_holds_restores_and_sends_files_preserving_draft() {
-    let core = live(transport());
-    assert_eq!(core.hold_attachments("conv_a"), Ok(None));
-    let item = core.add_attachment("conv_a", file("plan.txt")).unwrap();
-    assert_eq!(
-        core.hold_attachments("conv_a"),
-        Err(SessionError::Draft(DraftError::NotReady))
-    );
-    block_on(core.upload_attachment("conv_a", item, "boundary")).unwrap();
-
-    let (hold, _) = core.hold_attachments("conv_a").unwrap().unwrap();
-    core.restore_held_attachments("conv_a", hold).unwrap();
-    let (hold, staged) = core.hold_attachments("conv_a").unwrap().unwrap();
-    assert!(staged.len() == 1 && !core.attachment_draft("conv_a").unwrap().has_attachments());
-    let later = core.add_attachment("conv_a", file("later.txt")).unwrap();
-    core.update_composer("conv_a", "still typing").unwrap();
-
-    let sent = block_on(core.send_queued_message(
-        "conv_a",
-        "then this",
-        Some(hold),
-        None,
-        &["src/lib.rs".into()],
-    ))
-    .unwrap();
-    assert_eq!(sent.draft, "still typing");
-    assert_eq!(
-        lines_after_connect(&core),
-        [format!("POST {UPLOAD}"), format!("POST {EVENT_ROUTE}")]
-    );
-    assert_eq!(
-        body_json(core.transport().writes().last().unwrap())["data"]["content"],
-        json!([{"type": "input_file", "file_id": "file_1", "filename": "plan.txt"}, {"type": "input_text", "text": "[Attached: src/lib.rs]\n\nthen this"}])
-    );
-    assert_eq!(
-        core.discard_held_attachments("conv_a", hold),
-        Err(SessionError::Draft(DraftError::UnknownItem))
-    );
-
-    block_on(core.upload_attachment("conv_a", later, "boundary")).unwrap();
-    let (files_only, _) = core.hold_attachments("conv_a").unwrap().unwrap();
-    block_on(core.send_queued_message("conv_a", "", Some(files_only), None, &[])).unwrap();
-    assert_eq!(
-        body_json(core.transport().writes().last().unwrap())["data"]["content"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    assert_eq!(
-        block_on(core.send_queued_message("conv_a", " ", None, None, &[])),
-        Err(SessionError::EmptyMessage)
-    );
+fn up(c: &Core, name: &str) -> DraftItemId {
+    let id = c.add_attachment("conv_a", file(name)).unwrap();
+    run(c.upload_attachment("conv_a", id, "boundary")).unwrap();
+    id
 }
-
-#[test]
-fn held_send_failure_to_capture_leaves_nothing_in_flight() {
-    let core = live(transport());
-    let item = core.add_attachment("conv_a", file("plan.txt")).unwrap();
-    block_on(core.upload_attachment("conv_a", item, "boundary")).unwrap();
-    let (hold, _) = core.hold_attachments("conv_a").unwrap().unwrap();
-    let writes_before = core.transport().writes().len();
-    let stuck = {
-        let mut state = lock(&core.state);
-        let key = DraftKey::new(state.scope().unwrap(), "conv_a");
-        state.drafts.begin_submission(&key).unwrap()
-    };
-    assert_eq!(
-        block_on(core.send_queued_message("conv_a", "then", Some(hold), None, &[])),
-        Err(SessionError::Draft(DraftError::NotReady))
-    );
-    assert_eq!(core.transport().writes().len(), writes_before);
-    lock(&core.state)
-        .drafts
-        .finish_submission(&stuck, SubmissionOutcome::Rejected)
-        .unwrap();
-    block_on(core.send_queued_message("conv_a", "then", Some(hold), None, &[])).unwrap();
-    assert_eq!(core.transport().writes().len(), writes_before + 1);
+fn hold_new(c: &Core, name: &str) -> (DraftItemId, HoldId) {
+    let id = up(c, name);
+    (id, c.hold_attachments("conv_a").unwrap().unwrap().0)
 }
-
-#[test]
-fn lost_ack_recovers_exact_history_pending_or_stream_receipt() {
-    let pending_id = "pending_d5e557684f805598a99f791edaa2d87f";
-    for mode in ["message", "terminal", "queued"] {
-        let queued = mode == "queued";
-        let t = RouteTransport::local();
-        let mut snap = json!({"id":"conv_a","status":"idle","created_at":1,"permission_level":4});
-        let items = if queued {
-            snap["pending_inputs"] = json!([{"pending_id": pending_id, "content": "hello"}]);
-            json!([])
-        } else if mode == "terminal" {
-            json!([{"id":"native-record","type":"terminal_command","data":{"kind":"input","input":"hello","submission":{"pending_id":pending_id}}}])
-        } else {
-            json!([{"id":"native-record","type":"message","data":{"role":"user","content":"hello","input_stable_id":FIRST_SEND_ID}}])
-        };
-        t.ok(EVENT_ROUTE, "truncated")
-            .ok("/v1/sessions/conv_a", snap.to_string())
-            .ok(
-                "/v1/sessions/conv_a/items",
-                json!({"data": items, "has_more": false}).to_string(),
-            );
-        let core = live(t).with_submission_seed(0xab);
-        let sent = block_on(core.send_message("conv_a", "hello")).unwrap();
-        assert_eq!(
-            (
-                sent.submission.queued,
-                sent.submission.pending_id.as_deref(),
-                sent.submission.item_id.as_deref()
-            ),
-            (
-                queued,
-                queued.then_some(pending_id),
-                (!queued).then_some("native-record")
-            )
-        );
-        assert!(!core.is_send_blocked("conv_a").unwrap() && core.transport().writes().len() == 1);
-        assert_eq!(
-            body_json(&core.transport().writes()[0])["data"]["stable_id"],
-            FIRST_SEND_ID
-        );
-    }
-
+fn nat(c: &Core, txt: &str, h: Option<HoldId>, ps: &[String], q: bool) -> Result<(), E> {
+    run(c.submit_native_message("conv_a", txt, h, None, ps, q)).map(|_| ())
+}
+fn ev(raw: Value) -> ServerStreamEvent {
+    ServerStreamEvent::from_value(raw).unwrap()
+}
+const fn is_uncertain<T>(r: &Result<T, E>) -> bool {
+    matches!(r, Err(E::DeliveryUncertain { .. }))
+}
+fn trunc_core(snap: &str, items: &str) -> Core {
     let t = RouteTransport::local();
-    t.ok(EVENT_ROUTE, "truncated")
-        .ok("/v1/sessions/conv_a", r#"{"id":"conv_a","status":"idle","created_at":1,"permission_level":4}"#)
-        .ok("/v1/sessions/conv_a/items", r#"{"data":[{"id":"another","type":"message","data":{"role":"user","content":"hello"}}],"has_more":false}"#);
-    let core = live(t).with_submission_seed(0xab);
-    assert!(matches!(
-        block_on(core.send_message("conv_a", "hello")),
-        Err(SessionError::DeliveryUncertain { .. })
-    ));
-    let event = ServerStreamEvent::from_value(json!({"type":"session.input.consumed","data":{"type":"message","item_id":"native-record","cleared_pending_id":pending_id,"data":{"role":"user","content":"hello"}}})).unwrap();
-    core.record_stream_event("conv_b", &event);
-    assert!(!core.confirm_received_send("conv_a"));
-    core.record_stream_event("conv_a", &event);
-    assert!(core.confirm_received_send("conv_a") && !core.confirm_received_send("conv_a"));
+    t.ok(EV, "truncated").ok(SESS, snap).ok(ITEMS, items);
+    live(t).with_submission_seed(0xab)
+}
+fn retry_504() -> Core {
+    let t = transport();
+    t.writable_session("[]").ok(EV, HARNESS_ACK);
+    t.queue("POST", EV, [(504, "{}")]);
+    live(t).with_submission_seed(0xab)
 }
 
 #[test]
-fn identical_shell_commands_settle_only_matching_stable_id() {
-    let earlier = json!({"kind":"input","input":"pwd","submission":{"stable_id":"earlier-send"}});
-    let external = json!({"kind":"input","input":"pwd","submission":{}});
-    let matched = json!({"kind":"input","input":"pwd","submission":{"stable_id":FIRST_SEND_ID}});
-    let cmd = |id: &str, data: &Value| json!({"id": id, "type": "terminal_command", "data": data});
+fn queued_message_holds_restores_sends_and_recovers_failed_capture() {
+    let c = live(transport());
+    let tr = c.transport();
+    let send_q = |txt: &str, h: Option<HoldId>, ps: &[String]| {
+        run(c.send_queued_message("conv_a", txt, h, None, ps))
+    };
+    assert_eq!(c.hold_attachments("conv_a"), Ok(None));
+    let item = c.add_attachment("conv_a", file("plan.txt")).unwrap();
+    assert_eq!(
+        c.hold_attachments("conv_a"),
+        Err(E::Draft(DraftError::NotReady))
+    );
+    run(c.upload_attachment("conv_a", item, "boundary")).unwrap();
+    let (hold, _) = c.hold_attachments("conv_a").unwrap().unwrap();
+    c.restore_held_attachments("conv_a", hold).unwrap();
+    let (hold, staged) = c.hold_attachments("conv_a").unwrap().unwrap();
+    assert!(staged.len() == 1 && !c.attachment_draft("conv_a").unwrap().has_attachments());
+    let later = c.add_attachment("conv_a", file("later.txt")).unwrap();
+    c.update_composer("conv_a", "still typing").unwrap();
+    let sent = send_q("then this", Some(hold), &["src/lib.rs".into()]).unwrap();
+    assert_eq!(sent.draft, "still typing");
+    let expected = [format!("POST {UPLOAD}"), format!("POST {EV}")];
+    assert_eq!(lines_after_connect(&c), expected);
+    let want = r#"[{"type":"input_file","file_id":"file_1","filename":"plan.txt"},{"type":"input_text","text":"[Attached: src/lib.rs]\n\nthen this"}]"#;
+    assert_eq!(tr.last_body()["data"]["content"], json_str(want));
+    let unknown = Err(E::Draft(DraftError::UnknownItem));
+    assert_eq!(c.discard_held_attachments("conv_a", hold), unknown);
+    run(c.upload_attachment("conv_a", later, "boundary")).unwrap();
+    let (files_only, _) = c.hold_attachments("conv_a").unwrap().unwrap();
+    send_q("", Some(files_only), &[]).unwrap();
+    assert_eq!(
+        tr.last_body()["data"]["content"].as_array().map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(send_q(" ", None, &[]), Err(E::EmptyMessage));
+    let c = live(transport());
+    let (_, hold) = hold_new(&c, "plan.txt");
+    let before = c.transport().writes().len();
+    let stuck = {
+        let mut s = lock(&c.state);
+        let key = DraftKey::new(s.scope().unwrap(), "conv_a");
+        s.drafts.begin_submission(&key).unwrap()
+    };
+    let send_q = || run(c.send_queued_message("conv_a", "then", Some(hold), None, &[]));
+    assert!(
+        send_q() == Err(E::Draft(DraftError::NotReady)) && c.transport().writes().len() == before
+    );
+    let rej = SubmissionOutcome::Rejected;
+    lock(&c.state)
+        .drafts
+        .finish_submission(&stuck, rej)
+        .unwrap();
+    send_q().unwrap();
+    assert_eq!(c.transport().writes().len(), before + 1);
+}
 
+#[test]
+fn lost_ack_and_identical_shell_commands_recover_by_stable_id() {
+    let pid = "pending_d5e557684f805598a99f791edaa2d87f";
+    let m_it = r#"[{"id":"native-record","type":"message","data":{"role":"user","content":"hello","input_stable_id":"00000000000000ab0000000000000000"}}]"#;
+    let t_it = r#"[{"id":"native-record","type":"terminal_command","data":{"kind":"input","input":"hello","submission":{"pending_id":"pending_d5e557684f805598a99f791edaa2d87f"}}}]"#;
+    let q_row = r#"{"id":"conv_a","status":"idle","created_at":1,"permission_level":4,"pending_inputs":[{"pending_id":"pending_d5e557684f805598a99f791edaa2d87f","content":"hello"}]}"#;
+    let cases = [(ROW, m_it, false), (ROW, t_it, false), (q_row, "[]", true)];
+    for (snap, items, queued) in cases {
+        let body = format!(r#"{{"data":{items},"has_more":false}}"#);
+        let c = trunc_core(snap, &body);
+        let s = run(c.send_message("conv_a", "hello")).unwrap().submission;
+        assert!(s.queued == queued && s.pending_id.as_deref() == queued.then_some(pid));
+        assert_eq!(s.item_id.as_deref(), (!queued).then_some("native-record"));
+        assert!(!c.is_send_blocked("conv_a").unwrap() && c.transport().writes().len() == 1);
+        assert_eq!(c.transport().last_body()["data"]["stable_id"], FIRST_ID);
+    }
+    let other_it = r#"{"data":[{"id":"another","type":"message","data":{"role":"user","content":"hello"}}],"has_more":false}"#;
+    let c = trunc_core(ROW, other_it);
+    assert!(is_uncertain(&run(c.send_message("conv_a", "hello"))));
+    let raw_c = r#"{"type":"session.input.consumed","data":{"type":"message","item_id":"native-record","cleared_pending_id":"pending_d5e557684f805598a99f791edaa2d87f","data":{"role":"user","content":"hello"}}}"#;
+    let consumed = ev(json_str(raw_c));
+    c.record_stream_event("conv_b", &consumed);
+    assert!(!c.confirm_received_send("conv_a"));
+    c.record_stream_event("conv_a", &consumed);
+    assert!(c.confirm_received_send("conv_a") && !c.confirm_received_send("conv_a"));
+    let earlier =
+        json_str(r#"{"kind":"input","input":"pwd","submission":{"stable_id":"earlier-send"}}"#);
+    let ext = json_str(r#"{"kind":"input","input":"pwd","submission":{}}"#);
+    let matched = json_str(
+        r#"{"kind":"input","input":"pwd","submission":{"stable_id":"00000000000000ab0000000000000000"}}"#,
+    );
+    let cmd = |id: &str, data: &Value| json!({"id": id, "type": "terminal_command", "data": data});
+    let seq = [
+        ("previous", &earlier),
+        ("manual", &ext),
+        ("current", &matched),
+    ];
     for during_reconnect in [true, false] {
-        let mut history = vec![cmd("previous", &earlier), cmd("manual", &external)];
+        let mut hist = vec![cmd("previous", &earlier), cmd("manual", &ext)];
         if during_reconnect {
-            history.push(cmd("current", &matched));
+            hist.push(cmd("current", &matched));
         }
-        let t = RouteTransport::local();
-        t.ok(EVENT_ROUTE, "truncated")
-            .ok(
-                "/v1/sessions/conv_a",
-                r#"{"id":"conv_a","status":"idle","created_at":1,"permission_level":4}"#,
-            )
-            .ok(
-                "/v1/sessions/conv_a/items",
-                json!({"data": history, "has_more": false}).to_string(),
-            );
-        let core = live(t).with_submission_seed(0xab);
-        let result = block_on(core.send_message("conv_a", "!pwd"));
+        let c = trunc_core(ROW, &json!({"data": hist, "has_more": false}).to_string());
+        let res = run(c.send_message("conv_a", "!pwd"));
         if during_reconnect {
-            assert_eq!(
-                result.unwrap().submission.item_id.as_deref(),
-                Some("current")
-            );
+            assert_eq!(res.unwrap().submission.item_id.as_deref(), Some("current"));
         } else {
-            assert!(matches!(
-                result,
-                Err(SessionError::DeliveryUncertain { .. })
-            ));
-            for (id, data) in [
-                ("previous", &earlier),
-                ("manual", &external),
-                ("current", &matched),
-            ] {
-                let event = ServerStreamEvent::from_value(json!({"type":"session.input.consumed","data":{"type":"terminal_command","item_id":id,"data":data}})).unwrap();
-                core.record_stream_event("conv_a", &event);
-                assert_eq!(core.confirm_received_send("conv_a"), id == "current");
+            assert!(is_uncertain(&res));
+            for (id, data) in seq {
+                let raw = json!({"type":"session.input.consumed","data":{"type":"terminal_command","item_id":id,"data":data}});
+                c.record_stream_event("conv_a", &ev(raw));
+                assert_eq!(c.confirm_received_send("conv_a"), id == "current");
             }
         }
-        assert!(!core.is_send_blocked("conv_a").unwrap() && core.transport().writes().len() == 1);
+        assert!(!c.is_send_blocked("conv_a").unwrap() && c.transport().writes().len() == 1);
     }
 }
 
@@ -230,221 +186,114 @@ fn native_submission_modes_handle_concurrency_lagging_info_and_errors() {
     const NEW: &str = r#"{"single_user":true,"accounts_enabled":false,"session_event_types":["queue_message","steer_message"]}"#;
     const A: &str = "/v1/sessions/conv_a/native_submission_modes";
     const B: &str = "/v1/sessions/conv_b/native_submission_modes";
-
     let t = transport();
-    t.ok("/v1/info", NEW)
-        .ok(A, r#"{"acknowledged_by":"harness","modes":["steer"]}"#)
-        .ok(B, r#"{"acknowledged_by":"harness","modes":["queue"]}"#);
-    let core = live(t);
-    let gate = core.transport().gate("GET", A);
-    let mut first = Box::pin(core.native_submission_modes("conv_a"));
-    assert!(still_pending(first.as_mut()));
-    assert_eq!(
-        block_on(core.native_submission_modes("conv_b")),
-        Ok((true, false))
-    );
+    t.ok("/v1/info", NEW);
+    t.ok(A, r#"{"acknowledged_by":"harness","modes":["steer"]}"#);
+    t.ok(B, r#"{"acknowledged_by":"harness","modes":["queue"]}"#);
+    let c = live(t);
+    let tr = c.transport();
+    let modes = |id| run(c.native_submission_modes(id));
+    let gate = tr.gate("GET", A);
+    let mut first = Box::pin(c.native_submission_modes("conv_a"));
+    assert!(still_pending(first.as_mut()) && modes("conv_b") == Ok((true, false)));
     gate.open();
-    assert_eq!(block_on(first), Ok((false, true)));
-    assert_eq!(
-        lines_after_connect(&core),
-        [format!("GET {A}"), format!("GET {B}")]
-    );
-
-    let info_gate = core.transport().gate("GET", "/v1/info");
-    let mut stale = Box::pin(core.server_pages());
+    assert_eq!(run(first), Ok((false, true)));
+    let want_lines = [format!("GET {A}"), format!("GET {B}")];
+    assert_eq!(lines_after_connect(&c), want_lines);
+    let info_gate = tr.gate("GET", "/v1/info");
+    let mut stale = Box::pin(c.server_pages());
     assert!(still_pending(stale.as_mut()));
-    core.transport().ok("/v1/info", NEW);
-    let mut current = Box::pin(core.server_pages());
-    assert!(still_pending(current.as_mut()));
+    tr.ok("/v1/info", NEW);
+    let mut cur = Box::pin(c.server_pages());
+    assert!(still_pending(cur.as_mut()));
     info_gate.open();
-    block_on(current).unwrap();
-    block_on(stale).unwrap();
-    core.transport().ok("/v1/info", OLD);
-    block_on(core.reconnect()).unwrap();
-    assert_eq!(
-        block_on(core.native_submission_modes("conv_a")),
-        Ok((false, true))
-    );
-
-    core.transport().enqueue(
-        "GET",
-        A,
-        vec![
-            Reply::json(503, "{}"),
-            Reply::json(404, "{}"),
-            Reply::json(200, r#"{"modes":["queue","steer"]}"#),
-        ],
-    );
-    assert!(block_on(core.native_submission_modes("conv_a")).is_err());
-    assert_eq!(
-        block_on(core.native_submission_modes("conv_a")),
-        Ok((false, false))
-    );
-    assert_eq!(
-        block_on(core.native_submission_modes("conv_a")),
-        Ok((false, false))
-    );
-    core.disconnect();
-    assert_eq!(
-        block_on(core.native_submission_modes("conv_a")),
-        Err(SessionError::NotConnected)
-    );
+    run(cur).unwrap();
+    run(stale).unwrap();
+    tr.ok("/v1/info", OLD);
+    run(c.reconnect()).unwrap();
+    assert_eq!(modes("conv_a"), Ok((false, true)));
+    let m = r#"{"modes":["queue","steer"]}"#;
+    tr.queue("GET", A, [(503, "{}"), (404, "{}"), (200, m)]);
+    assert!(modes("conv_a").is_err());
+    assert!(modes("conv_a") == Ok((false, false)) && modes("conv_a") == Ok((false, false)));
+    c.disconnect();
+    assert_eq!(modes("conv_a"), Err(E::NotConnected));
 }
 
 #[test]
-fn native_message_preserves_ordering_and_requires_harness_receipt() {
+fn native_message_ordering_receipts_and_reviewed_retries() {
     let t = transport();
-    t.ok(EVENT_ROUTE, HARNESS_RECEIPT);
-    let core = live(t);
-    for (queue_after_turn, kind) in [(true, "queue_message"), (false, "steer_message")] {
-        let item = core.add_attachment("conv_a", file("plan.txt")).unwrap();
-        block_on(core.upload_attachment("conv_a", item, "boundary")).unwrap();
-        let (hold, _) = core.hold_attachments("conv_a").unwrap().unwrap();
-        block_on(core.submit_native_message(
-            "conv_a",
-            "follow up",
-            Some(hold),
-            None,
-            &["README.md".into()],
-            queue_after_turn,
-        ))
-        .unwrap();
-        let body = body_json(core.transport().writes().last().unwrap());
-        assert_eq!(
-            (
-                body["type"].as_str(),
-                body["data"]["content"][0]["file_id"].as_str()
-            ),
-            (Some(kind), Some("file_1"))
-        );
-        assert_eq!(
-            body["data"]["content"][1]["text"],
-            "[Attached: README.md]\n\nfollow up"
-        );
+    t.ok(EV, HARNESS_ACK);
+    let c = live(t);
+    for (q_after, kind) in [(true, "queue_message"), (false, "steer_message")] {
+        let (_, hold) = hold_new(&c, "plan.txt");
+        nat(&c, "follow up", Some(hold), &["README.md".into()], q_after).unwrap();
+        let b = c.transport().last_body();
+        assert!(b["type"] == kind && b["data"]["content"][0]["file_id"] == "file_1");
+        let t1 = &b["data"]["content"][1]["text"];
+        assert_eq!(t1, "[Attached: README.md]\n\nfollow up");
     }
-
-    for receipt in [
+    let bad = [
         r#"{"queued":true}"#,
         r#"{"queued":true,"acknowledged_by":"runner"}"#,
         r#"{"queued":false,"acknowledged_by":"harness"}"#,
-    ] {
+    ];
+    for receipt in bad {
         let t = transport();
-        t.ok(EVENT_ROUTE, receipt);
-        let core = live(t);
-        assert!(matches!(
-            block_on(core.submit_native_message("conv_a", "draft", None, None, &[], true)),
-            Err(SessionError::DeliveryUncertain { .. })
-        ));
-        assert!(core.is_send_blocked("conv_a").unwrap() && core.transport().writes().len() == 1);
+        t.ok(EV, receipt);
+        let c = live(t);
+        assert!(is_uncertain(&nat(&c, "draft", None, &[], true)));
+        assert!(c.is_send_blocked("conv_a").unwrap() && c.transport().writes().len() == 1);
     }
-}
-
-#[test]
-fn reviewed_native_retry_reuses_id_and_settles_on_late_consumed() {
-    let t = transport();
-    t.writable_session("[]")
-        .ok(EVENT_ROUTE, HARNESS_RECEIPT)
-        .enqueue("POST", EVENT_ROUTE, vec![Reply::json(504, "{}")]);
-    let core = live(t).with_submission_seed(0xab);
-    assert!(matches!(
-        block_on(core.submit_native_message("conv_a", "follow up", None, None, &[], true)),
-        Err(SessionError::DeliveryUncertain { .. })
-    ));
-    assert_eq!(core.acknowledge_uncertain_send("conv_a"), Ok(true));
-    core.set_live_session("conv_a", false);
-    assert_eq!(
-        block_on(core.send_message("conv_a", "follow up")),
-        Err(SessionError::StreamNotReady)
-    );
-    core.set_live_session("conv_a", true);
-    assert!(
-        block_on(core.send_message("conv_a", "follow up"))
-            .unwrap()
-            .submission
-            .queued
-    );
-    block_on(core.submit_native_message("conv_a", "follow up", None, None, &[], true)).unwrap();
-    let bodies = core.transport().write_bodies();
-    assert_eq!(
-        (
-            bodies.len(),
-            bodies[0]["type"].as_str(),
-            bodies[0]["data"]["stable_id"].as_str()
-        ),
-        (3, Some("queue_message"), Some(FIRST_SEND_ID))
-    );
-    assert_eq!(bodies[0], bodies[1]);
-    assert_ne!(
-        bodies[1]["data"]["stable_id"],
-        bodies[2]["data"]["stable_id"]
-    );
-
-    let t = transport();
-    t.writable_session("[]")
-        .ok(EVENT_ROUTE, HARNESS_RECEIPT)
-        .ok("/v1/sessions/conv_a", r#"{"id":"conv_a","status":"idle","created_at":1,"permission_level":4,"pending_inputs":[{"pending_id":"pending_d5e557684f805598a99f791edaa2d87f","content":"hello"}]}"#)
-        .enqueue("POST", EVENT_ROUTE, vec![Reply::json(504, "{}")]);
-    let core = live(t).with_submission_seed(0xab);
-    assert!(
-        block_on(core.submit_native_message("conv_a", "hello", None, None, &[], true)).is_err()
-    );
-    assert_eq!(core.acknowledge_uncertain_send("conv_a"), Ok(true));
-    let event = ServerStreamEvent::from_value(json!({"type":"session.input.consumed","data":{"type":"message","item_id":"observed","data":{"role":"user","content":"hello","input_stable_id":FIRST_SEND_ID}}})).unwrap();
-    core.record_stream_event("conv_a", &event);
-    assert_eq!(
-        block_on(core.send_message("conv_a", "hello"))
-            .unwrap()
-            .submission
-            .item_id
-            .as_deref(),
-        Some("observed")
-    );
-    assert_eq!(core.transport().writes().len(), 1);
+    let c = retry_504();
+    let send = |m| run(c.send_message("conv_a", m));
+    assert!(is_uncertain(&nat(&c, "follow up", None, &[], true)));
+    assert_eq!(c.acknowledge_uncertain_send("conv_a"), Ok(true));
+    c.set_live_session("conv_a", false);
+    assert_eq!(send("follow up"), Err(E::StreamNotReady));
+    c.set_live_session("conv_a", true);
+    assert!(send("follow up").unwrap().submission.queued);
+    nat(&c, "follow up", None, &[], true).unwrap();
+    let b = c.transport().write_bodies();
+    assert!(b.len() == 3 && b[0] == b[1] && b[0]["type"] == "queue_message");
+    assert_eq!(b[0]["data"]["stable_id"], FIRST_ID);
+    assert_ne!(b[1]["data"]["stable_id"], b[2]["data"]["stable_id"]);
+    let c = retry_504();
+    let pending = r#"{"id":"conv_a","status":"idle","created_at":1,"permission_level":4,"pending_inputs":[{"pending_id":"pending_d5e557684f805598a99f791edaa2d87f","content":"hello"}]}"#;
+    c.transport().ok(SESS, pending);
+    assert!(nat(&c, "hello", None, &[], true).is_err());
+    assert_eq!(c.acknowledge_uncertain_send("conv_a"), Ok(true));
+    let raw = r#"{"type":"session.input.consumed","data":{"type":"message","item_id":"observed","data":{"role":"user","content":"hello","input_stable_id":"00000000000000ab0000000000000000"}}}"#;
+    c.record_stream_event("conv_a", &ev(json_str(raw)));
+    let s = run(c.send_message("conv_a", "hello")).unwrap().submission;
+    assert!(s.item_id.as_deref() == Some("observed") && c.transport().writes().len() == 1);
 }
 
 #[test]
 fn reviewed_native_retry_drops_identity_on_edit() {
     for edit in ["unchanged", "text", "path", "file"] {
-        let t = transport();
-        t.writable_session("[]")
-            .ok(EVENT_ROUTE, HARNESS_RECEIPT)
-            .enqueue("POST", EVENT_ROUTE, vec![Reply::json(504, "{}")]);
-        let core = live(t).with_submission_seed(0xab);
-        let staged = core.add_attachment("conv_a", file("notes.txt")).unwrap();
-        block_on(core.upload_attachment("conv_a", staged, "boundary")).unwrap();
-        let (hold, _) = core.hold_attachments("conv_a").unwrap().unwrap();
+        let c = retry_504();
+        let (staged, hold) = hold_new(&c, "notes.txt");
         let paths = ["README.md".to_owned()];
-        assert!(
-            block_on(core.submit_native_message("conv_a", "draft", Some(hold), None, &paths, true))
-                .is_err()
-        );
-        assert_eq!(core.acknowledge_uncertain_send("conv_a"), Ok(true));
-        core.restore_held_attachments("conv_a", hold).unwrap();
+        assert!(nat(&c, "draft", Some(hold), &paths, true).is_err());
+        assert_eq!(c.acknowledge_uncertain_send("conv_a"), Ok(true));
+        c.restore_held_attachments("conv_a", hold).unwrap();
         if edit == "file" {
-            core.remove_attachment("conv_a", staged).unwrap();
-            core.transport().respond(
-                Some("POST"),
-                UPLOAD,
-                None,
-                Reply::json(201, r#"{"id":"file_2","session_id":"conv_a"}"#),
-            );
-            let replaced = core.add_attachment("conv_a", file("notes.txt")).unwrap();
-            block_on(core.upload_attachment("conv_a", replaced, "boundary")).unwrap();
+            c.remove_attachment("conv_a", staged).unwrap();
+            let f2 = r#"{"id":"file_2","session_id":"conv_a"}"#;
+            c.transport().on("POST", UPLOAD, 201, f2);
+            up(&c, "notes.txt");
         }
         let text = if edit == "text" { "edited" } else { "draft" };
-        let next_paths = if edit == "path" {
-            ["LICENSE".to_owned()]
+        let path = if edit == "path" {
+            "LICENSE"
         } else {
-            paths
+            "README.md"
         };
-        block_on(core.send_message_mentioning("conv_a", text, None, &next_paths)).unwrap();
-        let posts: Vec<_> = core
-            .transport()
-            .writes()
-            .iter()
-            .filter(|p| p.url.ends_with(EVENT_ROUTE))
-            .map(body_json)
-            .collect();
+        run(c.send_message_mentioning("conv_a", text, None, &[path.into()])).unwrap();
+        let writes = c.transport().writes();
+        let ev_post = |p: &crate::http::HttpRequest| p.url.ends_with(EV).then(|| body_json(p));
+        let posts: Vec<_> = writes.iter().filter_map(ev_post).collect();
         if edit == "unchanged" {
             assert_eq!(posts[0], posts[1]);
         } else {
@@ -455,90 +304,56 @@ fn reviewed_native_retry_drops_identity_on_edit() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines, reason = "consolidated scenario test")]
 fn reviewed_native_retry_connection_scope_and_legacy_queue() {
     let t = RouteTransport::with_prefix("", false);
-    t.writable_session("[]")
-        .ok(EVENT_ROUTE, HARNESS_RECEIPT)
-        .ok("/v1/sessions/conv_b/events", HARNESS_RECEIPT)
-        .enqueue("POST", EVENT_ROUTE, vec![Reply::json(504, "{}")]);
-    let core = make_core(t).with_submission_seed(0xab);
+    t.writable_session("[]").ok(EV, HARNESS_ACK);
+    t.ok("/v1/sessions/conv_b/events", HARNESS_ACK);
+    t.queue("POST", EV, [(504, "{}")]);
+    let c = make_core(t).with_submission_seed(0xab);
     let connect = |url, user| {
-        core.disconnect();
-        core.transport().ok(
-            "/v1/me",
-            json!({"user_id": user, "is_admin": true}).to_string(),
-        );
-        block_on(core.connect(
-            ServerEndpoint::new(url).unwrap(),
-            Some(SecretString::new(TOKEN)),
-            None,
-        ))
-        .unwrap();
-        core.set_live_session("conv_a", true);
-        core.set_live_session("conv_b", true);
+        c.disconnect();
+        let me = format!(r#"{{"user_id":"{user}","is_admin":true}}"#);
+        c.transport().ok("/v1/me", me);
+        let ep = ServerEndpoint::new(url).unwrap();
+        run(c.connect(ep, Some(SecretString::new(TOKEN)), None)).unwrap();
+        c.set_live_session("conv_a", true);
+        c.set_live_session("conv_b", true);
     };
     connect("https://one.example", "first");
-    assert!(
-        block_on(core.submit_native_message("conv_a", "same", None, None, &[], false)).is_err()
-    );
-    assert_eq!(core.acknowledge_uncertain_send("conv_a"), Ok(true));
-    block_on(core.send_message("conv_b", "same")).unwrap();
-    let previous_epoch = lock(&core.state).epoch;
+    assert!(nat(&c, "same", None, &[], false).is_err());
+    assert_eq!(c.acknowledge_uncertain_send("conv_a"), Ok(true));
+    run(c.send_message("conv_b", "same")).unwrap();
+    let prev = lock(&c.state).epoch;
     connect("https://one.example", "second");
-    assert_eq!(
-        block_on(core.post_message(
-            "conv_a",
-            "same",
-            &SendPayload::NativeMessage {
-                queue_after_turn: false,
-                preamble: String::new()
-            },
-            &[],
-            true,
-            Some((FIRST_SEND_ID, previous_epoch))
-        )),
-        Err(SessionError::NotConnected)
-    );
-    block_on(core.send_message("conv_a", "same")).unwrap();
-    connect("https://two.example", "first");
-    block_on(core.send_message("conv_a", "same")).unwrap();
-    connect("https://one.example", "first");
-    block_on(core.send_message("conv_a", "same")).unwrap();
-    let bodies = core.transport().write_bodies();
-    assert!(bodies.len() == 5 && bodies[0] == bodies[4]);
-    assert!(
-        bodies[1..4]
-            .iter()
-            .all(|b| b["type"] == "message" && b["data"]["stable_id"] != FIRST_SEND_ID)
-    );
-
+    let native = SendPayload::NativeMessage {
+        queue_after_turn: false,
+        preamble: String::new(),
+    };
+    let stale = run(c.post_message("conv_a", "same", &native, &[], true, Some((FIRST_ID, prev))));
+    assert_eq!(stale, Err(E::NotConnected));
+    let hops = [
+        ("", ""),
+        ("https://two.example", "first"),
+        ("https://one.example", "first"),
+    ];
+    for (url, user) in hops {
+        if !url.is_empty() {
+            connect(url, user);
+        }
+        run(c.send_message("conv_a", "same")).unwrap();
+    }
+    let b = c.transport().write_bodies();
+    let ok = |v: &Value| v["type"] == "message" && v["data"]["stable_id"] != FIRST_ID;
+    assert!(b.len() == 5 && b[0] == b[4] && b[1..4].iter().all(ok));
     let legacy = RouteTransport::local();
-    legacy
-        .respond(
-            Some("GET"),
-            "/v1/sessions/conv_a/native_queue",
-            None,
-            Reply::json(404, "{}"),
-        )
-        .ok(
-            "/v1/sessions/conv_a",
-            r#"{"pending_inputs":[{"pending_id":"p1","content":"follow up"}]}"#,
-        )
-        .ok("/v1/sessions/conv_a/native_queue/stale", "{}");
-    let core = live(legacy);
-    let queue = block_on(core.harness_queue("conv_a")).unwrap().unwrap();
-    assert_eq!(
-        (
-            queue.scope.as_str(),
-            queue.items.len(),
-            queue.items[0].id.as_str(),
-            queue.items[0].action.as_deref()
-        ),
-        ("pending", 1, "p1", None)
-    );
-    assert!(matches!(
-        block_on(core.start_harness_queue("conv_a", "stale")),
-        Err(SessionError::MalformedResponse { .. })
-    ));
+    let pend = r#"{"pending_inputs":[{"pending_id":"p1","content":"follow up"}]}"#;
+    legacy.on("GET", "/v1/sessions/conv_a/native_queue", 404, "{}");
+    legacy.ok(SESS, pend);
+    legacy.ok("/v1/sessions/conv_a/native_queue/stale", "{}");
+    let c = live(legacy);
+    let q = run(c.harness_queue("conv_a")).unwrap().unwrap();
+    assert!(q.scope == "pending" && q.items.len() == 1 && q.items[0].id == "p1");
+    assert_eq!(q.items[0].action, None);
+    let bad = run(c.start_harness_queue("conv_a", "stale"));
+    assert!(matches!(bad, Err(E::MalformedResponse { .. })));
 }

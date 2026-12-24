@@ -287,8 +287,6 @@ public enum WorkspaceSamples {
   }
 }
 
-/// Builds sample diffs in the shape the core produces. Sample data only: real diffs, their
-/// line numbers and side-by-side pairing come from `omnigent_core::workspace::diff`.
 enum SampleDiffs {
   enum Line {
     case context(String)
@@ -405,13 +403,10 @@ enum SampleDiffs {
   }
 }
 
-// MARK: - Sample Data Source
-
 // The protocol requires `async`; this in-memory source never suspends.
 // swiftlint:disable async_without_await
 
-/// An in-memory `WorkspaceDataSource` over `WorkspaceSamples`, for previews, the gallery and
-/// tests. It pages directories, can fail chosen paths, and counts requests.
+/// An in-memory `WorkspaceDataSource` over `WorkspaceSamples`, for previews, the gallery and tests.
 public final class SampleWorkspaceDataSource: WorkspaceDataSource {
   /// Entries per directory page.
   public var pageSize: Int

@@ -7,9 +7,7 @@ public import UserNotifications
   public import OmnigentServices
 #endif
 
-/// The signed-in connections of the app's windows and scenes, by server, so a notification's
-/// action runs on the connection to the server it came from. Entries are weak: a closed window's
-/// connection drops out.
+/// The signed-in connections of the app's windows and scenes, by server.
 @MainActor
 public final class SupervisionConnections {
   /// The app's registry.
@@ -50,7 +48,7 @@ public final class SupervisionConnections {
   }
 
   /// ``connections``, registering `scene` first when it is signed in but its scene hasn't
-  /// registered it yet (Settings can open before the sign-in handlers run).
+  /// registered it yet.
   public func connections(including scene: ConnectionStore?) -> [ConnectionStore] {
     if let scene, let server = scene.supervisedServerURL, connection(for: server) == nil {
       register(scene)
@@ -58,15 +56,10 @@ public final class SupervisionConnections {
     return connections
   }
 
-  static func key(_ serverURL: String) -> String {
-    var value = serverURL.lowercased()
-    while value.hasSuffix("/") { value.removeLast() }
-    return value
-  }
+  static func key(_ serverURL: String) -> String { normalizedServerURL(serverURL) }
 }
 
-/// The notification categories, with their Approve, Deny and Reply actions. Approve requires
-/// device authentication; on the Mac the app asks for it before acting.
+/// The notification categories, with their Approve, Deny and Reply actions.
 public enum SupervisionNotificationCategories {
   /// Every category, for `UNUserNotificationCenter.setNotificationCategories`.
   public static var all: Set<UNNotificationCategory> {
@@ -84,15 +77,15 @@ public enum SupervisionNotificationCategories {
   {
     switch action {
     case .approve:
-      return UNNotificationAction(
+      UNNotificationAction(
         identifier: action.rawValue, title: "Approve", options: [.authenticationRequired],
         icon: UNNotificationActionIcon(systemImageName: "checkmark"))
     case .deny:
-      return UNNotificationAction(
+      UNNotificationAction(
         identifier: action.rawValue, title: "Deny", options: [.destructive],
         icon: UNNotificationActionIcon(systemImageName: "xmark"))
     case .reply:
-      return UNTextInputNotificationAction(
+      UNTextInputNotificationAction(
         identifier: action.rawValue, title: "Reply", options: [],
         icon: UNNotificationActionIcon(systemImageName: "arrowshape.turn.up.left"),
         textInputButtonTitle: "Send",
@@ -110,23 +103,16 @@ public enum SupervisionNotificationCategories {
     public func phoneWorkspace(for url: URL) -> MacPhoneRelay.Workspace? {
       guard let connection = connection(for: url.absoluteString),
         let account = connection.connectedServer, account.baseUrl == url.absoluteString,
-        let core = connection.core
-      else { return nil }
-      let generation: UInt64
-      do {
-        generation = try core.pairedWorkspaceGeneration(accountId: account.accountId)
-      } catch {
+        let core = connection.core,
         // The window may still be showing a cached account after the live connection closed.
-        return nil
-      }
+        let generation = try? core.pairedWorkspaceGeneration(accountId: account.accountId)
+      else { return nil }
       let signedIn = connection.signedInGeneration
       let available: @MainActor () -> Bool = { [weak connection] in
         guard let connection, connection.signedInGeneration == signedIn,
           connection.connectedServer == account
         else { return false }
-        do {
-          return try core.pairedWorkspaceGeneration(accountId: account.accountId) == generation
-        } catch { return false }
+        return (try? core.pairedWorkspaceGeneration(accountId: account.accountId)) == generation
       }
       let chrome = MacSandboxChrome.installed(core: core)
       return MacPhoneRelay.Workspace(
@@ -134,9 +120,14 @@ public enum SupervisionNotificationCategories {
         sandbox: chrome.map { ($0, account.accountId) },
         authorize: { kind, request in
           guard available() else { throw CoreError.InvalidState(message: "Mac sharing ended.") }
+          let coreKind: PairedRequestKind =
+            switch kind {
+            case .http: .http
+            case .events: .eventStream
+            case .socket: .webSocket
+            }
           return try core.preparePairedWorkspaceRequest(
-            accountId: account.accountId, generation: generation, kind: kind.coreKind,
-            request: request)
+            accountId: account.accountId, generation: generation, kind: coreKind, request: request)
         },
         handle: { request in
           guard available() else {
@@ -152,15 +143,6 @@ public enum SupervisionNotificationCategories {
             return .unavailable("Update Omnigent on your phone to open the shared workspace.")
           }
         })
-    }
-  }
-  extension PairedTransportRequest.Kind {
-    fileprivate var coreKind: PairedRequestKind {
-      switch self {
-      case .http: .http
-      case .events: .eventStream
-      case .socket: .webSocket
-      }
     }
   }
 #endif

@@ -11,7 +11,6 @@ nonisolated public enum SpreadsheetFormat: Hashable, Sendable {
   case parquet
 
   /// The format of `path`, by its extension; `nil` for other files.
-  /// - Parameter path: The file.
   public static func of(path: String) -> Self? {
     let name = WorkspacePaths.name(of: path).lowercased()
     guard let dot = name.lastIndex(of: "."), dot > name.startIndex else { return nil }
@@ -88,11 +87,9 @@ nonisolated public enum SpreadsheetPreview: Hashable, Sendable {
   case unreadable(String)
 }
 
-/// A file that can't be read, with the message the viewer shows.
 nonisolated struct SpreadsheetFailure: Error, Hashable {
   let message: String
 
-  /// The file is damaged or isn't what its name says, beyond a reader's own message.
   static let generic = Self(
     message: "This file couldn't be read. Download it to open it elsewhere.")
 }
@@ -113,8 +110,7 @@ nonisolated public enum SpreadsheetReader {
     let bytes = [UInt8](data)
     do throws(SpreadsheetFailure) {
       switch format {
-      case .xlsx:
-        return .sheets(try WorkbookReader.read(bytes, makeTable: makeTable))
+      case .xlsx: return .sheets(try WorkbookReader.read(bytes, makeTable: makeTable))
       case .parquet:
         let table = try ParquetReader.read(bytes, decompressLZO: decompressLZO).flatMap(makeTable)
         return .sheets([SpreadsheetSheet(id: 0, name: format.title, table: table)])
@@ -125,15 +121,9 @@ nonisolated public enum SpreadsheetReader {
   }
 }
 
-// MARK: - Formatting & Dates
-
-/// Numbers and times as the web's readers show them, so a cell reads the same in the app and in
-/// the browser.
 nonisolated enum SpreadsheetText {
   static let dayMillis: Int64 = 86_400_000
 
-  /// `value` as JavaScript's `String(number)` writes it: the shortest digits that read back,
-  /// in plain notation from 1e-6 up to 1e21 and in exponent notation outside.
   static func number(_ value: Double) -> String {
     if value.isNaN { return "NaN" }
     if value.isInfinite { return value < 0 ? "-Infinity" : "Infinity" }
@@ -144,9 +134,7 @@ nonisolated enum SpreadsheetText {
     if count <= point, point <= 21 {
       return "\(sign)\(digits)\(String(repeating: "0", count: point - count))"
     }
-    if point > 0, point <= 21 {
-      return "\(sign)\(digits.prefix(point)).\(digits.dropFirst(point))"
-    }
+    if point > 0, point <= 21 { return "\(sign)\(digits.prefix(point)).\(digits.dropFirst(point))" }
     if point > -6, point <= 0 {
       return "\(sign)0.\(String(repeating: "0", count: -point))\(digits)"
     }
@@ -155,8 +143,6 @@ nonisolated enum SpreadsheetText {
     return "\(sign)\(mantissa)e\(exponent >= 0 ? "+" : "-")\(abs(exponent))"
   }
 
-  /// The significant digits of a positive `value` and where its decimal point falls: `1234.5`
-  /// is `("12345", 4)`, `0.001` is `("1", -2)`.
   private static func shortestDigits(_ value: Double) -> (String, Int) {
     // Swift's description is the shortest form that reads back, as JavaScript's is.
     let text = "\(value)"
@@ -176,13 +162,11 @@ nonisolated enum SpreadsheetText {
     return (digits, point)
   }
 
-  /// `bytes` as UTF-8 with any broken sequence replaced, as the web's `TextDecoder` reads them.
   static func utf8(_ bytes: some Collection<UInt8>) -> String {
     // swiftlint:disable:next optional_data_string_conversion
     String(decoding: bytes, as: UTF8.self)
   }
 
-  /// A plain Excel number as Excel shows it by default: at most 15 significant digits.
   static func excelNumber(_ value: String) -> String {
     guard let number = Double(value.trimmingCharacters(in: .whitespaces)), number.isFinite else {
       return value
@@ -190,7 +174,6 @@ nonisolated enum SpreadsheetText {
     return Self.number(significant15(number))
   }
 
-  /// `value` rounded to 15 significant digits, as JavaScript's `toPrecision(15)` rounds it.
   static func significant15(_ value: Double) -> Double {
     guard value != 0 else { return value }
     let (digits, point) = shortestDigits(abs(value))
@@ -215,13 +198,8 @@ nonisolated enum SpreadsheetText {
     return Double(text) ?? value
   }
 
-  /// JavaScript's `Math.round`: halves round up.
-  static func round(_ value: Double) -> Double {
-    (value + 0.5).rounded(.down)
-  }
+  static func round(_ value: Double) -> Double { (value + 0.5).rounded(.down) }
 
-  /// The UTC date and time of `millis` since 1970: `"2026-03-01"` and `"12:00:00"`, with the
-  /// milliseconds apart.
   static func civil(_ millis: Int64) -> (date: String, time: TimeOfDay) {
     let days = millis >= 0 ? millis / dayMillis : -((-millis + dayMillis - 1) / dayMillis)
     let rest = millis - days * dayMillis
@@ -237,17 +215,14 @@ nonisolated enum SpreadsheetText {
     return (date, TimeOfDay(millis: rest))
   }
 
-  /// A time of day.
   struct TimeOfDay {
     let millis: Int64
 
-    /// `"12:00:00"`.
     var text: String {
       let seconds = millis / 1000
       return "\(pad(seconds / 3600, 2)):\(pad(seconds / 60 % 60, 2)):\(pad(seconds % 60, 2))"
     }
 
-    /// `"12:00:00.250"`.
     var textWithMillis: String { "\(text).\(pad(millis % 1000, 3))" }
   }
 
@@ -256,8 +231,6 @@ nonisolated enum SpreadsheetText {
     return String(repeating: "0", count: max(0, width - digits.count)) + digits
   }
 
-  /// The start of `text` up to `count` UTF-16 units, as JavaScript's `slice` counts, without
-  /// splitting a character's surrogate pair.
   static func prefix(_ text: String, utf16Count count: Int) -> String {
     guard text.utf16.count > count else { return text }
     var length = 0
@@ -270,14 +243,12 @@ nonisolated enum SpreadsheetText {
     return String(result)
   }
 
-  /// A proleptic Gregorian date.
   struct CivilDate {
     let year: Int64
     let month: Int64
     let day: Int64
   }
 
-  /// Days since 1970-01-01 as a proleptic Gregorian date.
   private static func civilDate(_ days: Int64) -> CivilDate {
     let shifted = days + 719_468
     let era = (shifted >= 0 ? shifted : shifted - 146_096) / 146_097
@@ -291,7 +262,6 @@ nonisolated enum SpreadsheetText {
     return CivilDate(year: year, month: month, day: day)
   }
 
-  /// Days since 1970-01-01 of a proleptic Gregorian date.
   static func days(year: Int64, month: Int64, day: Int64) -> Int64 {
     let shiftedYear = month <= 2 ? year - 1 : year
     let era = (shiftedYear >= 0 ? shiftedYear : shiftedYear - 399) / 400

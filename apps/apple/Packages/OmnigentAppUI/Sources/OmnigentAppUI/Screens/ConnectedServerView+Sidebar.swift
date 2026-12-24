@@ -1,3 +1,4 @@
+import CoreGraphics
 public import Foundation
 import OSLog
 import Observation
@@ -7,8 +8,7 @@ import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
 
-/// The servers a window's sidebar switcher offers, and what switching does. The host owns the
-/// windows, so it decides how a window moves to another server.
+/// The servers a window's sidebar switcher offers, and what switching does.
 public struct ServerSwitching {
   /// Known servers (default, recent and the organization's), the current one included or not.
   public var servers: [URL]
@@ -33,7 +33,6 @@ public struct ServerSwitching {
     self.openSettings = openSettings
   }
 
-  /// The switcher's rows, one per server, ids normalized so the current server matches.
   var choices: [ServerChoice] {
     let organization = Set(organizationServers.map { ServerChoice.normalizedID($0.absoluteString) })
     var seen = Set<String>()
@@ -49,16 +48,9 @@ public struct ServerSwitching {
 }
 
 extension ServerChoice {
-  /// A server's id: its URL, lowercased, without a trailing slash.
-  nonisolated static func normalizedID(_ url: String) -> String {
-    var text = url.lowercased()
-    while text.hasSuffix("/") { text.removeLast() }
-    return text
-  }
+  nonisolated static func normalizedID(_ url: String) -> String { normalizedServerURL(url) }
 }
 
-/// The sidebar's state that outlives a view update: display options, the undo banner, and the
-/// fork, share and archive-worktree dialogs.
 @Observable
 final class SidebarModel {
   let paletteMatches = PaletteSessionMatches()
@@ -67,26 +59,17 @@ final class SidebarModel {
   var savedViewName = ""
   var namingViewFor: String?
   var deletedView: DeletedSidebarView?
-  /// How Pinned and each project sort their sessions, per server.
   let groupSorts: SidebarGroupSortStore
   var undo: SidebarUndo?
-  /// The open Project settings sheet.
   var projectSettings: ProjectSettingsFlow?
   let fork = ForkFlow()
-  /// The session a row's Share opened.
   var share: ShareStore?
-  /// An archive waiting on whether to delete worktrees.
   var archiveRequest: ArchiveWorktreeRequest?
-  /// An archive waiting on a confirmation that working agents stop.
   var archiveRunningRequest: ArchiveRunningRequest?
-  /// A project delete waiting on a confirmation that working agents stop.
   var projectDeleteRunning: ProjectDeleteRunningRequest?
-  /// The session a chat tab's menu is renaming.
   var renamingFromTab: OmnigentUIComponents.SessionSummary?
   var renameText = ""
-  /// Family disclosures shared by windows showing the same account.
   let families: SidebarFamilyDisclosures
-  /// The open Nests picker's search.
   var nestPicker: NestPickerFlow?
 
   init(
@@ -97,7 +80,6 @@ final class SidebarModel {
     self.families = families
   }
 
-  /// Asks for a new title for a chat tab's session, as the session menu does.
   func askToRename(tabID: String, tabs: SessionTabGroups, list: SessionListStore) {
     guard let id = tabs.tab(tabID)?.sessionID, let summary = list.session(id) else { return }
     renameText = summary.title
@@ -108,14 +90,12 @@ final class SidebarModel {
 // MARK: Actions
 
 extension ConnectedServerView {
-  /// The connected account when it can sign out: the sidebar's footer and Sign Out show only then.
   var signOutAccount: SignedInAccount? {
     guard case .connected(server: let account) = session.signIn.state.phase, account.canSignOut
     else { return nil }
     return account
   }
 
-  /// The sidebar's search field, which the core matches.
   var searchBinding: NativeValue<String> {
     let list = connection.sessionList
     return NativeValue(get: { list.searchText }, set: { list.searchText = $0 })
@@ -186,14 +166,14 @@ extension ConnectedServerView {
       }
     }
     actions.creatorLookup = SidebarAdapter.creatorLookup(connection)
-    actions.dropSession = { session, action in drop(session, action) }
-    actions.retryPages = { connection.reloadOfferedPages() }
+    actions.dropSession = drop
+    actions.retryPages = connection.reloadOfferedPages
     actions.live = SidebarAdapter.live(connection.sessionList, pages: connection.pages)
     let paging = connection.sessionList.paging
-    actions.loadMoreSessions = { paging.loadMore() }
-    actions.loadProjectPage = { project in paging.loadProject(ProjectSummary(project)) }
-    actions.setOpenProjects = { folderIDs in paging.setOpenFolders(folderIDs) }
-    actions.deleteGrid = { [tabs = session.tabs] in tabs.deleteGrid($0) }
+    actions.loadMoreSessions = paging.loadMore
+    actions.loadProjectPage = { paging.loadProject(ProjectSummary($0)) }
+    actions.setOpenProjects = paging.setOpenFolders
+    actions.deleteGrid = session.tabs.deleteGrid
     actions = withProjectActions(actions)
     if sidebarGroupingEnabled { return withGroupSortActions(actions) }
     actions.setDisplay = nil
@@ -205,85 +185,68 @@ extension ConnectedServerView {
   }
 
   var sessionListActions: SessionListActions {
-    let list = connection.sessionList
-    let connection = connection
-    let session = session
-    let server = connection.connectedServer
-    let selection = selectionBinding
-    var openInWindow: (@MainActor (OmnigentUIComponents.SessionSummary) -> Void)?
-    if let open = openInNewWindow {
-      openInWindow = { summary in open(summary.id) }
-    }
-    var actions = SessionListActions(
-      setPinned: { summary, pinned in edit(.pin(summary.id, pinned)) },
-      setArchived: { summary, archived in requestArchive([summary.id], archived: archived) },
-      rename: { summary, title in rename(summary.id, to: title) },
-      setUnread: { summary, unread in Task { await list.setUnread(summary.id, unread) } },
-      share: shareAction,
-      fork: { summary in beginSidebarFork(summary.id) },
-      moveToProject: { summary, project in
-        move(summary.id, to: project.map(ProjectSummary.init))
-      },
-      stop: { summary in Task { await list.stop(summary.id) } },
-      delete: { summary in
-        let automation = deletedAutomation(summary)
-        removeSession(summary.id) { await list.delete($0, automation: automation) }
-      },
-      leave: { summary in removeSession(summary.id) { await list.leave($0) } },
-      openInNewWindow: openInWindow,
-      webURL: { SidebarAdapter.webURL(server: server, sessionID: $0.id) },
-      newSession: { selection.wrappedValue = .newSession },
-      retry: {
-        if connection.isOffline { session.reconnect() } else { connection.refreshSessions() }
-      })
-    actions.deleteWithBranch = { summary, deleteBranch in
+    let (list, connection, session) = (connection.sessionList, connection, session)
+    let (server, selection) = (connection.connectedServer, selectionBinding)
+    let deleteSession: @MainActor (OmnigentUIComponents.SessionSummary, Bool) -> Void = {
+      summary, deleteBranch in
       let automation = deletedAutomation(summary)
       removeSession(summary.id) {
         await list.delete($0, deleteBranch: deleteBranch, automation: automation)
       }
     }
-    actions.deletesSourceAutomations = connection.pages?.offered?.automations == true
-    actions.isUnread = { list.isUnread($0) }
+    let openNewWindow: (@MainActor (OmnigentUIComponents.SessionSummary) -> Void)? =
+      if let open = openInNewWindow { { open($0.id) } } else { nil }
+    var actions = SessionListActions(
+      setPinned: { edit(.pin($0.id, $1)) },
+      setArchived: { requestArchive([$0.id], archived: $1) },
+      rename: { rename($0.id, to: $1) },
+      setUnread: { summary, unread in Task { await list.setUnread(summary.id, unread) } },
+      share: shareAction, fork: { beginSidebarFork($0.id) },
+      moveToProject: { move($0.id, to: $1.map(ProjectSummary.init)) },
+      stop: { summary in Task { await list.stop(summary.id) } },
+      delete: { deleteSession($0, false) },
+      leave: { removeSession($0.id) { await list.leave($0) } },
+      openInNewWindow: openNewWindow,
+      webURL: { SidebarAdapter.webURL(server: server, sessionID: $0.id) },
+      newSession: { selection.wrappedValue = .newSession },
+      retry: {
+        if connection.isOffline { session.reconnect() } else { connection.refreshSessions() }
+      })
+    actions.deleteWithBranch = deleteSession
+    let offered = connection.pages?.offered
+    actions.deletesSourceAutomations = offered?.automations == true
+    actions.isUnread = list.isUnread
     actions.hasUnseenWhileMuted = { [connection] in connection.mutedUnseenIDs.contains($0) }
     // An older server would show the mute to every collaborator, so it is offered only where
     // the server keeps it per viewer.
-    if connection.pages?.offered?.sessionMute == true {
-      actions.setMuted = { summary, muted in setMuted(summary.id, muted) }
-    }
-    if NestedAgentGate.offered(connection) {
-      actions.addNestedAgent = { addNestedAgent(beside: $0.id) }
-    }
+    if offered?.sessionMute == true { actions.setMuted = { setMuted($0.id, $1) } }
+    let nested = NestedAgentGate.offered(connection)
+    if nested { actions.addNestedAgent = { addNestedAgent(beside: $0.id) } }
     actions.deleteNestedDraft = { deleteNestedDraft(rowID: $0.id) }
-    if connection.pages?.offered?.sessionNestMoves == true {
-      actions.moveToNest = { summary, destination in
-        moveToNest(summary.id, destination: destination?.id)
-      }
-      actions.canJoinNests = NestedAgentGate.offered(connection)
-      actions.searchNests = { openNestPicker(for: $0) }
+    if offered?.sessionNestMoves == true {
+      actions.moveToNest = { moveToNest($0.id, destination: $1?.id) }
+      actions.canJoinNests = nested
+      actions.searchNests = openNestPicker(for:)
     }
     // Split view holds two tabs of one session; another session goes beside it in a window
     // (Open in New Window), so the rows offer no Open in Split View.
     actions.shareUnavailableReason = shareUnavailableReason
     actions.createAutomation = AutomationsAdapter.createFromSession(
       connection, matches: sidebarModel.paletteMatches
-    ) {
-      selection.wrappedValue = .automations
-    }
+    ) { selection.wrappedValue = .automations }
     let matches = sidebarModel.paletteMatches
-    actions.offersCreateAutomation = { summary in
+    actions.offersCreateAutomation = {
       AutomationsAdapter.offersAutomation(
-        from: matches.record(summary.id, connection: connection, includingActivity: false))
+        from: matches.record($0.id, connection: connection, includingActivity: false))
     }
-    actions.forkUnavailableReason = { summary in
-      matches.record(summary.id, connection: connection, includingActivity: false).flatMap {
-        forkUnavailableReason(source: $0)
-      }
+    actions.forkUnavailableReason = {
+      matches.record($0.id, connection: connection, includingActivity: false)
+        .flatMap(forkUnavailableReason(source:))
     }
     configureGridMenu(&actions)
     return actions
   }
 
-  /// Saves the display options; Show > Archived is the archived list.
   func setDisplay(_ options: SessionDisplayOptions) {
     let list = connection.sessionList
     if options.show == .archived {
@@ -295,20 +258,14 @@ extension ConnectedServerView {
     SidebarDisplayDefaults.save(options)
   }
 
-  /// A quick filter leaves the archived list.
   func setQuickFilter(_ filter: OmnigentUIComponents.SessionFilter?) {
     let model = sidebarModel
     if model.display.show == .archived { setDisplay(model.display.with(show: .all)) }
     connection.sessionList.filter = filter ?? .all
   }
 
-  /// Previous and Next Session, and the pinned-session shortcuts, show the session's tabs.
-  func showInPlace(_ sessionID: String) {
-    selectionBinding.wrappedValue = .session(sessionID)
-  }
+  func showInPlace(_ sessionID: String) { selectionBinding.wrappedValue = .session(sessionID) }
 
-  /// Previous and next session in the sidebar's order, wrapping at the ends as on the web. The
-  /// order is read when the key is pressed, so a list update doesn't republish the menus.
   func navigation(from id: String) -> SessionCommandActions {
     guard connection.sessionList.hasSeveralVisible else { return SessionCommandActions() }
     var actions = SessionCommandActions()
@@ -318,13 +275,13 @@ extension ConnectedServerView {
   }
 
   private func stepSession(from id: String, by offset: Int) {
-    let order = SidebarNavigationOrder.sessionIDs(sidebarState)
-    if let target = SidebarNavigationOrder.step(from: id, by: offset, in: order) {
+    if let target = SidebarNavigationOrder.step(
+      from: id, by: offset, in: SidebarNavigationOrder.sessionIDs(sidebarState))
+    {
       showInPlace(target)
     }
   }
 
-  /// Control-Tab's recent-sessions switcher, opening its choice in place.
   var recentSessionsSwitching: RecentSessionsSwitching {
     // The open session is read when Control-Tab is pressed, so a page change doesn't render
     // the window again.
@@ -334,37 +291,29 @@ extension ConnectedServerView {
       sidebarOrder: { SidebarNavigationOrder.sessionIDs(sidebarState) }, open: showInPlace)
   }
 
-  /// Control-Command-digit: the session at `index` among the sidebar's rows on screen.
   func openNumberedSession(_ index: Int) {
     let numbered = SidebarNavigationOrder.numberedIDs(sidebarState)
-    guard numbered.indices.contains(index) else { return }
-    showInPlace(numbered[index])
+    if numbered.indices.contains(index) { showInPlace(numbered[index]) }
   }
 
   func report() {
     connection.setView(sessionID: session.tabs.viewedSessionID, focused: isWindowFocused)
   }
-}
 
-// MARK: Fork from the sidebar
+  // MARK: Fork from the sidebar
 
-extension ConnectedServerView {
   var sidebarForkPresented: NativeValue<Bool> {
     let flow = sidebarModel.fork
     return NativeValue(get: { flow.viewState != nil }, set: { if !$0 { flow.cancel() } })
   }
 
-  /// The fork shows in the window, with its chat.
   var sidebarForkActions: ForkActions {
-    let flow = sidebarModel.fork
-    let tabs = session.tabs
-    let list = connection.sessionList
+    let (flow, tabs, list) = (sidebarModel.fork, session.tabs, connection.sessionList)
     return flow.actions(
       open: { tabs.showChat($0) },
       report: { list.reportFailure(.InvalidState(message: $0)) })
   }
 
-  /// Opens the fork sheet for a whole session, when this app can fork it.
   func beginSidebarFork(_ sessionID: String) {
     let connection = connection
     guard let source = sidebarModel.paletteMatches.record(sessionID, connection: connection) else {
@@ -385,33 +334,23 @@ extension ConnectedServerView {
         makeStore: { connection.makeForkStore() })
     }
   }
-}
 
-// MARK: - Sidebar Edits
+  // MARK: Sidebar Edits
 
-/// The sidebar's edits of a session: a drop, a rename, a move, a pin, an archive, a delete. Each
-/// shows at the click; one the server refuses is taken back and shows in the list's alert.
-extension ConnectedServerView {
   func runWithRetry(
     _ title: String, operation: @escaping @MainActor () async -> Bool,
     retry: @escaping @MainActor () -> Void
   ) {
     let list = connection.sessionList
-    Task {
-      if !(await operation()) { list.offerRetry(title, retry) }
-    }
+    Task { if !(await operation()) { list.offerRetry(title, retry) } }
   }
 
-  /// Carries out a sidebar drag: pins into a slot, or files into or out of a project, unpinning
-  /// a pin so it shows where it was dropped (the web's `handleDragEnd`). A refused drop shows in
-  /// the list's alert, which offers it again.
   func drop(_ session: OmnigentUIComponents.SessionSummary, _ action: SidebarDropAction) {
     runWithRetry(
       Self.failureTitle(of: action), operation: { await carryOut(action, on: session.id) },
       retry: { drop(session, action) })
   }
 
-  /// Makes the writes of a drop, stopping at the first the server refuses.
   private func carryOut(_ action: SidebarDropAction, on sessionID: String) async -> Bool {
     let list = connection.sessionList
     switch action {
@@ -421,18 +360,13 @@ extension ConnectedServerView {
     case .ungroup(let unpin):
       guard await list.move(sessionID, to: nil) else { return false }
       return unpin ? await list.setPinned(sessionID, false) : true
-    case .pin(let target?):
-      return await list.movePin(sessionID, slotOf: target)
-    case .pin(nil):
-      return await list.setPinned(sessionID, true)
-    case .unpin:
-      return await list.setPinned(sessionID, false)
-    case .none:
-      return true
+    case .pin(let target?): return await list.movePin(sessionID, slotOf: target)
+    case .pin(nil): return await list.setPinned(sessionID, true)
+    case .unpin: return await list.setPinned(sessionID, false)
+    case .none: return true
     }
   }
 
-  /// The alert's title for a drop the server refused.
   static func failureTitle(of action: SidebarDropAction) -> String {
     switch action {
     case .move, .ungroup, .none: "Could Not Move the Session"
@@ -441,9 +375,6 @@ extension ConnectedServerView {
     }
   }
 
-  /// Deletes or leaves a session; its tabs close once it is gone.
-  /// The automation deleting `summary` also deletes; none where automations are off, which
-  /// leaves the automation to fail its next run and pause, as on the web.
   func deletedAutomation(_ summary: OmnigentUIComponents.SessionSummary) -> String? {
     connection.pages?.offered?.automations == true ? summary.automationSourceID : nil
   }
@@ -452,13 +383,9 @@ extension ConnectedServerView {
     _ sessionID: String, _ operation: @escaping @MainActor (String) async -> Bool
   ) {
     let tabs = session.tabs
-    Task {
-      if await operation(sessionID) { tabs.removeSessions([sessionID]) }
-    }
+    Task { if await operation(sessionID) { tabs.removeSessions([sessionID]) } }
   }
 
-  /// Renames through the session list. The row shows the title at once; a refusal puts the old
-  /// one back and shows in the list's alert, which offers the rename again.
   func rename(_ sessionID: String, to title: String) {
     let list = connection.sessionList
     runWithRetry(
@@ -466,16 +393,14 @@ extension ConnectedServerView {
       retry: { rename(sessionID, to: title) })
   }
 
-  /// Mutes or unmutes a session for the caller; a refusal offers it again.
   func setMuted(_ sessionID: String, _ muted: Bool) {
     let list = connection.sessionList
-    let title = muted ? "Could Not Mute the Session" : "Could Not Unmute the Session"
     runWithRetry(
-      title, operation: { await list.setMuted(sessionID, muted) },
+      muted ? "Could Not Mute the Session" : "Could Not Unmute the Session",
+      operation: { await list.setMuted(sessionID, muted) },
       retry: { setMuted(sessionID, muted) })
   }
 
-  /// Files a session into `project`, or out of its project; a refusal offers the move again.
   func move(_ sessionID: String, to project: ProjectSummary?) {
     let list = connection.sessionList
     runWithRetry(
@@ -483,8 +408,6 @@ extension ConnectedServerView {
       retry: { move(sessionID, to: project) })
   }
 
-  /// Moves a session into the nest of `destination`, or out of its own, showing the nest it
-  /// joins open; a refusal offers the move again.
   func moveToNest(_ sessionID: String, destination: String?) {
     let list = connection.sessionList
     if let destination {
@@ -496,8 +419,6 @@ extension ConnectedServerView {
       retry: { moveToNest(sessionID, destination: destination) })
   }
 
-  /// Files several sessions into `project`, or out of theirs, as one change (the bulk bar); a
-  /// nested family member moves with its representative. A refusal offers the move again.
   func move(_ sessionIDs: [String], to project: ProjectSummary?) {
     let list = connection.sessionList
     runWithRetry(
@@ -506,26 +427,20 @@ extension ConnectedServerView {
       retry: { move(sessionIDs, to: project) })
   }
 
-  /// Pins or archives through the session list and offers Undo for the change, both at once:
-  /// the row and the Undo bar change before the server answers, and a refusal takes both back
-  /// and shows in the list's alert, which offers the change again. Archiving also removes the
-  /// worktrees of `deletingWorktrees` once the server's Undo grace passes.
   func edit(
     _ change: SidebarUndo.Change, recordUndo: Bool = true, deletingWorktrees: Set<String> = []
   ) {
-    let list = connection.sessionList
-    let model = sidebarModel
+    let (list, model) = (connection.sessionList, sidebarModel)
     // The worktree grace counts from the click, so the bar never outlasts the server's.
     let undo = SidebarUndo(change: change, removesWorktrees: !deletingWorktrees.isEmpty)
     if recordUndo { model.undo = undo }
     Task {
-      let refused: [String]
-      switch change {
-      case .pin(let id, let pinned):
-        refused = await list.setPinned(id, pinned) ? [] : [id]
-      case .archive(let ids, let archived):
-        refused = await archive(ids, archived, deletingWorktrees: deletingWorktrees)
-      }
+      let refused: [String] =
+        switch change {
+        case .pin(let id, let pinned): await list.setPinned(id, pinned) ? [] : [id]
+        case .archive(let ids, let archived):
+          await archive(ids, archived, deletingWorktrees: deletingWorktrees)
+        }
       guard !refused.isEmpty else { return }
       if model.undo?.id == undo.id { model.undo = nil }
       list.offerRetry(change.failureTitle(refused: refused.count)) {
@@ -536,14 +451,10 @@ extension ConnectedServerView {
     }
   }
 
-  /// Archives or restores `ids` as one change of the list. A window showing a session being
-  /// archived leaves it at once and comes back if the server refuses; the tabs of an archived
-  /// session leave with the server's answer.
   private func archive(
     _ ids: [String], _ archived: Bool, deletingWorktrees: Set<String>
   ) async -> [String] {
-    let list = connection.sessionList
-    let tabs = session.tabs
+    let (list, tabs) = (connection.sessionList, session.tabs)
     let shown = tabs.page
     let left = archived && tabs.showAway(from: Set(ids))
     let landed = tabs.page
@@ -558,54 +469,26 @@ extension ConnectedServerView {
     }
     return ids.filter(refused.contains)
   }
-}
 
-// MARK: - Row Actions
+  // MARK: Row Actions
 
-extension SidebarModel {
-  /// Keeps the current value readable from a native sheet's callbacks.
-  func binding<Value>(_ field: ReferenceWritableKeyPath<SidebarModel, Value>) -> NativeValue<Value>
-  {
-    NativeValue(get: { self[keyPath: field] }, set: { self[keyPath: field] = $0 })
-  }
-}
-
-extension ConnectedServerView {
-  /// The second prompt can follow confirmation that archiving will stop a running agent.
   func presentSidebarAlerts(in context: NativeViewContext) {
     let model = sidebarModel
-    if context.archiveRunningPrompt(
-      model.binding(\.archiveRunningRequest),
-      archive: { request in
-        requestArchive(request.sessionIDs, archived: true, confirmedRunning: true)
-      })
-    {
-      return
-    }
-    if context.projectDeleteRunningPrompt(
-      model.binding(\.projectDeleteRunning),
-      delete: { project in
+    let handled =
+      context.archiveRunningPrompt(model.binding(\.archiveRunningRequest)) {
+        requestArchive($0.sessionIDs, archived: true, confirmedRunning: true)
+      }
+      || context.projectDeleteRunningPrompt(model.binding(\.projectDeleteRunning)) { project in
         Task { await connection.sessionList.deleteProject(ProjectSummary(project)) }
-      })
-    {
-      return
-    }
-    if context.archiveWorktreePrompt(model.binding(\.archiveRequest), choose: archiveAnswered) {
-      return
-    }
-    context.sessionRenamePrompt(
-      model.binding(\.renamingFromTab), text: model.binding(\.renameText)
-    ) { summary, title in
-      rename(summary.id, to: title)
+      }
+      || context.archiveWorktreePrompt(model.binding(\.archiveRequest), choose: archiveAnswered)
+    if !handled {
+      context.sessionRenamePrompt(
+        model.binding(\.renamingFromTab), text: model.binding(\.renameText)
+      ) { rename($0.id, to: $1) }
     }
   }
-}
 
-/// The sidebar and header row actions that open a dialog first: Archive, which may ask about
-/// the sessions' git worktrees, and Share.
-extension ConnectedServerView {
-  /// Archives `sessionIDs` (or restores them): first confirming when agents are still working,
-  /// as the web does, then asking whether to delete their worktrees as Settings › Git says.
   func requestArchive(_ sessionIDs: [String], archived: Bool, confirmedRunning: Bool = false) {
     guard archived else {
       edit(.archive(sessionIDs, false))
@@ -620,34 +503,28 @@ extension ConnectedServerView {
         sessionIDs: sessionIDs, runningCount: running)
       return
     }
-    let worktrees = Set(
-      rows.filter { $0.configuration?.gitBranch != nil }.map(\.id))
+    let worktrees = Set(rows.filter { $0.configuration?.gitBranch != nil }.map(\.id))
     let decision = ArchiveWorktreeDecision.resolve(
       worktreeSessionIDs: worktrees,
       cleanupSupported: connection.pages?.offered?.archiveWorktreeCleanup == true,
       preference: UserDefaults.standard.string(forKey: GitPreferences.deleteWorktreesOnArchiveKey))
     switch decision {
-    case .archive(let deleting):
-      edit(.archive(sessionIDs, true), deletingWorktrees: deleting)
+    case .archive(let deleting): edit(.archive(sessionIDs, true), deletingWorktrees: deleting)
     case .ask(let worktreeIDs):
       sidebarModel.archiveRequest = ArchiveWorktreeRequest(
         sessionIDs: sessionIDs, worktreeSessionIDs: worktreeIDs)
     }
   }
 
-  /// A session whose agent is still working, as the web's `isSessionWorking`: running, waiting
-  /// on an approval, or with background work.
   static func isWorking(_ sessionID: String, list: SessionListStore) -> Bool {
-    guard let session = list.session(sessionID) else { return false }
-    return isWorking(session)
+    list.session(sessionID).map(isWorking) ?? false
   }
 
   private static func isWorking(_ session: OmnigentCoreFFI.SessionSummary) -> Bool {
-    return session.status == .running || session.status == .needsResponse
+    session.status == .running || session.status == .needsResponse
       || session.pendingRequests > 0 || session.backgroundWorkRunning
   }
 
-  /// The answer to the worktree question; remembering saves it to Settings › Git.
   func archiveAnswered(_ request: ArchiveWorktreeRequest, delete: Bool, remember: Bool) {
     if remember {
       UserDefaults.standard.set(
@@ -658,12 +535,9 @@ extension ConnectedServerView {
       deletingWorktrees: delete ? request.worktreeSessionIDs : [])
   }
 
-  /// Share for the viewer's own sessions on a server with sharing; `nil` hides it. A server that
-  /// turned sharing off keeps it, disabled with ``shareUnavailableReason``, as the web does.
   var shareAction: (@MainActor (OmnigentUIComponents.SessionSummary) -> Void)? {
     guard ShareAdapter.offered(connection.pages?.offered) else { return nil }
-    let connection = connection
-    let model = sidebarModel
+    let (connection, model) = (connection, sidebarModel)
     return { summary in
       guard let store = connection.share(sessionID: summary.id) else { return }
       model.share = store
@@ -671,10 +545,7 @@ extension ConnectedServerView {
     }
   }
 
-  /// Why Share shows disabled: the server's admin turned sharing off.
-  var shareUnavailableReason: String? {
-    ShareAdapter.unavailableReason(connection.pages?.offered)
-  }
+  var shareUnavailableReason: String? { ShareAdapter.unavailableReason(connection.pages?.offered) }
 
   func sidebarShareSheet(_ store: ShareStore) -> ShareSheet {
     ShareSheet(
@@ -687,12 +558,18 @@ extension ConnectedServerView {
   }
 }
 
+extension SidebarModel {
+  func binding<Value>(_ field: ReferenceWritableKeyPath<SidebarModel, Value>) -> NativeValue<Value>
+  {
+    NativeValue(get: { self[keyPath: field] }, set: { self[keyPath: field] = $0 })
+  }
+}
+
 // MARK: - Sidebar Effects
 
 extension NestPickerSheet: PageContent {}
 extension ShareSheet: PageContent {}
 
-/// One visible window owns the account's background reads, sidebar prompts and their lifetimes.
 final class ConnectedSidebarEffects {
   private var polling: InboxFeedsPolling?
   private let drafts = NativeObservation()
@@ -725,10 +602,7 @@ final class ConnectedSidebarEffects {
   }
 
   func stop() {
-    groups.cancel()
-    drafts.cancel()
-    forms.cancel()
-    alerts.cancel()
+    for observation in [groups, drafts, forms, alerts] { observation.cancel() }
     polling = nil
     presentation.dismiss()
     groupAccount = nil
@@ -745,35 +619,33 @@ final class ConnectedSidebarEffects {
       source.deletedView = nil
       savedAccount = account
     }
+    func present<Content: PageContent>(
+      _ content: Content, id: AnyHashable, _ title: String, _ width: CGFloat, _ height: CGFloat,
+      onDismiss: @escaping @MainActor () -> Void
+    ) {
+      presentation.show(
+        content, id: id, layout: (title, CGSize(width: width, height: height)), in: context,
+        onDismiss: onDismiss)
+    }
     if let account, account == source.namingViewFor {
-      presentation.show(
+      present(
         SidebarSavedViewPrompt(model: source, account: account), id: account,
-        layout: ("Save Sidebar View", CGSize(width: 360, height: 154)), in: context
-      ) {
-        if source.namingViewFor == account { source.namingViewFor = nil }
-      }
+        "Save Sidebar View", 360, 154
+      ) { if source.namingViewFor == account { source.namingViewFor = nil } }
     } else if let flow = source.projectSettings {
-      presentation.show(
-        window.projectSettingsSheet(flow), id: flow.id,
-        layout: ("Project Settings", CGSize(width: 540, height: 610)), in: context
-      ) {
+      present(window.projectSettingsSheet(flow), id: flow.id, "Project Settings", 540, 610) {
         if source.projectSettings === flow { source.projectSettings = nil }
       }
     } else if let flow = source.nestPicker {
-      presentation.show(
-        window.nestPickerSheet(flow), id: ObjectIdentifier(flow),
-        layout: ("Move Session", CGSize(width: 450, height: 540)), in: context
-      ) {
+      present(window.nestPickerSheet(flow), id: ObjectIdentifier(flow), "Move Session", 450, 540) {
         flow.close()
         if source.nestPicker === flow { source.nestPicker = nil }
       }
     } else if let share = source.share {
-      presentation.show(
-        window.sidebarShareSheet(share), id: ObjectIdentifier(share),
-        layout: ("Share this session", CGSize(width: 550, height: 570)), in: context
-      ) {
-        if source.share === share { source.share = nil }
-      }
+      present(
+        window.sidebarShareSheet(share), id: ObjectIdentifier(share), "Share this session",
+        550, 570
+      ) { if source.share === share { source.share = nil } }
     } else {
       presentation.dismiss()
     }

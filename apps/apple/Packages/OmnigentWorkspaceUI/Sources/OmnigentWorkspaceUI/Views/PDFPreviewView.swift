@@ -1,3 +1,5 @@
+import CoreGraphics
+import Foundation
 import ModelIO
 import OmnigentCoreFFI
 import OmnigentPlatform
@@ -5,43 +7,24 @@ import PDFKit
 import SceneKit
 import SceneKit.ModelIO
 
-#if os(macOS)
-  import AppKit
-#else
-  import UIKit
-#endif
-
-/// A PDF, as the web's `PdfViewer` shows it: its pages in a column fit to the width, a toolbar
-/// with the page count and zoom, and a note when the server cut the file or it does not open.
 struct PDFPreviewView: WorkspaceScreen {
   let data: Data
   let truncated: Bool
-  /// The file, for comments on its text.
   var path = ""
-  /// Comments on its selected text; `nil` offers none.
   var review: FileReviewContext?
-  /// The comment the panel shows; a highlight's click selects its comment.
   var selectedCommentID: NativeValue<String?> = .constant(nil)
-  /// Opens the comment composer on the selected text.
   var comment: ((FileTextSpan) -> Void)?
 
-  func makeView() -> NativeView {
-    let view = PDFPane(frame: .zero)
-    update(view)
-    return view
-  }
+  func makeView() -> NativeView { makeBoundView(PDFPane(frame: .zero)) }
 
   func update(_ view: NativeView, context: NativeViewContext?) {
-    guard let pane = view as? PDFPane else { return }
-    pane.bind(context) { [weak pane] in pane?.show(self) }
+    updateBoundView(view, as: PDFPane.self, context: context) { $0.show(self) }
   }
 
-  /// Zoom bounds and step, as on the web.
   static let minimumScale = 0.5
   static let maximumScale = 3.0
   static let scaleStep = 0.25
 
-  /// The open comments' highlights; the panel's comment stands out.
   fileprivate var marks: [PDFCommentMark] {
     (review?.openComments ?? []).compactMap { comment in
       comment.pdfMark.map {
@@ -52,32 +35,24 @@ struct PDFPreviewView: WorkspaceScreen {
     }
   }
 
-  /// "1 page", "12 pages"; nothing before the count is known.
   static func pageCount(_ pages: Int) -> String {
     pages > 0 ? "\(pages) page\(pages == 1 ? "" : "s")" : ""
   }
 
-  /// "125%".
   static func percent(_ scale: Double) -> String { "\(Int((scale * 100).rounded()))%" }
 
-  /// One step smaller, not below the minimum.
   static func zoomedOut(_ scale: Double) -> Double { max(minimumScale, scale - scaleStep) }
 
-  /// One step larger, not above the maximum.
   static func zoomedIn(_ scale: Double) -> Double { min(maximumScale, scale + scaleStep) }
 
-  /// What a PDF the server cut shows, as on the web.
   static let truncatedMessage = "PDF is too large to preview (truncated by the server)."
-  /// What a PDF that does not open shows.
   static let unreadableMessage = "Unable to render PDF."
-  /// The web's `TruncatedBanner`.
   static let truncatedBanner =
     "This file is too large to load fully \u{2014} showing a truncated preview. Editing is "
     + "disabled to avoid overwriting the rest of the file; download it to view or edit the "
     + "full content."
 }
 
-/// PDFKit's view: continuous pages, fit to the width at 100%, with the comments' highlights.
 private final class PDFPane: WorkspaceSurface {
   private let coordinator = PDFCommentCoordinator()
   private let view = PDFView()
@@ -124,9 +99,6 @@ private final class PDFPane: WorkspaceSurface {
     }
     toolbar.trailing = true
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   func show(_ next: PDFPreviewView) {
     if preview?.data != next.data || preview?.truncated != next.truncated {
@@ -226,23 +198,15 @@ final class PreviewZoomButtons {
   }
 }
 
-// MARK: - Comment Marks
-
-/// A saved comment's place on a PDF, as a highlight over the text it is on.
 struct PDFCommentMark: Hashable {
   let commentID: String
   let mark: PdfMark
   let isSelected: Bool
 }
 
-/// The PDF's text selection and comment highlights, kept on a `PDFView` (the web's PDF text
-/// layer and comment layer): a selection becomes a span to comment on, and a highlight's click
-/// selects its comment. Highlights are drawn over the pages, never written into the file.
 @MainActor
 final class PDFCommentCoordinator {
-  /// Told the selected text as a span, or `nil` when nothing is selected.
   var selected: (FileTextSpan?) -> Void = { _ in }
-  /// Told a clicked highlight's comment.
   var opened: (String) -> Void = { _ in }
   var path = ""
   private var drawn: [PDFCommentMark: [PDFAnnotation]] = [:]
@@ -252,7 +216,6 @@ final class PDFCommentCoordinator {
     for observer in observers { NotificationCenter.default.removeObserver(observer) }
   }
 
-  /// Watches `view` for selections and highlight clicks.
   func observe(_ view: PDFView) {
     let center = NotificationCenter.default
     let selectionChanged: @Sendable (Notification) -> Void = { [weak self, weak view] _ in
@@ -277,7 +240,6 @@ final class PDFCommentCoordinator {
     ]
   }
 
-  /// Draws `marks` over `document`, replacing the ones drawn before.
   func draw(_ marks: [PDFCommentMark], on document: PDFDocument) {
     let wanted = Set(marks)
     for (mark, annotations) in drawn where !wanted.contains(mark) {
@@ -304,14 +266,12 @@ final class PDFCommentCoordinator {
     NativeColor.systemYellow.withAlphaComponent(selected ? 0.6 : 0.3)
   }
 
-  /// `rect`, as fractions from the page's top left, in the page's own coordinates.
   static func pageRect(_ rect: CGRect, in box: CGRect) -> CGRect {
     CGRect(
       x: box.minX + rect.minX * box.width, y: box.maxY - rect.maxY * box.height,
       width: rect.width * box.width, height: rect.height * box.height)
   }
 
-  /// `bounds` on the page as fractions from its top left, as the web stores them.
   static func fraction(_ bounds: CGRect, in box: CGRect) -> CGRect? {
     guard box.width > 0, box.height > 0, bounds.width > 0, bounds.height > 0 else { return nil }
     return CGRect(
@@ -319,7 +279,6 @@ final class PDFCommentCoordinator {
       width: bounds.width / box.width, height: bounds.height / box.height)
   }
 
-  /// The selection's text and lines on its first page; `nil` for a blank selection.
   static func span(_ selection: PDFSelection?, in document: PDFDocument?, path: String)
     -> FileTextSpan?
   {
@@ -337,30 +296,19 @@ final class PDFCommentCoordinator {
   }
 }
 
-// MARK: - 3D Model Preview
-
-/// A 3D model in an interactive view (the web's `ModelViewer`): drag to orbit, scroll or pinch
-/// to zoom, lit and framed by the system. STL carries no material, so it gets a plain one.
 struct ModelPreviewView: WorkspaceScreen {
   let format: ModelFormat
   let data: Data
   let truncated: Bool
 
-  func makeView() -> NativeView {
-    let view = ModelPane(frame: .zero)
-    update(view)
-    return view
-  }
+  func makeView() -> NativeView { makeBoundView(ModelPane(frame: .zero)) }
 
   func update(_ view: NativeView, context: NativeViewContext?) {
-    guard let pane = view as? ModelPane else { return }
-    pane.bind(context) { [weak pane] in pane?.show(self) }
+    updateBoundView(view, as: ModelPane.self, context: context) { $0.show(self) }
   }
 
-  /// What a model the server cut shows, as a PDF's does.
   static let truncatedMessage = "3D model is too large to preview (truncated by the server)."
 
-  /// The file extension Model I/O reads the format by.
   static func fileExtension(_ format: ModelFormat) -> String {
     switch format {
     case .stl: "stl"
@@ -369,12 +317,10 @@ struct ModelPreviewView: WorkspaceScreen {
     }
   }
 
-  /// Whether this device's Model I/O reads the format.
   static func canRead(_ format: ModelFormat) -> Bool {
     MDLAsset.canImportFileExtension(fileExtension(format))
   }
 
-  /// The model as a scene, read through a temporary file, as Model I/O reads by name.
   static func scene(_ data: Data, format: ModelFormat) -> SCNScene? {
     let url = FileManager.default.temporaryDirectory
       .appending(path: "omnigent-model-\(UUID().uuidString).\(fileExtension(format))")
@@ -391,7 +337,6 @@ struct ModelPreviewView: WorkspaceScreen {
     return scene
   }
 
-  /// The scene's nodes that draw geometry.
   static func meshes(in scene: SCNScene) -> [SCNNode] {
     var pending = [scene.rootNode]
     var meshes: [SCNNode] = []
@@ -412,7 +357,6 @@ struct ModelPreviewView: WorkspaceScreen {
   }
 }
 
-/// SceneKit's view: system lighting, the camera framing the model, orbit and zoom by hand.
 private final class ModelPane: WorkspaceSurface {
   private let note = WorkspaceLabel(secondary: true)
   private let progress = LoadingCaptionView(title: "Loading 3D model\u{2026}")
@@ -425,9 +369,6 @@ private final class ModelPane: WorkspaceSurface {
     note.align(.center)
     note.identify("workspace.model.note")
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   isolated deinit { pending?.cancel() }
 

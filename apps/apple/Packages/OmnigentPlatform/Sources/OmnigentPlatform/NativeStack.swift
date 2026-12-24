@@ -4,8 +4,7 @@
   public import UIKit
 #endif
 
-/// A small frame-based row or column. Hidden children take no space.
-/// Long lists use the platform tables and collections instead.
+/// A small frame-based row or column.
 @MainActor public final class NativeStack: NativeLayoutView {
   /// The direction in which the stack arranges children.
   public enum Axis { case horizontal, vertical }
@@ -34,11 +33,7 @@
       guard backdrop !== oldValue else { return }
       oldValue?.removeFromSuperview()
       guard let backdrop else { return }
-      #if os(macOS)
-        addSubview(backdrop, positioned: .below, relativeTo: nil)
-      #else
-        insertSubview(backdrop, at: 0)
-      #endif
+      insertAtBack(backdrop)
       requestLayout()
     }
   }
@@ -66,14 +61,11 @@
   /// Adds a flexible gap without a focusable control.
   public func appendSpace(_ share: CGFloat = 1) {
     let gap = NativeView(frame: .zero)
-    #if os(iOS)
-      gap.isUserInteractionEnabled = false
-    #endif
+    gap.setInteractionEnabled(false)
     append(gap, share: share)
   }
 
   /// Reorders retained children without interrupting text input or detaching their controllers.
-  /// Newly inserted views are measured at their preferred size.
   public func setViews(_ views: [NativeView]) {
     if items.count == views.count, zip(items, views).allSatisfy({ $0.view === $1 }) { return }
     var existing: [ObjectIdentifier: Item] = [:]

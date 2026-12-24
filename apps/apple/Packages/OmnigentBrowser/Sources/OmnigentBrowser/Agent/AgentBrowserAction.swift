@@ -74,18 +74,14 @@ nonisolated public enum AgentJSONValue: Sendable, Hashable, Codable {
 
 extension AgentJSONValue: ExpressibleByStringLiteral {
   /// A string value.
-  public init(stringLiteral value: String) {
-    self = .string(value)
-  }
+  public init(stringLiteral value: String) { self = .string(value) }
 }
 
-/// One `browser.action_request` from the server: run `action` with `args` in the agent browser
-/// of `conversationID`. See OmnigentWebLayer/DESIGN.md, "Agent browser actions".
+/// Incoming `browser.action_request` to execute `action` in `conversationID`.
 nonisolated public struct AgentBrowserActionRequest: Sendable, Hashable {
   /// The server's correlation ID, for example "baction_abc123". Echoed on claim and result.
   public let actionID: String
-  /// The `browser_` tool name without the prefix: navigate, snapshot, click, type, screenshot,
-  /// and the client extensions press, scroll, evaluate, wait_for_load.
+  /// Browser tool name without the `browser_` prefix (navigate, click, type, etc.).
   public let action: String
   /// The tool arguments.
   public let args: [String: AgentJSONValue]
@@ -102,8 +98,7 @@ nonisolated public struct AgentBrowserActionRequest: Sendable, Hashable {
     self.conversationID = conversationID
   }
 
-  /// Decodes the raw event object `{"type": "browser.action_request", "action_id", "action",
-  /// "args"}`. A missing or null `args` is an empty object, as on the server.
+  /// Decodes a raw `browser.action_request` event payload into a request value.
   public init(eventJSON: Data, conversationID: String) throws(BrowserError) {
     let event: ActionRequestEvent
     do {
@@ -123,7 +118,6 @@ nonisolated public struct AgentBrowserActionRequest: Sendable, Hashable {
   }
 }
 
-/// The wire form of `browser.action_request`.
 nonisolated private struct ActionRequestEvent: Decodable {
   let type: String?
   let actionID: String
@@ -146,8 +140,7 @@ nonisolated private struct ActionRequestEvent: Decodable {
   }
 }
 
-/// What the relay posts back as the action's `result`:
-/// `{"ok": Bool, "error"?: String, "data"?: {...}, "data_url"?: String}`.
+/// Action result payload posted back to the relay (`ok`, `error`, `data`, `data_url`).
 nonisolated public struct AgentBrowserActionResult: Sendable, Hashable, Encodable {
   /// Whether the action succeeded.
   public let ok: Bool
@@ -183,18 +176,14 @@ nonisolated public struct AgentBrowserActionResult: Sendable, Hashable, Encodabl
   }
 
   /// A failure.
-  public static func failure(_ message: String) -> Self {
-    Self(ok: false, error: message)
-  }
+  public static func failure(_ message: String) -> Self { Self(ok: false, error: message) }
 
   /// Omits absent keys, as the Electron relay does.
   public func encode(to encoder: any Encoder) throws {
     var container = encoder.container(keyedBy: CodingKeys.self)
     try container.encode(ok, forKey: .ok)
     try container.encodeIfPresent(error, forKey: .error)
-    if !data.isEmpty {
-      try container.encode(data, forKey: .data)
-    }
+    if !data.isEmpty { try container.encode(data, forKey: .data) }
     try container.encodeIfPresent(dataURL, forKey: .dataURL)
   }
 
@@ -209,7 +198,6 @@ nonisolated public struct AgentBrowserActionResult: Sendable, Hashable, Encodabl
     }
   }
 
-  /// A copy with `extra` merged into `data`.
   func merging(_ extra: [String: AgentJSONValue]) -> Self {
     guard !extra.isEmpty else { return self }
     var merged = data
@@ -218,7 +206,6 @@ nonisolated public struct AgentBrowserActionResult: Sendable, Hashable, Encodabl
   }
 }
 
-/// The upstream relay's optional tools, parsed before touching a page.
 nonisolated enum AdvancedBrowserAction: Sendable, Hashable {
   enum History: String {
     case back = "go_back"
@@ -345,9 +332,7 @@ nonisolated enum AdvancedBrowserAction: Sendable, Hashable {
     }
     guard let key = BrowserAgentKey(name: keyName),
       let modifiers = BrowserAgentModifiers(names: parts)
-    else {
-      throw .agentActionFailed("Unknown key combination \(combo).")
-    }
+    else { throw .agentActionFailed("Unknown key combination \(combo).") }
     return .press(key, modifiers, try AgentAction.target(args))
   }
 
@@ -380,25 +365,16 @@ nonisolated enum AdvancedBrowserAction: Sendable, Hashable {
   }
 }
 
-/// The element an action targets: a ref from a snapshot, or a CSS selector.
 nonisolated enum AgentElementTarget: Sendable, Hashable {
-  /// A `[ref=N]` from `browser_snapshot`, optionally checked against its snapshot ID.
   case ref(Int, snapshotID: String?)
-  /// A CSS selector.
   case selector(String)
 }
 
-/// In-page scripts for agent actions, ported from `web/electron/src/browserActionScript.mjs`
-/// so refs, snapshot IDs and stale-ref errors behave as on the desktop app. Every script
-/// returns a JSON string; failures come back as `{"error": "..."}` rather than exceptions, so
-/// both engines report the same message.
 nonisolated enum AgentBrowserScripts {
-  /// A JavaScript literal for `value`.
   static func literal(_ value: String) throws(BrowserError) -> String {
     try jsonText(value, of: "a script's text")
   }
 
-  /// JSON text for `value`, or a failure naming `subject`.
   static func jsonText(_ value: some Encodable, of subject: String) throws(BrowserError) -> String {
     let data: Data
     do {
@@ -409,7 +385,6 @@ nonisolated enum AgentBrowserScripts {
     return try utf8Text(data, of: subject)
   }
 
-  /// Encoded JSON as text, or a failure naming `subject`.
   static func utf8Text(_ data: Data, of subject: String) throws(BrowserError) -> String {
     guard let text = String(bytes: data, encoding: .utf8) else {
       throw .storageFailed("Encoding \(subject) did not produce UTF-8.")
@@ -417,9 +392,6 @@ nonisolated enum AgentBrowserScripts {
     return text
   }
 
-  /// The accessibility-style tree with stable `[ref=N]` ids. Refs live in
-  /// `window.__omni_refs__` under `window.__omni_snapshot_id__`; a new snapshot replaces them.
-  /// Returns `{snapshot_id, url, title, tree}`.
   static let snapshot = #"""
     (() => {
       const snapshotId = (crypto && crypto.randomUUID) ? crypto.randomUUID()
@@ -518,7 +490,6 @@ nonisolated enum AgentBrowserScripts {
     })()
     """#
 
-  /// Statements that set `el` to the target or throw the desktop app's precise error.
   static func findElement(_ target: AgentElementTarget) throws(BrowserError) -> String {
     switch target {
     case .ref(let ref, let snapshotID):
@@ -545,14 +516,11 @@ nonisolated enum AgentBrowserScripts {
     }
   }
 
-  /// Wraps statements that may throw so the script returns `{"error": message}` instead.
   static func guarded(_ body: String) -> String {
     "(() => { try { \(body) } catch (e) { return JSON.stringify({ error: String(e && "
       + "e.message || e) }); } })()"
   }
 
-  /// Scrolls the target to the middle of the viewport and returns
-  /// `{x, y, width, height, editable, tag}`, the center in viewport CSS pixels.
   static func locate(_ target: AgentElementTarget) throws(BrowserError) -> String {
     try guarded(
       findElement(target)
@@ -566,7 +534,6 @@ nonisolated enum AgentBrowserScripts {
         + "height: r.height, editable, tag, inputType: el.type || null });")
   }
 
-  /// Focuses the target and selects its contents, so typed text replaces them.
   static func focusAndSelect(_ target: AgentElementTarget) throws(BrowserError) -> String {
     try guarded(
       findElement(target)
@@ -579,7 +546,6 @@ nonisolated enum AgentBrowserScripts {
         + "return JSON.stringify({ focused: document.activeElement === el });")
   }
 
-  /// Focuses the target without selecting.
   static func focus(_ target: AgentElementTarget) throws(BrowserError) -> String {
     try guarded(
       findElement(target)
@@ -587,7 +553,6 @@ nonisolated enum AgentBrowserScripts {
         + "return JSON.stringify({ focused: document.activeElement === el });")
   }
 
-  /// The target's `value` (inputs) or text (other elements).
   static func value(_ target: AgentElementTarget) throws(BrowserError) -> String {
     try guarded(
       findElement(target)
@@ -595,18 +560,15 @@ nonisolated enum AgentBrowserScripts {
         + "return JSON.stringify({ value, hasValue: 'value' in el });")
   }
 
-  /// The viewport center, `{x, y}`.
   static let viewportCenter =
     "JSON.stringify({ x: window.innerWidth / 2, y: window.innerHeight / 2 })"
 
-  /// `{href, readyState, title}` of the current document.
   static let documentState =
     "JSON.stringify({ href: location.href, readyState: document.readyState, "
     + "title: document.title })"
 }
 
 extension AgentBrowserScripts {
-  /// Measure both elements in the same layout, after scrolling, so the press lands on the source.
   static func dragPoints(from: AgentElementTarget, to: AgentElementTarget) throws(BrowserError)
     -> String
   {
@@ -652,7 +614,6 @@ extension AgentBrowserScripts {
         """)
   }
 
-  /// Native selects use their DOM selection API and notify the page after all values validate.
   static func select(_ target: AgentElementTarget, values: [String]) throws(BrowserError) -> String
   {
     try guarded(

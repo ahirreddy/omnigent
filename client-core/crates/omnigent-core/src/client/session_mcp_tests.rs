@@ -2,68 +2,62 @@
 
 use std::pin::pin;
 
-use futures::executor::block_on;
-use serde_json::json;
-
 use super::{
-    AgentMcp, AgentMcpServer, LiveMcpRead, LiveMcpServer, McpAccount, McpLive, McpPanelSession,
-    McpPanelSources, McpSignIn, SourceRead, mcp_panel, mcp_settings_target,
+    AgentMcp, AgentMcpServer, LiveMcpRead, LiveMcpServer, McpAccount, McpLive, McpPanel,
+    McpPanelSession, McpPanelSources, McpSignIn, SourceRead, mcp_panel, mcp_settings_target,
 };
-use crate::client::SessionError;
+use crate::client::SessionError as E;
 use crate::client::harness_inventory::HostMcpServer;
 use crate::client::server_admin::McpService;
-use crate::client::test_support::{Reply, RouteTransport, body_json, connected, still_pending};
+use crate::client::test_support::{RouteTransport, connected, json_str, run, still_pending};
 
-fn host(name: &str, plugin: Option<&str>, auth: Option<&str>, url: Option<&str>) -> HostMcpServer {
+const LIVE: &str = "/v1/sessions/conv_a/live-mcp-servers";
+const PH: &str = "/v1/hosts/parent_host/mcp-servers";
+
+fn part<'a>(p: &[&'a str], i: usize) -> Option<&'a str> {
+    p.get(i).copied().filter(|s| !s.is_empty())
+}
+fn host(spec: &str) -> HostMcpServer {
+    let p: Vec<_> = spec.split('|').collect();
+    let g = |i| part(&p, i).map(str::to_owned);
     HostMcpServer {
-        name: name.into(),
-        harness: "claude".into(),
-        plugin: plugin.map(str::to_owned),
+        name: p[0].into(),
+        harness: g(1).unwrap_or_else(|| "claude".into()),
+        plugin: g(2),
         source_id: None,
         url_host: Some("mcp.example.com".into()),
         enabled: None,
         managed: false,
         locked: false,
-        auth_status: auth.map(str::to_owned),
-        sign_in_url: url.map(str::to_owned),
+        auth_status: g(3),
+        sign_in_url: g(4),
     }
 }
-
-fn agent(servers: &[(&str, &str)], loads_user_settings: bool) -> SourceRead<AgentMcp> {
+fn agent(specs: &[&str], loads_user_settings: bool) -> SourceRead<AgentMcp> {
+    let mk = |s: &&str| {
+        let (n, t) = s.split_once(':').unwrap();
+        AgentMcpServer {
+            name: n.into(),
+            description: None,
+            transport: t.into(),
+        }
+    };
+    let servers = specs.iter().map(mk).collect();
     SourceRead::Loaded(AgentMcp {
-        servers: servers
-            .iter()
-            .map(|(n, t)| AgentMcpServer {
-                name: (*n).into(),
-                description: None,
-                transport: (*t).into(),
-            })
-            .collect(),
+        servers,
         loads_user_settings,
     })
 }
-
 fn live(name: &str, status: &str) -> LiveMcpServer {
+    let error = (status == "failed").then(|| "spawn failed".to_owned());
     LiveMcpServer {
         name: name.into(),
         status: status.into(),
-        error: (status == "failed").then(|| "spawn failed".to_owned()),
+        error,
     }
 }
-
-fn service(id: &str, auth: &str, connected: bool) -> McpService {
-    McpService {
-        id: id.into(),
-        title: id.into(),
-        description: Some(format!("The {id} service")),
-        auth: auth.into(),
-        connected,
-        tools: Vec::new(),
-    }
-}
-
-fn sources() -> McpPanelSources {
-    McpPanelSources {
+fn panel_of(f: impl FnOnce(&mut McpPanelSources)) -> McpPanel {
+    let mut s = McpPanelSources {
         host_family: Some("claude".into()),
         has_host: true,
         claude_sdk: false,
@@ -71,372 +65,231 @@ fn sources() -> McpPanelSources {
         host: None,
         registry: None,
         live: None,
+    };
+    f(&mut s);
+    mcp_panel(&s)
+}
+fn sess(spec: &str) -> McpPanelSession<'_> {
+    let p: Vec<_> = spec.split('|').collect();
+    McpPanelSession {
+        session_id: p[0],
+        agent_id: part(&p, 1),
+        harness: part(&p, 2),
+        host_id: part(&p, 3),
     }
+}
+fn stubs(t: &RouteTransport, specs: &[&str]) {
+    for s in specs {
+        let (p, b) = s.split_once('|').unwrap();
+        t.ok(p, b);
+    }
+}
+fn names(p: &McpPanel) -> Vec<&str> {
+    p.rows.iter().map(|r| r.name.as_str()).collect()
+}
+fn hit_reg(c: &crate::ClientCore<RouteTransport>) -> bool {
+    c.transport()
+        .lines()
+        .iter()
+        .any(|l| l.contains("/mcp-registry/"))
 }
 
 #[test]
 fn host_rows_merge_sign_in_and_live_state() {
-    let panel = mcp_panel(&McpPanelSources {
-        claude_sdk: true,
-        agent: Some(agent(&[], true)),
-        host: Some(SourceRead::Loaded(vec![
-            host(
-                "docs",
-                Some("kit"),
-                Some("sign_in_required"),
-                Some("https://sign.example.com/a"),
-            ),
-            host("files", None, Some("connected"), None),
-            host("notes", None, Some("sign_in_required"), Some("file:///etc")),
-            HostMcpServer {
-                harness: "codex".into(),
-                ..host("other", None, None, None)
-            },
-        ])),
-        live: Some(SourceRead::Loaded(LiveMcpRead::Live(vec![
-            live("plugin:kit:docs", "needs-auth"),
-            live("project", "failed"),
-        ]))),
-        ..sources()
+    let raw_h = [
+        "docs||kit|sign_in_required|https://sign.example.com/a",
+        "files|||connected",
+        "notes|||sign_in_required|file:///etc",
+        "other|codex",
+    ];
+    let hosts = Vec::from(raw_h.map(host));
+    let lives = vec![
+        live("plugin:kit:docs", "needs-auth"),
+        live("project", "failed"),
+    ];
+    let p = panel_of(|s| {
+        s.claude_sdk = true;
+        s.agent = Some(agent(&[], true));
+        s.host = Some(SourceRead::Loaded(hosts));
+        s.live = Some(SourceRead::Loaded(LiveMcpRead::Live(lives)));
     });
-    assert_eq!(
-        panel
-            .rows
-            .iter()
-            .map(|r| r.name.as_str())
-            .collect::<Vec<_>>(),
-        ["docs", "files", "notes", "project"]
-    );
-    let docs = &panel.rows[0];
-    assert_eq!(
-        (
-            docs.description.as_deref(),
-            docs.account,
-            docs.live_name.as_deref()
-        ),
-        (
-            Some("kit plugin \u{00B7} mcp.example.com"),
-            Some(McpAccount::SignInRequired),
-            Some("plugin:kit:docs")
-        )
-    );
-    assert_eq!(
-        docs.sign_in,
-        Some(McpSignIn::Url {
-            url: "https://sign.example.com/a".into()
-        })
-    );
-    assert_eq!(
-        panel.rows[1].live,
-        Some(McpLive {
-            status: "not-loaded".into(),
-            error: None
-        })
-    );
-    assert_eq!(panel.rows[2].sign_in, None);
-    assert_eq!(
-        (
-            panel.rows[3].key.as_str(),
-            panel.rows[3].live.as_ref().and_then(|l| l.error.as_deref())
-        ),
-        ("live:project", Some("spawn failed"))
-    );
-    assert_eq!((panel.poll_after_ms, panel.status), (Some(5_000), None));
+    assert_eq!(names(&p), ["docs", "files", "notes", "project"]);
+    let (docs, files, notes, proj) = (&p.rows[0], &p.rows[1], &p.rows[2], &p.rows[3]);
+    let desc = "kit plugin · mcp.example.com";
+    assert_eq!(docs.description.as_deref(), Some(desc));
+    assert_eq!(docs.account, Some(McpAccount::SignInRequired));
+    assert_eq!(docs.live_name.as_deref(), Some("plugin:kit:docs"));
+    let url = McpSignIn::Url {
+        url: "https://sign.example.com/a".into(),
+    };
+    assert_eq!(docs.sign_in, Some(url));
+    let nl = McpLive {
+        status: "not-loaded".into(),
+        error: None,
+    };
+    assert!(files.live == Some(nl) && notes.sign_in.is_none());
+    let err = proj.live.as_ref().and_then(|l| l.error.as_deref());
+    assert!(proj.key == "live:project" && err == Some("spawn failed"));
+    assert!(p.poll_after_ms == Some(5_000) && p.status.is_none());
 }
 
 #[test]
 fn agent_rows_dedup_host_and_apply_registry_state() {
-    let panel = mcp_panel(&McpPanelSources {
-        agent: Some(agent(
-            &[
-                ("docs", "http"),
-                ("search", "registry"),
-                ("vault", "registry"),
-                ("gone", "registry"),
-            ],
-            true,
-        )),
-        host: Some(SourceRead::Loaded(vec![
-            host("docs", Some("kit"), Some("connected"), None),
-            host(
-                "docs",
-                None,
-                Some("sign_in_required"),
-                Some("https://sign.example.com/b"),
-            ),
-        ])),
-        registry: Some(SourceRead::Loaded(vec![
-            service("search", "oauth", false),
-            service("vault", "bearer", false),
-        ])),
-        ..sources()
+    let svc = |id: &str, auth: &str| McpService {
+        id: id.into(),
+        title: id.into(),
+        description: Some(format!("The {id} service")),
+        auth: auth.into(),
+        connected: false,
+        tools: Vec::new(),
+    };
+    let ag = [
+        "docs:http",
+        "search:registry",
+        "vault:registry",
+        "gone:registry",
+    ];
+    let h2 = vec![
+        host("docs||kit|connected"),
+        host("docs|||sign_in_required|https://sign.example.com/b"),
+    ];
+    let regs = vec![svc("search", "oauth"), svc("vault", "bearer")];
+    let m = panel_of(|s| {
+        s.agent = Some(agent(&ag, true));
+        s.host = Some(SourceRead::Loaded(h2));
+        s.registry = Some(SourceRead::Loaded(regs));
     });
-    assert_eq!(panel.rows.iter().filter(|r| r.name == "docs").count(), 1);
+    assert_eq!(m.rows.iter().filter(|r| r.name == "docs").count(), 1);
+    let r0 = &m.rows[0];
+    assert!(r0.key == "host:plugin:kit:docs" && r0.account.is_none());
     assert_eq!(
-        (
-            panel.rows[0].key.as_str(),
-            panel.rows[0].account,
-            panel.rows[0].description.as_deref()
-        ),
-        (
-            "host:plugin:kit:docs",
-            None,
-            Some("kit plugin \u{00B7} mcp.example.com")
-        )
+        r0.description.as_deref(),
+        Some("kit plugin · mcp.example.com")
     );
-    assert_eq!(panel.rows[1].account, Some(McpAccount::SignInRequired));
-    assert_eq!(
-        panel.rows[1].sign_in,
+    let reg = |id: &str, typed| {
         Some(McpSignIn::Registry {
-            service_id: "search".into(),
-            typed: false
+            service_id: id.into(),
+            typed,
         })
-    );
-    assert_eq!(
-        panel.rows[2].sign_in,
-        Some(McpSignIn::Registry {
-            service_id: "vault".into(),
-            typed: true
-        })
-    );
-    assert_eq!(panel.rows[3].account, Some(McpAccount::Unavailable));
+    };
+    assert_eq!(m.rows[1].account, Some(McpAccount::SignInRequired));
+    assert!(m.rows[1].sign_in == reg("search", false) && m.rows[2].sign_in == reg("vault", true));
+    assert_eq!(m.rows[3].account, Some(McpAccount::Unavailable));
 }
 
 #[test]
 fn panel_status_messages_and_settings_target() {
-    let failed = mcp_panel(&McpPanelSources {
-        claude_sdk: true,
-        agent: Some(SourceRead::Failed),
-        host: Some(SourceRead::Loaded(vec![
-            host("mine", None, None, None),
-            HostMcpServer {
-                managed: true,
-                ..host("pinned", None, None, None)
-            },
-        ])),
-        live: Some(SourceRead::Loaded(LiveMcpRead::NotRunning)),
-        ..sources()
+    let mut pinned = host("pinned");
+    pinned.managed = true;
+    let failed = panel_of(|s| {
+        s.claude_sdk = true;
+        s.agent = Some(SourceRead::Failed);
+        s.host = Some(SourceRead::Loaded(vec![host("mine"), pinned]));
+        s.live = Some(SourceRead::Loaded(LiveMcpRead::NotRunning));
     });
-    assert_eq!(
-        failed
-            .rows
-            .iter()
-            .map(|r| r.name.as_str())
-            .collect::<Vec<_>>(),
-        ["pinned"]
-    );
-    assert!(failed.status.as_deref().is_some_and(
-        |s| s.contains("only managed MCP servers") && s.contains("send a message to start it")
-    ));
-
-    assert!(
-        mcp_panel(&McpPanelSources {
-            has_host: false,
-            ..sources()
-        })
-        .status
-        .as_deref()
-        .is_some_and(|s| s.contains("no known host"))
-    );
-    let unreadable = mcp_panel(&McpPanelSources {
-        agent: Some(agent(&[("search", "registry")], true)),
-        host: Some(SourceRead::Failed),
-        registry: Some(SourceRead::Failed),
-        ..sources()
+    assert_eq!(names(&failed), ["pinned"]);
+    let st = failed.status.as_deref().unwrap();
+    assert!(st.contains("only managed MCP servers") && st.contains("send a message to start it"));
+    let no_host = panel_of(|s| s.has_host = false);
+    assert!(no_host.status.as_deref().unwrap().contains("no known host"));
+    let unread = panel_of(|s| {
+        s.agent = Some(agent(&["search:registry"], true));
+        (s.host, s.registry) = (Some(SourceRead::Failed), Some(SourceRead::Failed));
     });
-    assert!(unreadable.status.as_deref().is_some_and(|s| {
-        s.contains("from this session\u{2019}s host") && s.contains("service connections")
-    }));
-    assert_eq!(
-        mcp_panel(&McpPanelSources {
-            live: Some(SourceRead::Loaded(LiveMcpRead::Live(vec![live(
-                "a", "pending"
-            )]))),
-            ..sources()
-        })
-        .poll_after_ms,
-        Some(2_000)
-    );
-
-    for (h, host_id, exp_h, exp_host) in [
-        (
-            Some("codex-native"),
-            Some("h1"),
-            Some("codex-native"),
-            Some("h1"),
-        ),
-        (Some("native-pi"), None, Some("native-pi"), None),
-        (
-            Some("claude-sdk"),
-            Some("h1"),
-            Some("claude-native"),
-            Some("h1"),
-        ),
-        (Some("claude-sdk"), None, None, None),
-        (Some("openai-agents"), Some("h2"), None, Some("h2")),
-    ] {
+    let st = unread.status.as_deref().unwrap();
+    assert!(st.contains("from this session’s host") && st.contains("service connections"));
+    let live_p = LiveMcpRead::Live(vec![live("a", "pending")]);
+    let poll = panel_of(|s| s.live = Some(SourceRead::Loaded(live_p))).poll_after_ms;
+    assert_eq!(poll, Some(2_000));
+    let targets = [
+        "codex-native|h1|codex-native|h1",
+        "native-pi||native-pi|",
+        "claude-sdk|h1|claude-native|h1",
+        "claude-sdk|||",
+        "openai-agents|h2||h2",
+    ];
+    for spec in targets {
+        let p: Vec<_> = spec.split('|').collect();
+        let got = mcp_settings_target(part(&p, 0), part(&p, 1));
         assert_eq!(
-            mcp_settings_target(h, host_id),
-            (exp_h.map(str::to_owned), exp_host.map(str::to_owned))
+            got,
+            (
+                part(&p, 2).map(str::to_owned),
+                part(&p, 3).map(str::to_owned)
+            )
         );
     }
 }
 
 #[test]
 fn session_mcp_panel_fetches_sources_handles_404_live_and_reconnects() {
-    let transport = RouteTransport::local();
-    transport
-        .ok("/v1/info", r#"{"single_user":true,"accounts_enabled":false,"enabled_connections":["mcp"]}"#)
-        .ok("/v1/agents/agent_1", r#"{"name":"Helper","loads_user_settings":true,"mcp_servers":[{"name":"search","transport":"registry"}]}"#)
-        .ok("/v1/hosts/h1/mcp-servers", r#"{"mcp_servers":[{"name":"docs","harness":"claude","auth_status":"connected"}]}"#)
-        .ok("/v1/mcp-registry/services", r#"{"data":[{"id":"search","title":"Search","auth":"oauth","connected":true}]}"#)
-        .ok("/v1/sessions/conv_a/live-mcp-servers", r#"{"live":true,"servers":[{"name":"docs","status":"connected"}]}"#)
-        .enqueue("POST", "/v1/sessions/conv_a/live-mcp-servers/reconnect", vec![
-            Reply::json(200, r#"{"live":true,"servers":[],"reconnect_error":"token expired"}"#),
-            Reply::json(409, r#"{"error":{"message":"This session's agent isn't running yet."}}"#),
-        ]);
-    let core = connected(transport);
-    let session = McpPanelSession {
-        session_id: "conv_a",
-        agent_id: Some("agent_1"),
-        harness: Some("claude-sdk"),
-        host_id: Some("h1"),
-    };
-    let panel = block_on(core.session_mcp_panel(session)).unwrap();
-    assert_eq!(
-        (
-            panel.settings_harness.as_deref(),
-            panel.settings_host_id.as_deref()
-        ),
-        (Some("claude-native"), Some("h1"))
-    );
-    assert_eq!(
-        panel
-            .rows
-            .iter()
-            .map(|r| r.name.as_str())
-            .collect::<Vec<_>>(),
-        ["docs", "search"]
-    );
-    assert_eq!(
-        (
-            panel.rows[0].live.as_ref().map(|l| l.status.as_str()),
-            panel.rows[1].account
-        ),
-        (Some("connected"), Some(McpAccount::Connected))
-    );
-
-    assert_eq!(
-        block_on(core.reconnect_live_mcp_server("conv_a", "docs")),
-        Ok(Some("token expired".into()))
-    );
-    assert!(matches!(
-        block_on(core.reconnect_live_mcp_server("conv_a", "docs")),
-        Err(SessionError::Rejected { status: 409, .. })
-    ));
-    assert_eq!(
-        body_json(&core.transport().writes()[0]),
-        json!({"name": "docs"})
-    );
-    assert!(matches!(
-        block_on(core.session_mcp_panel(McpPanelSession {
-            session_id: "a/b",
-            ..session
-        })),
-        Err(SessionError::InvalidIdentifier { .. })
-    ));
-
+    let t = RouteTransport::local();
+    let specs = [
+        r#"/v1/info|{"single_user":true,"accounts_enabled":false,"enabled_connections":["mcp"]}"#,
+        r#"/v1/agents/agent_1|{"name":"Helper","loads_user_settings":true,"mcp_servers":[{"name":"search","transport":"registry"}]}"#,
+        r#"/v1/hosts/h1/mcp-servers|{"mcp_servers":[{"name":"docs","harness":"claude","auth_status":"connected"}]}"#,
+        r#"/v1/mcp-registry/services|{"data":[{"id":"search","title":"Search","auth":"oauth","connected":true}]}"#,
+        r#"/v1/sessions/conv_a/live-mcp-servers|{"live":true,"servers":[{"name":"docs","status":"connected"}]}"#,
+    ];
+    stubs(&t, &specs);
+    let rec_ok = r#"{"live":true,"servers":[],"reconnect_error":"token expired"}"#;
+    let rec_409 = r#"{"error":{"message":"This session's agent isn't running yet."}}"#;
+    let rec_url = format!("{LIVE}/reconnect");
+    t.queue("POST", &rec_url, [(200, rec_ok), (409, rec_409)]);
+    let c = connected(t);
+    let p = run(c.session_mcp_panel(sess("conv_a|agent_1|claude-sdk|h1"))).unwrap();
+    assert_eq!(p.settings_harness.as_deref(), Some("claude-native"));
+    assert_eq!(p.settings_host_id.as_deref(), Some("h1"));
+    assert_eq!(names(&p), ["docs", "search"]);
+    let r0 = p.rows[0].live.as_ref().map(|l| l.status.as_str());
+    assert!(r0 == Some("connected") && p.rows[1].account == Some(McpAccount::Connected));
+    let rec = || run(c.reconnect_live_mcp_server("conv_a", "docs"));
+    assert_eq!(rec(), Ok(Some("token expired".into())));
+    assert!(matches!(rec(), Err(E::Rejected { status: 409, .. })));
+    assert_eq!(c.transport().last_body(), json_str(r#"{"name":"docs"}"#));
+    let bad = run(c.session_mcp_panel(sess("a/b|agent_1|claude-sdk|h1")));
+    assert!(matches!(bad, Err(E::InvalidIdentifier { .. })));
     let old = RouteTransport::local();
-    old.respond(
-        None,
-        "/v1/sessions/conv_a/live-mcp-servers",
-        None,
-        Reply::json(404, r#"{"detail":"Not Found"}"#),
-    );
-    let empty = block_on(connected(old).session_mcp_panel(McpPanelSession {
-        session_id: "conv_a",
-        agent_id: None,
-        harness: Some("claude-sdk"),
-        host_id: None,
-    }))
-    .unwrap();
-    assert!(empty.rows.is_empty() && empty.status.is_none());
+    old.on("GET", LIVE, 404, r#"{"detail":"Not Found"}"#);
+    let empty = run(connected(old).session_mcp_panel(sess("conv_a||claude-sdk"))).unwrap();
+    assert_eq!((empty.rows.len(), empty.status), (0, None));
 }
 
 #[test]
 fn worker_inherits_parent_host_and_disconnect_cancels_panel_read() {
-    let transport = RouteTransport::local();
-    transport
-        .ok("/v1/sessions", r#"{"object":"list","data":[{"id":"worker","status":"idle","created_at":1,"parent_session_id":"parent"}],"has_more":false}"#)
-        .ok("/v1/sessions/parent", r#"{"id":"parent","status":"idle","created_at":1,"host_id":"parent_host","items":[]}"#)
-        .ok("/v1/hosts/parent_host/mcp-servers", r#"{"mcp_servers":[{"name":"browser","harness":"codex"},{"name":"elsewhere","harness":"claude"}]}"#)
-        .ok("/v1/agents/agent_1", r#"{"mcp_servers":[{"name":"search","transport":"registry"}]}"#);
-    let core = connected(transport);
-    block_on(core.sessions()).unwrap();
-    let session = McpPanelSession {
-        session_id: "worker",
-        agent_id: Some("agent_1"),
-        harness: Some("native-codex"),
-        host_id: None,
-    };
-    let panel = block_on(core.session_mcp_panel(session)).unwrap();
-    assert_eq!(panel.settings_host_id.as_deref(), Some("parent_host"));
-    assert_eq!(
-        panel
-            .rows
-            .iter()
-            .map(|r| r.name.as_str())
-            .collect::<Vec<_>>(),
-        ["browser", "search"]
-    );
+    let t = RouteTransport::local();
+    let specs = [
+        r#"/v1/sessions|{"object":"list","data":[{"id":"worker","status":"idle","created_at":1,"parent_session_id":"parent"}],"has_more":false}"#,
+        r#"/v1/sessions/parent|{"id":"parent","status":"idle","created_at":1,"host_id":"parent_host","items":[]}"#,
+        r#"/v1/hosts/parent_host/mcp-servers|{"mcp_servers":[{"name":"browser","harness":"codex"},{"name":"elsewhere","harness":"claude"}]}"#,
+        r#"/v1/agents/agent_1|{"mcp_servers":[{"name":"search","transport":"registry"}]}"#,
+    ];
+    stubs(&t, &specs);
+    let c = connected(t);
+    run(c.sessions()).unwrap();
+    let s = sess("worker|agent_1|native-codex");
+    let p = run(c.session_mcp_panel(s)).unwrap();
+    assert_eq!(p.settings_host_id.as_deref(), Some("parent_host"));
+    assert_eq!(names(&p), ["browser", "search"]);
     assert!(
-        panel
-            .rows
+        p.rows
             .iter()
             .all(|r| r.live.is_none() && r.sign_in.is_none())
     );
-    assert!(
-        !core
-            .transport()
-            .lines()
-            .iter()
-            .any(|l| l.contains("/mcp-registry/"))
-    );
-
-    core.transport()
-        .ok("/v1/hosts/parent_host/mcp-servers", r#"{"mcp_servers":[]}"#);
-    assert_eq!(
-        block_on(core.session_mcp_panel(session))
-            .unwrap()
-            .rows
-            .len(),
-        1
-    );
-
-    let transport = RouteTransport::local();
-    let gate = transport.gate("GET", "/v1/hosts/host_a/mcp-servers");
-    transport
-        .ok("/v1/hosts/host_a/mcp-servers", r#"{"mcp_servers":[]}"#)
-        .ok(
-            "/v1/agents/agent_a",
-            r#"{"mcp_servers":[{"name":"search","transport":"registry"}]}"#,
-        );
-    let core = connected(transport);
-    let mut pending = pin!(core.session_mcp_panel(McpPanelSession {
-        session_id: "conv_a",
-        agent_id: Some("agent_a"),
-        harness: Some("codex-native"),
-        host_id: Some("host_a")
-    }));
+    assert!(!hit_reg(&c));
+    c.transport().ok(PH, r#"{"mcp_servers":[]}"#);
+    assert_eq!(run(c.session_mcp_panel(s)).unwrap().rows.len(), 1);
+    let t = RouteTransport::local();
+    let gate = t.gate("GET", "/v1/hosts/host_a/mcp-servers");
+    let g_specs = [
+        r#"/v1/hosts/host_a/mcp-servers|{"mcp_servers":[]}"#,
+        r#"/v1/agents/agent_a|{"mcp_servers":[{"name":"search","transport":"registry"}]}"#,
+    ];
+    stubs(&t, &g_specs);
+    let c = connected(t);
+    let mut pending = pin!(c.session_mcp_panel(sess("conv_a|agent_a|codex-native|host_a")));
     assert!(still_pending(pending.as_mut()));
-    core.disconnect();
+    c.disconnect();
     gate.open();
-    assert_eq!(block_on(pending), Err(SessionError::NotConnected));
-    assert!(
-        !core
-            .transport()
-            .lines()
-            .iter()
-            .any(|l| l.contains("/mcp-registry/"))
-    );
+    assert!(run(pending) == Err(E::NotConnected) && !hit_reg(&c));
 }

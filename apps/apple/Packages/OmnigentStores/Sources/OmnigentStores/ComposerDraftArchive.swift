@@ -1,19 +1,15 @@
 public import Foundation
 public import OmnigentCoreFFI
 
-/// Unsent composer drafts (text, quote blocks and `@` paths) per account and session, kept in
-/// one JSON file so drafts survive relaunches (the web keeps them in local storage). Writes are
-/// coalesced: typing changes the in-memory copy at once and the file shortly after.
+/// Unsent composer drafts (text, quote blocks and `@` paths) per account and session.
 @MainActor
 public final class ComposerDraftArchive {
-  /// The archive under `Application Support/<bundle id>/composer-drafts.json`, or `nil` when
-  /// Application Support cannot be located.
+  /// The archive under `Application Support/<bundle id>/composer-drafts.json`.
   public static let shared = locating(bundleIdentifier: Bundle.main.bundleIdentifier) {
     try FileManager.default.url(
       for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
   }
 
-  /// The archive of the app named `bundleIdentifier`, in the folder `applicationSupport` finds.
   static func locating(
     bundleIdentifier: String?, applicationSupport: () throws -> URL
   ) -> ComposerDraftArchive? {
@@ -102,13 +98,7 @@ public final class ComposerDraftArchive {
   private func scheduleSave() {
     guard pendingSave == nil else { return }
     pendingSave = Task { [weak self, saveDelay] in
-      do {
-        try await Task.sleep(for: saveDelay)
-      } catch {
-        // Flushed meanwhile.
-        return
-      }
-      guard let self, !Task.isCancelled else { return }
+      guard await sleepIfNotCancelled(for: saveDelay), let self else { return }
       self.needsSave = false
       let error = await withCheckedContinuation { continuation in
         self.writer.async { [drafts = self.drafts, fileURL = self.fileURL, write = self.write] in
@@ -141,8 +131,7 @@ public final class ComposerDraftArchive {
 
 // MARK: - SavedDraft
 
-/// A composer draft as ``ComposerDraftArchive`` keeps it: the text after the last quote, the
-/// quote blocks with the text typed before each, and the `@` paths.
+/// A composer draft as ``ComposerDraftArchive`` keeps it.
 nonisolated public struct SavedDraft: Codable, Equatable, Sendable {
   /// A quote block and the text typed before it.
   public struct Quote: Codable, Equatable, Sendable {
@@ -173,24 +162,19 @@ nonisolated public struct SavedDraft: Codable, Equatable, Sendable {
   }
 
   /// Nothing to keep: blank text, no quotes and no paths.
-  public var isEmpty: Bool {
-    quotes.isEmpty && mentions.isEmpty
-      && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-  }
+  public var isEmpty: Bool { quotes.isEmpty && mentions.isEmpty && text.trimmed.isEmpty }
 
   /// The quotes as the core's reply-draft records.
   public var replyQuotes: [ReplyQuote] {
     quotes.map { ReplyQuote(before: $0.before, text: $0.text) }
   }
 
-  /// What sending it sends, without the `@` paths: the quotes as Markdown block quotes, then
-  /// the text.
+  /// What sending it sends, without the `@` paths.
   public var message: String {
     quotes.isEmpty ? text : replyDraftMessage(draft: ReplyDraft(quotes: replyQuotes, text: text))
   }
 
-  /// This draft followed by `later` as a new paragraph, keeping both drafts' quotes and paths:
-  /// how a message that was not sent rejoins text typed since, as on the web.
+  /// This draft followed by `later` as a new paragraph, keeping both drafts' quotes and paths.
   public func appending(_ later: Self) -> Self {
     let paths = mentions + later.mentions.filter { !mentions.contains($0) }
     guard let head = later.quotes.first else {
@@ -201,7 +185,6 @@ nonisolated public struct SavedDraft: Codable, Equatable, Sendable {
       text: later.text, quotes: quotes + [joined] + later.quotes.dropFirst(), mentions: paths)
   }
 
-  /// `first` then `second` a blank line apart, counting the line ends they already have.
   private static func joinParagraphs(_ first: String, _ second: String) -> String {
     guard !first.isEmpty, !second.isEmpty else { return first + second }
     let trailing = first.reversed().prefix(2).prefix { $0.isNewline }.count

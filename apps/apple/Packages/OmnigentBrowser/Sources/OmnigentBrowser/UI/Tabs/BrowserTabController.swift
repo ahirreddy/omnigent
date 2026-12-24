@@ -24,8 +24,7 @@ public final class BrowserTabController: NativeViewController {
     }
   }
 
-  /// Disable local shortcuts when the host provides the Browser menu. On phones a session
-  /// action and tab overview button let the address row replace the app navigation bar.
+  /// Disable local shortcuts when the host provides the Browser menu.
   public init(
     model: BrowserTabModel, environment: BrowserEnvironment, keyboardShortcuts: Bool = true,
     showSessions: (@MainActor () -> Void)? = nil, tabsButton: BrowserPlatformView? = nil
@@ -48,11 +47,7 @@ public final class BrowserTabController: NativeViewController {
       sheet: { [weak self] in self?.presentSheet($0) },
       open: { [weak self] in self?.open($0, newTab: $1) })
     surface.setCommandsActive(commandsActive)
-    #if os(macOS)
-      if keyboardShortcuts {
-        surface.shortcut = { [weak self] in self?.dispatch(key: $0, modifiers: $1) ?? false }
-      }
-    #endif
+    installMacShortcuts(on: surface)
     view = surface
   }
 
@@ -66,7 +61,14 @@ public final class BrowserTabController: NativeViewController {
     return true
   }
 
-  #if os(iOS)
+  #if os(macOS)
+    private func installMacShortcuts(on surface: BrowserTabSurface) {
+      guard keyboardShortcuts else { return }
+      surface.shortcut = { [weak self] in self?.dispatch(key: $0, modifiers: $1) ?? false }
+    }
+  #else
+    private func installMacShortcuts(on surface: BrowserTabSurface) {}
+
     /// The phone toolbar contains both app controls in compact width.
     public var hidesNavigationBar: Bool {
       traitCollection.horizontalSizeClass == .compact && showSessions != nil && tabsButton != nil
@@ -155,17 +157,9 @@ private final class BrowserDownloadsSheet: BrowserSheetPanel {
   override func arrange(in rect: CGRect) { downloads.place(in: placeSheet(in: rect)) }
 }
 
-/// The omnibox's suggestions float over all rows below the toolbar.
 final class BrowserTabSurface: NativeLayoutView {
-  #if os(macOS)
-    var shortcut: ((String, BrowserModifiers) -> Bool)?
-    private let toolbar: BrowserTabToolbar
-    private let progress = NSProgressIndicator()
-    private let loading = NativeObservation()
-  #else
-    private let toolbar: BrowserTouchTopBar
-    private let bottom: BrowserTouchBottomBar
-  #endif
+  private let toolbar: NativeView
+  private let omnibox: BrowserOmniboxField
   private let bookmarks: BrowserBookmarksBar
   private let divider = NativeRule(.horizontal)
   private let agent: BrowserAgentStrip
@@ -179,14 +173,11 @@ final class BrowserTabSurface: NativeLayoutView {
     showSessions: (@MainActor () -> Void)?, tabsButton: BrowserPlatformView?,
     sheet: @escaping (BrowserTabSheet) -> Void, open: @escaping (URL, Bool) -> Void
   ) {
-    #if os(macOS)
-      toolbar = BrowserTabToolbar(model: model, environment: environment, sheet: sheet)
-    #else
-      toolbar = BrowserTouchTopBar(
-        model: model, environment: environment,
-        showSessions: showSessions, tabsButton: tabsButton, sheet: sheet)
-      bottom = BrowserTouchBottomBar(model: model, environment: environment, sheet: sheet)
-    #endif
+    let top = Self.makeToolbar(
+      model: model, environment: environment, showSessions: showSessions, tabsButton: tabsButton,
+      sheet: sheet)
+    toolbar = top.view
+    omnibox = top.omnibox
     let store = environment.bookmarks(for: model.profileID)
     bookmarks = BrowserBookmarksBar(store: store, open: open, report: { model.lastError = $0 })
     agent = BrowserAgentStrip(model: model)
@@ -194,7 +185,11 @@ final class BrowserTabSurface: NativeLayoutView {
     page = BrowserPageArea(model: model)
     super.init(frame: .zero)
     identify("browser.tab")
-    configure(model)
+    for child in [toolbar, bookmarks, divider, agent, find, page] as [NativeView] {
+      addSubview(child)
+    }
+    configurePlatform(model, environment: environment, sheet: sheet)
+    omnibox.installSuggestions(in: self)
     chrome.observe { [weak self] in
       guard let self else { return }
       bookmarks.isHidden =
@@ -216,39 +211,64 @@ final class BrowserTabSurface: NativeLayoutView {
     }
   }
 
-  private func configure(_ model: BrowserTabModel) {
-    for child in [toolbar, bookmarks, divider, agent, find, page] as [NativeView] {
-      addSubview(child)
-    }
-    #if os(macOS)
-      progress.style = .bar
-      progress.isIndeterminate = false
-      progress.maxValue = 1
-      progress.identify("browser.progress")
-      addSubview(progress)
-      loading.observe { [weak self] in
-        guard let self else { return }
-        progress.isHidden = !model.isLoading
-        progress.doubleValue = model.isLoading ? max(0.05, model.estimatedProgress) : 0
-      }
-    #else
-      backgroundColor = .systemBackground
-      addSubview(bottom)
-      registerForTraitChanges([UITraitHorizontalSizeClass.self]) {
-        (surface: Self, _: UITraitCollection) in
-        surface.requestLayout()
-        surface.toolbar.requestLayout()
-      }
-    #endif
-    toolbar.omnibox.installSuggestions(in: self)
-  }
-
   func setCommandsActive(_ active: Bool) {
-    toolbar.omnibox.commandsActive = active
+    omnibox.commandsActive = active
     find.commandsActive = active
   }
 
+  override func arrange(in rect: CGRect) {
+    let body = arrangePlatformChrome(in: keyboardAdjustedBounds(in: rect))
+    let findHeight: CGFloat = browserValue(mac: 38, touch: 54)
+    var offset = body.minY
+    func row(_ child: NativeView, _ height: CGFloat) {
+      child.place(x: body.minX, y: offset, width: body.width, height: height)
+      offset += height
+    }
+    row(toolbar, browserValue(mac: 40, touch: 56))
+    offset = placeToolbarAccessory(in: body, at: offset)
+    if !bookmarks.isHidden {
+      row(bookmarks, bookmarks.contentSizeThatFits(width: body.width).height)
+    }
+    row(divider, 1)
+    row(agent, agent.contentSizeThatFits(width: body.width).height)
+    if !find.isHidden { row(find, findHeight) }
+    row(page, max(0, body.maxY - offset))
+    omnibox.positionSuggestions()
+  }
+
   #if os(macOS)
+    var shortcut: ((String, BrowserModifiers) -> Bool)?
+    private let progress = BrowserProgressBar(frame: .zero)
+    private let loading = NativeObservation()
+
+    private static func makeToolbar(
+      model: BrowserTabModel, environment: BrowserEnvironment,
+      showSessions: (@MainActor () -> Void)?, tabsButton: BrowserPlatformView?,
+      sheet: @escaping (BrowserTabSheet) -> Void
+    ) -> (view: NativeView, omnibox: BrowserOmniboxField) {
+      let bar = BrowserTabToolbar(model: model, environment: environment, sheet: sheet)
+      return (bar, bar.omnibox)
+    }
+
+    private func configurePlatform(
+      _ model: BrowserTabModel, environment: BrowserEnvironment,
+      sheet: @escaping (BrowserTabSheet) -> Void
+    ) {
+      progress.identify("browser.progress")
+      addSubview(progress)
+      loading.observe { [weak self] in
+        self?.progress.update(
+          visible: model.isLoading, value: model.isLoading ? max(0.05, model.estimatedProgress) : 0)
+      }
+    }
+
+    private func arrangePlatformChrome(in body: CGRect) -> CGRect { body }
+
+    private func placeToolbarAccessory(in body: CGRect, at offset: CGFloat) -> CGFloat {
+      progress.place(x: body.minX, y: offset, width: body.width, height: 2)
+      return offset + 2
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
       if let shortcut, let key = event.charactersIgnoringModifiers?.lowercased() {
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
@@ -257,50 +277,51 @@ final class BrowserTabSurface: NativeLayoutView {
       }
       return super.performKeyEquivalent(with: event)
     }
-  #endif
+  #else
+    private var bottom: BrowserTouchBottomBar?
 
-  override func arrange(in rect: CGRect) {
-    #if os(macOS)
-      let body = rect
-      let findHeight: CGFloat = 38
-    #else
-      var body = rect.inset(by: safeAreaInsets)
-      let keyboard = keyboardLayoutGuide.layoutFrame
-      if keyboard.height > 0 {
-        body.size.height = max(0, min(body.height, keyboard.minY - body.minY))
+    private static func makeToolbar(
+      model: BrowserTabModel, environment: BrowserEnvironment,
+      showSessions: (@MainActor () -> Void)?, tabsButton: BrowserPlatformView?,
+      sheet: @escaping (BrowserTabSheet) -> Void
+    ) -> (view: NativeView, omnibox: BrowserOmniboxField) {
+      let bar = BrowserTouchTopBar(
+        model: model, environment: environment,
+        showSessions: showSessions, tabsButton: tabsButton, sheet: sheet)
+      return (bar, bar.omnibox)
+    }
+
+    private func configurePlatform(
+      _ model: BrowserTabModel, environment: BrowserEnvironment,
+      sheet: @escaping (BrowserTabSheet) -> Void
+    ) {
+      applySystemBackground()
+      let bar = BrowserTouchBottomBar(model: model, environment: environment, sheet: sheet)
+      bottom = bar
+      addSubview(bar)
+      registerForTraitChanges([UITraitHorizontalSizeClass.self]) {
+        (surface: Self, _: UITraitCollection) in
+        surface.requestLayout()
+        surface.toolbar.requestLayout()
       }
-      bottom.isHidden = traitCollection.horizontalSizeClass != .compact
+    }
+
+    private func arrangePlatformChrome(in rect: CGRect) -> CGRect {
+      var body = rect
+      guard let bottom else { return body }
+      bottom.isHidden = !isCompactWidth
       if !bottom.isHidden {
         let width = min(370, max(0, body.width - 24))
-        bottom.place(
-          x: body.midX - width / 2, y: body.maxY - 54, width: width, height: 50)
+        bottom.place(x: body.midX - width / 2, y: body.maxY - 54, width: width, height: 50)
         body.size.height = max(0, body.height - 60)
       }
-      let findHeight: CGFloat = 54
-    #endif
-    var offset = body.minY
-    func row(_ child: NativeView, _ height: CGFloat) {
-      child.place(x: body.minX, y: offset, width: body.width, height: height)
-      offset += height
+      return body
     }
-    #if os(macOS)
-      row(toolbar, 40)
-      row(progress, 2)
-    #else
-      row(toolbar, 56)
-    #endif
-    if !bookmarks.isHidden {
-      row(bookmarks, bookmarks.contentSizeThatFits(width: body.width).height)
-    }
-    row(divider, 1)
-    row(agent, agent.contentSizeThatFits(width: body.width).height)
-    if !find.isHidden { row(find, findHeight) }
-    row(page, max(0, body.maxY - offset))
-    toolbar.omnibox.positionSuggestions()
-  }
+
+    private func placeToolbarAccessory(in body: CGRect, at offset: CGFloat) -> CGFloat { offset }
+  #endif
 }
 
-/// Only the error banner changes when a command fails. The engine and overlays stay mounted.
 private final class BrowserPageArea: NativeLayoutView {
   private let page: BrowserPageView
   private let design: BrowserDesignOverlay
@@ -345,11 +366,12 @@ private final class BrowserPageArea: NativeLayoutView {
 
 #if os(macOS)
   typealias BrowserModifiers = NSEvent.ModifierFlags
+  extension BrowserModifiers { static let alternate: Self = [.command, .option] }
 #else
   typealias BrowserModifiers = UIKeyModifierFlags
+  extension BrowserModifiers { static let alternate: Self = [.command, .alternate] }
 #endif
 
-/// The same command table backs the menu bar and the tab-local shortcuts.
 struct BrowserKeyCommand {
   let title: String
   let key: String
@@ -365,12 +387,6 @@ struct BrowserKeyCommand {
     self.modifiers = modifiers
     self.perform = perform
   }
-
-  #if os(macOS)
-    static let alternate: BrowserModifiers = [.command, .option]
-  #else
-    static let alternate: BrowserModifiers = [.command, .alternate]
-  #endif
 
   static let navigation: [Self] = [
     Self("Open Location", "l") { $0.model.focusOmnibox() },
@@ -395,8 +411,8 @@ struct BrowserKeyCommand {
   ]
   static let page: [Self] = [
     Self("Print…", "p") { $0.model.printPage() },
-    Self("View Source", "u", alternate) { $0.model.viewSource() },
-    Self("Developer Tools", "i", alternate) { $0.model.showDevTools() },
+    Self("View Source", "u", .alternate) { $0.model.viewSource() },
+    Self("Developer Tools", "i", .alternate) { $0.model.showDevTools() },
   ]
   static let shortcuts: [Self] =
     navigation + find + zoom + library + page + [

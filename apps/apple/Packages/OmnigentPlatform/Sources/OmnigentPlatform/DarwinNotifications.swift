@@ -9,15 +9,10 @@
   #endif
   import notify
 
-  /// Darwin notifications that another process posts (`notifyutil -p <name>`), for debug-build
-  /// measurement hooks driven from a script.
+  /// Darwin notifications that another process posts (`notifyutil -p <name>`).
   @MainActor
   public enum DarwinNotifications {
     /// Calls `handler` on the main thread each time `name` is posted.
-    /// - Parameters:
-    ///   - name: The notification name.
-    ///   - handler: Runs on the main thread.
-    /// - Returns: The registration token, for ``cancel(_:)``.
     @discardableResult
     public static func observe(_ name: String, _ handler: @escaping @MainActor () -> Void) -> Int32
     {
@@ -31,7 +26,6 @@
     }
 
     /// Stops a registration.
-    /// - Parameter token: What ``observe(_:_:)`` returned.
     public static func cancel(_ token: Int32) {
       notify_cancel(token)
     }
@@ -87,9 +81,6 @@
     }
   }
 
-  /// A faster channel than `simctl spawn notifyutil` (which takes tens of seconds on a busy
-  /// machine): a script appends `<sequence> <name>` lines to `tmp/perf-command` in the app's
-  /// container, and the app posts `ai.omnigent.perf.<name>` itself for each new sequence.
   @MainActor
   final class PerfCommandFile {
     private static let logger = Logger(subsystem: FrameMonitor.subsystem, category: "commands")
@@ -97,7 +88,6 @@
     private var lastSequence: Int?
     private var timer: Timer?
 
-    /// Checks the file every 50 ms.
     func start() {
       timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
         MainActor.assumeIsolated { self?.check() }
@@ -129,7 +119,6 @@
       }
     }
 
-    /// The `<sequence> <name>` lines in `text`, in order.
     static func commands(in text: String) -> [(sequence: Int, name: String)] {
       text.split(whereSeparator: \.isNewline).compactMap { line in
         let parts = line.split(separator: " ", maxSplits: 1)
@@ -139,7 +128,6 @@
       }
     }
 
-    /// When the file last changed, or `nil` when that can't be read, as when it just went away.
     static func modified(_ file: URL) -> Date? {
       do {
         return try file.resourceValues(forKeys: [.contentModificationDateKey])

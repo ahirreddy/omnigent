@@ -3,7 +3,10 @@ import Foundation
 import Observation
 import OmnigentCoreFFI
 
-/// The provider state that can confirm a native edit after its acknowledgement was lost.
+extension PullRequestStatus {
+  var isActive: Bool { self == .open || self == .draft }
+}
+
 enum PullRequestWriteEvidence: Codable, Equatable {
   case label(name: String, added: Bool)
   case reviewer(login: String, team: Bool, requested: Bool)
@@ -44,9 +47,7 @@ enum PullRequestWriteEvidence: Codable, Equatable {
   private func lifecycleMatches(_ pullRequest: PullRequestDetail) -> Bool {
     switch self {
     case .openState(let open):
-      return open
-        ? pullRequest.status == .open || pullRequest.status == .draft
-        : pullRequest.status == .closed
+      return open ? pullRequest.status.isActive : pullRequest.status == .closed
     case .draftState(let draft):
       return pullRequest.status == (draft ? .draft : .open)
     case .merged: return pullRequest.status == .merged
@@ -82,7 +83,6 @@ enum PullRequestWriteEvidence: Codable, Equatable {
 
 }
 
-/// Persists the intent before dispatch so a relaunched window never repeats an uncertain change.
 @Observable
 final class PullRequestWriteHolds {
   struct Record: Codable {
@@ -134,43 +134,38 @@ final class PullRequestWriteHolds {
   func readToken(_ key: String) -> UUID? { canReview(key) ? read(key)?.token : nil }
 
   func reconcile(_ key: String, token: UUID, url: String, with info: PullRequestInfo) {
-    guard canReview(key), let record = read(key), record.token == token,
-      record.evidence.confirmed(by: info, url: url)
-    else { return }
-    clear(key)
+    reconcile(key, token: token) { $0.confirmed(by: info, url: url) }
   }
 
   func reconcile(_ key: String, token: UUID, with page: PendingReviewPage, account: String?) {
-    guard canReview(key), let record = read(key), record.token == token,
-      record.evidence.confirmed(by: page, account: account)
-    else { return }
-    clear(key)
+    reconcile(key, token: token) { $0.confirmed(by: page, account: account) }
   }
 
   func reconcile(_ key: String, token: UUID, with queue: PullRequestMergeQueue) {
-    guard canReview(key), let record = read(key), record.token == token,
-      case .queueMembership(let queued, let head) = record.evidence,
-      queue.queued == queued, head == nil || queue.headSha == head
-    else { return }
-    clear(key)
+    reconcile(key, token: token) {
+      guard case .queueMembership(let queued, let head) = $0 else { return false }
+      return queue.queued == queued && (head == nil || queue.headSha == head)
+    }
   }
 
   func reconcile(_ key: String, token: UUID, with page: ReviewThreadsPage, account: String?) {
-    guard canReview(key), let record = read(key), record.token == token,
-      case .publication(let owner, let change) = record.evidence,
-      owner == account, change.confirmed(by: page)
+    reconcile(key, token: token) {
+      guard case .publication(let owner, let change) = $0 else { return false }
+      return owner == account && change.confirmed(by: page)
+    }
+  }
+
+  private func reconcile(
+    _ key: String, token: UUID, if confirmed: (PullRequestWriteEvidence) -> Bool
+  ) {
+    guard canReview(key), let record = read(key), record.token == token, confirmed(record.evidence)
     else { return }
     clear(key)
   }
 
-  func acknowledge(_ key: String) {
-    guard canReview(key) else { return }
-    clear(key)
-  }
+  func acknowledge(_ key: String) { if canReview(key) { clear(key) } }
 
-  private func read(_ key: String) -> Record? {
-    defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(Record.self, from: $0) }
-  }
+  private func read(_ key: String) -> Record? { defaults.decodeJSON(Record.self, forKey: key) }
 
   private func clear(_ key: String) {
     defaults.removeObject(forKey: key)

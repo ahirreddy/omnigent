@@ -13,10 +13,8 @@ public struct DesktopCommandActions {
   public var checkForUpdates: (() -> Void)?
   /// Shows the Settings page in the front window (Command-comma).
   public var showSettings: (() -> Void)?
-  /// Adds the local server and host items to the Server menu; hidden when `nil` or when the
-  /// edition cannot spawn processes. Normally `desktop.localServer`.
+  /// Adds the local server and host items to the Server menu.
   public var localServer: LocalServerManager?
-
   /// Opens the local server and host logs.
   public var showServerLogs: (() -> Void)?
 
@@ -27,7 +25,8 @@ public struct DesktopCommandActions {
     helpURL: URL? = nil,
     checkForUpdates: (() -> Void)? = nil,
     showSettings: (() -> Void)? = nil,
-    localServer: LocalServerManager? = nil, showServerLogs: (() -> Void)? = nil
+    localServer: LocalServerManager? = nil,
+    showServerLogs: (() -> Void)? = nil
   ) {
     self.defaultServerURL = defaultServerURL
     self.openServerWindow = openServerWindow
@@ -53,11 +52,9 @@ public struct OmnigentDesktopCommands {
   ) {
     self.actions = actions
     self.find = find
-    if let manager = actions.localServer, actions.showServerLogs == nil {
-      logs = LocalServerLogsWindow(manager: manager)
-    } else {
-      logs = nil
-    }
+    logs =
+      actions.showServerLogs == nil
+      ? actions.localServer.map { LocalServerLogsWindow(manager: $0) } : nil
   }
 
   /// App-specific menu sections. Callbacks run again when a menu is opened.
@@ -77,21 +74,10 @@ public struct OmnigentDesktopCommands {
   /// Creates the app, document, edit, server and system menus.
   public func mainMenu(including extra: Additions = .init()) -> NSMenu {
     let bar = NSMenu()
-    bar.addSubmenu(applicationMenu())
-    bar.addSubmenu(fileMenu(extra))
-    bar.addSubmenu(editMenu(extra))
-    bar.addSubmenu(viewMenu(extra))
-    bar.addSubmenu(
-      DesktopMenu("Server") { menu in
-        ServerMenuItems(window: focused, localServer: actions.localServer) {
-          if let show = actions.showServerLogs { show() } else { logs?.present() }
-        }.append(to: menu)
-      })
-    for menu in extra.menus { bar.addSubmenu(menu) }
-    bar.addSubmenu(windowMenu())
-    let help = NSMenu(title: "Help")
-    HelpMenuItems(actions: actions).append(to: help)
-    bar.addSubmenu(help)
+    let menus =
+      [applicationMenu(), fileMenu(extra), editMenu(extra), viewMenu(extra), serverMenu()]
+      + extra.menus + [windowMenu(), helpMenu()]
+    for menu in menus { bar.addSubmenu(menu) }
     return bar
   }
 
@@ -107,10 +93,12 @@ public struct OmnigentDesktopCommands {
   private func applicationMenu() -> NSMenu {
     let menu = NSMenu(title: "Omnigent")
     menu.standard("About Omnigent", #selector(NSApplication.orderFrontStandardAboutPanel(_:)))
-    UpdateMenuItems(actions: actions).append(to: menu)
+    if let check = actions.checkForUpdates {
+      menu.desktopAction("Check for Updates…", perform: check)
+    }
     if let show = actions.showSettings {
       menu.addItem(.separator())
-      SettingsMenuItem(showSettings: show).append(to: menu)
+      menu.desktopAction("Settings…", key: ",", perform: show)
     }
     menu.addItem(.separator())
     menu.addSubmenu(NSMenu(title: "Services"))
@@ -127,10 +115,20 @@ public struct OmnigentDesktopCommands {
 
   private func fileMenu(_ extra: Additions) -> NSMenu {
     DesktopMenu("File") { menu in
-      NewWindowMenuItems(
-        window: focused, defaultServerURL: actions.defaultServerURL,
-        openServerWindow: actions.openServerWindow
-      ).append(to: menu)
+      menu.desktopAction("New Session", key: "n", perform: focused?.actions.newSession)
+      let open: (() -> Void)? =
+        actions.openServerWindow.map { openServerWindow in
+          {
+            let server = focused.map(\.id.serverURL) ?? actions.defaultServerURL()
+            openServerWindow(ServerWindowID.newWindow(serverURL: server))
+          }
+        }
+      let other: (() -> Void)? =
+        actions.openServerWindow.map { openServerWindow in
+          { openServerWindow(ServerWindowID.newWindow(serverURL: nil)) }
+        }
+      menu.desktopAction("New Window", key: "n", modifiers: [.command, .shift], perform: open)
+      menu.desktopAction("New Window on Different Server…", perform: other)
       if let fill = extra.file {
         fill(menu)
       } else {
@@ -170,7 +168,15 @@ public struct OmnigentDesktopCommands {
 
   private func viewMenu(_ extra: Additions) -> NSMenu {
     DesktopMenu("View") { menu in
-      ViewMenuItems(window: focused?.actions).append(to: menu)
+      let window = focused?.actions
+      menu.desktopAction(
+        "Reconnect", key: "r", modifiers: [.command, .option, .shift], perform: window?.reconnect)
+      menu.addItem(.separator())
+      menu.desktopAction("Actual Size", key: "0", perform: window?.zoom?.reset)
+      menu.desktopAction(
+        "Zoom In", key: window?.zoom == nil ? "" : "+", perform: window?.zoom?.zoomIn)
+      menu.desktopAction(
+        "Zoom Out", key: window?.zoom == nil ? "" : "-", perform: window?.zoom?.zoomOut)
       extra.view?(menu)
       menu.addItem(.separator())
       menu.standard("Show Toolbar", #selector(NSWindow.toggleToolbarShown(_:)))
@@ -182,12 +188,48 @@ public struct OmnigentDesktopCommands {
     }
   }
 
+  private func serverMenu() -> NSMenu {
+    DesktopMenu("Server") { menu in
+      menu.desktopAction("Change Server…", perform: focused?.actions.changeServer)
+      menu.desktopAction("Sign Out of Server", perform: focused?.actions.signOut)
+      guard let manager = actions.localServer, manager.capability.isAvailable else { return }
+      let fallback = focused?.id.serverURL
+      menu.addItem(.separator())
+      let startServer: (() -> Void)? =
+        manager.server.canStart ? { LocalServerActions.startServer(manager) } : nil
+      let stopServer: (() -> Void)? =
+        manager.server.canStop ? { LocalServerActions.stopServer(manager) } : nil
+      menu.desktopAction("Start Server on This Mac", perform: startServer)
+      menu.desktopAction("Stop Server", perform: stopServer)
+      menu.addItem(.separator())
+      let canHost = manager.host.canStart && (manager.server.endpoint != nil || fallback != nil)
+      let startHost: (() -> Void)? =
+        canHost ? { LocalServerActions.startHost(manager, fallback: fallback) } : nil
+      let stopHost: (() -> Void)? =
+        manager.host.canStop ? { LocalServerActions.stopHost(manager) } : nil
+      menu.desktopAction("Start Host on This Mac…", perform: startHost)
+      menu.desktopAction("Stop Host", perform: stopHost)
+      menu.addItem(.separator())
+      menu.desktopAction("Show Server Logs") {
+        if let show = actions.showServerLogs { show() } else { logs?.present() }
+      }
+    }
+  }
+
   private func windowMenu() -> NSMenu {
     let menu = NSMenu(title: "Window")
     menu.standard("Minimize", #selector(NSWindow.performMiniaturize(_:)), key: "m")
     menu.standard("Zoom", #selector(NSWindow.performZoom(_:)))
     menu.addItem(.separator())
     menu.standard("Bring All to Front", #selector(NSApplication.arrangeInFront(_:)))
+    return menu
+  }
+
+  private func helpMenu() -> NSMenu {
+    let menu = NSMenu(title: "Help")
+    if let url = actions.helpURL {
+      menu.desktopAction("Omnigent Help") { NSWorkspace.shared.open(url) }
+    }
     return menu
   }
 }
@@ -214,7 +256,6 @@ nonisolated public final class DesktopMenu: NSMenu, NSMenuDelegate {
   }
 }
 
-/// Keeps a disabled action disabled during AppKit's automatic menu validation.
 nonisolated private final class DesktopMenuItem: NSMenuItem, NSMenuItemValidation {
   @MainActor private var perform: (() -> Void)?
 
@@ -257,116 +298,7 @@ extension NSMenu {
   }
 }
 
-/// A menu section built from the current window and server state.
-protocol DesktopMenuSection {
-  func append(to menu: NSMenu)
-}
-
-struct UpdateMenuItems: DesktopMenuSection {
-  let actions: DesktopCommandActions
-  func append(to menu: NSMenu) {
-    if let check = actions.checkForUpdates {
-      menu.desktopAction("Check for Updates…", perform: check)
-    }
-  }
-}
-
-struct SettingsMenuItem: DesktopMenuSection {
-  let showSettings: () -> Void
-  func append(to menu: NSMenu) {
-    menu.desktopAction("Settings…", key: ",", perform: showSettings)
-  }
-}
-
-struct NewWindowMenuItems: DesktopMenuSection {
-  let window: FocusedServerWindow?
-  let defaultServerURL: () -> URL?
-  let openServerWindow: ((ServerWindowID) -> Void)?
-
-  func append(to menu: NSMenu) {
-    menu.desktopAction("New Session", key: "n", perform: window?.actions.newSession)
-    let open: (@MainActor () -> Void)?
-    let other: (@MainActor () -> Void)?
-    if let openServerWindow {
-      open = {
-        let server = window.map(\.id.serverURL) ?? defaultServerURL()
-        openServerWindow(ServerWindowID.newWindow(serverURL: server))
-      }
-      other = { openServerWindow(ServerWindowID.newWindow(serverURL: nil)) }
-    } else {
-      open = nil
-      other = nil
-    }
-    menu.desktopAction("New Window", key: "n", modifiers: [.command, .shift], perform: open)
-    menu.desktopAction("New Window on Different Server…", perform: other)
-  }
-}
-
-struct ServerMenuItems: DesktopMenuSection {
-  let window: FocusedServerWindow?
-  let localServer: LocalServerManager?
-  let showLogs: @MainActor () -> Void
-
-  func append(to menu: NSMenu) {
-    menu.desktopAction("Change Server…", perform: window?.actions.changeServer)
-    menu.desktopAction("Sign Out of Server", perform: window?.actions.signOut)
-    guard let manager = localServer, manager.capability.isAvailable else { return }
-    let fallback = window?.id.serverURL
-    menu.addItem(.separator())
-    menu.localAction("Start Server on This Mac", enabled: manager.server.canStart) {
-      LocalServerActions.startServer(manager)
-    }
-    menu.localAction("Stop Server", enabled: manager.server.canStop) {
-      LocalServerActions.stopServer(manager)
-    }
-    menu.addItem(.separator())
-    let canHost = manager.host.canStart && (manager.server.endpoint != nil || fallback != nil)
-    menu.localAction("Start Host on This Mac…", enabled: canHost) {
-      LocalServerActions.startHost(manager, fallback: fallback)
-    }
-    menu.localAction("Stop Host", enabled: manager.host.canStop) {
-      LocalServerActions.stopHost(manager)
-    }
-    menu.addItem(.separator())
-    menu.desktopAction("Show Server Logs", perform: showLogs)
-  }
-}
-
-extension NSMenu {
-  @MainActor fileprivate func localAction(
-    _ title: String, enabled: Bool, perform: @escaping () -> Void
-  ) {
-    desktopAction(title, perform: enabled ? perform : nil)
-  }
-}
-
-struct ViewMenuItems: DesktopMenuSection {
-  let window: ServerWindowActions?
-
-  func append(to menu: NSMenu) {
-    menu.desktopAction(
-      "Reconnect", key: "r", modifiers: [.command, .option, .shift], perform: window?.reconnect)
-    menu.addItem(.separator())
-    menu.desktopAction("Actual Size", key: "0", perform: window?.zoom?.reset)
-    menu.desktopAction(
-      "Zoom In", key: window?.zoom == nil ? "" : "+", perform: window?.zoom?.zoomIn)
-    menu.desktopAction(
-      "Zoom Out", key: window?.zoom == nil ? "" : "-", perform: window?.zoom?.zoomOut)
-  }
-}
-
-struct HelpMenuItems: DesktopMenuSection {
-  let actions: DesktopCommandActions
-
-  func append(to menu: NSMenu) {
-    if let url = actions.helpURL {
-      menu.desktopAction("Omnigent Help") { NSWorkspace.shared.open(url) }
-    }
-  }
-}
-
-/// Without a window’s Find actions, text views retain their own standard find bar.
-struct FindMenu: DesktopMenuSection {
+struct FindMenu {
   let find: ServerWindowActions.Find?
 
   func append(to menu: NSMenu) {
@@ -386,19 +318,13 @@ struct FindMenu: DesktopMenuSection {
     menu.desktopAction("Find Previous", key: "g", modifiers: [.command, .shift]) {
       if let find { find.previous() } else { Self.sendTextFinderAction(.previousMatch) }
     }
-    menu.desktopAction("Use Selection for Find", key: "e", perform: selectionAction)
+    menu.desktopAction(
+      "Use Selection for Find", key: "e",
+      perform: find != nil ? find?.useSelection : { Self.sendTextFinderAction(.setSearchString) })
   }
 
-  private var selectionAction: (() -> Void)? {
-    if let find { return find.useSelection }
-    return { Self.sendTextFinderAction(.setSearchString) }
-  }
-
-  /// Longest selection that seeds the query; longer ones leave it unchanged.
   static let maxSeedLength = 1000
 
-  /// Whether Find should take `responder`'s selection as its query: a text view's (not a find
-  /// field's own editor) single trimmed line of at most ``maxSeedLength`` characters.
   static func seedsFind(from responder: NSResponder?) -> Bool {
     selection(from: responder) != nil
   }
@@ -417,13 +343,14 @@ struct FindMenu: DesktopMenuSection {
     return line
   }
 
-  /// `performTextFinderAction(_:)` reads the action from the sender's `tag`.
   static func sendTextFinderAction(_ action: NSTextFinder.Action) {
     let sender = NSMenuItem()
     sender.tag = action.rawValue
-    let handled = NSApplication.shared.sendAction(
+    if !NSApplication.shared.sendAction(
       #selector(NSResponder.performTextFinderAction(_:)), to: nil, from: sender)
-    if !handled { NSSound.beep() }
+    {
+      NSSound.beep()
+    }
   }
 }
 
@@ -434,9 +361,7 @@ extension ServerWindowActions.Find {
   }
 }
 
-/// Menu actions the key window supports. A `nil` action disables its menu item.
-///
-/// The app supplies the actions of the focused pane to the window’s menu bar.
+/// Menu actions the key window supports.
 public struct ServerWindowActions {
   /// Find actions; `nil` falls back to the first responder's text finder.
   public struct Find {

@@ -2260,19 +2260,16 @@ mod tests {
     #[test]
     fn metadata_revision_and_edit_guards() {
         use SessionError as E;
-        let mk = |id, t, rev| SessionSummary {
-            configuration_revision: rev,
-            ..SessionSummary::new(id, t, "")
+
+        let mk = |id, t, rev| {
+            let mut s = SessionSummary::new(id, t, "");
+            s.configuration_revision = rev;
+            s
         };
-        let mut older = SessionSummary {
-            configuration: Some(crate::demo::demo_configuration()),
-            ..mk("same", "Old", Some(4))
-        };
-        let newer = SessionSummary {
-            title: "New".into(),
-            configuration_revision: Some(5),
-            ..older.clone()
-        };
+        let mut older = mk("same", "Old", Some(4));
+        older.configuration = Some(crate::demo::demo_configuration());
+        let mut newer = older.clone();
+        (newer.title, newer.configuration_revision) = ("New".into(), Some(5));
         assert_eq!(older.clone().preserving_newer_metadata(Some(&newer)), newer);
         older.configuration_revision = None;
         let other = mk("other", "O", Some(100));
@@ -2285,8 +2282,8 @@ mod tests {
         assert_eq!(req.patch, SessionPatch::Muted(false));
 
         let t = RouteTransport::local();
-        let bad_patch = Reply::json(200, r#"{"model_options":7}"#);
-        t.respond(Some("PATCH"), "/v1/sessions/conv_a", None, bad_patch);
+        let bad = Reply::json(200, r#"{"model_options":7}"#);
+        t.respond(Some("PATCH"), "/v1/sessions/conv_a", None, bad);
         let core = connected(t);
         let pin = SessionChange::Pinned {
             pinned: true,
@@ -2300,12 +2297,8 @@ mod tests {
         w["permission_level"] = json!(0);
         ro.apply_session_rows(vec![w]).unwrap();
         let stamp = PinStamp::new(5.0).unwrap();
-        let changes = [
-            pin,
-            SessionChange::PinnedAt(stamp),
-            SessionChange::Project(Some("p".into())),
-        ];
-        for ch in changes {
+        let proj = SessionChange::Project(Some("p".into()));
+        for ch in [pin, SessionChange::PinnedAt(stamp), proj] {
             assert_eq!(block_on(ro.edit_session("conv_a", ch)), Err(E::ReadOnly));
         }
         assert_eq!(lines_after_connect(&ro), Vec::<String>::new());
@@ -2314,13 +2307,16 @@ mod tests {
     #[test]
     fn snapshots_removal_stream_staleness_and_canvas_paging() {
         use SessionError as E;
+
         let t = RouteTransport::local();
         t.ok("/v1/sessions/conv_a", "[]");
         let core = connected(t);
-        let bad = block_on(core.fetch_snapshot("conv_a")).unwrap_err();
-        assert!(matches!(bad, E::MalformedResponse { .. }));
-        core.transport()
-            .ok("/v1/sessions/conv_a", row("conv_b").to_string());
+        assert!(matches!(
+            block_on(core.fetch_snapshot("conv_a")),
+            Err(E::MalformedResponse { .. })
+        ));
+        let tr = core.transport();
+        tr.ok("/v1/sessions/conv_a", row("conv_b").to_string());
         let mis = block_on(core.fetch_snapshot("conv_a")).unwrap_err();
         assert!(matches!(mis, E::MalformedResponse { detail } if detail.contains("conv_b")));
 
@@ -2345,20 +2341,17 @@ mod tests {
 
         let p1 = r#"{"data":[{"id":"a","status":"idle","created_at":1,"updated_at":9},{"id":"b","status":"idle","created_at":1,"updated_at":8,"owner":"other"},{"id":"c","status":"idle","created_at":1,"updated_at":7,"archived":true}],"has_more":true,"last_id":"c"}"#;
         let p2 = r#"{"data":[{"id":"d","status":"idle","created_at":1,"updated_at":6,"parent_session_id":"a"},{"id":"e","status":"running","created_at":1,"updated_at":5}],"has_more":false}"#;
-        core.transport().ok("/v1/sessions", p1);
-        core.transport()
-            .respond(None, "/v1/sessions", Some("c"), Reply::json(200, p2));
+        tr.ok("/v1/sessions", p1);
+        tr.respond(None, "/v1/sessions", Some("c"), Reply::json(200, p2));
         let mut partial = Vec::new();
         let res = block_on(core.canvas_sessions_with_progress(Some("me"), |rows| {
             partial.push(rows.iter().map(|s| s.id.clone()).collect::<Vec<_>>());
         }))
         .unwrap();
         let ids: Vec<_> = res.into_iter().map(|s| s.id).collect();
-        assert_eq!(
-            (partial, ids),
-            (vec![vec!["a".into()]], vec!["a".into(), "e".into()])
-        );
-        let taken = core.transport().taken();
+        assert_eq!(partial, [vec!["a".to_owned()]]);
+        assert_eq!(ids, ["a", "e"]);
+        let taken = tr.taken();
         let read = taken
             .iter()
             .find(|r| r.url.contains("/v1/sessions?"))
@@ -2370,8 +2363,7 @@ mod tests {
             Reply::json(200, b)
         };
         for canvas in [true, false] {
-            let pages = vec![pg("a"), pg("b"), pg("a")];
-            core.transport().enqueue("GET", "/v1/sessions", pages);
+            tr.enqueue("GET", "/v1/sessions", vec![pg("a"), pg("b"), pg("a")]);
             let res = if canvas {
                 block_on(core.canvas_sessions(Some("me")))
             } else {

@@ -1,13 +1,9 @@
 public import Foundation
 
-/// The terminal's light or dark choice: the web's `omnigent:terminal-theme` (`auto` follows the
-/// app's appearance; `light` and `dark` pin it).
+/// The terminal's light or dark choice.
 public enum TerminalThemeMode: String, Hashable, Sendable, CaseIterable {
-  /// Follow the app.
   case auto
-  /// Always light.
   case light
-  /// Always dark.
   case dark
 
   /// The device-local key, shared with Settings › Appearance.
@@ -28,14 +24,10 @@ public enum TerminalThemeMode: String, Hashable, Sendable, CaseIterable {
   }
 }
 
-/// What happens when a terminal program copies text to the clipboard (tmux copy mode, OSC 52):
-/// ask each time, allow, or block. Settings > Terminal sets it for every terminal on this Mac.
+/// What happens when a terminal program copies text to the clipboard.
 public enum TerminalClipboardPolicy: String, CaseIterable, Identifiable, Sendable {
-  /// Show the consent banner.
   case ask
-  /// Copy without asking.
   case allow
-  /// Never copy.
   case block
 
   /// The `UserDefaults` key.
@@ -79,8 +71,7 @@ public enum TerminalPreferences {
   /// The font sizes Settings offers.
   public static let fontSizes: ClosedRange<Double> = 8...48
 
-  /// `base` with the stored settings and terminal theme applied; a stored value out of range is
-  /// ignored.
+  /// `base` with the stored settings and terminal theme applied.
   public static func load(
     over base: TerminalAppearance, defaults: UserDefaults = .standard
   ) -> TerminalAppearance {

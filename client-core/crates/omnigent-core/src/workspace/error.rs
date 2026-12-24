@@ -346,7 +346,7 @@ mod tests {
     use super::*;
     use crate::http::HttpHeader;
 
-    fn response(status: u16, body: &str) -> HttpResponse {
+    fn resp(status: u16, body: &str) -> HttpResponse {
         HttpResponse {
             status,
             headers: vec![HttpHeader::new("Content-Type", "application/json")],
@@ -354,27 +354,46 @@ mod tests {
         }
     }
 
-    fn fail(status: u16, body: &str, meaning: NotFoundMeaning) -> WorkspaceError {
-        check(&response(status, body), meaning, "src/a.rs", "test").unwrap_err()
+    fn fail(status: u16, body: &str, m: NotFoundMeaning) -> WorkspaceError {
+        check(&resp(status, body), m, "src/a.rs", "test").unwrap_err()
+    }
+
+    fn err_json(code: &str, msg: &str) -> String {
+        format!(r#"{{"error":{{"code":"{code}","message":"{msg}"}}}}"#)
     }
 
     #[test]
-    fn an_offline_runner_explains_itself_with_or_without_a_server_message() {
+    fn failure_shapes_and_offline_runner_conflicts() {
+        let fb = ServerFailure::from_body;
+        let sf = ServerFailure {
+            code: Some("not_found".into()),
+            message: Some("gone".into()),
+            reachable_roots: vec![],
+        };
+        assert_eq!(fb(err_json("not_found", "gone").as_bytes()), sf);
         assert_eq!(
-            fail(
-                503,
-                r#"{"error":{"code":"runner_unavailable"}}"#,
-                NotFoundMeaning::Path
-            ),
+            fb(br#"{"error":"regex"}"#).message.as_deref(),
+            Some("regex")
+        );
+        assert_eq!(fb(br#"{"detail":"nope"}"#).message.as_deref(), Some("nope"));
+        assert_eq!(fb(b"<html>"), ServerFailure::default());
+        let long = format!(r#"{{"detail":"{}"}}"#, "x".repeat(5000));
+        let msg = fb(long.as_bytes()).message.unwrap();
+        assert_eq!(msg.chars().count(), MAX_MESSAGE_CHARS);
+
+        let def_off = "The session's runner is offline. Reconnect it and try again.";
+        let got = fail(
+            503,
+            r#"{"error":{"code":"runner_unavailable"}}"#,
+            NotFoundMeaning::Path,
+        );
+        assert_eq!(
+            got,
             WorkspaceError::RunnerOffline {
-                message: "The session's runner is offline. Reconnect it and try again.".to_owned()
+                message: def_off.into()
             }
         );
-    }
-
-    #[test]
-    fn only_an_unbound_runner_conflict_is_offline() {
-        for (code, message, offline) in [
+        for (code, msg, off) in [
             (
                 "conflict",
                 "This session is not bound to a runner yet.",
@@ -387,144 +406,65 @@ mod tests {
                 false,
             ),
         ] {
-            let body = serde_json::json!({"error": {"code": code, "message": message}}).to_string();
-            let error = fail(409, &body, NotFoundMeaning::Session);
-            assert_eq!(
-                matches!(error, WorkspaceError::RunnerOffline { .. }),
-                offline
-            );
-            assert_eq!(error.to_string(), message);
+            let e = fail(409, &err_json(code, msg), NotFoundMeaning::Session);
+            assert_eq!(matches!(e, WorkspaceError::RunnerOffline { .. }), off);
+            assert_eq!(e.to_string(), msg);
         }
     }
 
     #[test]
-    fn reads_all_three_error_shapes() {
-        assert_eq!(
-            ServerFailure::from_body(br#"{"error":{"code":"not_found","message":"gone"}}"#),
-            ServerFailure {
-                code: Some("not_found".into()),
-                message: Some("gone".into()),
-                reachable_roots: vec![],
-            }
-        );
-        assert_eq!(
-            ServerFailure::from_body(br#"{"error":"regex parse error"}"#).message,
-            Some("regex parse error".into())
-        );
-        assert_eq!(
-            ServerFailure::from_body(br#"{"detail":"nope"}"#).message,
-            Some("nope".into())
-        );
-        assert_eq!(
-            ServerFailure::from_body(b"<html>"),
-            ServerFailure::default()
-        );
-        let long = format!(r#"{{"detail":"{}"}}"#, "x".repeat(5000));
-        assert_eq!(
-            ServerFailure::from_body(long.as_bytes())
-                .message
-                .unwrap()
-                .chars()
-                .count(),
-            MAX_MESSAGE_CHARS
-        );
-    }
-
-    #[test]
-    #[allow(clippy::too_many_lines, reason = "one table of status cases")]
-    fn status_policy_keeps_the_server_reason() {
+    fn status_policy_keeps_server_reasons() {
         use NotFoundMeaning as M;
+        use WorkspaceError as E;
+
         assert_eq!(
             fail(302, "", M::Path),
-            WorkspaceError::Session(SessionError::RedirectNotAllowed { status: 302 })
+            E::Session(SessionError::RedirectNotAllowed { status: 302 })
         );
-        let unauthorized = fail(401, r#"{"error":"expired"}"#, M::Path);
-        assert!(unauthorized.ends_connection());
+        assert!(fail(401, r#"{"error":"expired"}"#, M::Path).ends_connection());
+        assert!(matches!(fail(403, "{}", M::Path), E::Forbidden { .. }));
+        let unreach = E::PathUnreachable {
+            message: "no".into(),
+            reachable_roots: vec!["/w".into()],
+        };
+        let b403 = r#"{"error":{"message":"no","reachable_roots":["/w"]}}"#;
+        assert_eq!(fail(403, b403, M::Path), unreach);
+        let rej = E::Rejected {
+            status: 400,
+            code: Some("invalid_input".into()),
+            message: "bad".into(),
+        };
+        assert_eq!(fail(400, &err_json("invalid_input", "bad"), M::Path), rej);
+        let nc = E::NotChanged {
+            path: "src/a.rs".into(),
+        };
+        assert_eq!(fail(404, &err_json("not_found", "x"), M::Diff), nc);
+        let dis = r#"{"detail":"Workspace content search is disabled"}"#;
+        assert_eq!(fail(404, dis, M::ContentSearch), E::ContentSearchDisabled);
+        let no_env = "Session agent has no os_env configured; filesystem API unavailable.";
+        let u404 = fail(404, &format!(r#"{{"detail":"{no_env}"}}"#), M::Path);
         assert_eq!(
-            fail(
-                403,
-                r#"{"error":{"message":"no","reachable_roots":["/w"]}}"#,
-                M::Path
-            ),
-            WorkspaceError::PathUnreachable {
-                message: "no".into(),
-                reachable_roots: vec!["/w".into()],
+            u404,
+            E::Unavailable {
+                message: no_env.into()
             }
         );
-        assert!(matches!(
-            fail(403, "{}", M::Path),
-            WorkspaceError::Forbidden { .. }
-        ));
+        let git = fail(500, &err_json("git_status_failed", "timed out"), M::Session);
         assert_eq!(
-            fail(
-                400,
-                r#"{"error":{"code":"invalid_input","message":"Parent path segments are not permitted"}}"#,
-                M::Path
-            ),
-            WorkspaceError::Rejected {
-                status: 400,
-                code: Some("invalid_input".into()),
-                message: "Parent path segments are not permitted".into(),
+            git,
+            E::ChangesUnavailable {
+                message: "timed out".into()
             }
         );
-        assert_eq!(
-            fail(
-                404,
-                r#"{"error":{"code":"not_found","message":"x"}}"#,
-                M::Diff
-            ),
-            WorkspaceError::NotChanged {
-                path: "src/a.rs".into()
-            }
-        );
-        assert_eq!(
-            fail(
-                404,
-                r#"{"detail":"Workspace content search is disabled"}"#,
-                M::ContentSearch
-            ),
-            WorkspaceError::ContentSearchDisabled
-        );
-        assert_eq!(
-            fail(
-                404,
-                r#"{"detail":"Session agent has no os_env configured; filesystem API unavailable."}"#,
-                M::Path
-            ),
-            WorkspaceError::Unavailable {
-                message: "Session agent has no os_env configured; filesystem API unavailable."
-                    .into()
-            }
-        );
-        assert_eq!(
-            fail(
-                500,
-                r#"{"error":{"code":"git_status_failed","message":"git status timed out after 5.0s"}}"#,
-                M::Session
-            ),
-            WorkspaceError::ChangesUnavailable {
-                message: "git status timed out after 5.0s".into()
-            }
-        );
-        assert!(matches!(
-            fail(
-                503,
-                r#"{"error":{"code":"runner_unavailable","message":"offline"}}"#,
-                M::Session
-            ),
-            WorkspaceError::RunnerOffline { .. }
-        ));
-        assert_eq!(
-            fail(503, "<html>", M::Session),
-            WorkspaceError::Server {
-                status: 503,
-                code: None,
-                message: "The server returned HTTP 503 for test.".into(),
-            }
-        );
-        assert!(matches!(
-            check(&response(200, "not json"), M::Path, "p", "test"),
-            Err(WorkspaceError::MalformedResponse { .. })
-        ));
+        let r503 = fail(503, &err_json("runner_unavailable", "off"), M::Session);
+        assert!(matches!(r503, E::RunnerOffline { .. }));
+        let srv = E::Server {
+            status: 503,
+            code: None,
+            message: "The server returned HTTP 503 for test.".into(),
+        };
+        assert_eq!(fail(503, "<html>", M::Session), srv);
+        let mal = check(&resp(200, "not json"), M::Path, "p", "test");
+        assert!(matches!(mal, Err(E::MalformedResponse { .. })));
     }
 }

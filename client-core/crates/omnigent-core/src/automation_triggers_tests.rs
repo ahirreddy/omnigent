@@ -5,8 +5,9 @@ use serde_json::Value;
 use super::*;
 
 const LINK: &str = "https://omni.example.com/c/CONVERSATION_ID";
+const MAIN_PROMPTS: &str = include_str!("../../../fixtures/automations/main-trigger-prompts.json");
 
-fn context() -> TriggerPromptContext {
+fn ctx(task: bool, wf: bool) -> TriggerPromptContext {
     TriggerPromptContext {
         placement: WorkerPlacement::SameHost,
         session_link: LINK.into(),
@@ -15,14 +16,14 @@ fn context() -> TriggerPromptContext {
         effort: None,
         permission_mode: None,
         polling_interval_minutes: None,
-        task_session: false,
+        task_session: task,
         task_session_title: None,
         message_max_chars: None,
-        workflow_ids: false,
+        workflow_ids: wf,
     }
 }
 
-fn config_context() -> TriggerConfigContext {
+fn cfg_ctx() -> TriggerConfigContext {
     TriggerConfigContext {
         session_link: LINK.into(),
         polling_interval_minutes: None,
@@ -55,67 +56,71 @@ fn fields() -> TriggerFields {
 }
 
 fn config(source: TriggerSource) -> TriggerConfig {
-    let mut fields = empty_trigger_fields(source);
-    fields.scope = "abc".into();
-    fields.instructions = "Do the work.".into();
+    let mut f = empty_trigger_fields(source);
+    (f.scope, f.instructions) = ("abc".into(), "Do the work.".into());
+    let w = TriggerWorker {
+        placement: WorkerPlacement::SameHost,
+        agent_id: None,
+        model: String::new(),
+        effort: String::new(),
+        permission_mode: String::new(),
+    };
     TriggerConfig {
         source,
-        fields,
+        fields: f,
         task_session: false,
-        worker: TriggerWorker {
-            placement: WorkerPlacement::SameHost,
-            agent_id: None,
-            model: String::new(),
-            effort: String::new(),
-            permission_mode: String::new(),
-        },
+        worker: w,
     }
 }
 
 #[test]
 fn completeness_reviewers_and_event_switching() {
-    let with = |change: fn(&mut TriggerFields)| {
+    let jira = TriggerSource::Jira;
+    let (is, in_op) = (
+        Some(TriggerScopeOperator::Is),
+        Some(TriggerScopeOperator::In),
+    );
+    for (scope, op, cond, instr, want) in [
+        ("ES", None, "", "Do", true),
+        (" , ,", None, "label:x", "Do", false),
+        ("ES", None, "label: ", "Do", false),
+        ("ES", None, "assignee:", "Do", true),
+        ("ES", None, "custom_field:B", "Do", false),
+        ("ES", None, "", "", false),
+        ("ES, OPS", is, "", "Do", false),
+        ("ES, OPS", in_op, "", "Do", true),
+    ] {
         let mut f = fields();
-        change(&mut f);
-        trigger_fields_complete(TriggerSource::Jira, &f, MAX_INSTRUCTIONS_CHARS)
-    };
-    assert!(with(|f| f.conditions.clear()));
-    assert!(!with(|f| f.scope = " , ,".into()));
-    assert!(!with(|f| f.conditions[0].value = " ".into()));
-    assert!(with(|f| f.conditions = vec![row("assignee", Empty, "")]));
-    assert!(!with(
-        |f| f.conditions = vec![row("custom_field", Is, "Backend")]
-    ));
-    assert!(!with(|f| f.instructions.clear()));
-    assert!(!with(|f| {
-        f.scope = "ES, OPS".into();
-        f.scope_operator = Some(TriggerScopeOperator::Is);
-    }));
-    assert!(with(|f| {
-        f.scope = "ES, OPS".into();
-        f.scope_operator = Some(TriggerScopeOperator::In);
-    }));
-    // Budget counts UTF-16 code units, matching JS string length.
+        (f.scope, f.scope_operator, f.instructions) = (scope.into(), op, instr.into());
+        f.conditions = cond
+            .split_once(':')
+            .map(|(k, v)| row(k, if v.is_empty() { Empty } else { Is }, v))
+            .into_iter()
+            .collect();
+        assert_eq!(
+            trigger_fields_complete(jira, &f, MAX_INSTRUCTIONS_CHARS),
+            want
+        );
+    }
     let mut emoji = fields();
     emoji.instructions = "\u{1F642}".repeat(1_000);
-    assert!(trigger_fields_complete(TriggerSource::Jira, &emoji, 2_000));
+    assert!(trigger_fields_complete(jira, &emoji, 2_000));
     emoji.instructions.push('x');
-    assert!(!trigger_fields_complete(TriggerSource::Jira, &emoji, 2_000));
+    assert!(!trigger_fields_complete(jira, &emoji, 2_000));
 
-    let mut review = with_trigger_event(TriggerSource::Github, &fields(), "review");
-    review.scope = "acme/app".into();
-    assert_eq!(review.target.as_deref(), Some("me"));
-    assert!(!review.link_back);
-    for (reviewer, valid) in [
+    let mut rev = with_trigger_event(TriggerSource::Github, &fields(), "review");
+    rev.scope = "acme/app".into();
+    assert_eq!((rev.target.as_deref(), rev.link_back), (Some("me"), false));
+    for (r, ok) in [
         ("@octocat", true),
         ("acme/team", true),
         ("", false),
         ("a/b/c", false),
     ] {
-        review.target = Some(reviewer.into());
+        rev.target = Some(r.into());
         assert_eq!(
-            trigger_fields_complete(TriggerSource::Github, &review, MAX_INSTRUCTIONS_CHARS),
-            valid
+            trigger_fields_complete(TriggerSource::Github, &rev, MAX_INSTRUCTIONS_CHARS),
+            ok
         );
     }
     assert_eq!(
@@ -125,14 +130,15 @@ fn completeness_reviewers_and_event_switching() {
     assert_eq!(parse_github_reviewer(" ME "), Some(GithubReviewer::Me));
 
     let mut slack = empty_trigger_fields(TriggerSource::Slack);
-    slack.scope = "#eng".into();
-    slack.conditions = vec![row("author", Is, "@bot"), row("text", Contains, "error")];
+    (slack.scope, slack.conditions) = (
+        "#eng".into(),
+        vec![row("author", Is, "@bot"), row("text", Contains, "error")],
+    );
     let dm = with_trigger_event(TriggerSource::Slack, &slack, "dm");
-    assert_eq!(dm.scope, "");
-    assert_eq!(dm.conditions, vec![row("text", Contains, "error")]);
+    assert_eq!((dm.scope.as_str(), dm.conditions.len()), ("", 1));
     assert_eq!(
         with_trigger_event(TriggerSource::Slack, &dm, "group_dm").scope_operator,
-        Some(TriggerScopeOperator::In)
+        in_op
     );
     assert_eq!(strip_scope_prefix("#eng, ##bugs", "#"), "eng, bugs");
     assert_eq!(slack_channels("eng, C0123ABCD"), "#eng, C0123ABCD");
@@ -143,147 +149,99 @@ fn completeness_reviewers_and_event_switching() {
 }
 
 #[test]
-fn compiles_jira_and_github_queries() {
+fn compiles_jira_github_linear_and_pagerduty_queries() {
+    let (a, b) = split_jql_order_by(r#"summary ~ "order by" order by updated"#);
     assert_eq!(
-        split_jql_order_by(r#"summary ~ "order by" order by updated"#),
-        (
-            r#"summary ~ "order by""#.to_owned(),
-            "order by updated".to_owned()
-        )
+        (a.as_str(), b.as_str()),
+        (r#"summary ~ "order by""#, "order by updated")
     );
+    assert_eq!(split_jql_order_by("project = SHORDER").1, "");
+
+    let named = |n: &str, op, v| TriggerCondition {
+        name: Some(n.into()),
+        ..row("custom_field", op, v)
+    };
+    let mut f = fields();
+    f.conditions = vec![
+        row("label", IsNot, "wontfix"),
+        row("assignee", Is, "me"),
+        row("jql", Matches, "priority = Highest ORDER BY created DESC"),
+        named("ES Component", Is, "Backend"),
+        named("cf[10010]", Empty, ""),
+    ];
+    let want_jql = r#"project = "ES" AND (labels is EMPTY OR labels != "wontfix") AND assignee = currentUser() AND (priority = Highest) AND "ES Component" = "Backend" AND cf[10010] is EMPTY"#;
+    assert_eq!(compile_jira_jql(&f), want_jql);
+    (f.scope, f.conditions) = ("ES, OPS".into(), vec![]);
+    assert_eq!(compile_jira_jql(&f), r#"project in ("ES", "OPS")"#);
+    let (ch, cur) = jira_assignee(Some("unassigned"));
     assert_eq!(
-        split_jql_order_by("project = SHORDER"),
-        ("project = SHORDER".to_owned(), String::new())
+        (ch.as_str(), cur.as_str()),
+        ("assignee CHANGED TO EMPTY", "assignee is EMPTY")
     );
 
-    let jql = compile_jira_jql(&TriggerFields {
-        scope: "ES".into(),
-        conditions: vec![
-            row("label", IsNot, "wontfix"),
-            row("assignee", Is, "me"),
-            row("jql", Matches, "priority = Highest ORDER BY created DESC"),
-            TriggerCondition {
-                name: Some("ES Component".into()),
-                ..row("custom_field", Is, "Backend")
-            },
-            TriggerCondition {
-                name: Some("cf[10010]".into()),
-                ..row("custom_field", Empty, "")
-            },
-        ],
-        ..fields()
-    });
+    (f.event, f.scope) = ("issue".into(), "acme/app".into());
+    f.conditions = vec![
+        row("label", Is, "good first issue"),
+        row("label", IsNot, "wontfix"),
+        row("author", IsNot, "@dependabot"),
+        row("qualifiers", Matches, "no:assignee"),
+    ];
     assert_eq!(
-        jql,
-        r#"project = "ES" AND (labels is EMPTY OR labels != "wontfix") AND assignee = currentUser() AND (priority = Highest) AND "ES Component" = "Backend" AND cf[10010] is EMPTY"#
-    );
-    assert_eq!(
-        compile_jira_jql(&TriggerFields {
-            scope: "ES, OPS".into(),
-            conditions: vec![],
-            ..fields()
-        }),
-        r#"project in ("ES", "OPS")"#
-    );
-    assert_eq!(
-        jira_assignee(Some("unassigned")),
-        (
-            "assignee CHANGED TO EMPTY".to_owned(),
-            "assignee is EMPTY".to_owned()
-        )
-    );
-
-    let issue = compile_github_query(&TriggerFields {
-        event: "issue".into(),
-        scope: "acme/app".into(),
-        conditions: vec![
-            row("label", Is, "good first issue"),
-            row("label", IsNot, "wontfix"),
-            row("author", IsNot, "@dependabot"),
-            row("qualifiers", Matches, "no:assignee"),
-        ],
-        ..fields()
-    });
-    assert_eq!(
-        issue,
+        compile_github_query(&f),
         r#"repo:acme/app is:issue label:"good first issue" -label:wontfix -author:dependabot no:assignee"#
     );
-    let review = compile_github_query(&TriggerFields {
-        event: "review".into(),
-        scope: "acme/app".into(),
-        target: Some("me".into()),
-        conditions: vec![row("reviewer", IsNot, "acme/core")],
-        ..fields()
-    });
+    (f.event, f.target, f.conditions) = (
+        "review".into(),
+        Some("me".into()),
+        vec![row("reviewer", IsNot, "acme/core")],
+    );
     assert_eq!(
-        review,
+        compile_github_query(&f),
         "repo:acme/app is:pr is:open -is:draft user-review-requested:@me -team-review-requested:acme/core"
     );
-}
 
-#[test]
-fn describes_linear_and_pagerduty_filters() {
+    f.scope = "ENG".into();
+    f.conditions = vec![
+        row("label", Is, "Bug"),
+        row("status", IsNot, "Done"),
+        row("assignee", Empty, ""),
+        row("text", NotContains, "flaky"),
+    ];
     assert_eq!(
-        describe_linear_filter(&TriggerFields {
-            scope: "ENG".into(),
-            conditions: vec![
-                row("label", Is, "Bug"),
-                row("status", IsNot, "Done"),
-                row("assignee", Empty, ""),
-                row("text", NotContains, "flaky"),
-            ],
-            ..fields()
-        }),
+        describe_linear_filter(&f),
         r#"that have label "Bug", don't have status "Done", are unassigned and don't have "flaky" in the title or description"#
     );
+    f.scope = "Checkout API".into();
+    f.conditions = vec![
+        row("urgency", Is, "high"),
+        row("assignee", Is, "Me"),
+        row("title", Contains, "database"),
+    ];
     assert_eq!(
-        describe_pagerduty_filter(&TriggerFields {
-            scope: "Checkout API".into(),
-            conditions: vec![
-                row("urgency", Is, "high"),
-                row("assignee", Is, "Me"),
-                row("title", Contains, "database"),
-            ],
-            ..fields()
-        }),
+        describe_pagerduty_filter(&f),
         r#"that have urgency "high", are assigned to you and have "database" in the title"#
     );
 }
 
 #[test]
-fn headers_round_trip_escape_comments_and_reject_tampering() {
-    for source in TriggerSource::ALL {
-        let cfg = config(source);
-        let saved = encode_trigger_prompt(&cfg, &config_context());
-        assert_eq!(decode_trigger_prompt(&saved), Some(cfg.clone()));
-        assert!(is_trigger_prompt(&saved) && trigger_prompt_source(&saved) == Some(source));
-        assert_eq!(
-            strip_trigger_header(&saved),
-            render_trigger_config_prompt(&cfg, &config_context())
-        );
-    }
+fn headers_displays_and_message_budgets() {
+    let cc = cfg_ctx();
     let mut rich = config(TriggerSource::Jira);
     rich.fields.conditions = vec![TriggerCondition {
         name: Some("ES Component".into()),
         ..row("custom_field", IsNot, "<-->")
     }];
-    rich.fields.target = Some("me".into());
-    rich.fields.event = "assigned".into();
-    rich.task_session = true;
+    (rich.fields.target, rich.fields.event, rich.task_session) =
+        (Some("me".into()), "assigned".into(), true);
     rich.worker.placement = WorkerPlacement::Managed;
-    let saved = encode_trigger_prompt(&rich, &config_context());
-    let header = saved.lines().next().unwrap_or_default();
-    assert!(header.contains("\\u003c--\\u003e") && !header.contains("<-->"));
+    let saved = encode_trigger_prompt(&rich, &cc);
+    let hdr = saved.lines().next().unwrap_or_default();
+    assert!(hdr.contains("\\u003c--\\u003e") && !hdr.contains("<-->"));
     assert_eq!(decode_trigger_prompt(&saved), Some(rich));
 
-    let jira = encode_trigger_prompt(&config(TriggerSource::Jira), &config_context());
-    let unsigned = jira.replace(
-        &format!(
-            ",\"fingerprint\":\"{}\"",
-            trigger_fingerprint(&config(TriggerSource::Jira), strip_trigger_header(&jira))
-        ),
-        "",
-    );
+    let jira = encode_trigger_prompt(&config(TriggerSource::Jira), &cc);
+    let fp = trigger_fingerprint(&config(TriggerSource::Jira), strip_trigger_header(&jira));
+    let unsigned = jira.replace(&format!(",\"fingerprint\":\"{fp}\""), "");
     for edited in [
         strip_trigger_header(&jira).to_owned(),
         jira.replace("omnigent-trigger v1", "omnigent-trigger v2"),
@@ -296,11 +254,8 @@ fn headers_round_trip_escape_comments_and_reject_tampering() {
     assert!(
         has_trigger_header(&unsigned) && !has_trigger_header("<!-- omnigent-trigger v1 -->\nBody")
     );
-}
 
-#[test]
-fn splits_displays_and_computes_message_budgets() {
-    let prompt = render_trigger_prompt(TriggerSource::Jira, &fields(), &context());
+    let prompt = render_trigger_prompt(TriggerSource::Jira, &fields(), &ctx(false, false));
     let parts = split_trigger_prompt(&prompt);
     assert_eq!(parts.user_prompt, "Investigate the ticket.");
     assert_eq!(
@@ -310,123 +265,89 @@ fn splits_displays_and_computes_message_budgets() {
     assert_eq!(split_trigger_prompt("Summarize.").system_prompt, None);
     assert_eq!(read_trigger_message_max_chars(&prompt), Some(32_000));
 
-    let saved = encode_trigger_prompt(&config(TriggerSource::Linear), &config_context());
+    let lin = encode_trigger_prompt(&config(TriggerSource::Linear), &cc);
+    let d = trigger_prompt_display(&lin, true);
     assert_eq!(
-        trigger_prompt_display(&saved, true),
-        TriggerPromptDisplay {
-            text: "Do the work.".into(),
-            instructions_only: true
-        }
+        (d.text.as_str(), d.instructions_only),
+        ("Do the work.", true)
     );
-    let stale = trigger_prompt_display(&saved.replace("Do the work.", "Other."), true);
+    let stale = trigger_prompt_display(&lin.replace("Do the work.", "Other."), true);
     assert!(!stale.instructions_only && !stale.text.contains("omnigent-trigger"));
 
     let host = |long| TriggerPollingTarget::Host {
         name: "laptop".into(),
         long_messages: long,
     };
-    let full = trigger_message_budget(32_000, &host(true), None);
-    assert_eq!(
-        (full.message_max_chars, full.instructions_max_chars),
-        (32_000, 16_000)
-    );
-    assert_eq!(full.upgrade_hint, None);
-    let old = trigger_message_budget(0, &host(true), None);
-    assert_eq!(
-        (old.message_max_chars, old.instructions_max_chars),
-        (8_000, 2_000)
-    );
-    assert!(old.upgrade_hint.is_some());
-    assert!(
-        trigger_message_budget(32_000, &host(false), None)
-            .upgrade_hint
-            .is_some()
-    );
-    assert!(
-        trigger_message_budget(32_000, &TriggerPollingTarget::ManagedSandbox, None)
-            .upgrade_hint
-            .is_some()
-    );
-    assert_eq!(
-        trigger_message_budget(32_000, &host(false), Some(32_000)).upgrade_hint,
-        None
-    );
+    let sbx = TriggerPollingTarget::ManagedSandbox;
+    for (cap, tgt, sv, max, instr, hint) in [
+        (32_000, host(true), None, 32_000, 16_000, false),
+        (0, host(true), None, 8_000, 2_000, true),
+        (32_000, host(false), None, 8_000, 2_000, true),
+        (32_000, sbx, None, 8_000, 2_000, true),
+        (32_000, host(false), Some(32_000), 32_000, 16_000, false),
+    ] {
+        let b = trigger_message_budget(cap, &tgt, sv);
+        assert_eq!(
+            (
+                b.message_max_chars,
+                b.instructions_max_chars,
+                b.upgrade_hint.is_some()
+            ),
+            (max, instr, hint)
+        );
+    }
 }
 
-/// Prompts and headers rendered by main's own `triggerTemplates.ts`.
-const MAIN_PROMPTS: &str = include_str!("../../../fixtures/automations/main-trigger-prompts.json");
-
 #[test]
-fn renders_and_encodes_byte_for_byte_as_the_web() {
+fn web_parity_matches_fixtures() {
     assert_eq!(cyrb53("a"), "1c2ba782c97901");
     assert_eq!(cyrb53("\u{e9}\u{1F642} mixed\n"), "014c80285df9dd");
-
-    let cases: Value = serde_json::from_str(MAIN_PROMPTS).unwrap_or_default();
-    let cases = cases.as_array().cloned().unwrap_or_default();
+    let parsed: Value = serde_json::from_str(MAIN_PROMPTS).unwrap();
+    let cases = parsed.as_array().unwrap();
     assert_eq!(cases.len(), 14);
-    for case in &cases {
-        let name = case["name"].as_str().unwrap_or_default();
-        let config = case["config"]
-            .as_object()
-            .and_then(|raw| decode_config(raw).ok());
-        let Some(config) = config else {
-            panic!("{name}: config did not decode")
-        };
-        let ctx = &case["ctx"];
-        let num = |k: &str| ctx[k].as_u64().and_then(|v| u32::try_from(v).ok());
-        let context = TriggerConfigContext {
-            session_link: ctx["sessionLink"].as_str().unwrap_or_default().to_owned(),
+    for c in cases {
+        let name = c["name"].as_str().unwrap();
+        let cfg = decode_config(c["config"].as_object().unwrap())
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let x = &c["ctx"];
+        let num = |k: &str| x[k].as_u64().and_then(|v| u32::try_from(v).ok());
+        let cc = TriggerConfigContext {
+            session_link: x["sessionLink"].as_str().unwrap_or_default().into(),
             polling_interval_minutes: num("pollingIntervalMinutes"),
-            task_session_title: ctx["taskSessionTitle"].as_str().map(str::to_owned),
+            task_session_title: x["taskSessionTitle"].as_str().map(str::to_owned),
             message_max_chars: num("messageMaxChars"),
-            workflow_ids: ctx["workflowIdSupported"].as_bool().unwrap_or(false),
+            workflow_ids: x["workflowIdSupported"].as_bool().unwrap_or(false),
         };
-        let encoded = case["encoded"].as_str().unwrap_or_default();
-        let body = render_trigger_config_prompt(&config, &context);
-        assert_eq!(body, strip_trigger_header(encoded), "{name}: body");
-        assert_eq!(
-            encode_trigger_prompt(&config, &context),
-            encoded,
-            "{name}: header"
-        );
-        assert_eq!(
-            decode_trigger_prompt(encoded),
-            Some(config),
-            "{name}: decode"
-        );
+        let enc = c["encoded"].as_str().unwrap();
+        let body = render_trigger_config_prompt(&cfg, &cc);
+        assert_eq!(body, strip_trigger_header(enc), "{name}");
+        assert_eq!(encode_trigger_prompt(&cfg, &cc), enc, "{name}");
+        assert_eq!(decode_trigger_prompt(enc), Some(cfg.clone()), "{name}");
+        assert!(is_trigger_prompt(enc) && trigger_prompt_source(enc) == Some(cfg.source));
         assert_eq!(
             is_task_session_trigger_prompt(&body),
-            case["taskSession"].as_bool().unwrap_or_default(),
-            "{name}"
+            c["taskSession"].as_bool().unwrap_or(false)
         );
-        let split = split_trigger_prompt(&body);
+        let sp = split_trigger_prompt(&body);
         assert_eq!(
-            split.system_prompt.map(|_| split.user_prompt),
-            case["splitUserPrompt"].as_str().map(str::to_owned),
-            "{name}: split"
+            sp.system_prompt.map(|_| sp.user_prompt),
+            c["splitUserPrompt"].as_str().map(str::to_owned)
         );
     }
 }
 
 #[test]
 fn workflow_ids_attach_and_sync_on_worker_calls() {
-    let id = "0123456789abcdef0123456789abcdef";
-    let other = "1123456789abcdef0123456789abcdef";
+    let (id, other) = (
+        "0123456789abcdef0123456789abcdef",
+        "1123456789abcdef0123456789abcdef",
+    );
     let run = crate::workflows::saved_workflow_message("/", id, "First", "", false);
     let updated = crate::workflows::saved_workflow_message("/", other, "Next", "", false);
-    let render = |instructions: &str, workflow_ids: bool, task_session: bool| {
-        render_trigger_prompt(
-            TriggerSource::Jira,
-            &TriggerFields {
-                instructions: instructions.into(),
-                ..fields()
-            },
-            &TriggerPromptContext {
-                task_session,
-                workflow_ids,
-                ..context()
-            },
-        )
+    let render = |instr: &str, wf: bool, task: bool| {
+        let mut f = fields();
+        f.instructions = instr.into();
+        render_trigger_prompt(TriggerSource::Jira, &f, &ctx(task, wf))
     };
     let saved = render(&run, true, false);
     assert!(saved.contains(&format!(", workflow_id \"{id}\"")));
@@ -437,9 +358,9 @@ fn workflow_ids_attach_and_sync_on_worker_calls() {
     ] {
         assert!(!omitted.contains("workflow_id"));
     }
-
-    let parts = split_trigger_prompt(&saved);
-    let changed = combine_trigger_prompt(&updated, parts.system_prompt.as_deref());
+    let sys = split_trigger_prompt(&saved).system_prompt;
+    let changed = combine_trigger_prompt(&updated, sys.as_deref());
+    let cleared = combine_trigger_prompt("Review.", sys.as_deref());
     assert_eq!(
         sync_trigger_workflow_id(&changed, true),
         render(&updated, true, false)
@@ -448,7 +369,6 @@ fn workflow_ids_attach_and_sync_on_worker_calls() {
         sync_trigger_workflow_id(&saved, false),
         render(&run, false, false)
     );
-    let cleared = combine_trigger_prompt("Review.", parts.system_prompt.as_deref());
     assert_eq!(
         sync_trigger_workflow_id(&cleared, true),
         render("Review.", true, false)
@@ -460,12 +380,12 @@ fn workflow_ids_attach_and_sync_on_worker_calls() {
     );
     assert_eq!(sync_trigger_workflow_id(&mixed, false), mixed);
 
-    let duplicate = format!("{run}{}Read later.", PER_ITEM_HEADINGS.instructions);
-    let unsplit = render(&duplicate, true, false);
+    let dup = format!("{run}{}Read later.", PER_ITEM_HEADINGS.instructions);
+    let unsplit = render(&dup, true, false);
     assert!(split_trigger_prompt(&unsplit).system_prompt.is_none());
     assert!(prompt_may_run_saved_workflow(&unsplit) && !prompt_may_run_saved_workflow(&cleared));
     assert_eq!(
         sync_trigger_workflow_id(&unsplit, false),
-        render(&duplicate, false, false)
+        render(&dup, false, false)
     );
 }

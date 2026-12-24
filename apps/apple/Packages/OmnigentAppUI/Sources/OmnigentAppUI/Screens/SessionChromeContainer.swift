@@ -13,16 +13,11 @@ import OmnigentWorkspaceUI
   import UIKit
 #endif
 
-/// Provides session inputs without observing them in the whole window.
 @MainActor
 final class SessionChromeWiring {
-  /// A session's chat as the window builds it; `nil` while the session is not open.
   var chat: @MainActor (String) -> ConversationContainer? = { _ in nil }
 }
 
-/// The shown session's toolbar controls and right panel, around the window's tabs
-/// (``SessionChrome``): they show whichever tab or pane has the focus, the panel at the
-/// window's trailing edge, and act on the session whose tabs the window shows.
 final class SessionChromeContainer: NativeLayoutView {
   private let session: ServerSession
   private let wiring: SessionChromeWiring
@@ -54,9 +49,6 @@ final class SessionChromeContainer: NativeLayoutView {
       }
     }
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   func update(
     in context: NativeViewContext,
@@ -129,15 +121,11 @@ final class SessionChromeContainer: NativeLayoutView {
   }
 }
 
-/// One session's chrome: its chat as the window builds it, read for what the toolbar and the
-/// right panel show, over the state the window keeps for the session.
 @MainActor
 struct SessionSurface {
-  /// The session's chat, for its inputs only: it is not the view on screen.
   let chat: ConversationContainer
   let kept: SessionChromeState
   let linkedFileChat: ConversationContainer?
-  /// The session without its transcript: what the toolbar and the right panel read.
   let state: ConversationViewState
 
   init(
@@ -175,24 +163,15 @@ struct SessionSurface {
       slots.linkedDocuments =
         linkedFileChat.workspaceSlots(routes: linkedFileChat.toolRoutes).documents
     }
-    var extras = ConversationExtras(
-      sessionActions: sessionActions, slots: slots,
-      sandbox: chat.sandboxActions,
-      share: chat.share(over: kept.shareStore),
+    return chat.makeBaseExtras(
+      sessionActions: sessionActions, slots: slots, shareStore: kept.shareStore,
       forkActions: { [flow = kept.forkFlow, open] in flow.actions(open: open, report: report) },
-      menuContext: chat.menuContext,
       exportTranscript: {
         TranscriptExport.read(conversation, into: { kept.export = $0 }, report: report)
       },
-      shareOpened: { Task { await kept.shareStore?.load() } })
-    extras.agentCosts = AgentTreeAdapter.costSource(conversation)
-    extras.overviewChanges = slots.showsWorkspaceFiles ? chat.workspace?.changes : nil
-    extras.terminalSplit = chat.terminalSplitControls(isRegularWidth: true, report: report)
-    extras.chooseBrowserTarget = BrowserTargetAdapter.chooser(chat.panel, report: report)
-    return extras
+      isRegularWidth: true, report: report)
   }
 
-  /// The session menu's Fork copies the whole session; `nil` when this app cannot fork it.
   private var forkSession: (@MainActor () -> Void)? {
     guard let source = chat.forkSource, let makeStore = chat.makeForkStore else { return nil }
     let context = ForkContext(source: source, upToResponseID: nil, kind: .session)
@@ -202,89 +181,59 @@ struct SessionSurface {
     }
   }
 
-  /// What the right panel's "Open new" starts and where it reports.
   private var toolRoutes: SessionToolsAdapter.Routes {
-    SessionToolsAdapter.Routes(
-      openSession: open, openNewSideChat: chat.tabRoutes?.openNewSideChat,
-      awaitForkedSideChat: chat.tabRoutes?.awaitForkedSideChat,
-      showPullRequests: { [kept] in
-        if chat.panel?.usesHostPullRequests == true, let open = chat.tabRoutes?.openPullRequest {
-          open(nil)
-        } else {
-          kept.show(.pullRequests)
-        }
-      }, showGoal: {}, report: report,
-      showPullRequest: { [kept, panel = chat.panel] url in
-        if panel?.usesHostPullRequests == true, let open = chat.tabRoutes?.openPullRequest {
-          open(url)
-          return
-        }
-        kept.show(.pullRequests)
-        Task { await panel?.showPullRequest(url) }
-      })
+    chat.makeToolRoutes(
+      open: open, showPullRequestsPanel: { [kept] in kept.show(.pullRequests) },
+      showGoal: {}, report: report)
   }
 
-  /// What the right panel opens.
   private var actions: ConversationActions {
-    let (conversation, opener, report) = (chat.conversation, chat.opener, report)
+    let conversation = chat.conversation
     return ConversationActions(
-      openSession: open,
-      openURL: { url in
-        Task { if !(await opener.open(url)) { report("Could not open \(url.absoluteString).") } }
-      },
+      openSession: open, openURL: chat.openURLAction(report: report),
       dismissError: { conversation.dismissErrors() })
   }
 
-  /// The menu commands the session answers while the focused tab is not a conversation, which
-  /// publishes its own: the right panel, Chat or Terminal, and the sessions beside this one.
   var commands: SessionCommandActions { commands(for: chrome) }
 
   func commands(for model: SessionChrome?) -> SessionCommandActions {
     let kept = kept
-    var toggleMode: (@MainActor () -> Void)?
-    if state.terminalAvailable {
-      toggleMode = { kept.mode = kept.mode == .chat ? .terminal : .chat }
-    }
-    var openChanges: (@MainActor () -> Void)?
-    if chat.showsWorkspaceFiles, let panel = chat.tabRoutes?.windowPanel {
-      openChanges = { panel.show(.changes) }
-    }
+    let toggleViewMode: (@MainActor () -> Void)? =
+      state.terminalAvailable ? { @MainActor in kept.mode = kept.mode == .chat ? .terminal : .chat } : nil
+    let openChanges: (@MainActor () -> Void)? =
+      if chat.showsWorkspaceFiles, let panel = chat.tabRoutes?.windowPanel {
+        { panel.show(.changes) }
+      } else {
+        nil
+      }
     var commands = SessionCommandActions(
       toggleInspector: { kept.panel.isShown.toggle() },
       previousSession: chat.navigation.previousSession, nextSession: chat.navigation.nextSession,
-      toggleViewMode: toggleMode, openChanges: openChanges)
+      toggleViewMode: toggleViewMode,
+      openChanges: openChanges)
     commands.addNestedAgent = model?.addNestedAgentCommand
     return commands
   }
 
-  /// Prepares the window’s session sharing controls and browser target.
   func load() async {
     if kept.shareStore == nil { kept.shareStore = chat.makeShareStore?() }
     await chat.panel?.loadBrowserTarget()
   }
 }
 
-/// Publishes the session's menu commands while the focused tab is not a conversation: the
-/// focused pane's conversation publishes its own. The focused tab is read here, so a tab
-/// switch runs this body and not the chrome's.
 extension AppTabContent {
-  /// Whether the tab shows a conversation, which answers the Conversation menu itself.
   var showsConversation: Bool {
     switch self {
     case .chat, .harness, .subagent: true
     case .sideChatSession(_, let childID): childID != nil
-    case .newTab, .newSession, .nestedSession, .inbox, .canvas, .automations, .workflows, .usage,
-      .extensionPage, .project, .grid, .terminal, .sideChat, .browser, .agentBrowser,
-      .remoteBrowser, .pullRequest:
-      false
+    default: false
     }
   }
 }
 
 // MARK: - Approval Link Sheet
 
-/// An approval link to show: `…/approve/<session>/<request>`, the page a policy's URL-mode
-/// approval names.
+/// An approval link to show.
 public struct ApprovalLinkRequest: Identifiable, Hashable, Sendable {
   /// The session the request belongs to.
   public let sessionID: String
@@ -307,8 +256,6 @@ public struct ApprovalLinkRequest: Identifiable, Hashable, Sendable {
   }
 }
 
-/// Reads one approval link's request fresh from the server and answers it, as the web's approve
-/// page: pending (the chat's own card), resolved, answered, or the read's failure.
 @MainActor @Observable
 final class ApprovalLinkModel {
   private(set) var state = ApprovalLinkState.loading
@@ -320,7 +267,6 @@ final class ApprovalLinkModel {
     self.source = source
   }
 
-  /// Reads the request: pending while the session still waits on it, else resolved.
   func load() async {
     do throws(SupervisionError) {
       state = try await current().map { .pending($0, .pending) } ?? .resolved
@@ -329,8 +275,6 @@ final class ApprovalLinkModel {
     }
   }
 
-  /// Answers the request. A verdict the agent's terminal hasn't confirmed brings the card back
-  /// to send again, as the chat's card does; otherwise the answer shows as approved or rejected.
   func respond(_ response: OmnigentUIComponents.DecisionResponse) async {
     guard case .pending(let card, _) = state else { return }
     state = .pending(card, .resolving)
@@ -347,7 +291,6 @@ final class ApprovalLinkModel {
     }
   }
 
-  /// The core's or server's words for a failure; the others as the notifications word them.
   static func describe(_ error: SupervisionError) -> String {
     if case .failed(let message) = error { return message }
     return error.message
@@ -359,7 +302,6 @@ final class ApprovalLinkModel {
       .map { OmnigentUIComponents.DecisionCard($0) }
   }
 
-  /// Whether `response` accepts the request ("Approved") rather than declining it ("Rejected").
   static func approves(_ response: OmnigentUIComponents.DecisionResponse) -> Bool {
     switch response {
     case .decline, .cancel, .declineWithFeedback: false
@@ -368,7 +310,6 @@ final class ApprovalLinkModel {
   }
 }
 
-/// Shows ``ServerSession/approvalLink`` as a sheet over the window.
 @MainActor
 final class ApprovalLinkPresentation {
   let session: ServerSession
@@ -390,8 +331,8 @@ final class ApprovalLinkPresentation {
     self.context = context
     observation.bind { [session] in
       session.approvalLink
-    } update: { [weak self] request in
-      self?.present(request)
+    } update: { [weak self] in
+      self?.present($0)
     }
   }
 
@@ -406,19 +347,17 @@ final class ApprovalLinkPresentation {
     sheet = context.presentSheet(
       "Approval", showsDone: false, onDismiss: { [weak self] in self?.closed(request) },
       content: { [session, openSession] values in
-        ObservedContent(
-          reading: { model.state },
-          render: { state in
-            ApprovalLinkView(
-              state: state,
-              respond: { response in Task { await model.respond(response) } },
-              openSession: {
-                session.approvalLink = nil
-                values.dismiss()
-                openSession(request.sessionID)
-              }, done: values.dismiss
-            ).makeView(in: values)
-          })
+        ObservedContent(reading: { model.state }) { state in
+          ApprovalLinkView(
+            state: state,
+            respond: { response in Task { await model.respond(response) } },
+            openSession: {
+              session.approvalLink = nil
+              values.dismiss()
+              openSession(request.sessionID)
+            }, done: values.dismiss
+          ).makeView(in: values)
+        }
       })
     guard sheet != nil else { return }
     shown = request
@@ -442,22 +381,13 @@ final class ApprovalLinkPresentation {
 
 extension ProjectBoardView: PageContent {}
 
-/// A project's board over the session list: the core files the project's loaded sessions into
-/// lanes and cards, its folder's pages load as the board shows, each card's reply preview is read
-/// once per finished turn, and new sessions are outlined for a moment. With boards off (the
-/// server or Settings), the project's New session page opens instead, as the web's project link.
 struct ProjectBoardContainer: PageAdapter {
   let session: ServerSession
   let folderID: String
-  /// The sidebar's project and session actions, for the header's and cards' menus.
   let sidebarActions: SidebarActions
-  /// The row details each card shows.
   let details: Set<SessionRowDetail>
-  /// Opens a session in full.
   let open: @MainActor (String) -> Void
-  /// Opens the project's full New session page (phones, and boards turned off).
   let newSession: @MainActor (SessionProject) -> Void
-  /// A session's chat, for the quick view.
   let chat: (String) -> NativeView
 
   var local = BoardState()
@@ -558,18 +488,14 @@ struct ProjectBoardContainer: PageAdapter {
     _ project: ProjectSummary, folder: SessionProject,
     previews: ProjectBoardPreviews, compact: Bool
   ) -> ProjectBoardActions {
-    let tabs = session.tabs
-    let list = list
-    let open = open
+    let (tabs, list, open) = (session.tabs, list, open)
     var actions = ProjectBoardActions { id in
       tabs.quickViewSessionID = nil
       open(id)
     }
-    if !compact {
-      actions.quickView = { tabs.quickViewSessionID = $0 }
-    }
+    if !compact { actions.quickView = { tabs.quickViewSessionID = $0 } }
     actions.setFilter = { local.filter = $0 }
-    actions.accepts = { from, to in boardDropAction(from: from, to: to) != nil }
+    actions.accepts = { boardDropAction(from: $0, to: $1) != nil }
     let setUnread: @MainActor (ProjectBoardCard, Bool) -> Void = { card, unread in
       for id in ProjectBoardAdapter.readMarks(card, unread: unread, list: list) {
         Task { await list.setUnread(id, unread) }
@@ -577,42 +503,33 @@ struct ProjectBoardContainer: PageAdapter {
     }
     actions.setUnread = setUnread
     actions.drop = { card, lane in
-      guard let action = boardDropAction(from: card.lane, to: lane) else { return }
-      setUnread(card, action == .markUnread)
+      if let action = boardDropAction(from: card.lane, to: lane) {
+        setUnread(card, action == .markUnread)
+      }
     }
     actions.loadPreview = { card in
       await previews.load(
         card.id, updatedAt: card.session.updatedAt, isWorking: card.session.attention == .working)
     }
-    actions.loadMore = { list.paging.loadProject(project) }
-    actions.retry = { list.paging.loadProject(project) }
+    let loadProject: @MainActor () -> Void = { list.paging.loadProject(project) }
+    actions.loadMore = loadProject
+    actions.retry = loadProject
     // A phone has no room over the lanes; New session opens the project's full composer.
-    let newSession = newSession
-    if compact {
-      actions.toggleComposer = { newSession(folder) }
-    } else {
-      actions.toggleComposer = { local.isComposerShown.toggle() }
-    }
+    actions.toggleComposer =
+      compact ? { @MainActor in newSession(folder) } : { @MainActor in local.isComposerShown.toggle() }
     actions.sessions = sidebarActions.sessions
     return actions
   }
 }
 
-/// The sessions that just joined a board, outlined for two seconds as the web's.
 @Observable
 final class ProjectBoardArrivals {
-  /// The cards outlined now.
   private(set) var highlighted: Set<String> = []
-  /// The sessions on the board since it first loaded.
   @ObservationIgnored private var known: Set<String> = []
-  /// The board loaded: sessions new to it since are arrivals.
   @ObservationIgnored private var isLoaded = false
 
-  /// How long a new card stays outlined.
   static let duration: Duration = .seconds(2)
 
-  /// Notes the board's sessions now: those new to it and created within the last minute
-  /// (the core's rule) are outlined. Sessions present when it first loads are not.
   func update(_ ids: Set<String>, sessions: [OmnigentCoreFFI.SessionSummary]) {
     guard isLoaded else {
       isLoaded = true
@@ -626,21 +543,14 @@ final class ProjectBoardArrivals {
     guard !arrived.isEmpty else { return }
     highlighted.formUnion(arrived)
     Task { [weak self] in
-      do {
-        try await Task.sleep(for: Self.duration)
-      } catch {
-        // Cancelled with its window: nothing is left to outline.
-        return
-      }
-      self?.highlighted.subtract(arrived)
+      // Cancelled with its window: nothing is left to outline.
+      if (try? await Task.sleep(for: Self.duration)) != nil { self?.highlighted.subtract(arrived) }
     }
   }
 }
 
 // MARK: - Project Settings Flow
 
-/// One open Project settings sheet: the store, the fields being edited, and the agent's models,
-/// re-read when the agent or host changes.
 @Observable
 final class ProjectSettingsFlow: Identifiable {
   let id = UUID()
@@ -662,12 +572,10 @@ final class ProjectSettingsFlow: Identifiable {
     return state
   }
 
-  /// The fields; picking another agent clears its model and effort, as the web.
   var draftBinding: NativeValue<ProjectSettingsDraft> {
     NativeValue(get: { self.draft }, set: { self.edit($0) })
   }
 
-  /// Reads the stored settings and the catalog, fills in the fields, then lists the models.
   func load() async {
     await store.load()
     if let settings = store.settings.value {
@@ -676,7 +584,6 @@ final class ProjectSettingsFlow: Identifiable {
     await loadModels()
   }
 
-  /// Saves the fields; returns whether they were saved.
   func save() async -> Bool {
     await store.save(
       ProjectSettingsAdapter.settings(draft, state: state), alwaysUseWorktree: alwaysUseWorktree)

@@ -14,7 +14,6 @@
     }
   }
 
-  /// Inspection errors and restarts don't necessarily modify the extension store.
   @Observable private final class ExtensionFeedback {
     var error: BrowserError?
     var restartCount = 0
@@ -23,7 +22,7 @@
   final class BrowserExtensionsSettingsView: NativeLayoutView {
     private let empty = NativeLabel.browser(
       "No extensions. Add one unpacked or import it from Google Chrome.", secondary: true, lines: 0)
-    private let installed = MacInstalledExtensions.Controls()
+    private let installed = InstalledExtensionsList()
     private let load = NativeButton.bordered(
       "Load Unpacked…", id: "settings.extensions.loadUnpacked")
     private let importChrome = NativeButton.bordered(
@@ -70,12 +69,11 @@
       empty.isHidden = hasExtensions
       installed.isHidden = !hasExtensions
       if hasExtensions {
-        let settings = MacInstalledExtensions(
-          items: store.extensions,
+        installed.apply(
+          items: store.extensions, in: context,
           showDetails: { [weak self] in self?.details($0) },
           remove: { [weak self] in self?.confirmRemoval($0, store) },
           setEnabled: { store.setEnabled($0, $1) })
-        installed.apply(settings, in: context)
       }
       load.onPress = { [weak self] in self?.loadUnpacked(store) }
       importChrome.onPress = { [weak self] in self?.showImport(store) }
@@ -189,7 +187,6 @@
     static func image(at url: URL?) -> NSImage? { url.flatMap { NSImage(contentsOf: $0) } }
   }
 
-  /// Review and installed details share the same permission descriptions.
   final class BrowserExtensionReviewView: BrowserSheetPanel {
     private let details = NativeStack(spacing: 12)
     private lazy var scroll = NativeScrollPane(content: details)
@@ -243,7 +240,6 @@
     override func arrange(in rect: CGRect) { scroll.place(in: placeSheet(in: rect)) }
   }
 
-  /// Read Chrome's inventory off the main thread. Nothing is installed until permission review.
   final class ChromeExtensionImportView: BrowserSheetPanel {
     private let problems = NativeLabel.browser("", secondary: true, style: .caption1)
     let list = BrowserRowList(rowHeight: 46)
@@ -327,13 +323,13 @@
     }
   }
 
-  /// Toolbar buttons share the same popup route as extension keyboard commands.
   final class BrowserExtensionButtons: NativeLayoutView, NSPopoverDelegate {
     private let model: BrowserTabModel
     private let environment: BrowserEnvironment
     private let installed = NativeObservation()
     private let requests = NativeObservation()
-    private let row = NativeStack(.horizontal, insets: ContentInsets(horizontal: 0, vertical: 4), alignment: .fill)
+    private let row = NativeStack(
+      .horizontal, insets: ContentInsets(horizontal: 0, vertical: 4), alignment: .fill)
     private var buttons: [NativeButton] = []
     private var items: [BrowserExtension] = []
     private var popover: NSPopover?
@@ -344,7 +340,11 @@
       self.environment = environment
       super.init(frame: .zero)
       addSubview(row)
-      installed.bind { model.toolbarExtensions } update: { [weak self] in self?.render($0) }
+      installed.bind {
+        model.toolbarExtensions
+      } update: { [weak self] in
+        self?.render($0)
+      }
       attachmentDidChange = { [weak self] mounted in self?.attach(mounted) }
     }
 
@@ -419,7 +419,6 @@
     }
   }
 
-  /// The extension page lives only for the popover's lifetime.
   final class BrowserExtensionPopup: NSViewController {
     private let item: BrowserExtension
     private let model: BrowserTabModel
@@ -479,7 +478,6 @@
       tab = nil
     }
 
-    /// A second measurement accounts for the page reflowing at its new width.
     private func fit(_ popup: any BrowserTab) async {
       for _ in 0..<2 {
         do throws(BrowserError) {
@@ -501,7 +499,6 @@
       }
     }
 
-    /// The content's shrink-to-fit width and its height at that width, in CSS pixels.
     static let measure = """
       (() => {
         const root = document.documentElement;
@@ -516,7 +513,9 @@
 
   final class MacExtensionEntry: NativeLayoutView {
     private var item: BrowserExtension?
-    weak var owner: MacInstalledExtensions.Controls?
+    var showDetails: ((BrowserExtension) -> Void)?
+    var remove: ((BrowserExtension) -> Void)?
+    var setEnabled: ((String, Bool) -> Void)?
     private let icon = NativeIcon()
     private let labels = NativeLabel("", lines: 0)
     private let more = NativeMenuButton()
@@ -534,15 +533,15 @@
         guard let self, let item else { return [] }
         return [
           NativeMenuItem(title: detailsTitle, isEnabled: item.manifest != nil) { [weak self] in
-            self?.owner?.settings?.showDetails(item)
+            self?.showDetails?(item)
           },
           NativeMenuItem(title: removeTitle, isDestructive: true) { [weak self] in
-            self?.owner?.settings?.remove(item)
+            self?.remove?(item)
           },
         ]
       }
       toggle.onChange = { [weak self] enabled in
-        if let item = self?.item { self?.owner?.settings?.setEnabled(item.id, enabled) }
+        if let item = self?.item { self?.setEnabled?(item.id, enabled) }
       }
       row.append(icon, fixed: 24)
       row.append(labels, share: 1)
@@ -635,61 +634,55 @@
     }
   }
 
-  struct MacInstalledExtensions {
-    let items: [BrowserExtension]
-    let showDetails: (BrowserExtension) -> Void
-    let remove: (BrowserExtension) -> Void
-    let setEnabled: (String, Bool) -> Void
+  final class InstalledExtensionsList: NativeLayoutView {
+    private var items: [BrowserExtension] = []
+    private var locale: Locale?
+    private var direction = false
+    private var enabled = true
+    private var entries: [String: MacExtensionEntry] = [:]
+    private let stack = NativeStack(.vertical, spacing: 10)
 
-    final class Controls: NativeLayoutView {
-      private(set) var settings: MacInstalledExtensions?
-      private var locale: Locale?
-      private var direction = false
-      private var enabled = true
-      private var entries: [String: MacExtensionEntry] = [:]
-      private let stack = NativeStack(.vertical, spacing: 10)
+    init() {
+      super.init(frame: .zero)
+      addSubview(stack)
+    }
 
-      init() {
-        super.init(frame: .zero)
-        addSubview(stack)
-      }
-
-      func apply(_ model: MacInstalledExtensions, in environment: NativeViewContext) {
-        let previous = settings
-        settings = model
-        guard
-          previous?.items != model.items || locale != environment.locale
-            || direction != environment.isRightToLeft || enabled != environment.isEnabled
-        else { return }
-        locale = environment.locale
-        direction = environment.isRightToLeft
-        enabled = environment.isEnabled
-        var retained: [String: MacExtensionEntry] = [:]
-        let ordered = model.items.map { item -> MacExtensionEntry in
-          let row = entries.removeValue(forKey: item.id) ?? makeEntry()
-          row.apply(item, in: environment)
-          retained[item.id] = row
-          return row
-        }
-        entries = retained
-        stack.reset()
-        for (index, row) in ordered.enumerated() {
-          if index > 0 { stack.append(NativeRule(.horizontal)) }
-          stack.append(row)
-        }
-        setAccessibilityChildren(ordered)
-        invalidateMeasurement()
-      }
-
-      private func makeEntry() -> MacExtensionEntry {
-        let row = MacExtensionEntry()
-        row.owner = self
+    func apply(
+      items next: [BrowserExtension], in environment: NativeViewContext,
+      showDetails: @escaping (BrowserExtension) -> Void,
+      remove: @escaping (BrowserExtension) -> Void,
+      setEnabled: @escaping (String, Bool) -> Void
+    ) {
+      guard
+        items != next || locale != environment.locale
+          || direction != environment.isRightToLeft || enabled != environment.isEnabled
+      else { return }
+      items = next
+      locale = environment.locale
+      direction = environment.isRightToLeft
+      enabled = environment.isEnabled
+      var retained: [String: MacExtensionEntry] = [:]
+      let ordered = next.map { item -> MacExtensionEntry in
+        let row = entries.removeValue(forKey: item.id) ?? MacExtensionEntry()
+        row.showDetails = showDetails
+        row.remove = remove
+        row.setEnabled = setEnabled
+        row.apply(item, in: environment)
+        retained[item.id] = row
         return row
       }
-
-      override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-        stack.contentSizeThatFits(width: limit.width, height: limit.height)
+      entries = retained
+      stack.reset()
+      for (index, row) in ordered.enumerated() {
+        if index > 0 { stack.append(NativeRule(.horizontal)) }
+        stack.append(row)
       }
+      setAccessibilityChildren(ordered)
+      invalidateMeasurement()
+    }
+
+    override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+      stack.contentSizeThatFits(width: limit.width, height: limit.height)
     }
   }
 #endif

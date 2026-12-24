@@ -2,93 +2,51 @@
 
 use std::collections::BTreeMap;
 
-use futures::executor::block_on;
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use super::super::SessionError;
-use super::super::test_support::{Reply, RouteTransport, connected};
-use super::{
-    PolicyParamKind, PolicyRegistryEntry, coerce_policy_params, invite_from, suggested_policy_name,
-};
+use super::super::SessionError as E;
+use super::super::test_support::{RouteTransport, connected, core_ok, json_str, run};
+use super::{PolicyRegistryEntry, coerce_policy_params, invite_from, suggested_policy_name};
 
-const REGISTRY: &str = r#"{"object":"list","data":[
-  {"handler":"p.loop","kind":"factory","name":"Detect Loop","description":"Stops loops",
-   "params_schema":{"type":"object","required":["window"],"properties":{
-     "window":{"type":"integer","default":10},"strict":{"type":"boolean","default":true},
-     "mode":{"type":"string","enum":["ask","deny"]},
-     "pii":{"type":"array","items":{"type":"string","enum":["ssn","email"]},"default":["ssn"]},
-     "repos":{"type":"array","items":{"type":"string"}},"points":{"type":"object"},
-     "ratio":{"type":"number"},"note":{"type":"string","default":"hi"}}}},
-  {"handler":"p.os","kind":"callable","name":"Ask On OS Tools","description":"","params_schema":null}]}"#;
+const REGISTRY: &str = r#"{"object":"list","data":[{"handler":"p.loop","kind":"factory","name":"Detect Loop","description":"Stops loops","params_schema":{"type":"object","required":["window"],"properties":{"window":{"type":"integer","default":10},"strict":{"type":"boolean","default":true},"mode":{"type":"string","enum":["ask","deny"]},"pii":{"type":"array","items":{"type":"string","enum":["ssn","email"]},"default":["ssn"]},"repos":{"type":"array","items":{"type":"string"}},"points":{"type":"object"},"ratio":{"type":"number"},"note":{"type":"string","default":"hi"}}}},{"handler":"p.os","kind":"callable","name":"Ask On OS Tools","description":"","params_schema":null}]}"#;
 
-fn values(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-    pairs
-        .iter()
-        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+fn vals(spec: &str) -> BTreeMap<String, String> {
+    spec.split('|')
+        .map(|p| p.split_once('=').unwrap())
+        .map(|(k, v)| (k.into(), v.into()))
         .collect()
 }
 
 fn registry() -> Vec<PolicyRegistryEntry> {
-    let transport = RouteTransport::local();
-    transport.ok("/v1/policy-registry", REGISTRY);
-    block_on(connected(transport).policy_registry()).unwrap()
+    run(core_ok("/v1/policy-registry", REGISTRY).policy_registry()).unwrap()
 }
 
 #[test]
 fn registry_parses_param_kinds_defaults_and_coerces_values() {
     let entries = registry();
-    let factory = &entries[0];
-    assert!(factory.is_factory && !entries[1].is_factory && entries[1].params.is_empty());
-    let kinds: Vec<_> = factory
+    let f = &entries[0];
+    assert!(f.is_factory && !entries[1].is_factory);
+    assert_eq!(entries[1].params.len(), 0);
+    let kinds: Vec<_> = f
         .params
         .iter()
-        .map(|p| (p.key.as_str(), p.kind))
+        .map(|p| format!("{}:{:?}", p.key, p.kind))
         .collect();
-    assert_eq!(
-        kinds,
-        [
-            ("mode", PolicyParamKind::Choice),
-            ("note", PolicyParamKind::Text),
-            ("pii", PolicyParamKind::MultiChoice),
-            ("points", PolicyParamKind::Object),
-            ("ratio", PolicyParamKind::Number),
-            ("repos", PolicyParamKind::List),
-            ("strict", PolicyParamKind::Boolean),
-            ("window", PolicyParamKind::Integer),
-        ]
-    );
-    let param = |key: &str| factory.params.iter().find(|p| p.key == key).unwrap();
-    assert!(param("window").required && param("window").default_value == "10");
-    assert_eq!(param("mode").options, ["ask", "deny"]);
-    assert_eq!(suggested_policy_name(factory), "detect_loop");
+    let want = "mode:Choice,note:Text,pii:MultiChoice,points:Object,ratio:Number,repos:List,strict:Boolean,window:Integer";
+    assert_eq!(kinds.join(","), want);
+    let p = |k: &str| f.params.iter().find(|p| p.key == k).unwrap();
+    assert!(p("window").required && p("window").default_value == "10");
+    assert!(p("mode").options == ["ask", "deny"] && suggested_policy_name(f) == "detect_loop");
 
-    let coerced = coerce_policy_params(
-        &factory.params,
-        &values(&[
-            ("window", " 20 "),
-            ("strict", "false"),
-            ("mode", "deny"),
-            ("pii", "ssn, email,"),
-            ("points", r#"{"web": 2}"#),
-            ("ratio", "0.5"),
-            ("note", ""),
-        ]),
-    )
-    .unwrap();
-    assert_eq!(
-        Value::Object(coerced),
-        json!({"window": 20, "strict": false, "mode": "deny", "pii": ["ssn", "email"],
-               "points": {"web": 2}, "ratio": 0.5})
-    );
-    for (k, v) in [
-        ("window", "2.5"),
-        ("ratio", "inf"),
-        ("points", "[1]"),
-        ("points", "{nope"),
-    ] {
+    let spec =
+        r#"window= 20 |strict=false|mode=deny|pii=ssn, email,|points={"web": 2}|ratio=0.5|note="#;
+    let coerced = coerce_policy_params(&f.params, &vals(spec)).unwrap();
+    let want = r#"{"window":20,"strict":false,"mode":"deny","pii":["ssn","email"],"points":{"web":2},"ratio":0.5}"#;
+    assert_eq!(Value::Object(coerced), json_str(want));
+    for bad in ["window=2.5", "ratio=inf", "points=[1]", "points={nope"] {
         assert!(
-            coerce_policy_params(&factory.params, &values(&[(k, v)])).is_err(),
-            "{k}={v}"
+            coerce_policy_params(&f.params, &vals(bad)).is_err(),
+            "{bad}"
         );
     }
 }
@@ -96,55 +54,28 @@ fn registry_parses_param_kinds_defaults_and_coerces_values() {
 #[test]
 fn add_default_policy_and_member_invites() {
     let entries = registry();
-    let core = connected(RouteTransport::local());
-    core.transport().respond(
-        Some("POST"),
-        "/v1/policies",
-        None,
-        Reply::json(
-            200,
-            r#"{"id":"pol-9","name":"loops","handler":"p.loop","enabled":true}"#,
-        ),
-    );
-    core.transport().respond(
-        Some("POST"),
-        "/auth/invite",
-        None,
-        Reply::json(200, r#"{"token":"a+b","register_url":"http://internal:1/register?invite=a+b","expires_at":1700000000,"is_admin":true}"#),
-    );
-    assert_eq!(
-        block_on(core.add_default_policy(&entries[0], " loops ", &values(&[("window", "5")])))
-            .unwrap()
-            .id
-            .as_deref(),
-        Some("pol-9")
-    );
-    block_on(core.add_default_policy(&entries[1], "os", &values(&[("window", "5")]))).unwrap();
-    assert!(matches!(
-        block_on(core.add_default_policy(&entries[0], "x", &values(&[("window", "a")]))),
-        Err(SessionError::Rejected { status: 400, .. })
-    ));
+    let c = connected(RouteTransport::local());
+    let pol = r#"{"id":"pol-9","name":"loops","handler":"p.loop","enabled":true}"#;
+    let inv = r#"{"token":"a+b","register_url":"http://internal:1/register?invite=a+b","expires_at":1700000000,"is_admin":true}"#;
+    c.transport().on_ok("POST", "/v1/policies", pol);
+    c.transport().on_ok("POST", "/auth/invite", inv);
+    let add = |i: usize, n: &str, v: &str| {
+        run(c.add_default_policy(&entries[i], n, &vals(&format!("window={v}"))))
+    };
+    assert_eq!(add(0, " loops ", "5").unwrap().id.as_deref(), Some("pol-9"));
+    add(1, "os", "5").unwrap();
+    let bad = add(0, "x", "a");
+    assert!(matches!(bad, Err(E::Rejected { status: 400, .. })));
 
-    let invite = block_on(core.invite_member(true)).unwrap();
-    let base = core.connected_server().unwrap().base_url;
-    assert_eq!(
-        invite.url,
-        format!("{}/register?invite=a%2Bb", base.trim_end_matches('/'))
-    );
-    assert!(invite.is_admin && invite.expires_at == Some(1_700_000_000));
-    assert_eq!(
-        core.transport().write_bodies(),
-        [
-            json!({"name": "loops", "type": "python", "handler": "p.loop", "factory_params": {"window": 5}}),
-            json!({"name": "os", "type": "python", "handler": "p.os"}),
-            json!({"is_admin": true}),
-        ]
-    );
-    assert!(invite_from(&json!({"token": ""}), "https://x").is_err());
-    assert_eq!(
-        invite_from(&json!({"token": "t"}), "https://x/mount/")
-            .unwrap()
-            .url,
-        "https://x/mount/register?invite=t"
-    );
+    let invite = run(c.invite_member(true)).unwrap();
+    let base = c.connected_server().unwrap().base_url;
+    let want_url = format!("{}/register?invite=a%2Bb", base.trim_end_matches('/'));
+    assert!(invite.url == want_url && invite.is_admin && invite.expires_at == Some(1_700_000_000));
+    let b1 = r#"{"name":"loops","type":"python","handler":"p.loop","factory_params":{"window":5}}"#;
+    let b2 = r#"{"name":"os","type":"python","handler":"p.os"}"#;
+    let want_b = [b1, b2, r#"{"is_admin":true}"#].map(json_str);
+    assert_eq!(c.transport().write_bodies(), want_b);
+    assert!(invite_from(&json_str(r#"{"token":""}"#), "https://x").is_err());
+    let mounted = invite_from(&json_str(r#"{"token":"t"}"#), "https://x/mount/").unwrap();
+    assert_eq!(mounted.url, "https://x/mount/register?invite=t");
 }

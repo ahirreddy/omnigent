@@ -1,11 +1,9 @@
 public import AppKit
+// Keep CloudKit imported so NSApplicationDelegate's CKShare.Metadata resolves without CoreData warnings.
+import CloudKit
 public import Foundation
 
-/// The desktop shell services, wired together: window registry, router, notifications, Dock
-/// badge, preferences, managed preferences and the local server.
-///
-/// The app owns one, normally through `OmnigentDesktopAppDelegate`, and binds the closures on
-/// `router` (known servers, remembering consented servers) to its connection store.
+/// The desktop shell services, wired together.
 public final class DesktopController {
   /// User settings.
   public let preferences: DesktopPreferences
@@ -19,16 +17,14 @@ public final class DesktopController {
   public let managedPreferences: ManagedPreferences
   /// Settings > Local Server and the menu bar extra toggle.
   public let localServerPreferences: LocalServerPreferences
-  /// Runs `omnigent server` and `omnigent host` on this Mac. Inert when the build cannot spawn
-  /// processes (the App Store edition).
+  /// Runs `omnigent server` and `omnigent host` on this Mac.
   public let localServer: LocalServerManager
   lazy var serverLogs = LocalServerLogsWindow(manager: localServer)
   /// The floating New Agent panel's system-wide shortcut (Settings › General).
   public let floatingPanelShortcut: FloatingPanelShortcut
-  /// Asks whether to open a window on a local server the user just started. Defaults to
-  /// `LocalServerReadyAlert.confirm`.
-  public var confirmOpenLocalServer: (LocalServerEndpoint) async -> Bool = { endpoint in
-    await LocalServerReadyAlert.confirm(endpoint)
+  /// Asks whether to open a window on a local server the user just started.
+  public var confirmOpenLocalServer: (LocalServerEndpoint) async -> Bool = {
+    await LocalServerReadyAlert.confirm($0)
   }
   private let relay: IssueRelay
 
@@ -63,6 +59,7 @@ public final class DesktopController {
     notifications.onActivate = { router.open($0.route, onServer: $0.serverURL) }
 
     self.relay = relay
+
     self.preferences = preferences
     self.registry = registry
     self.router = router
@@ -81,46 +78,34 @@ public final class DesktopController {
     }
   }
 
-  /// After the user starts a local server, offers to open a window on it unless one is open.
   func offerWindow(on endpoint: LocalServerEndpoint) async {
     let origin: ServerOrigin
-    do {
-      origin = try ServerOrigin(url: endpoint.url)
-    } catch {
+    do { origin = try ServerOrigin(url: endpoint.url) } catch {
       relay.handler(.invalidServerURL(endpoint.url, error))
       return
     }
-    guard !registry.activeOrigins.contains(origin) else { return }
-    guard await confirmOpenLocalServer(endpoint) else { return }
+    guard !registry.activeOrigins.contains(origin), await confirmOpenLocalServer(endpoint) else {
+      return
+    }
     router.open(.home, onServer: endpoint.url)
   }
 
-  /// Starts a monitor whose `triggers` stream yields on wake, unlock and session switch. Keep it
-  /// alive while consuming; it stops when released.
-  public func makeReconnectMonitor() -> SystemWakeMonitor {
-    SystemWakeMonitor()
-  }
+  /// Starts a monitor whose `triggers` stream yields on wake, unlock and session switch.
+  public func makeReconnectMonitor() -> SystemWakeMonitor { SystemWakeMonitor() }
 }
 
 extension ManagedPreferences {
-  /// Info.plist Boolean. When `true` the app reads only its own preference domain.
-  ///
-  /// Sandboxed builds (the Mac App Store edition) set it: reading another app's domain from App
-  /// Sandbox needs a `temporary-exception.shared-preference.read-only` entitlement, which App
-  /// Review may reject. MDM profiles for that edition target its own bundle identifier.
+  /// Info.plist Boolean.
   nonisolated public static let ownDomainOnlyInfoKey = "OmnigentManagedPreferencesOwnDomainOnly"
 
-  /// The app's own domain first (so Debug `.lab` builds can be tested locally), then
-  /// `defaultDomains`, without duplicates.
+  /// The app's own domain first (so Debug `.lab` builds can be tested locally).
   nonisolated public static func domains(
     forBundleIdentifier bundleIdentifier: String?, ownDomainOnly: Bool = false
   ) -> [String] {
     let own = [bundleIdentifier].compactMap(\.self)
     if ownDomainOnly { return own }
     var domains: [String] = []
-    for domain in own + defaultDomains where !domains.contains(domain) {
-      domains.append(domain)
-    }
+    for domain in own + defaultDomains where !domains.contains(domain) { domains.append(domain) }
     return domains
   }
 
@@ -137,33 +122,18 @@ private final class IssueRelay {
 }
 
 /// A problem the desktop shell handled without crashing but that the app should log or show.
-///
-/// Every shell component reports through a `DesktopIssueReporter` instead of dropping errors.
 nonisolated public enum DesktopIssue: Sendable {
-  /// An `omnigent://` URL was not a supported link.
   case deepLinkRejected(String, DeepLinkError)
-  /// The CLI did not answer its handshake with HTTP 204, so the link was left to the browser.
   case acknowledgmentDeclined(OmnigentDeepLink)
-  /// The CLI handshake request failed, so the link was left to the browser.
   case acknowledgmentFailed(OmnigentDeepLink, DeepLinkAcknowledgmentError)
-  /// The user declined to connect to a server they had never used.
   case consentDeclined(ServerOrigin)
-  /// A window, known server or notification carried a URL that is not a valid http(s) server.
   case invalidServerURL(URL, ServerOriginError)
-  /// A route was requested before any window could open others; it stays queued.
   case awaitingWindowOpener(pending: Int)
-  /// A routing invariant did not hold, for example a window closed mid-request.
   case routingFailed(String)
-  /// Posting or authorizing a notification failed.
   case notificationFailed(DesktopNotificationError)
-  /// A notification tap carried a payload this version does not understand.
   case unrecognizedNotificationPayload(identifier: String)
-  /// A notification action or an actionable notification failed; the message is for logs.
   case supervision(String)
-  /// Starting, adopting or stopping the local server or host failed. The manager's state shows
-  /// it too.
   case localServer(LocalServerError)
-  /// A system-wide shortcut could not be registered or released.
   case systemShortcut(SystemHotKeyError)
 }
 
@@ -178,24 +148,7 @@ public enum StandardErrorIssueReporter {
   }
 }
 
-// `NSApplicationDelegate` names `CKShare.Metadata`. Without CloudKit imported here this module
-// records the type under CoreData, and every client that subclasses this delegate warns that
-// the reference is broken ("CKShareMetadata ... found only in CloudKit").
-import CloudKit
-
-/// The app delegate owns the `DesktopController`, installs the
-/// notification delegate before launch finishes, and receives `omnigent://` URLs.
-///
-/// Routes incoming links to the matching window, including during a cold launch.
-///
-/// At launch it hands the local server manager its chance to reuse or start a server, and at
-/// quit it stops the server and host the app started (never ones it adopted), delaying
-/// termination until they exit.
-///
-/// Apps may subclass it to bind `desktop` to their own services before launch finishes; call
-/// `super` from overrides. A subclass that needs a configured controller (for example the App
-/// Store edition's `.unavailable` local-server capability) overrides `init()` and calls
-/// `init(desktop:)`.
+/// The app delegate owns the `DesktopController`.
 open class OmnigentDesktopAppDelegate: NSObject, NSApplicationDelegate {
   /// The shell services.
   public let desktop: DesktopController
@@ -206,22 +159,16 @@ open class OmnigentDesktopAppDelegate: NSObject, NSApplicationDelegate {
     super.init()
   }
 
-  /// Creates the delegate with a default `DesktopController`.
-  override public convenience init() {
-    self.init(desktop: DesktopController())
-  }
+  override public convenience init() { self.init(desktop: DesktopController()) }
 
   /// Installs the notification delegate so a notification that launched the app is delivered.
   open func applicationWillFinishLaunching(_ notification: Notification) {
-    do {
-      try desktop.notifications.installAsDelegate()
-    } catch {
+    do { try desktop.notifications.installAsDelegate() } catch {
       desktop.onIssue(.notificationFailed(error))
     }
   }
 
-  /// Lets the local server manager reuse a running server or start one (Settings > Local
-  /// Server > Start when Omnigent opens).
+  /// Lets the local server manager reuse a running server or start one.
   open func applicationDidFinishLaunching(_ notification: Notification) {
     let localServer = desktop.localServer
     Task { await localServer.launch() }
@@ -240,8 +187,7 @@ open class OmnigentDesktopAppDelegate: NSObject, NSApplicationDelegate {
     return false
   }
 
-  /// Delays quitting until the server and host the app started have stopped. Adopted processes
-  /// keep running.
+  /// Delays quitting until the server and host the app started have stopped.
   open func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     let localServer = desktop.localServer
     guard localServer.hasProcessesToStopOnQuit else { return .terminateNow }
@@ -260,18 +206,12 @@ open class OmnigentDesktopAppDelegate: NSObject, NSApplicationDelegate {
 
 /// Why connections should restart their fast reconnect schedule.
 nonisolated public enum ReconnectTrigger: Hashable, Sendable {
-  /// The Mac woke from sleep (Electron `powerMonitor` `resume`).
   case systemWake
-  /// The screen was unlocked (Electron `unlock-screen`).
   case screenUnlock
-  /// The user switched back to this login session.
   case sessionActivated
 }
 
-/// Turns system wake, screen unlock and session switches into an `AsyncStream`, so pending
-/// reconnects retry within seconds of a VPN coming back instead of waiting out their backoff.
-///
-/// Wake and unlock often arrive together; consumers that reconnect should coalesce.
+/// Turns system wake, screen unlock and session switches into an `AsyncStream`.
 public final class SystemWakeMonitor {
   /// One notification that maps to a trigger.
   public struct Source: Sendable {
@@ -289,8 +229,7 @@ public final class SystemWakeMonitor {
       self.trigger = trigger
     }
 
-    /// `NSWorkspace` wake and session notifications and the distributed screen-unlock
-    /// notification.
+    /// `NSWorkspace` wake and session notifications and the distributed screen-unlock notification.
     public static var system: [Self] {
       let workspace = NSWorkspace.shared.notificationCenter
       return [
@@ -324,15 +263,11 @@ public final class SystemWakeMonitor {
     }
   }
 
-  isolated deinit {
-    stop()
-  }
+  isolated deinit { stop() }
 
   /// Stops observing and finishes the stream.
   public func stop() {
-    for observer in observers {
-      observer.center.removeObserver(observer.token)
-    }
+    for observer in observers { observer.center.removeObserver(observer.token) }
     observers.removeAll()
     continuation.finish()
   }

@@ -1,124 +1,90 @@
-public import Foundation
+import Foundation
 public import OmnigentCoreFFI
 
-/// A server settings pane, in sidebar order.
+/// A server settings pane in sidebar order.
 nonisolated public enum ServerSettingsPane: String, Hashable, Sendable, CaseIterable, Identifiable {
-  /// Account: change password.
   case account
-  /// Harnesses.
   case harnesses
-  /// Custom agents: yours and the server's.
   case customAgents
-  /// MCP registry services.
   case mcp
-  /// Sandbox integrations (provider accounts).
   case integrations
-  /// Sessions: the caller's title instructions.
   case sessions
-  /// Omni Advisor: the caller's switch.
   case advisor
-  /// Git: worktree defaults.
   case git
-  /// Import local sessions from a host.
   case importSessions
-  /// Admin › General: where nested agents may start (admin, or a single-user owner).
   case adminGeneral
-  /// Members (admin).
   case members
-  /// Policies (admin).
   case policies
-  /// Sharing (admin).
   case sharing
-  /// Archived sessions.
   case archived
-
   /// The pane itself.
   public var id: Self { self }
-
-  /// The title.
-  public var title: String {
-    switch self {
-    case .account: "Account"
-    case .harnesses: "Harnesses"
-    case .customAgents: "Custom Agents"
-    case .mcp: "MCP"
-    case .integrations: "Sandbox Integrations"
-    case .sessions: "Sessions"
-    case .advisor: "Omni Advisor"
-    case .git: "Git"
-    case .importSessions: "Import Sessions"
-    case .members: "Members"
-    case .policies: "Policies"
-    case .sharing: "Sharing"
-    case .adminGeneral: "General"
-    case .archived: "Archived Sessions"
-    }
-  }
-
-  /// The SF Symbol.
-  public var systemImage: String {
-    switch self {
-    case .account: "person.crop.circle"
-    case .harnesses: "cpu"
-    case .customAgents: "person.crop.rectangle.stack"
-    case .mcp: "powerplug"
-    case .integrations: "square.grid.2x2"
-    case .sessions: "text.bubble"
-    case .advisor: "lightbulb"
-    case .git: "arrow.triangle.branch"
-    case .importSessions: "square.and.arrow.down"
-    case .members: "person.2"
-    case .policies: "hand.raised"
-    case .sharing: "person.badge.plus"
-    case .adminGeneral: "gearshape.2"
-    case .archived: "archivebox"
-    }
-  }
-
-  /// Admin panes are grouped under Admin.
+  /// Display title.
+  public var title: String { metadata.title }
+  /// SF Symbol name.
+  public var systemImage: String { metadata.symbol }
+  /// Whether this pane belongs under Admin.
   public var isAdmin: Bool { [.adminGeneral, .members, .policies, .sharing].contains(self) }
+  private var metadata: (title: String, symbol: String) {
+    switch self {
+    case .account: ("Account", "person.crop.circle")
+    case .harnesses: ("Harnesses", "cpu")
+    case .customAgents: ("Custom Agents", "person.crop.rectangle.stack")
+    case .mcp: ("MCP", "powerplug")
+    case .integrations: ("Sandbox Integrations", "square.grid.2x2")
+    case .sessions: ("Sessions", "text.bubble")
+    case .advisor: ("Omni Advisor", "lightbulb")
+    case .git: ("Git", "arrow.triangle.branch")
+    case .importSessions: ("Import Sessions", "square.and.arrow.down")
+    case .adminGeneral: ("General", "gearshape.2")
+    case .members: ("Members", "person.2")
+    case .policies: ("Policies", "hand.raised")
+    case .sharing: ("Sharing", "person.badge.plus")
+    case .archived: ("Archived Sessions", "archivebox")
+    }
+  }
 }
-
-/// A harness the server knows.
+/// A harness row known to the server.
 nonisolated public struct ServerHarness: Hashable, Sendable, Identifiable {
-  /// Id.
+  /// Stable identifier.
   public var id: String
-  /// Name.
+  /// Display name.
   public var name: String
   /// Harness id.
   public var harness: String
-  /// Configured on the server.
+  /// Whether enabled on the server.
   public var isEnabled: Bool
-  /// A readiness note, for example "Needs sign-in on 1 host".
+  /// Optional readiness note.
   public var note: String?
-
   /// Creates a harness row.
   public init(id: String, name: String, harness: String, isEnabled: Bool, note: String? = nil) {
-    self.id = id
-    self.name = name
-    self.harness = harness
-    self.isEnabled = isEnabled
+    (self.id, self.name, self.harness, self.isEnabled) = (id, name, harness, isEnabled)
     self.note = note
   }
 }
-
-/// A default policy row backed directly by ``DefaultPolicyRecord``.
+/// Default policy row backed by ``DefaultPolicyRecord``.
 public typealias ServerSettingRow = DefaultPolicyRecord
-
+/// MCP registry service row backed by ``McpServiceRecord``.
+public typealias MCPServiceRow = McpServiceRecord
+/// Sandbox provider connection backed by ``ProviderConnectionRecord``.
+public typealias ProviderConnectionRow = ProviderConnectionRecord
+/// Server member backed by ``ServerMemberRecord``.
+public typealias ServerMember = ServerMemberRecord
+/// Built-in policy handler backed by ``PolicyRegistryEntry``.
+public typealias PolicyTemplate = PolicyRegistryEntry
+/// Minted invite link backed by ``MemberInvite``.
+public typealias MemberInviteLink = MemberInvite
+/// Server-wide sharing settings backed by ``SharingSettingsRecord``.
+public typealias SharingViewState = SharingSettingsRecord
 nonisolated extension DefaultPolicyRecord {
-  /// Stable row identity, synthesizing one for config-file policies that omit a server id.
-  public var stableID: String { id ?? "config:\(name)" }
-  /// Managed elsewhere (config file or missing id): shown, not changed.
+  var stableID: String { id ?? "config:\(name)" }
+  /// Whether the policy is managed outside the UI.
   public var isReadOnly: Bool { fromConfig || id == nil }
   /// Display detail line (handler path or URL).
   public var detail: String { handler }
   /// Whether the policy applies to new sessions.
   public var isEnabled: Bool { enabled }
 }
-
-/// An MCP registry service row backed directly by ``McpServiceRecord``.
-public typealias MCPServiceRow = McpServiceRecord
-
 nonisolated extension McpServiceRecord {
   /// Display name, falling back to `id` when `title` is empty.
   public var name: String { title.isEmpty ? id : title }
@@ -127,13 +93,11 @@ nonisolated extension McpServiceRecord {
   /// Whether the caller's account is connected.
   public var isConnected: Bool { connected }
 }
-
-/// A sandbox provider connection backed directly by ``ProviderConnectionRecord``.
-public typealias ProviderConnectionRow = ProviderConnectionRecord
-
 nonisolated extension ProviderConnectionRecord {
   /// Provider identifier.
   public var id: String { provider }
+  /// Whether the provider account is connected.
+  public var isConnected: Bool { connected }
   /// Human-readable provider name.
   public var name: String {
     switch provider {
@@ -142,47 +106,28 @@ nonisolated extension ProviderConnectionRecord {
     default: provider
     }
   }
-  /// Whether the provider account is connected.
-  public var isConnected: Bool { connected }
 }
-
-/// A server member backed directly by ``ServerMemberRecord``.
-public typealias ServerMember = ServerMemberRecord
-
 nonisolated extension ServerMemberRecord {
-  /// Relative timestamp description for when the member last signed in.
-  public func lastSignedInDetail(now: Date = .now) -> String {
+  func lastSignedInDetail(now: Date = .now) -> String {
     lastLoginAt.map {
-      let date = Date(timeIntervalSince1970: TimeInterval($0))
       let formatter = RelativeDateTimeFormatter()
       formatter.dateTimeStyle = .named
-      return "Last signed in \(formatter.localizedString(for: date, relativeTo: now))"
+      return "Last signed in \(formatter.localizedString(for: $0.unixDate, relativeTo: now))"
     } ?? "Never signed in"
   }
-
-  /// Whether the member's password can be reset given the server's account mode.
-  public func canResetPassword(accountsEnabled: Bool) -> Bool {
-    accountsEnabled && hasPassword
-  }
-
-  /// Whether the member can be removed given the server's account mode and signed-in caller.
+  func canResetPassword(accountsEnabled: Bool) -> Bool { accountsEnabled && hasPassword }
+  /// Whether the member can be removed.
   public func canRemove(accountsEnabled: Bool, currentUserID: String?) -> Bool {
     accountsEnabled && id != currentUserID
   }
 }
-
-/// A built-in policy handler backed directly by ``PolicyRegistryEntry``.
-public typealias PolicyTemplate = PolicyRegistryEntry
-
 nonisolated extension PolicyRegistryEntry {
   /// One parameter of a policy handler.
   public typealias Param = PolicyParam
-
-  /// The handler path identifying the template.
+  /// Handler path identifying the template.
   public var id: String { handler }
-  /// What the handler does.
+  /// Handler description.
   public var detail: String { description }
-
   /// Convenience initializer for unit tests.
   public init(
     id: String, name: String, detail: String, suggestedName: String, params: [PolicyParam]
@@ -191,92 +136,56 @@ nonisolated extension PolicyRegistryEntry {
       handler: id, name: name, description: detail, isFactory: !params.isEmpty, params: params,
       suggestedName: suggestedName)
   }
-
-  /// Whether it matches a filter, by name or description.
+  /// Whether this template matches a filter string.
   public func matches(_ filter: String) -> Bool {
     let query = filter.trimmingCharacters(in: .whitespaces)
     return query.isEmpty || name.localizedCaseInsensitiveContains(query)
       || description.localizedCaseInsensitiveContains(query)
   }
 }
-
 nonisolated extension PolicyParam {
-  /// The parameter name.
+  /// Parameter name.
   public var id: String { key }
-  /// What the parameter does.
+  /// Parameter description.
   public var detail: String? { description }
 }
-
-/// A minted invite link backed directly by ``MemberInvite``.
-public typealias MemberInviteLink = MemberInvite
-
 nonisolated extension MemberInvite {
-  /// When the invite expires, as a `Date`.
-  public var expiresDate: Date? {
-    expiresAt.map { Date(timeIntervalSince1970: TimeInterval($0)) }
-  }
+  var expiresDate: Date? { expiresAt?.unixDate }
 }
-
 /// A choice in a settings menu.
 nonisolated public struct SettingChoice: Hashable, Sendable, Identifiable {
-  /// The value sent to the server.
+  /// Wire value.
   public var id: String
-  /// The label.
+  /// Display label.
   public var title: String
-
   /// Creates a choice.
-  public init(id: String, title: String) {
-    self.id = id
-    self.title = title
-  }
+  public init(id: String, title: String) { (self.id, self.title) = (id, title) }
 }
-
-/// Server-wide sharing, backed directly by ``SharingSettingsRecord``.
-@dynamicMemberLookup
-nonisolated public struct SharingViewState: Hashable, Sendable {
-  /// Underlying core sharing settings record.
-  public var record: SharingSettingsRecord
-
-  /// Mode menu choices.
-  public var modeChoices: [SettingChoice] { Self.choices(record.modeOptions, current: record.mode) }
-  /// What a public link grants; `nil` when the server does not say.
-  public var publicLevel: String? { record.publicMaxLevel }
-  /// Public level menu choices.
-  public var publicLevelChoices: [SettingChoice] {
-    Self.choices(record.publicMaxLevelOptions, current: record.publicMaxLevel)
+nonisolated extension SharingSettingsRecord {
+  /// Identity initializer for callers converting from the core record.
+  public init(_ record: Self) { self = record }
+  var modeChoices: [SettingChoice] { Self.choices(modeOptions, current: mode) }
+  /// Maximum public link grant level.
+  public var publicLevel: String? { publicMaxLevel }
+  var publicLevelChoices: [SettingChoice] {
+    Self.choices(publicMaxLevelOptions, current: publicMaxLevel)
   }
-  /// The public level can be changed.
-  public var publicLevelEditable: Bool { record.publicMaxLevelEditable }
-  /// Which new sessions start public; `nil` when the server does not say.
-  public var defaultPublic: String? { record.defaultPublicSessions }
-  /// Default public menu choices.
-  public var defaultPublicChoices: [SettingChoice] {
-    Self.choices(record.defaultPublicSessionsOptions, current: record.defaultPublicSessions)
+  var publicLevelEditable: Bool { publicMaxLevelEditable }
+  /// Which new sessions start public.
+  public var defaultPublic: String? { defaultPublicSessions }
+  var defaultPublicChoices: [SettingChoice] {
+    Self.choices(defaultPublicSessionsOptions, current: defaultPublicSessions)
   }
-  /// The default can be changed.
-  public var defaultPublicEditable: Bool { record.defaultPublicSessionsEditable }
-  /// Destination menu choices.
-  public var nestedAgentDestinationChoices: [SettingChoice] {
-    Self.choices(record.nestedAgentDestinationsOptions, current: record.nestedAgentDestinations)
+  var defaultPublicEditable: Bool { defaultPublicSessionsEditable }
+  var nestedAgentDestinationChoices: [SettingChoice] {
+    Self.choices(nestedAgentDestinationsOptions, current: nestedAgentDestinations)
   }
-
-  /// Forwards read-only core sharing settings properties.
-  public subscript<Value>(dynamicMember keyPath: KeyPath<SharingSettingsRecord, Value>) -> Value {
-    record[keyPath: keyPath]
-  }
-
-  /// Wraps a server sharing settings record.
-  public init(_ record: SharingSettingsRecord) {
-    self.record = record
-  }
-
   /// Menu choices for `options`, keeping `current` listed when omitted by the server.
   public static func choices(_ options: [String], current: String?) -> [SettingChoice] {
     var values = options
     if let current, !options.contains(current) { values.insert(current, at: 0) }
     return values.map { SettingChoice(id: $0, title: title($0)) }
   }
-
   private static let titles = [
     "on": "Anyone can share", "read_only": "Read-only sharing",
     "restricted_read_only": "Read-only, with people on this server", "off": "Off",
@@ -285,85 +194,76 @@ nonisolated public struct SharingViewState: Hashable, Sendable {
     "current_host_or_new_sandbox": "Current host or new sandbox",
     "any_host": "Any available host",
   ]
-
   /// Human-readable label for a sharing or nested-agent option value.
   public static func title(_ value: String) -> String {
     titles[value] ?? value.replacingOccurrences(of: "_", with: " ").capitalized
   }
 }
-
-/// One sharing change.
+/// One server sharing setting mutation.
 nonisolated public enum SharingChange: Hashable, Sendable {
-  /// Who can share sessions.
   case mode(String)
-  /// Allow or stop public links.
   case publicSharing(Bool)
-  /// What a public link grants.
   case publicLevel(String)
-  /// Which new sessions start public.
   case defaultPublic(String)
-  /// Where nested agents may start.
   case nestedAgentDestinations(String)
 }
 
 // MARK: - ServerSettingsViewState
-
-/// Server settings: one server's administration, loaded per pane.
+/// Server administration view state loaded per pane.
 nonisolated public struct ServerSettingsViewState: Hashable, Sendable {
   /// Servers to pick from.
   public var servers: [ServerChoice]
-  /// The panes this server and caller offer, in order.
+  /// Panes offered by this server and caller.
   public var panes: [ServerSettingsPane]
-  /// Harnesses.
+  /// Server harnesses.
   public var harnesses: [ServerHarness]
   /// MCP registry services.
   public var mcpServices: [McpServiceRecord]
-  /// Provider accounts.
+  /// Provider connections.
   public var connections: [ProviderConnectionRecord]
-  /// Members.
+  /// Server members.
   public var members: [ServerMemberRecord]
   /// Default policies.
   public var policies: [DefaultPolicyRecord]
-  /// Handlers a default policy can be added from.
+  /// Available policy templates.
   public var policyTemplates: [PolicyRegistryEntry] = []
-  /// Sharing; `nil` until loaded.
+  /// Sharing settings; `nil` until loaded.
   public var sharing: SharingViewState?
-  /// Archived sessions loaded so far.
+  /// Loaded archived sessions.
   public var archived: [SessionSummary]
-  /// More archived sessions are on the server.
+  /// Whether more archived sessions exist on the server.
   public var hasMoreArchived: Bool
-  /// Hosts that can import their local sessions.
+  /// Hosts supporting local session import.
   public var importHosts: [SettingChoice]
-  /// Harnesses to import from.
+  /// Harnesses supporting import.
   public var importSources: [SettingChoice]
-  /// The server can remove a session's worktree on archive.
+  /// Whether the server can remove a session's worktree on archive.
   public var archiveWorktreeCleanup: Bool
-  /// The caller is an admin.
+  /// Whether the caller is an admin.
   public var isAdmin: Bool
-  /// The current pane is loading.
+  /// Whether the current pane is loading.
   public var isLoading: Bool
-  /// A change is in flight.
+  /// Whether a change is in flight.
   public var isSaving: Bool
-  /// A load or save error, never swallowed.
+  /// Load or save error message.
   public var errorMessage: String?
-  /// Who the caller is signed in as, for the Account pane.
+  /// Signed-in account summary for the Account pane.
   public var account: ServerAccountState?
-  /// Per archived session (by id): its project, archive time and whether it can be deleted.
+  /// Per-session archive metadata keyed by session id.
   public var archivedInfo: [String: ArchivedSessionInfo] = [:]
-  /// Projects with archived sessions, including memberships beyond the displayed pages.
+  /// Projects with archived sessions.
   public var archivedProjects: [SettingChoice] = []
-  /// Selected server-side archive filter.
+  /// Selected archive project filter.
   public var selectedArchiveProject: String?
-  /// Restarts discovery after a successful archive mutation.
+  /// Revision counter restarting archive project discovery.
   public var archiveProjectRevision = 0
-  /// A failed archive project scan may be retried independently of reading sessions.
+  /// Error from archive project scan.
   public var archiveProjectFailure: String?
-  /// The caller's title instructions, for the Sessions pane.
+  /// Caller's session title instructions state.
   public var titleInstructions: TitleInstructionsState = .loading
-  /// Omni Advisor, where the server offers it.
+  /// Omni Advisor settings state, when offered.
   public var advisor: AdvisorViewState?
-
-  /// Creates settings state.
+  /// Creates server settings state.
   public init(
     servers: [ServerChoice], panes: [ServerSettingsPane] = ServerSettingsPane.allCases,
     harnesses: [ServerHarness] = [], mcpServices: [McpServiceRecord] = [],
@@ -374,162 +274,124 @@ nonisolated public struct ServerSettingsViewState: Hashable, Sendable {
     archiveWorktreeCleanup: Bool = false, isAdmin: Bool = false, isLoading: Bool = false,
     isSaving: Bool = false, errorMessage: String? = nil
   ) {
-    self.servers = servers
-    self.panes = panes
-    self.harnesses = harnesses
-    self.mcpServices = mcpServices
-    self.connections = connections
-    self.members = members
-    self.policies = policies
-    self.sharing = sharing
-    self.archived = archived
-    self.hasMoreArchived = hasMoreArchived
-    self.importHosts = importHosts
-    self.importSources = importSources
-    self.archiveWorktreeCleanup = archiveWorktreeCleanup
-    self.isAdmin = isAdmin
-    self.isLoading = isLoading
-    self.isSaving = isSaving
+    (self.servers, self.panes, self.harnesses) = (servers, panes, harnesses)
+    (self.mcpServices, self.connections, self.members) = (mcpServices, connections, members)
+    (self.policies, self.sharing, self.archived) = (policies, sharing, archived)
+    (self.hasMoreArchived, self.importHosts) = (hasMoreArchived, importHosts)
+    (self.importSources, self.archiveWorktreeCleanup) = (importSources, archiveWorktreeCleanup)
+    (self.isAdmin, self.isLoading, self.isSaving) = (isAdmin, isLoading, isSaving)
     self.errorMessage = errorMessage
   }
 }
-
-/// Server settings actions; `nil` makes the control read-only or hides it.
+/// Server settings actions; `nil` hides or disables the corresponding control.
 public struct ServerSettingsActions {
-  /// A pane was shown: load its data.
+  /// Load data for the shown pane.
   public var load: (@MainActor (ServerSettingsPane) -> Void)?
-  /// The pane list was shown (iPhone and iPad): load which panes the server offers.
+  /// Load available panes for the server.
   public var loadServer: (@MainActor () -> Void)?
   /// Enable or disable a harness.
   public var setHarnessEnabled: (@MainActor (ServerHarness, Bool) -> Void)?
-  /// Connect an MCP service with a personal token; returns whether it connected.
+  /// Connect an MCP service with a personal token.
   public var connectMCP: (@MainActor (McpServiceRecord, String) async -> Bool)?
-  /// Disconnect the caller's MCP account.
+  /// Disconnect an MCP account.
   public var disconnectMCP: (@MainActor (McpServiceRecord) -> Void)?
-  /// Check an MCP service; returns a one-line result, or `nil` on failure.
+  /// Test an MCP service connection.
   public var testMCP: (@MainActor (McpServiceRecord) async -> String?)?
-  /// Connect in the browser (OAuth and provider accounts, which need the web's sign-in).
+  /// Open browser-based OAuth or provider connection flow.
   public var openInBrowser: (@MainActor (ServerSettingsPane) -> Void)?
   /// Disconnect a provider account.
   public var disconnectProvider: (@MainActor (ProviderConnectionRecord) -> Void)?
-  /// Import sessions (host, source, limit, and a harness session id for one session); returns a
-  /// one-line tally, or `nil` on failure.
+  /// Import local sessions from a host.
   public var importSessions: (@MainActor (String, String, Int, String?) async -> String?)?
-  /// Change the caller's password (current, new); returns whether it changed.
+  /// Change the caller's password.
   public var changePassword: (@MainActor (String, String) async -> Bool)?
   /// Sign out of the server.
   public var signOut: (@MainActor () -> Void)?
-  /// Open a session in a window (after Unarchive).
+  /// Open a session in a window.
   public var openSession: (@MainActor (String) -> Void)?
-  /// Reset a member's password; returns the new one, shown once.
+  /// Reset a member's password, returning the new password once.
   public var resetPassword: (@MainActor (ServerMemberRecord) async -> String?)?
   /// Remove a member.
   public var removeMember: (@MainActor (ServerMemberRecord) -> Void)?
-  /// Mint an invite link (as an admin or not); `nil` on failure. `nil` hides Invite.
+  /// Mint an invite link.
   public var invite: (@MainActor (Bool) async -> MemberInvite?)?
-  /// Add a default policy (template, name, parameter values); returns whether it was added.
+  /// Add a default policy from a template.
   public var addPolicy: (@MainActor (PolicyRegistryEntry, String, [String: String]) async -> Bool)?
   /// Enable or disable a policy.
   public var setPolicyEnabled: (@MainActor (DefaultPolicyRecord, Bool) -> Void)?
   /// Delete a policy.
   public var deletePolicy: (@MainActor (DefaultPolicyRecord) -> Void)?
-  /// Change sharing.
+  /// Apply a sharing setting change.
   public var changeSharing: (@MainActor (SharingChange) -> Void)?
-  /// Unarchive sessions.
+  /// Unarchive sessions by id.
   public var unarchive: (@MainActor ([String]) -> Void)?
-  /// Delete sessions.
+  /// Delete sessions by id.
   public var delete: (@MainActor ([String]) -> Void)?
-  /// Loads the index while the archive pane is mounted.
+  /// Discover archived projects while mounted.
   public var discoverArchivedProjects: (@MainActor () async -> Void)?
-  /// Chooses the project for subsequent archive pages, or all projects.
+  /// Select an archived project filter.
   public var selectArchiveProject: (@MainActor (SettingChoice?) -> Void)?
   /// Load more archived sessions.
   public var loadMoreArchived: (@MainActor () -> Void)?
-  /// Save the caller's title instructions (`nil` clears them); returns whether they saved.
+  /// Save or clear session title instructions.
   public var saveTitleInstructions: (@MainActor (String?) async -> Bool)?
-  /// Omni Advisor's switches, prompt and Run now.
+  /// Omni Advisor actions.
   public var advisor = AdvisorActions()
-  /// Turn the admin view on or off; the connection reconnects with it.
+  /// Toggle admin view.
   public var setAdminView: (@MainActor (Bool) -> Void)?
-
-  /// Creates actions; every one is optional.
+  /// Creates empty actions.
   public init() {}
 }
 
 // MARK: - ServerSettingsAccountState
-
-/// Who the caller is signed in as, for the Account pane.
+/// Signed-in account summary for the Account pane.
 nonisolated public struct ServerAccountState: Hashable, Sendable {
-  /// The user id (a username or email).
+  /// User identifier.
   public var userID: String
-  /// An administrator.
+  /// Whether the caller is an administrator.
   public var isAdmin: Bool
-  /// Password accounts: the caller can change their password here (an SSO password lives with
-  /// the identity provider).
+  /// Whether password change is available.
   public var canChangePassword: Bool
-  /// Settings offers the Admin view switch.
+  /// Whether Settings offers the Admin view toggle.
   public var offersAdminView: Bool
-  /// The admin view is on.
+  /// Whether Admin view is enabled.
   public var adminViewOn: Bool
-
-  /// Creates the account.
+  /// Creates account state.
   public init(
     userID: String, isAdmin: Bool = false, canChangePassword: Bool = false,
     offersAdminView: Bool = false, adminViewOn: Bool = true
   ) {
-    self.userID = userID
-    self.isAdmin = isAdmin
-    self.canChangePassword = canChangePassword
-    self.offersAdminView = offersAdminView
-    self.adminViewOn = adminViewOn
+    (self.userID, self.isAdmin, self.canChangePassword) = (userID, isAdmin, canChangePassword)
+    (self.offersAdminView, self.adminViewOn) = (offersAdminView, adminViewOn)
   }
 }
-
-/// What the Archived pane knows about an archived session beyond its summary.
+/// Extra metadata for an archived session row.
 nonisolated public struct ArchivedSessionInfo: Hashable, Sendable {
-  /// The project it is filed in (``ServerSettingsViewState/archivedProjects`` ids).
+  /// Project id filter key.
   public var projectID: String?
-  /// When it was archived, Unix seconds (its last change when the server does not say).
+  /// Archive timestamp in Unix seconds.
   public var archivedAt: Int64
-  /// The caller owns it, so may delete it.
+  /// Whether the caller owns and may delete the session.
   public var canDelete: Bool
-
-  /// Creates the facts.
+  /// Creates archived session info.
   public init(projectID: String? = nil, archivedAt: Int64, canDelete: Bool) {
-    self.projectID = projectID
-    self.archivedAt = archivedAt
-    self.canDelete = canDelete
+    (self.projectID, self.archivedAt, self.canDelete) = (projectID, archivedAt, canDelete)
   }
 }
-
-/// How long archived sessions stay before the Archived pane marks them expired: the web's
-/// `omnigent:archived-retention-days` (whole days as text; absent for never).
 nonisolated enum ArchivedRetention {
-  /// The device-local key.
   static let key = "omnigent:archived-retention-days"
-  /// The choices, `nil` for never.
   static let choices: [Int?] = [nil, 7, 30, 60, 90]
-
-  /// The stored days, or `nil` for never (also for a value the web would not write).
   static func days(_ stored: String?) -> Int? {
-    guard let stored, let days = Int(stored), days > 0 else { return nil }
-    return days
+    stored.flatMap(Int.init).flatMap { $0 > 0 ? $0 : nil }
   }
-
-  /// The choice's label.
-  static func title(_ days: Int?) -> String {
-    days.map { "After \($0) days" } ?? "Never"
-  }
-
-  /// The sessions past `days` the caller may delete, in list order.
+  static func title(_ days: Int?) -> String { days.map { "After \($0) days" } ?? "Never" }
   static func expired(
     _ sessions: [SessionSummary], info: [String: ArchivedSessionInfo], days: Int?, now: Date
   ) -> [String] {
     guard let days else { return [] }
-    // A stored value too large to be a time span keeps everything, as "never" does.
     let (span, overflowed) = Int64(days).multipliedReportingOverflow(by: 86_400)
     guard !overflowed else { return [] }
-    let cutoff = Int64(now.timeIntervalSince1970) - span
+    let cutoff = now.unixSeconds - span
     return sessions.compactMap { session in
       guard let facts = info[session.id], facts.canDelete, facts.archivedAt < cutoff else {
         return nil

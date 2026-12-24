@@ -1,13 +1,4 @@
-//! Read state in the engine (`omnigent_core::read_state`): every session summary feeds it, the
-//! view marks the open session seen, and `UnreadChanged` reports the unread sessions.
-//!
-//! - **Opened:** `set_view` naming another session in a focused window marks it seen and clears
-//!   an explicit unread.
-//! - **Viewing:** focus returning, the app returning to the foreground, or new activity in the
-//!   open session while the window is focused marks it seen (an explicit unread stays).
-//! - The write goes to the server only when its rows report read state; a failed write is an
-//!   `Error` event for the session (or the `mark_session_seen` result) and the device-local mark
-//!   stays as the fallback.
+//! Read-state tracking, unread/muted badge emission, and server read-mark writes.
 
 use futures::channel::oneshot;
 use omnigent_core::SessionError;
@@ -18,25 +9,20 @@ use crate::client::ClientCore;
 use crate::engine::{Engine, Msg, View};
 use crate::errors::CoreError;
 use crate::events::{CoreEvent, ErrorScope};
-use crate::message_cache::read_marks::MarkEdit;
+use crate::message_cache::MarkEdit;
 use crate::runtime::post;
 
-/// Where a mark's outcome goes: the `mark_session_seen` caller, or an `Error` event.
 pub(crate) type ReadReply = Option<oneshot::Sender<Result<(), CoreError>>>;
 
-/// A read-state input for the engine.
 pub(crate) enum ReadMsg {
-    /// Mark a session seen for a caller (`mark_session_seen`).
     MarkSeen {
         session_id: String,
         reply: oneshot::Sender<Result<(), CoreError>>,
     },
-    /// Mark a session unread for a caller (`set_session_unread`).
     MarkUnread {
         session_id: String,
         reply: oneshot::Sender<Result<(), CoreError>>,
     },
-    /// A write finished.
     Written {
         epoch: u64,
         mark: ReadMark,
@@ -46,11 +32,10 @@ pub(crate) enum ReadMsg {
 }
 
 fn answer(reply: ReadReply, result: Result<(), CoreError>) {
-    if let Some(reply) = reply {
-        // A dropped receiver is a caller that stopped waiting; the mark is kept either way.
-        if let Err(unheard) = reply.send(result) {
-            drop(unheard);
-        }
+    if let Some(reply) = reply
+        && let Err(unheard) = reply.send(result)
+    {
+        drop(unheard);
     }
 }
 
@@ -79,14 +64,12 @@ impl Engine {
         }
     }
 
-    /// The view changed: mark the newly viewed session, then update notifications.
     pub(crate) fn set_view(&mut self, view: View) {
         let previous = std::mem::replace(&mut self.attention.view, view);
         self.read_view_changed(&previous);
         self.observe_attention();
     }
 
-    /// New or changed summaries.
     pub(crate) fn read_observe(&mut self, sessions: &[SessionSummary]) {
         self.observe_read_rows(sessions, true);
     }
@@ -104,14 +87,12 @@ impl Engine {
         self.publish_unread();
     }
 
-    /// Sessions that were deleted or lost access.
     pub(crate) fn read_removed(&mut self, ids: &[String]) {
         self.read.remove(ids);
         self.save_mark(MarkEdit::Remove(ids.to_vec()));
         self.publish_unread();
     }
 
-    /// A new connection starts from the server's state.
     pub(crate) fn read_reset(&mut self) {
         self.read.clear();
         self.publish_unread();
@@ -134,7 +115,6 @@ impl Engine {
         }
     }
 
-    /// The view changed from `previous`.
     fn read_view_changed(&mut self, previous: &View) {
         let view = &self.attention.view;
         let Some(id) = view.active_session_id.clone().filter(|_| view.focused) else {
@@ -147,7 +127,6 @@ impl Engine {
         }
     }
 
-    /// Marks the open session seen when its window is focused.
     pub(crate) fn mark_viewed(&mut self, reason: SeenReason) {
         let view = &self.attention.view;
         if let Some(id) = view.active_session_id.clone().filter(|_| view.focused) {
@@ -155,14 +134,12 @@ impl Engine {
         }
     }
 
-    /// Marks `session_id` seen and writes it to the server.
-    pub(crate) fn mark(&mut self, session_id: &str, reason: SeenReason, reply: ReadReply) {
+    fn mark(&mut self, session_id: &str, reason: SeenReason, reply: ReadReply) {
         let now = i64::try_from(self.host.unix_ms() / 1_000).unwrap_or(i64::MAX);
         let mark = self.read.mark_seen(session_id, now, reason);
         self.write_mark(mark, reply);
     }
 
-    /// Publishes a changed mark and writes it to the server when it keeps read state.
     fn write_mark(&mut self, mark: Option<ReadMark>, reply: ReadReply) {
         let Some(mark) = mark else {
             answer(reply, Ok(()));
@@ -205,8 +182,7 @@ impl Engine {
         });
     }
 
-    /// A read-state write finished.
-    pub(crate) fn read_written(
+    fn read_written(
         &mut self,
         mark: &ReadMark,
         result: Result<(), SessionError>,
@@ -237,8 +213,6 @@ impl Engine {
         }
     }
 
-    /// Emits `UnreadChanged` and the badge when the unread sessions changed, and
-    /// `MutedUnseenChanged` when the muted ones with unseen activity did.
     pub(crate) fn publish_unread(&mut self) {
         let unread = self.read.unread_ids();
         if unread != self.unread {
@@ -265,7 +239,6 @@ impl ClientCore {
     ) -> Result<(), CoreError> {
         let (reply, outcome) = oneshot::channel();
         self.post(Msg::Read(make(reply)));
-        // The engine drops the reply only when it has shut down.
         outcome
             .await
             .map_err(|_| CoreError::from(SessionError::NotConnected))?
@@ -274,21 +247,21 @@ impl ClientCore {
 
 #[uniffi::export]
 impl ClientCore {
-    /// Marks `session_id` seen now and clears an explicit unread, as opening it does.
+    /// Marks `session_id` seen now and clears an explicit unread.
     ///
     /// # Errors
     ///
-    /// [`CoreError::Session`]: the write errors. The mark is kept on this device either way.
+    /// Returns [`CoreError::Session`] when writing read state fails.
     pub async fn mark_session_seen(&self, session_id: String) -> Result<(), CoreError> {
         self.send_read_mark(|reply| ReadMsg::MarkSeen { session_id, reply })
             .await
     }
 
-    /// Marks `session_id` unread ("Mark as unread") or read ("Mark as read").
+    /// Marks `session_id` unread or read.
     ///
     /// # Errors
     ///
-    /// As [`Self::mark_session_seen`]. The mark is kept on this device either way.
+    /// Returns [`CoreError::Session`] when writing read state fails.
     pub async fn set_session_unread(
         &self,
         session_id: String,

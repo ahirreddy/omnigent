@@ -1,15 +1,10 @@
 import Foundation
 
-/// What a workbook's sheet tables may still hold, in cells and characters: each sheet's table
-/// is kept, so a workbook of many sparse sheets needs a cap of its own.
 nonisolated struct WorkbookTableBudget {
   var cells = 1_000_000
   var chars = 10_000_000
 }
 
-/// Reads an Excel workbook's visible sheets for the table preview, as the web's `readWorkbook`
-/// does: parts found through the package's relationships, every part within the inflation
-/// allowance, and the sheets' tables within the workbook's budget.
 nonisolated struct WorkbookReader {
   static let tooLargeSheet =
     "This sheet is too large to preview. Download the workbook to open it."
@@ -19,13 +14,11 @@ nonisolated struct WorkbookReader {
   private var archive: WorkbookArchive
   private var tableBudget: WorkbookTableBudget
 
-  /// A sheet's table, a sheet past the limits, or one past the workbook's budget.
   private enum SheetResult {
     case table(DataTablePreview?)
     case message(String)
   }
 
-  /// The visible sheets of `bytes`, in workbook order.
   static func read(
     _ bytes: [UInt8], maxBytes: Int = WorkbookArchive.maxWorkbookBytes,
     tableBudget: WorkbookTableBudget = WorkbookTableBudget(),
@@ -73,18 +66,15 @@ nonisolated struct WorkbookReader {
       }
       let id = sheets.count
       switch target.flatMap({ tables[$0] }) {
-      case .table(let table):
-        sheets.append(SpreadsheetSheet(id: id, name: name, table: table))
+      case .table(let table): sheets.append(SpreadsheetSheet(id: id, name: name, table: table))
       case .message(let message):
         sheets.append(SpreadsheetSheet(id: id, name: name, table: nil, message: message))
-      case nil:
-        sheets.append(SpreadsheetSheet(id: id, name: name, table: nil))
+      case nil: sheets.append(SpreadsheetSheet(id: id, name: name, table: nil))
       }
     }
     return sheets
   }
 
-  /// The shared strings, date styles and date system every sheet reads.
   private mutating func context(
     _ relationships: [RelationshipsXML.Relationship], date1904: Bool
   ) throws(WorkbookFailure) -> WorksheetContext {
@@ -104,7 +94,6 @@ nonisolated struct WorkbookReader {
       sharedStrings: shared.strings, dateStyles: ExcelValues.dateStyles(styles), date1904: date1904)
   }
 
-  /// One sheet part's table, within the inflation allowance and the workbook's table budget.
   private mutating func table(
     _ target: String, context: WorksheetContext, makeTable: SpreadsheetTableBuilder
   ) throws(WorkbookFailure) -> SheetResult {
@@ -131,7 +120,6 @@ nonisolated struct WorkbookReader {
     return .table(table)
   }
 
-  /// The cells (padding included) and characters `table` holds.
   private static func size(_ table: DataTablePreview) -> (cells: Int, chars: Int) {
     let names = table.columns.reduce(into: 0) { $0 += $1.name.utf16.count }
     let chars = table.rows.reduce(into: names) { total, row in
@@ -140,7 +128,6 @@ nonisolated struct WorkbookReader {
     return (table.columns.count * (table.rows.count + 1), chars)
   }
 
-  /// `part`'s relationships inside the archive; external targets are left out.
   private mutating func relationships(of part: String) throws(WorkbookFailure)
     -> [RelationshipsXML.Relationship]
   {
@@ -161,7 +148,6 @@ nonisolated struct WorkbookReader {
     }
   }
 
-  /// The first relationship of `type`, for example `styles`, in either Open XML namespace.
   private static func part(
     ofType type: String, in relationships: [RelationshipsXML.Relationship]
   ) -> String? {
@@ -169,19 +155,13 @@ nonisolated struct WorkbookReader {
   }
 }
 
-// MARK: - Package Archive & Paths
-
-/// Why a workbook (or one of its sheets) can't be read.
 nonisolated enum WorkbookFailure: Error, Hashable {
-  /// The workbook can't be read, with the message to show.
   case unreadable(String)
-  /// A part inflates past the limits; the sheet that needs it is marked too large.
   case tooLarge
 
   static let damaged = Self.unreadable("This Excel workbook is damaged.")
   static let tooLargeMessage = "This workbook is too large to preview. Download it to open it."
 
-  /// The message the viewer shows when this ends the whole workbook.
   var message: String {
     switch self {
     case .unreadable(let message): message
@@ -190,10 +170,7 @@ nonisolated enum WorkbookFailure: Error, Hashable {
   }
 }
 
-/// The parts of an `.xlsx` zip, inflated on demand within the workbook's allowance (web
-/// `zipEntries` and `readPart`).
 nonisolated struct WorkbookArchive {
-  /// One part's place in the zip.
   struct Entry {
     let method: Int
     let compressedSize: Int
@@ -201,9 +178,7 @@ nonisolated struct WorkbookArchive {
     let offset: Int
   }
 
-  /// The most bytes one part may inflate to, so a zip bomb can't exhaust memory.
   static let maxPartBytes = 64 * 1024 * 1024
-  /// The most bytes all of a workbook's parts may inflate to together.
   static let maxWorkbookBytes = 256 * 1024 * 1024
 
   private static let endOfDirectory: UInt32 = 0x0605_4B50
@@ -212,10 +187,8 @@ nonisolated struct WorkbookArchive {
 
   let bytes: [UInt8]
   let entries: [String: Entry]
-  /// Bytes the parts may still inflate to.
   private(set) var allowance: Int
 
-  /// The zip's directory.
   init(bytes: [UInt8], allowance: Int = maxWorkbookBytes) throws(WorkbookFailure) {
     self.bytes = bytes
     self.allowance = allowance
@@ -268,8 +241,7 @@ nonisolated struct WorkbookArchive {
     let data = bytes[start..<(start + entry.compressedSize)]
     let part: [UInt8]
     switch entry.method {
-    case 0:
-      part = Array(data)
+    case 0: part = Array(data)
     case 8:
       // A spent allowance opens no more compressed parts, even one declaring no bytes.
       if limit <= 0 || data.count > limit { throw .tooLarge }
@@ -300,11 +272,7 @@ nonisolated struct WorkbookArchive {
   }
 }
 
-/// Paths inside an Open XML package.
 nonisolated enum PackagePaths {
-  /// `target` resolved against the part `source` that names it, for example
-  /// `("xl/workbook.xml", "../xl/worksheets/sheet1.xml")` is `xl/worksheets/sheet1.xml`; `nil`
-  /// for a target that climbs out of the package (web `resolvePartPath`).
   static func resolve(_ source: String, _ target: String) -> String? {
     var segments: [Substring] =
       target.hasPrefix("/")
@@ -320,8 +288,6 @@ nonisolated enum PackagePaths {
     return segments.joined(separator: "/")
   }
 
-  /// `xl/workbook.xml` gives `xl/_rels/workbook.xml.rels`; the package (`""`) gives
-  /// `_rels/.rels`.
   static func relationships(of part: String) -> String {
     let directory = part.lastIndex(of: "/").map { part[...$0] } ?? ""
     let name = part.lastIndex(of: "/").map { part[part.index(after: $0)...] } ?? Substring(part)
@@ -329,14 +295,7 @@ nonisolated enum PackagePaths {
   }
 }
 
-// MARK: - Workbook XML Parsers
-
-/// Reads a workbook part's XML by local name, whatever namespace prefix it carries: the Open XML
-/// SDK writes `<x:row>` where Excel writes `<row>`.
 nonisolated class WorkbookXMLReader: NSObject, XMLParserDelegate {
-  /// Parses `part`, calling the subclass's element and text methods.
-  /// - Parameter part: The part's bytes.
-  /// - Throws: ``WorkbookFailure/damaged`` for malformed XML.
   final func parse(_ part: [UInt8]) throws(WorkbookFailure) {
     let parser = XMLParser(data: Data(Self.utf8Declared(part)))
     // The parser holds its delegate unretained; this reader outlives the parse.
@@ -344,47 +303,34 @@ nonisolated class WorkbookXMLReader: NSObject, XMLParserDelegate {
     guard parser.parse() else { throw .damaged }
   }
 
-  /// Called at each element's start, with its local name.
   func start(_ name: String, attributes: [String: String]) {}
-  /// Called at each element's end, with its local name.
   func end(_ name: String) {}
-  /// Called with text inside the current element, possibly in pieces.
   func text(_ text: String) {}
 
   final func parser(
     _ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
     qualifiedName: String?, attributes: [String: String] = [:]
-  ) {
-    start(Self.localName(elementName), attributes: attributes)
-  }
+  ) { start(Self.localName(elementName), attributes: attributes) }
 
   final func parser(
     _ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?,
     qualifiedName: String?
-  ) {
-    end(Self.localName(elementName))
-  }
+  ) { end(Self.localName(elementName)) }
 
-  final func parser(_ parser: XMLParser, foundCharacters string: String) {
-    text(string)
-  }
+  final func parser(_ parser: XMLParser, foundCharacters string: String) { text(string) }
 
   final func parser(_ parser: XMLParser, foundCDATA block: Data) {
     text(SpreadsheetText.utf8(block))
   }
 
-  /// `x:row` is `row`.
   static func localName(_ name: String) -> String {
     name.lastIndex(of: ":").map { String(name[name.index(after: $0)...]) } ?? name
   }
 
-  /// A prefixed attribute's value by its local name, for example `r:id`.
   static func prefixed(_ local: String, in attributes: [String: String]) -> String? {
     attributes.first { key, _ in key.contains(":") && localName(key) == local }?.value
   }
 
-  /// ASCII-shaped bytes whose declaration names UTF-16 (or UCS-2) are UTF-8: the declaration
-  /// is dropped so the parser reads them as such.
   private static func utf8Declared(_ part: [UInt8]) -> [UInt8] {
     guard part.starts(with: Array("<?xml".utf8)), let close = part.prefix(256).firstIndex(of: 0x3E)
     else { return part }
@@ -394,7 +340,6 @@ nonisolated class WorkbookXMLReader: NSObject, XMLParserDelegate {
   }
 }
 
-/// A part's relationships (`_rels/*.rels`).
 nonisolated final class RelationshipsXML: WorkbookXMLReader {
   struct Relationship {
     let id: String
@@ -414,7 +359,6 @@ nonisolated final class RelationshipsXML: WorkbookXMLReader {
   }
 }
 
-/// The workbook part: its sheets, in order, and its date system.
 nonisolated final class WorkbookPartXML: WorkbookXMLReader {
   struct Sheet {
     let name: String?
@@ -427,8 +371,7 @@ nonisolated final class WorkbookPartXML: WorkbookXMLReader {
 
   override func start(_ name: String, attributes: [String: String]) {
     switch name {
-    case "workbookPr":
-      date1904 = ["1", "true"].contains(attributes["date1904"] ?? "")
+    case "workbookPr": date1904 = ["1", "true"].contains(attributes["date1904"] ?? "")
     case "sheet":
       sheets.append(
         Sheet(
@@ -441,7 +384,6 @@ nonisolated final class WorkbookPartXML: WorkbookXMLReader {
   }
 }
 
-/// Text runs (`<t>`) under an element, leaving out phonetic guides (`<rPh>`).
 nonisolated struct RunText {
   private var inRun = false
   private var phoneticDepth = 0
@@ -462,7 +404,6 @@ nonisolated struct RunText {
   }
 }
 
-/// The shared strings part: each `<si>`'s text.
 nonisolated final class SharedStringsXML: WorkbookXMLReader {
   private(set) var strings: [String] = []
   private var current: RunText?
@@ -480,15 +421,11 @@ nonisolated final class SharedStringsXML: WorkbookXMLReader {
     }
   }
 
-  override func text(_ text: String) {
-    current?.append(text)
-  }
+  override func text(_ text: String) { current?.append(text) }
 }
 
-/// The styles part: custom number formats, and each cell format's number format.
 nonisolated final class StylesXML: WorkbookXMLReader {
   private(set) var customFormats: [Int: String] = [:]
-  /// Each cell format's (`<cellXfs>`'s `<xf>`) number format id, in order.
   private(set) var cellFormats: [Int] = []
   private var cellFormatsDepth = 0
   private var sawCellFormats = false
@@ -515,25 +452,18 @@ nonisolated final class StylesXML: WorkbookXMLReader {
   }
 }
 
-// MARK: - Worksheet XML Parser
-
-/// What a worksheet's cells show, given the workbook's shared strings and styles.
 nonisolated struct WorksheetContext {
   let sharedStrings: [String]
   let dateStyles: [Int: ExcelDateStyle]
   let date1904: Bool
 }
 
-/// The text element of a cell being read.
 nonisolated private enum WorksheetField {
   case value
   case formula
 }
 
-/// A worksheet's records (web `sheetTable`): rows with a value, cells placed by their reference,
-/// the first rows kept and every row and column counted.
 nonisolated final class WorksheetXML: WorkbookXMLReader {
-  /// One cell while it is read.
   private struct Cell {
     var reference: String?
     var type: String?
@@ -548,18 +478,14 @@ nonisolated final class WorksheetXML: WorkbookXMLReader {
   private(set) var records: [[String]] = []
   private(set) var totalRows = 0
   private(set) var widest = 0
-  /// Characters of the kept rows; past the table's budget, rows are only counted.
   private var keptChars = 0
   private var row: [String] = []
   private var rowHasValue = false
   private var nextColumn = 0
   private var cell: Cell?
 
-  init(context: WorksheetContext) {
-    self.context = context
-  }
+  init(context: WorksheetContext) { self.context = context }
 
-  /// The records, or `nil` for a sheet with no values.
   var sheetRecords: SpreadsheetRecords? {
     records.isEmpty
       ? nil
@@ -584,8 +510,7 @@ nonisolated final class WorksheetXML: WorkbookXMLReader {
     case "f" where cell != nil && cell?.formula == nil:
       cell?.formula = ""
       cell?.field = .formula
-    case "is" where cell != nil && cell?.inline == nil:
-      cell?.inline = RunText()
+    case "is" where cell != nil && cell?.inline == nil: cell?.inline = RunText()
     default:
       cell?.inline?.start(name)
     }
@@ -593,12 +518,9 @@ nonisolated final class WorksheetXML: WorkbookXMLReader {
 
   override func end(_ name: String) {
     switch name {
-    case "row":
-      endRow()
-    case "c":
-      endCell()
-    case "v", "f":
-      cell?.field = nil
+    case "row": endRow()
+    case "c": endCell()
+    case "v", "f": cell?.field = nil
     default:
       cell?.inline?.end(name)
     }
@@ -643,7 +565,6 @@ nonisolated final class WorksheetXML: WorkbookXMLReader {
     records.append(row)
   }
 
-  /// A cell's text, as Excel shows it (web `cellText`).
   private func cellText(_ cell: Cell) -> String {
     if cell.type == "inlineStr" { return cell.inline?.text ?? "" }
     let value = cell.value ?? ""
@@ -659,10 +580,8 @@ nonisolated final class WorksheetXML: WorkbookXMLReader {
         context.sharedStrings.indices.contains(index)
       else { return "" }
       return context.sharedStrings[index]
-    case "b":
-      return value == "1" ? "TRUE" : "FALSE"
-    case "str", "e", "d":
-      return value
+    case "b": return value == "1" ? "TRUE" : "FALSE"
+    case "str", "e", "d": return value
     default:
       return numberText(value, style: context.dateStyles[cell.style])
     }
@@ -682,19 +601,12 @@ nonisolated final class WorksheetXML: WorkbookXMLReader {
   }
 }
 
-// MARK: - Excel Formats & Serials
-
-/// How a cell style shows a date serial (web `DateStyle`).
 nonisolated enum ExcelDateStyle: Hashable {
-  /// A date, with the time when the serial has one.
   case date
-  /// Only the time of day.
   case time
-  /// Elapsed time counted in its largest unit past a day, for example `[h]:mm:ss`.
   case elapsed(ExcelElapsedFormat)
 }
 
-/// How an elapsed format counts: its largest unit, and whether it shows seconds.
 nonisolated struct ExcelElapsedFormat: Hashable {
   enum Unit: Hashable {
     case hours
@@ -706,13 +618,9 @@ nonisolated struct ExcelElapsedFormat: Hashable {
   let showsSeconds: Bool
 }
 
-/// Excel's number formats and date serials, as the web's `xlsx.ts` reads them.
 nonisolated enum ExcelValues {
-  /// Built-in formats that show only a time of day, for example 21 is `h:mm:ss`.
   static let builtInTimeFormats: Set<Int> = [18, 19, 20, 21, 45, 47]
-  /// The built-in elapsed format, `[h]:mm:ss`.
   static let builtInElapsedFormat = 46
-  /// Built-in formats that show a date or time.
   static let builtInDateFormats = Set([14, 15, 16, 17, 18, 19, 20, 21, 22, 45, 46, 47])
     .union(27...36).union(50...58)
 
@@ -721,12 +629,10 @@ nonisolated enum ExcelValues {
   private static let epoch1900 = SpreadsheetText.days(year: 1899, month: 12, day: 30) * dayMillis
   private static let epoch1904 = SpreadsheetText.days(year: 1904, month: 1, day: 1) * dayMillis
   private static let phantomLeapDay = 60.0
-  /// The end of 9999-12-31, the last moment Excel shows as a date.
   private static let lastDateMillis =
     SpreadsheetText.days(year: 10_000, month: 1, day: 1) * dayMillis
   private static let dayMillis = SpreadsheetText.dayMillis
 
-  /// A format code without its quoted text, escapes and brackets other than elapsed units.
   static func bareFormat(_ code: String) -> String {
     let characters = Array(code)
     var bare = ""
@@ -749,20 +655,17 @@ nonisolated enum ExcelValues {
     return bare
   }
 
-  /// `h`, `mm` or `sss`: one unit letter, repeated.
   private static func isElapsedUnit(_ inner: String) -> Bool {
     let lower = inner.lowercased()
     guard let first = lower.first, "hms".contains(first) else { return false }
     return lower.allSatisfy { $0 == first }
   }
 
-  /// Whether a custom number format shows a date or time, for example `yyyy-mm-dd`.
   static func isDateFormat(_ code: String) -> Bool {
     let bare = bareFormat(code).lowercased()
     return bare.contains(where: { "dmyhs".contains($0) }) && !bare.contains("general")
   }
 
-  /// Whether a date or time format shows only a time of day, for example `hh:mm`.
   static func isTimeFormat(_ code: String) -> Bool {
     let bare = bareFormat(code).lowercased()
     // `m` next to `h` or `s` is minutes; three or more is a month; `e`, `g` and `b` are eras.
@@ -771,8 +674,6 @@ nonisolated enum ExcelValues {
       && elapsedFormat(code) == nil
   }
 
-  /// How an elapsed format counts, for example `[mm]:ss` is minutes with seconds; `nil` for a
-  /// format that isn't elapsed.
   static func elapsedFormat(_ code: String) -> ExcelElapsedFormat? {
     let bare = bareFormat(code).lowercased()
     // Only elapsed units stay bracketed in the bare format; the rest is outside them.
@@ -796,7 +697,6 @@ nonisolated enum ExcelValues {
     return ExcelElapsedFormat(unit: unit, showsSeconds: unit == .seconds || outside.contains("s"))
   }
 
-  /// Each cell format's date style, by its index (web `dateStyles`).
   static func dateStyles(_ styles: StylesXML?) -> [Int: ExcelDateStyle] {
     guard let styles else { return [:] }
     var dated: [Int: ExcelDateStyle] = [:]
@@ -815,7 +715,6 @@ nonisolated enum ExcelValues {
     return dated
   }
 
-  /// An Excel date serial as ISO text: a date, a time, or both (web `excelSerialToText`).
   static func serialText(_ serial: Double, date1904: Bool, timeOnly: Bool = false) -> String {
     // Excel shows times to the nearest second, so the day is the rounded serial's.
     let seconds = SpreadsheetText.round(serial * Double(dayMillis) / 1000)
@@ -836,8 +735,6 @@ nonisolated enum ExcelValues {
     return serial < 1 && !date1904 ? time.text : "\(day) \(time.text)"
   }
 
-  /// Elapsed time counted in `format`'s largest unit, as Excel shows it: 1.5 days is
-  /// `"36:00:00"` as `[h]:mm:ss` and `"2160:00"` as `[mm]:ss` (web `elapsedText`).
   static func elapsedText(_ days: Double, format: ExcelElapsedFormat) -> String {
     let step = format.showsSeconds ? 1.0 : 60.0
     let scaled = SpreadsheetText.round(abs(days) * 86_400 / step) * step
@@ -855,7 +752,6 @@ nonisolated enum ExcelValues {
     return days < 0 ? "-\(text)" : text
   }
 
-  /// `"BC12"` is 54: the zero-based column of a cell reference's letters; `nil` without letters.
   static func columnIndex(_ reference: String) -> Int? {
     var index = 0
     for scalar in reference.unicodeScalars {

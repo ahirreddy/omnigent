@@ -59,7 +59,6 @@ struct PaneHeaderControls {
     let isCurrent: Bool
   }
 
-  /// Resolve other tab titles only when their picker opens.
   func tabChoices() -> [TabChoice] {
     let numbers = store.splitLayout?.paneNumbers ?? [:]
     let sideChats = SideChatNumbers(store.tabs)
@@ -117,7 +116,6 @@ struct PaneHeaderFrames {
 
 // MARK: - Workspace Pane Header
 
-/// A split's header follows pane changes independently of its retained tab page.
 struct WorkspacePane: PageContent {
   let tab: AppTab
   let store: TabStore?
@@ -161,22 +159,13 @@ private final class PaneSurface: NativeLayoutView {
     body = pane.content(context).countsRenders("tab")
     super.init(frame: .zero)
     addSubview(body)
+    installPlatformObservers()
     registerPreview()
-    #if os(iOS)
-      registerForTraitChanges([
-        UITraitHorizontalSizeClass.self, UITraitPreferredContentSizeCategory.self,
-      ]) { (view: Self, _) in
-        view.refreshHeader()
-      }
-    #endif
     attachmentDidChange = { [weak self] attached in
       if attached { self?.refreshHeader() } else { self?.observation.cancel() }
     }
     refreshHeader()
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   func apply(_ next: WorkspacePane, in context: NativeViewContext) {
     let replace =
@@ -196,16 +185,6 @@ private final class PaneSurface: NativeLayoutView {
     refreshHeader()
   }
 
-  private func registerPreview() {
-    #if os(iOS)
-      let content = pane.tab.content
-      let allowed =
-        content.kind.allowsOverviewPicture
-        && content.conversationID.map { pane.session.tabs.viewMode($0) != .terminal } != false
-      context.registerTabPreview(of: body, id: pane.tab.id, allowed: allowed)
-    #endif
-  }
-
   private func refreshHeader() {
     guard !context.isTabContentHidden else {
       observation.cancel()
@@ -213,36 +192,58 @@ private final class PaneSurface: NativeLayoutView {
     }
     observation.observe { [weak self] in
       guard let self else { return }
-      guard !self.isCompactHorizontal, let model = self.pane.header() else {
-        self.header?.removeFromSuperview()
-        self.header = nil
-        self.requestLayout()
+      guard !isCompactHorizontal, let model = pane.header() else {
+        header?.removeFromSuperview()
+        header = nil
+        requestLayout()
         return
       }
-      if let header = self.header {
-        model.update(header, in: self.context)
+      if let header {
+        model.update(header, in: context)
       } else {
-        let header = model.makeView(in: self.context)
+        let header = model.makeView(in: context)
         self.header = header
-        self.addSubview(header)
+        addSubview(header)
       }
-      self.requestLayout()
+      requestLayout()
     }
   }
 
   override func arrange(in rect: CGRect) {
-    #if os(iOS)
-      let metrics = UIFontMetrics(forTextStyle: .caption1)
-      let extent = metrics.scaledValue(for: 27, compatibleWith: traitCollection)
-    #else
-      let extent: CGFloat = 27
-    #endif
-    let height = header == nil ? 0 : min(rect.height, extent)
+    let height = header == nil ? 0 : min(rect.height, headerExtent)
     header?.place(in: CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: height))
     body.place(
       in: CGRect(
         x: rect.minX, y: rect.minY + height, width: rect.width, height: rect.height - height))
   }
+}
+
+extension PaneSurface {
+  #if os(iOS)
+    fileprivate func installPlatformObservers() {
+      registerForTraitChanges([
+        UITraitHorizontalSizeClass.self, UITraitPreferredContentSizeCategory.self,
+      ]) { (view: Self, _) in
+        view.refreshHeader()
+      }
+    }
+
+    fileprivate func registerPreview() {
+      let content = pane.tab.content
+      let allowed =
+        content.kind.allowsOverviewPicture
+        && content.conversationID.map { pane.session.tabs.viewMode($0) != .terminal } != false
+      context.registerTabPreview(of: body, id: pane.tab.id, allowed: allowed)
+    }
+
+    fileprivate var headerExtent: CGFloat {
+      UIFontMetrics(forTextStyle: .caption1).scaledValue(for: 27, compatibleWith: traitCollection)
+    }
+  #else
+    fileprivate func installPlatformObservers() {}
+    fileprivate func registerPreview() {}
+    fileprivate var headerExtent: CGFloat { 27 }
+  #endif
 }
 
 // MARK: - Pane Header Bar
@@ -256,6 +257,148 @@ extension PaneHeaderControls {
 
   func update(_ view: PaneHeaderBar, in context: NativeViewContext) {
     view.show(self, mirrored: context.isRightToLeft, enabled: context.isEnabled)
+  }
+}
+
+final class PaneHeaderBar: NativeLayoutView {
+  private var controls: PaneHeaderControls?
+  fileprivate let platform = PaneHeaderPlatform()
+  fileprivate let badge = NativeLabel("", lines: 1)
+  fileprivate let picker = PaneMenuTrigger(frame: .zero)
+  fileprivate let more = PaneMenuTrigger(frame: .zero)
+  fileprivate let right = PaneHeaderBar.actionButton(.splitRight)
+  fileprivate let down = PaneHeaderBar.actionButton(.splitDown)
+  fileprivate let hide = PaneHeaderBar.actionButton(.hide)
+  fileprivate let close = PaneHeaderBar.actionButton(.close)
+  fileprivate let rule = NativeView(frame: .zero)
+  fileprivate var mirrored = false
+  private var visibleButtons: [NativeView] = []
+
+  private static func actionButton(_ action: PaneHeaderAction) -> NativeButton {
+    NativeButton(action.title, symbol: action.symbol, iconOnly: true)
+  }
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    rule.setInteractionEnabled(false)
+    badge.align(.center)
+    badge.configureAccessibility(isElement: true)
+    let actionMap: [(NativeButton, PaneHeaderAction)] = [
+      (right, .splitRight), (down, .splitDown), (hide, .hide), (close, .close),
+    ]
+    for (button, command) in actionMap {
+      button.onPress = { [weak self] in self?.controls?.perform(command) }
+      button.setHelp(command.title)
+      button.configureAccessibility(isElement: true)
+      button.applyCompactChrome()
+    }
+    configurePlatformChrome(actionsLabel: String(localized: "Pane Actions"))
+    for view in [badge, picker, right, down, hide, more, close, rule] as [NativeView] {
+      addSubview(view)
+    }
+    picker.items = { [weak self] in self?.tabMenuItems() ?? [] }
+    more.items = { [weak self] in self?.actionMenuItems() ?? [] }
+    configureAccessibility(role: .group)
+    onAppearanceChange { [weak self] in self?.updateAppearance() }
+    updateAppearance()
+  }
+
+  func show(_ next: PaneHeaderControls, mirrored: Bool, enabled: Bool) {
+    let previous = controls?.state
+    controls = next
+    let state = next.state
+    setControlsEnabled(enabled)
+    guard state != previous || self.mirrored != mirrored else { return }
+    self.mirrored = mirrored
+    if previous?.focused != state.focused {
+      picker.configureAccessibility(selected: state.focused)
+      updateAppearance()
+    }
+    badge.value = String(state.number)
+    badge.configureAccessibility(label: String(localized: "Pane \(state.number)"))
+    updatePicker(state, previous: previous)
+    let tabHelp = String(localized: "Choose a tab for pane \(state.number)")
+    picker.configureAccessibility(
+      id: "workspace-pane-tab-\(state.id)",
+      label: String(localized: "Pane \(state.number), \(state.title)"), help: tabHelp)
+    picker.setToolTip(tabHelp)
+    let moreHelp = String(localized: "Actions for pane \(state.number)")
+    more.configureAccessibility(id: "workspace-pane-actions-\(state.id)", help: moreHelp)
+    more.setToolTip(moreHelp)
+    let hideHelp = String(localized: "Hide pane \(state.number) and keep its tab open")
+    hide.configureAccessibility(id: "workspace-pane-hide-\(state.id)", help: hideHelp)
+    hide.setHelp(hideHelp)
+    let closeHelp =
+      state.canClose
+      ? state.closeLabel : String(localized: "Close this pane and keep the session tab open")
+    close.configureAccessibility(
+      id: "workspace-pane-close-\(state.id)", label: state.closeLabel, help: closeHelp)
+    close.setHelp(closeHelp)
+    requestLayout()
+  }
+
+  private func setControlsEnabled(_ enabled: Bool) {
+    setInteractionEnabled(enabled)
+    guard picker.isEnabled != enabled else { return }
+    for button in [right, down, hide, close] { button.isEnabled = enabled }
+    picker.isEnabled = enabled
+    more.isEnabled = enabled
+  }
+
+  fileprivate func updateAppearance() {
+    badge.setSurface(background: .quaternaryFill, cornerRadius: 3, continuous: false)
+    rule.setSurface(background: controls?.state.focused == true ? .controlAccent : .separator)
+  }
+
+  override func arrange(in rect: CGRect) {
+    let layout = arrangePlatform(in: rect)
+    guard let state = controls?.state else { return }
+    let buttons: [NativeView] =
+      layout.collapsed
+      ? [more, close] : (state.canClose ? [right, down, hide, close] : [right, down, close])
+    if buttons != visibleButtons {
+      visibleButtons = buttons
+      for button in [right, down, hide, more, close] as [NativeView] {
+        let visible = buttons.contains(button)
+        button.isHidden = !visible
+        button.configureAccessibility(isElement: visible)
+      }
+      setAccessibleElements([badge, picker] + buttons)
+    }
+    let frames = PaneHeaderFrames(
+      bounds: rect, badgeSize: badge.intrinsicContentSize, actionCount: buttons.count,
+      mirrored: layout.rtl)
+    badge.place(in: frames.badge)
+    picker.place(in: frames.picker)
+    for (index, button) in buttons.enumerated() { button.place(in: frames.action(at: index)) }
+    rule.place(in: CGRect(x: 0, y: rect.height - 1, width: rect.width, height: 1))
+  }
+
+  private func tabMenuItems() -> [NativeMenuItem] {
+    guard let controls else { return [] }
+    let paneID = controls.state.id
+    return controls.tabChoices().map { choice in
+      NativeMenuItem(
+        title: choice.title, symbol: choice.symbol, identifier: choice.id,
+        isSelected: choice.isCurrent
+      ) { [weak self] in
+        guard let self, picker.isEnabled, self.controls?.state.id == paneID else { return }
+        self.controls?.store.showTab(choice.id, inPane: paneID)
+      }
+    }
+  }
+
+  private func actionMenuItems() -> [NativeMenuItem] {
+    guard let controls else { return [] }
+    let paneID = controls.state.id
+    let commands: [PaneHeaderAction] =
+      controls.state.canClose ? [.splitRight, .splitDown, .hide] : [.splitRight, .splitDown]
+    return commands.map { command in
+      NativeMenuItem(title: command.title, symbol: command.symbol) { [weak self] in
+        guard let self, picker.isEnabled, self.controls?.state.id == paneID else { return }
+        self.controls?.perform(command)
+      }
+    }
   }
 }
 
@@ -298,68 +441,45 @@ extension PaneHeaderControls {
   }
 
   private typealias PaneMenuTrigger = PaneMenuButton
-#else
-  private typealias PaneMenuTrigger = NativeMenuButton
-#endif
 
-final class PaneHeaderBar: NativeLayoutView {
-  private var controls: PaneHeaderControls?
-  #if os(macOS)
-    private let backdrop = NativeBlurSurface(style: .popover)
-  #endif
-  private let badge = NativeLabel("", lines: 1)
-  private let picker = PaneMenuTrigger(frame: .zero)
-  private let more = PaneMenuTrigger(frame: .zero)
-  private let right = NativeButton(
-    PaneHeaderAction.splitRight.title, symbol: PaneHeaderAction.splitRight.symbol, iconOnly: true)
-  private let down = NativeButton(
-    PaneHeaderAction.splitDown.title, symbol: PaneHeaderAction.splitDown.symbol, iconOnly: true)
-  private let hide = NativeButton(
-    PaneHeaderAction.hide.title, symbol: PaneHeaderAction.hide.symbol, iconOnly: true)
-  private let close = NativeButton(
-    PaneHeaderAction.close.title, symbol: PaneHeaderAction.close.symbol, iconOnly: true)
-  private let rule = NativeView(frame: .zero)
-  private var mirrored = false
-  private var visibleButtons: [NativeView] = []
+  @MainActor private struct PaneHeaderPlatform {
+    let backdrop = NativeBlurSurface(style: .popover)
+  }
 
-  override init(frame: CGRect) {
-    super.init(frame: frame)
-    #if os(macOS)
-      backdrop.effectView.material = .headerView
-      backdrop.effectView.blendingMode = .withinWindow
-      addSubview(backdrop)
-    #else
-      setSurface(background: .surfaceFill)
-      badge.clipsToBounds = true
-      rule.isUserInteractionEnabled = false
-    #endif
-    badge.align(.center)
-    badge.configureAccessibility(isElement: true)
-    let actionMap: [(NativeButton, PaneHeaderAction)] = [
-      (right, .splitRight), (down, .splitDown), (hide, .hide), (close, .close),
-    ]
-    for (button, command) in actionMap {
-      button.onPress = { [weak self] in self?.controls?.perform(command) }
-      button.setHelp(command.title)
-      button.configureAccessibility(isElement: true)
-      #if os(macOS)
-        button.controlSize = .small
-        button.imageScaling = .scaleProportionallyDown
-      #endif
-    }
-    for view in [badge, picker, right, down, hide, more, close, rule] as [NativeView] {
-      addSubview(view)
-    }
-    picker.items = { [weak self] in self?.tabMenuItems() ?? [] }
-    more.items = { [weak self] in self?.actionMenuItems() ?? [] }
-    let actionsLabel = String(localized: "Pane Actions")
-    #if os(macOS)
+  extension PaneHeaderBar {
+    fileprivate func configurePlatformChrome(actionsLabel: String) {
+      platform.backdrop.effectView.material = .headerView
+      platform.backdrop.effectView.blendingMode = .withinWindow
+      addSubview(platform.backdrop)
       picker.cell?.lineBreakMode = .byTruncatingTail
       more.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: nil)
       more.configureAccessibility(label: actionsLabel)
       badge.font = .monospacedDigit(
         size: NativeFont.preferredFont(forTextStyle: .caption2).pointSize, weight: .semibold)
-    #else
+    }
+
+    fileprivate func updatePicker(_ state: PaneHeaderState, previous: PaneHeaderState?) {
+      if previous?.symbol != state.symbol {
+        picker.image = NSImage(systemSymbolName: state.symbol, accessibilityDescription: nil)
+      }
+      if previous?.title != state.title { picker.title = state.title }
+      picker.alignment = mirrored ? .right : .left
+      picker.imagePosition = mirrored ? .imageRight : .imageLeft
+    }
+
+    fileprivate func arrangePlatform(in rect: CGRect) -> (collapsed: Bool, rtl: Bool) {
+      platform.backdrop.place(in: rect)
+      return (rect.width < 280, mirrored)
+    }
+  }
+#else
+  private typealias PaneMenuTrigger = NativeMenuButton
+  @MainActor private struct PaneHeaderPlatform {}
+
+  extension PaneHeaderBar {
+    fileprivate func configurePlatformChrome(actionsLabel: String) {
+      setSurface(background: .surfaceFill)
+      badge.clipsToBounds = true
       picker.contentHorizontalAlignment = .leading
       more.show(actionsLabel, symbol: "ellipsis.circle", iconOnly: true)
       updateTouchFonts()
@@ -367,96 +487,34 @@ final class PaneHeaderBar: NativeLayoutView {
         view.updateTouchFonts()
         view.requestLayout()
       }
-    #endif
-    configureAccessibility(role: .group)
-    updateAppearance()
-  }
-
-  func show(_ next: PaneHeaderControls, mirrored: Bool, enabled: Bool) {
-    let previous = controls?.state
-    controls = next
-    let state = next.state
-    setControlsEnabled(enabled)
-    guard state != previous || self.mirrored != mirrored else { return }
-    self.mirrored = mirrored
-    if previous?.focused != state.focused {
-      picker.configureAccessibility(selected: state.focused)
-      updateAppearance()
     }
-    badge.value = String(state.number)
-    badge.configureAccessibility(label: String(localized: "Pane \(state.number)"))
-    updatePicker(state, previous: previous)
-    let tabHelp = String(localized: "Choose a tab for pane \(state.number)")
-    picker.configureAccessibility(
-      id: "workspace-pane-tab-\(state.id)",
-      label: String(localized: "Pane \(state.number), \(state.title)"), help: tabHelp)
-    picker.setToolTip(tabHelp)
-    let moreHelp = String(localized: "Actions for pane \(state.number)")
-    more.configureAccessibility(id: "workspace-pane-actions-\(state.id)", help: moreHelp)
-    more.setToolTip(moreHelp)
-    let hideHelp = String(localized: "Hide pane \(state.number) and keep its tab open")
-    hide.configureAccessibility(id: "workspace-pane-hide-\(state.id)", help: hideHelp)
-    hide.setHelp(hideHelp)
-    let closeHelp =
-      state.canClose
-      ? state.closeLabel : String(localized: "Close this pane and keep the session tab open")
-    close.configureAccessibility(
-      id: "workspace-pane-close-\(state.id)", label: state.closeLabel, help: closeHelp)
-    close.setHelp(closeHelp)
-    requestLayout()
-  }
 
-  private func setControlsEnabled(_ enabled: Bool) {
-    #if os(iOS)
-      isUserInteractionEnabled = enabled
-    #endif
-    guard picker.isEnabled != enabled else { return }
-    for button in [right, down, hide, close] { button.isEnabled = enabled }
-    picker.isEnabled = enabled
-    more.isEnabled = enabled
-  }
-
-  private func updatePicker(_ state: PaneHeaderState, previous: PaneHeaderState?) {
-    #if os(macOS)
-      if previous?.symbol != state.symbol {
-        picker.image = NSImage(systemSymbolName: state.symbol, accessibilityDescription: nil)
-      }
-      if previous?.title != state.title { picker.title = state.title }
-      picker.alignment = mirrored ? .right : .left
-      picker.imagePosition = mirrored ? .imageRight : .imageLeft
-    #else
-      if previous?.title != state.title || previous?.symbol != state.symbol {
-        picker.show(state.title, symbol: state.symbol)
-        picker.configuration?.titleLineBreakMode = .byTruncatingTail
-        updateTouchFonts()
-      }
-    #endif
-  }
-
-  private func updateAppearance() {
-    badge.setSurface(background: .quaternaryFill, cornerRadius: 3, continuous: false)
-    rule.setSurface(
-      background: controls?.state.focused == true ? .controlAccent : .separator)
-  }
-
-  #if os(macOS)
-    override func viewDidChangeEffectiveAppearance() {
-      super.viewDidChangeEffectiveAppearance()
-      updateAppearance()
+    fileprivate func updatePicker(_ state: PaneHeaderState, previous: PaneHeaderState?) {
+      guard previous?.title != state.title || previous?.symbol != state.symbol else { return }
+      picker.show(state.title, symbol: state.symbol)
+      picker.configuration?.titleLineBreakMode = .byTruncatingTail
+      updateTouchFonts()
     }
-  #else
+
+    fileprivate func arrangePlatform(in rect: CGRect) -> (collapsed: Bool, rtl: Bool) {
+      (
+        rect.width < 280 || traitCollection.preferredContentSizeCategory.isAccessibilityCategory,
+        isLayoutRightToLeft
+      )
+    }
+
     private func updateTouchFonts() {
       let caption = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traitCollection)
       badge.font = .monospacedDigit(size: caption.pointSize, weight: .semibold)
       let pickerFont = UIFont.preferredFont(
         forTextStyle: .subheadline, compatibleWith: traitCollection)
       let symbols = UIImage.SymbolConfiguration(font: caption)
-      picker.configuration?.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer
-      {
-        var attributes = $0
-        attributes.font = pickerFont
-        return attributes
-      }
+      picker.configuration?.titleTextAttributesTransformer =
+        UIConfigurationTextAttributesTransformer {
+          var attributes = $0
+          attributes.font = pickerFont
+          return attributes
+        }
       for button in [picker, right, down, hide, more, close] as [UIButton] {
         button.configuration?.preferredSymbolConfigurationForImage = symbols
       }
@@ -466,72 +524,5 @@ final class PaneHeaderBar: NativeLayoutView {
       super.tintColorDidChange()
       updateAppearance()
     }
-  #endif
-
-  override func arrange(in rect: CGRect) {
-    #if os(macOS)
-      backdrop.place(in: rect)
-    #endif
-    guard let state = controls?.state else { return }
-    #if os(iOS)
-      let collapsed =
-        rect.width < 280 || traitCollection.preferredContentSizeCategory.isAccessibilityCategory
-      let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
-    #else
-      let collapsed = rect.width < 280
-      let rtl = mirrored
-    #endif
-    let buttons: [NativeView] =
-      collapsed
-      ? [more, close] : (state.canClose ? [right, down, hide, close] : [right, down, close])
-    if buttons != visibleButtons {
-      visibleButtons = buttons
-      for button in [right, down, hide, more, close] as [NativeView] {
-        let visible = buttons.contains(button)
-        button.isHidden = !visible
-        button.configureAccessibility(isElement: visible)
-      }
-      let children: [NativeView] = [badge, picker] + buttons
-      #if os(macOS)
-        setAccessibilityChildren(children)
-        setAccessibilityChildrenInNavigationOrder(children)
-      #else
-        accessibilityElements = children
-      #endif
-    }
-    let frames = PaneHeaderFrames(
-      bounds: rect, badgeSize: badge.intrinsicContentSize, actionCount: buttons.count,
-      mirrored: rtl)
-    badge.place(in: frames.badge)
-    picker.place(in: frames.picker)
-    for (index, button) in buttons.enumerated() { button.place(in: frames.action(at: index)) }
-    rule.place(in: CGRect(x: 0, y: rect.height - 1, width: rect.width, height: 1))
   }
-
-  private func tabMenuItems() -> [NativeMenuItem] {
-    guard let controls else { return [] }
-    let paneID = controls.state.id
-    return controls.tabChoices().map { choice in
-      NativeMenuItem(
-        title: choice.title, symbol: choice.symbol, identifier: choice.id,
-        isSelected: choice.isCurrent
-      ) { [weak self] in
-        guard let self, self.picker.isEnabled, self.controls?.state.id == paneID else { return }
-        self.controls?.store.showTab(choice.id, inPane: paneID)
-      }
-    }
-  }
-
-  private func actionMenuItems() -> [NativeMenuItem] {
-    guard let controls else { return [] }
-    let paneID = controls.state.id
-    let commands: [PaneHeaderAction] =
-      controls.state.canClose ? [.splitRight, .splitDown, .hide] : [.splitRight, .splitDown]
-    return commands.map { command in
-      NativeMenuItem(title: command.title, symbol: command.symbol) { [weak self] in
-        guard let self, self.picker.isEnabled, self.controls?.state.id == paneID else { return }
-        self.controls?.perform(command)
-      }
-    }
-  }
-}
+#endif

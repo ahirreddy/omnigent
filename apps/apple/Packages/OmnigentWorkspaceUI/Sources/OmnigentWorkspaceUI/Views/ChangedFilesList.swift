@@ -28,16 +28,11 @@ public struct ChangedFilesList: WorkspaceScreen {
   }
 
   /// Creates the native changed-files list.
-  public func makeView() -> NativeView {
-    let pane = ChangedFilesPane(frame: .zero)
-    update(pane)
-    return pane
-  }
+  public func makeView() -> NativeView { makeBoundView(ChangedFilesPane(frame: .zero)) }
 
   /// Updates an existing changed-files list in place.
   public func update(_ view: NativeView, context: NativeViewContext?) {
-    guard let pane = view as? ChangedFilesPane else { return }
-    pane.bind(context) { [weak pane] in pane?.show(self) }
+    updateBoundView(view, as: ChangedFilesPane.self, context: context) { $0.show(self) }
   }
 }
 
@@ -62,9 +57,6 @@ private final class ChangedFilesPane: WorkspaceSurface {
     super.init(frame: frame)
     identify("workspace.changes")
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   override func attached(_ visible: Bool) {
     self.visible = visible
@@ -175,8 +167,6 @@ private final class ChangedFilesPane: WorkspaceSurface {
   }
 }
 
-// MARK: - Table
-
 struct ChangedFilesContent {
   let files: [ChangedFile]
   let selection: String?
@@ -186,7 +176,6 @@ struct ChangedFilesContent {
   let actions: WorkspaceActions
 }
 
-/// Cross-platform changed-files table backed by ``NativeListView``.
 final class ChangedFilesTable: NativeLayoutView {
   let list = NativeListView<Int, Int>(style: .plain, scrolls: true)
   private var files: [ChangedFile] = []
@@ -197,11 +186,6 @@ final class ChangedFilesTable: NativeLayoutView {
   private var move: ((Int) -> Void)?
   private var source: (any WorkspaceDataSource)?
   private var actions = WorkspaceActions.none
-  #if os(iOS)
-    private var minimumHeight: CGFloat = 44
-    private var baseRowHeight: CGFloat = 44
-    private var nestedRowHeight: CGFloat = 60
-  #endif
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -226,14 +210,8 @@ final class ChangedFilesTable: NativeLayoutView {
         return
       }
       cell.show(files[row], download: actions.download, isSelected: state.isSelected)
-      #if os(iOS)
-        cell.menu = { [weak self] file in self?.pathMenu(for: file) }
-        cell.press = { [weak self] in
-          guard let self, files.indices.contains(row) else { return false }
-          activateRow(row)
-          return true
-        }
-      #endif
+      cell.pathMenu = { [weak self] file in self?.pathMenu(for: file) }
+      cell.press = { [weak self] in self?.activateTouchRow(row) ?? false }
     }
     list.onSelectionChanged = { [weak self] selected in
       guard let self, !updating else { return }
@@ -251,29 +229,7 @@ final class ChangedFilesTable: NativeLayoutView {
       default: return false
       }
     }
-    #if os(macOS)
-      list.rowHeight = .measured(estimated: 30) { [weak self] row, _ in
-        guard let self, files.indices.contains(row) else { return 30 }
-        return files[row].path.contains("/") ? 34 : 26
-      }
-    #else
-      list.showsSeparators = true
-      list.activationPolicy = .singleClick
-      list.tableView.estimatedRowHeight = 0
-      list.tableView.sectionHeaderHeight = 0
-      list.tableView.sectionFooterHeight = 0
-      list.rowHeight = .measured(estimated: 44) { [weak self] row, _ in
-        guard let self, files.indices.contains(row) else { return 44 }
-        return files[row].path.contains("/") ? nestedRowHeight : baseRowHeight
-      }
-      list.onActivate = { [weak self] row, _ in
-        guard let self, !updating else { return }
-        activateRow(row)
-      }
-      registerForTraitChanges(
-        [UITraitPreferredContentSizeCategory.self], action: #selector(handleContentSizeChange))
-      updateTouchHeights()
-    #endif
+    configurePlatformList()
   }
 
   func update(_ next: ChangedFilesContent, minimumHeight: CGFloat = 44) {
@@ -288,13 +244,7 @@ final class ChangedFilesTable: NativeLayoutView {
     move = next.move
     source = next.source
     actions = next.actions
-
-    #if os(iOS)
-      if self.minimumHeight != minimumHeight {
-        self.minimumHeight = minimumHeight
-        updateTouchHeights()
-      }
-    #endif
+    updateMinimumHeight(minimumHeight)
 
     let heightsChanged =
       changed && old.count == next.files.count
@@ -314,22 +264,58 @@ final class ChangedFilesTable: NativeLayoutView {
 
   override func arrange(in rect: CGRect) { list.place(in: rect) }
 
-  #if os(iOS)
-    private func pathMenu(for file: ChangedFile) -> PathMenu? {
-      guard let source else { return nil }
-      return PathMenu(file: file, source: source, actions: actions)
+  private func pathMenu(for file: ChangedFile) -> PathMenu? {
+    guard let source else { return nil }
+    return PathMenu(file: file, source: source, actions: actions)
+  }
+
+  #if os(macOS)
+    private func configurePlatformList() {
+      list.rowHeight = .measured(estimated: 30) { [weak self] row, _ in
+        guard let self, files.indices.contains(row) else { return 30 }
+        return files[row].path.contains("/") ? 34 : 26
+      }
+    }
+    private func updateMinimumHeight(_ height: CGFloat) {}
+    private func activateTouchRow(_ row: Int) -> Bool { false }
+  #else
+    private var minimumHeight: CGFloat = 44
+    private var baseRowHeight: CGFloat = 44
+    private var nestedRowHeight: CGFloat = 60
+
+    private func configurePlatformList() {
+      list.showsSeparators = true
+      list.activationPolicy = .singleClick
+      list.tableView.estimatedRowHeight = 0
+      list.tableView.sectionHeaderHeight = 0
+      list.tableView.sectionFooterHeight = 0
+      list.rowHeight = .measured(estimated: 44) { [weak self] row, _ in
+        guard let self, files.indices.contains(row) else { return 44 }
+        return files[row].path.contains("/") ? nestedRowHeight : baseRowHeight
+      }
+      list.onActivate = { [weak self] row, _ in
+        guard let self, !updating else { return }
+        _ = activateTouchRow(row)
+      }
+      onAppearanceChange { [weak self] in
+        self?.updateTouchHeights()
+        self?.list.invalidateRowHeights()
+      }
+      updateTouchHeights()
     }
 
-    private func activateRow(_ row: Int) {
-      guard files.indices.contains(row) else { return }
+    private func updateMinimumHeight(_ height: CGFloat) {
+      guard minimumHeight != height else { return }
+      minimumHeight = height
+      updateTouchHeights()
+    }
+
+    private func activateTouchRow(_ row: Int) -> Bool {
+      guard files.indices.contains(row) else { return false }
       list.requestFocus()
       list.setSelection([row])
       select?(files[row].path)
-    }
-
-    @objc private func handleContentSizeChange() {
-      updateTouchHeights()
-      list.invalidateRowHeights()
+      return true
     }
 
     private func updateTouchHeights() {
@@ -349,9 +335,6 @@ final class ChangedFilesTable: NativeLayoutView {
   #endif
 }
 
-// MARK: - Summary
-
-/// Keeps status counts together and wraps whole counts at narrow widths.
 final class ChangeSummary: WorkspaceSurface {
   private let title = WorkspaceLabel(style: .small, secondary: true, lines: 1)
   private let badges = ["plus.square", "pencil.line", "minus.square"].map { symbol in
@@ -367,17 +350,14 @@ final class ChangeSummary: WorkspaceSurface {
     added.textColor = .systemGreen
     removed.textColor = .systemRed
     for label in [title, added, removed] { addSubview(label) }
-    #if os(macOS)
-      title.font = .systemFont(ofSize: 12, weight: .semibold)
-      added.font = .monospaced(size: 11)
-      removed.font = added.font
-    #else
-      title.font = .preferredFont(forTextStyle: .subheadline)
-    #endif
+    title.font = platformValue(
+      mac: .systemFont(ofSize: 12, weight: .semibold),
+      touch: .preferredFont(forTextStyle: .subheadline))
+    let countFont = platformValue(
+      mac: NativeFont.monospaced(size: 11), touch: WorkspaceTextStyle.caption.font)
+    added.font = countFont
+    removed.font = countFont
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   func show(_ totals: ChangeTotals, context: NativeViewContext) {
     use(context)
@@ -438,9 +418,7 @@ final class ChangeSummary: WorkspaceSurface {
   }
 }
 
-// MARK: - Row View
-
-final class ChangedFileRowView: NativeLayoutView {
+final class ChangedFileRowView: WorkspaceInteractiveRow {
   private let badge = WorkspaceLabel(lines: 1)
   private let name = WorkspaceLabel(lines: 1)
   private let folder = WorkspaceLabel(secondary: true, lines: 1)
@@ -448,30 +426,24 @@ final class ChangedFileRowView: NativeLayoutView {
   let downloadButton = WorkspaceButton("", symbol: "arrow.down.circle", iconOnly: true)
   private(set) var file: ChangedFile?
   private var download: ((String) -> Void)?
-  #if os(iOS)
-    var menu: ((ChangedFile) -> PathMenu?)?
-    var press: (() -> Bool)?
-  #endif
+  var pathMenu: ((ChangedFile) -> PathMenu?)?
+  var press: (() -> Bool)?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     badge.align(.center)
-    badge.font = .monospaced(size: 10, weight: .bold)
-    name.font = .systemFont(ofSize: 12)
-    folder.font = .systemFont(ofSize: 10)
+    badge.enableClipping()
+    badge.font = .caption2Scaled(.monospaced(size: 10, weight: .bold))
+    name.font = platformValue(
+      mac: .systemFont(ofSize: 12), touch: .preferredFont(forTextStyle: .caption1))
+    folder.font = .caption2Scaled(.systemFont(ofSize: 10))
     folder.lineBreakMode = .byTruncatingHead
-    counts.font = .monospaced(size: 11)
-    #if os(iOS)
-      badge.clipsToBounds = true
-      badge.font = UIFontMetrics(forTextStyle: .caption2).scaledFont(for: .monospaced(size: 10, weight: .bold))
-      name.font = .preferredFont(forTextStyle: .caption1)
-      folder.font = UIFontMetrics(forTextStyle: .caption2).scaledFont(for: .systemFont(ofSize: 10))
-      counts.font = UIFontMetrics(forTextStyle: .caption2).scaledFont(for: .monospaced(size: 11))
-      accessibilityCustomActionsBlock = { [weak self] in
-        guard let self, let file else { return [] }
-        return menu?(file)?.mobileAccessibilityActions ?? []
-      }
-    #endif
+    counts.font = .caption2Scaled(.monospaced(size: 11))
+    onAppearanceChange { [weak self] in self?.updateBadge() }
+    setMobileAccessibilityActions { [weak self] in
+      guard let self, let file else { return [] }
+      return pathMenu?(file)?.menuItems ?? []
+    }
     for field in [badge, name, folder, counts] {
       field.configureAccessibility(isElement: false)
       addSubview(field)
@@ -496,24 +468,16 @@ final class ChangedFileRowView: NativeLayoutView {
     let title = WorkspacePaths.name(of: file.path)
     badge.value = file.status.badge
     updateBadge()
-    var attrs: [NSAttributedString.Key: Any] = [.font: name.font ?? NativeFont.systemFont(ofSize: 12)]
+    var attrs: [NSAttributedString.Key: Any] = [
+      .font: name.font ?? NativeFont.systemFont(ofSize: 12)
+    ]
     if file.status == .deleted { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
     name.attributedText = NSAttributedString(string: title, attributes: attrs)
     folder.value = WorkspacePaths.directory(of: file.path)
     folder.isHidden = folder.value.isEmpty
-    let changes = NSMutableAttributedString()
-    let countFont = counts.font ?? NativeFont.monospaced(size: 11)
-    if let added = file.linesAdded {
-      changes.append(
-        NSAttributedString(
-          string: "+\(added)", attributes: [.foregroundColor: NativeColor.systemGreen, .font: countFont]))
-    }
-    if let removed = file.linesRemoved {
-      if changes.length > 0 { changes.append(NSAttributedString(string: " ")) }
-      changes.append(
-        NSAttributedString(
-          string: "-\(removed)", attributes: [.foregroundColor: NativeColor.systemRed, .font: countFont]))
-    }
+    let changes = diffCountsText(
+      added: file.linesAdded, removed: file.linesRemoved,
+      font: counts.font ?? .monospaced(size: 11))
     counts.attributedText = changes
     configureAccessibility(
       id: "workspace.changes.row." + file.path, label: "\(file.status.label) \(file.path)",
@@ -524,14 +488,7 @@ final class ChangedFileRowView: NativeLayoutView {
     requestLayout()
   }
 
-  #if os(macOS)
-    override func viewDidChangeEffectiveAppearance() {
-      super.viewDidChangeEffectiveAppearance()
-      updateBadge()
-    }
-  #else
-    override func accessibilityActivate() -> Bool { press?() ?? false }
-  #endif
+  override func performAccessibilityActivate() -> Bool { press?() ?? false }
 
   private func updateBadge() {
     guard let file else { return }
@@ -551,7 +508,8 @@ final class ChangedFileRowView: NativeLayoutView {
         x: rtl ? rect.width - leading - width : leading, y: floor(y), width: max(0, width),
         height: height)
     }
-    place(badge, leading: start, y: (rect.height - badgeSide) / 2, width: badgeSide, height: badgeSide)
+    place(
+      badge, leading: start, y: (rect.height - badgeSide) / 2, width: badgeSide, height: badgeSide)
     var trailing = end
     if !downloadButton.isHidden {
       trailing -= 20

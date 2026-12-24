@@ -4,9 +4,7 @@ public import Observation
 public import OmnigentCoreFFI
 public import OmnigentWorkspaceUI
 
-/// One session environment's files for the workspace views, backed by the core: directory
-/// pages in tree order, file previews, path and content search, the changed files and diffs.
-/// The core validates paths, decodes, orders and diffs; this store only maps the records.
+/// One session environment's files for the workspace views, backed by the core.
 @Observable
 public final class WorkspaceStore: WorkspaceDataSource {
   /// The session.
@@ -28,7 +26,6 @@ public final class WorkspaceStore: WorkspaceDataSource {
   /// The signed-in user, who may edit and delete their own comments.
   @ObservationIgnored public var viewerID: () -> String? = { nil }
 
-  /// The server used to scope comparison preferences.
   var comparisonServer: String?
   @ObservationIgnored var ownerMayBrowse: () -> Bool = { false }
   @ObservationIgnored var sessionFolder: () -> String? = { nil }
@@ -69,19 +66,14 @@ public final class WorkspaceStore: WorkspaceDataSource {
   public func listDirectory(_ path: String, after cursor: String?) async throws(WorkspaceFailure)
     -> OmnigentWorkspaceUI.DirectoryPage
   {
-    try await call {
-      try await browse(path).list(after: cursor, limit: nil)
-    }
+    try await call { try await browse(path).list(after: cursor, limit: nil) }
   }
 
   /// The file `path` and its preview.
   public func readFile(_ path: String) async throws(WorkspaceFailure)
     -> OmnigentWorkspaceUI.WorkspaceFile
   {
-    let file = try await call {
-      try await browse(path).file()
-    }
-    return await WorkspaceMapping.file(file)
+    await WorkspaceMapping.file(try await call { try await browse(path).file() })
   }
 
   /// Where text selected in an HTML file's preview is in its source, as the core matches it.
@@ -97,9 +89,7 @@ public final class WorkspaceStore: WorkspaceDataSource {
   public func fileContents(_ path: String) async throws(WorkspaceFailure)
     -> OmnigentWorkspaceUI.WorkspaceFileContents
   {
-    let file = try await call {
-      try await browse(path).bytes()
-    }
+    let file = try await call { try await browse(path).bytes() }
     return OmnigentWorkspaceUI.WorkspaceFileContents(
       path: file.path, data: file.bytes, truncated: file.truncated)
   }
@@ -108,9 +98,7 @@ public final class WorkspaceStore: WorkspaceDataSource {
   public func download(_ path: String) async throws(WorkspaceFailure)
     -> OmnigentWorkspaceUI.WorkspaceFileContents
   {
-    let file = try await call {
-      try await browse(path).download(offset: nil, length: nil)
-    }
+    let file = try await call { try await browse(path).download(offset: nil, length: nil) }
     return OmnigentWorkspaceUI.WorkspaceFileContents(path: file.path, data: file.bytes)
   }
 
@@ -118,9 +106,7 @@ public final class WorkspaceStore: WorkspaceDataSource {
   public func readVideo(_ path: String, offset: UInt64, length: UInt64)
     async throws(WorkspaceFailure) -> WorkspaceVideoChunk
   {
-    let part = try await call {
-      try await browse(path).download(offset: offset, length: length)
-    }
+    let part = try await call { try await browse(path).download(offset: offset, length: length) }
     return WorkspaceVideoChunk(
       data: part.bytes, offset: part.offset, totalLength: part.totalLength,
       videoType: workspaceVideoType(contentType: part.contentType, path: path))
@@ -129,16 +115,9 @@ public final class WorkspaceStore: WorkspaceDataSource {
   /// The chapters of the recording `path`, from its `.chapters.vtt` file; none without one.
   public func videoChapters(_ path: String) async -> VideoChapters {
     let chaptersPath = videoChaptersPath(path: path)
-    let file: OmnigentCoreFFI.WorkspaceFile
-    do {
-      file = try await browse(chaptersPath).file()
-    } catch {
-      // Most recordings have no chapters file; the web shows none whatever the read's error.
-      return .none
-    }
-    guard case .text(let text) = file.preview, !text.clipped, !text.serverTruncated else {
-      return .none
-    }
+    guard let file = try? await browse(chaptersPath).file(),
+      case .text(let text) = file.preview, !text.clipped, !text.serverTruncated
+    else { return .none }
     let chapters = parseVideoChapters(text: text.text).map {
       OmnigentWorkspaceUI.VideoChapter(time: $0.time, end: $0.end, title: $0.title)
     }
@@ -155,8 +134,7 @@ public final class WorkspaceStore: WorkspaceDataSource {
         exclude: splitWorkspaceGlobs(raw: exclude), limit: nil)
     }
     return OmnigentWorkspaceUI.PathSearchResult(
-      entries: result.entries,
-      truncated: result.truncated || result.hasMore)
+      entries: result.entries, truncated: result.truncated || result.hasMore)
   }
 
   /// Lines whose text matches `query`, grouped by file.
@@ -188,17 +166,13 @@ public final class WorkspaceStore: WorkspaceDataSource {
   public func save(_ path: String, text: String, base: String?) async throws(WorkspaceFailure)
     -> FileSaveResult
   {
-    let result = try await call {
-      try await browse(path).save(content: text, base: base)
-    }
-    switch result {
-    case .saved: return .saved
-    case .conflict(let latest): return .conflict(latest: latest)
+    switch try await call({ try await browse(path).save(content: text, base: base) }) {
+    case .saved: .saved
+    case .conflict(let latest): .conflict(latest: latest)
     }
   }
 
   /// The review comments on `path`, open and sent, each with the line of `text` it starts on.
-  /// The viewer may edit and delete their own comments and unattributed ones, as the server.
   public func comments(on path: String, text: String) async throws(WorkspaceFailure)
     -> [OmnigentWorkspaceUI.FileCommentLine]
   {
@@ -256,18 +230,14 @@ public final class WorkspaceStore: WorkspaceDataSource {
     }
   }
 
-  /// The absolute location of `path` under the environment's root, once
-  /// ``loadEnvironment()`` read it; `nil` before. An invalid path is recorded in ``lastError``.
+  /// The absolute location of `path` under the environment's root.
   public func absoluteLocation(of path: String) -> String? {
-    if path.hasPrefix("/") {
-      guard canBrowseHost else { return nil }
-      do { return try browse(path).displayPath() } catch {
-        lastError = coreError(error)
-        return nil
-      }
-    }
-    guard let root = environment?.root else { return nil }
     do {
+      if path.hasPrefix("/") {
+        guard canBrowseHost else { return nil }
+        return try browse(path).displayPath()
+      }
+      guard let root = environment?.root else { return nil }
       return try OmnigentCoreFFI.absoluteLocation(root: root, path: path)
     } catch {
       lastError = coreError(error)
@@ -277,14 +247,8 @@ public final class WorkspaceStore: WorkspaceDataSource {
 
   // MARK: Mapping
 
-  func call<Value>(_ body: () async throws -> Value) async throws(WorkspaceFailure)
-    -> Value
-  {
-    do {
-      return try await body()
-    } catch {
-      throw Self.failure(coreError(error))
-    }
+  func call<Value>(_ body: () async throws -> Value) async throws(WorkspaceFailure) -> Value {
+    do { return try await body() } catch { throw Self.failure(coreError(error)) }
   }
 
   /// The workspace view's failure for a core error, keeping its kind and the core's text.
@@ -295,9 +259,7 @@ public final class WorkspaceStore: WorkspaceDataSource {
     }
     return WorkspaceFailure(kind, message: message)
   }
-}
 
-extension WorkspaceStore {
   // MARK: - Comparisons
 
   /// Preferences belong to the server, account, session and environment.
@@ -330,8 +292,8 @@ extension WorkspaceStore {
         sessionId: sessionID, base: choice.base, head: choice.head)
     }
     return WorkspaceComparisonResult(
-      files: listing.changedFiles(),
-      title: listing.comparisonTitle(), workingCopy: listing.workingCopyHead()
+      files: listing.changedFiles(), title: listing.comparisonTitle(),
+      workingCopy: listing.workingCopyHead()
     ) { path throws(WorkspaceFailure) in
       try await self.call {
         try await self.core.workspaceComparisonDiff(
@@ -344,10 +306,9 @@ extension WorkspaceStore {
   public func revisionSuggestions(commits: Bool) async throws(WorkspaceFailure)
     -> [WorkspaceRevision]
   {
-    let values = try await call {
+    try await call {
       try await core.workspaceRevisionSuggestions(sessionId: sessionID, commits: commits)
-    }
-    return values.map { WorkspaceRevision(revision: $0.revision, subject: $0.subject) }
+    }.map { WorkspaceRevision(revision: $0.revision, subject: $0.subject) }
   }
 
   // MARK: - Environment
@@ -387,93 +348,9 @@ extension WorkspaceStore {
       lastError = failure
     }
   }
-}
 
-// MARK: - Mapping
-
-/// Converts core file payloads that need off-main-actor parsing (Excel/Parquet spreadsheets and
-/// data tables) into view-layer previews. Pure 1-to-1 records are shared directly via typealiases.
-nonisolated public enum WorkspaceMapping {
-  /// `file` for the views, off the main actor: a workbook or Parquet file is read here.
-  @concurrent
-  static func file(_ file: OmnigentCoreFFI.WorkspaceFile) async
-    -> OmnigentWorkspaceUI.WorkspaceFile
-  {
-    OmnigentWorkspaceUI.WorkspaceFile(
-      path: file.path, byteCount: file.byteCount, preview: preview(file.preview),
-      dataTable: file.dataTable.map(dataTable))
-  }
-
-  static func preview(_ preview: OmnigentCoreFFI.FilePreview)
-    -> OmnigentWorkspaceUI.FilePreview
-  {
-    switch preview {
-    case .text(let text):
-      return .text(text)
-    case .image(let format, let data):
-      return .image(format: format, data: data)
-    case .pdf(let data, let truncated):
-      return .pdf(data: data, truncated: truncated)
-    case .model(let format, let data, let truncated):
-      return .model(format: format, data: data, truncated: truncated)
-    case .spreadsheet(let format, let data, let truncated):
-      // The app reads the bytes; the core types and ranks each table's columns.
-      let kind: OmnigentWorkspaceUI.SpreadsheetFormat = format == .xlsx ? .xlsx : .parquet
-      return .spreadsheet(
-        format: kind,
-        preview: SpreadsheetReader.read(
-          data, format: kind, truncated: truncated, decompressLZO: workspaceDecompressLzo
-        ) {
-          spreadsheetTable($0)
-        })
-    case .video:
-      return .video
-    case .binary(let reason, _):
-      return .binary(reason: reason)
-    }
-  }
-
-  static func dataTable(_ table: WorkspaceDataTable) -> DataTablePreview {
-    let columns = table.columns.enumerated().map { index, column in
-      let type: DataColumnType =
-        switch column.columnType {
-        case .number: .number
-        case .date: .date
-        case .text: .text
-        }
-      return DataTableColumn(id: index, name: column.name, type: type, ranks: column.ranks)
-    }
-    return DataTablePreview(
-      columns: columns, rows: table.rows, totalRows: Int(clamping: table.totalRows),
-      totalColumns: Int(clamping: table.totalColumns), encoding: table.encoding,
-      textCut: table.textCut, truncated: table.truncated)
-  }
-
-  /// A workbook sheet's or Parquet file's table, typed and ranked by the core.
-  static func spreadsheetTable(_ records: SpreadsheetRecords) -> DataTablePreview? {
-    workspaceDataTableFromRecords(
-      records: records.records, totalRows: UInt64(clamping: records.totalRows),
-      totalColumns: UInt64(clamping: records.totalColumns), description: records.description,
-      textCut: records.textCut
-    ).map { table in
-      var preview = dataTable(table)
-      preview.format = table.description
-      return preview
-    }
-  }
-
-  /// Identity shim preserved for callers migrating off mapped `FileDiff` conversions.
-  public static func fileDiff(_ diff: OmnigentCoreFFI.FileDiff) -> OmnigentWorkspaceUI.FileDiff {
-    diff
-  }
-}
-
-extension WorkspaceStore {
   // MARK: - PDF Comments
 
-  // Comments on a PDF's selected text, stored as the web stores them: the page, its lines and
-  // the text, in the comment's anchor.
-  /// Where a comment's `anchor` is on a PDF's page; `nil` for a comment on file text.
   private static func pdfMark(_ anchor: String?) -> PdfMark? {
     anchor.flatMap(decodePdfAnchor).map { anchor in
       PdfMark(
@@ -482,7 +359,6 @@ extension WorkspaceStore {
     }
   }
 
-  /// What a comment on `span` stores when it is a PDF's selected text; `nil` for file text.
   private static func pdfAnchor(_ span: FileTextSpan) -> EncodedPdfAnchor? {
     span.pdfMark.map { mark in
       encodePdfAnchor(
@@ -497,7 +373,6 @@ extension WorkspaceStore {
 
   // MARK: - Previews
 
-  // Read-only previews for transcripts and the workspace viewer.
   /// Reads a chat image through the scope the session's server enforces.
   public func readChatImage(_ path: String) async throws(WorkspaceFailure) -> Data {
     try await call {
@@ -521,5 +396,73 @@ extension WorkspaceStore {
     case .available(let url): return URL(string: url).map(RepositoryFileLink.available)
     case .unavailable(let reason): return .unavailable(reason)
     }
+  }
+}
+
+// MARK: - Mapping
+
+/// Converts core file payloads that need off-main-actor parsing into view-layer previews.
+nonisolated public enum WorkspaceMapping {
+  @concurrent
+  static func file(_ file: OmnigentCoreFFI.WorkspaceFile) async
+    -> OmnigentWorkspaceUI.WorkspaceFile
+  {
+    OmnigentWorkspaceUI.WorkspaceFile(
+      path: file.path, byteCount: file.byteCount, preview: preview(file.preview),
+      dataTable: file.dataTable.map(dataTable))
+  }
+
+  static func preview(_ preview: OmnigentCoreFFI.FilePreview)
+    -> OmnigentWorkspaceUI.FilePreview
+  {
+    switch preview {
+    case .text(let text): .text(text)
+    case .image(let format, let data): .image(format: format, data: data)
+    case .pdf(let data, let truncated): .pdf(data: data, truncated: truncated)
+    case .model(let format, let data, let truncated):
+      .model(format: format, data: data, truncated: truncated)
+    case .spreadsheet(let format, let data, let truncated):
+      .spreadsheet(
+        format: format == .xlsx ? .xlsx : .parquet,
+        preview: SpreadsheetReader.read(
+          data, format: format == .xlsx ? .xlsx : .parquet, truncated: truncated,
+          decompressLZO: workspaceDecompressLzo
+        ) { spreadsheetTable($0) })
+    case .video: .video
+    case .binary(let reason, _): .binary(reason: reason)
+    }
+  }
+
+  static func dataTable(_ table: WorkspaceDataTable) -> DataTablePreview {
+    let columns = table.columns.enumerated().map { index, column in
+      let type: DataColumnType =
+        switch column.columnType {
+        case .number: .number
+        case .date: .date
+        case .text: .text
+        }
+      return DataTableColumn(id: index, name: column.name, type: type, ranks: column.ranks)
+    }
+    return DataTablePreview(
+      columns: columns, rows: table.rows, totalRows: Int(clamping: table.totalRows),
+      totalColumns: Int(clamping: table.totalColumns), encoding: table.encoding,
+      textCut: table.textCut, truncated: table.truncated)
+  }
+
+  static func spreadsheetTable(_ records: SpreadsheetRecords) -> DataTablePreview? {
+    workspaceDataTableFromRecords(
+      records: records.records, totalRows: UInt64(clamping: records.totalRows),
+      totalColumns: UInt64(clamping: records.totalColumns), description: records.description,
+      textCut: records.textCut
+    ).map { table in
+      var preview = dataTable(table)
+      preview.format = table.description
+      return preview
+    }
+  }
+
+  /// Identity shim preserved for callers migrating off mapped `FileDiff` conversions.
+  public static func fileDiff(_ diff: OmnigentCoreFFI.FileDiff) -> OmnigentWorkspaceUI.FileDiff {
+    diff
   }
 }

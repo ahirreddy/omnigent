@@ -290,112 +290,91 @@ mod tests {
     use super::*;
 
     #[test]
-    fn huge_or_wide_values_stop_at_their_budgets() {
+    fn sanitization_and_budgets() {
         assert_eq!(sanitized(&json!({"a": 1})), Some(json!({"a": 1})));
-        let large = format!("[{}]", "1,".repeat(MAX_NESTED_JSON_BYTES));
+        let large = Value::String(format!("[{}]", "1,".repeat(MAX_NESTED_JSON_BYTES)));
         assert_eq!(
-            sanitized(&Value::String(large)),
-            Some(Value::String(OMITTED_LARGE_PAYLOAD.to_owned()))
+            sanitized(&large),
+            Some(Value::String(OMITTED_LARGE_PAYLOAD.into()))
         );
-        // Each row spends budget, so the outer list stops before reaching the end.
-        let row: Vec<Value> = (0..MAX_ENTRIES).map(|index| json!(index)).collect();
-        let wide: Vec<Value> = (0..MAX_ENTRIES)
-            .map(|_| Value::Array(row.clone()))
+        let row: Vec<Value> = (0..MAX_ENTRIES).map(|i| json!(i)).collect();
+        let wide_arr = Value::Array(
+            (0..MAX_ENTRIES)
+                .map(|_| Value::Array(row.clone()))
+                .collect(),
+        );
+        assert!(sanitized(&wide_arr).unwrap().as_array().unwrap().len() < MAX_ENTRIES);
+        let wide_obj: Map<String, Value> = (0..MAX_ENTRIES)
+            .map(|i| (format!("k{i:02}"), Value::Array(row.clone())))
             .collect();
-        let cleaned = sanitized(&Value::Array(wide)).unwrap();
-        assert!(cleaned.as_array().unwrap().len() < MAX_ENTRIES);
-        let object: Map<String, Value> = (0..MAX_ENTRIES)
-            .map(|index| (format!("k{index:02}"), Value::Array(row.clone())))
-            .collect();
-        let cleaned = sanitized(&Value::Object(object)).unwrap();
-        assert!(cleaned.as_object().unwrap().len() < MAX_ENTRIES);
-    }
-
-    #[test]
-    fn a_text_field_beside_other_fields_is_shown_with_its_key() {
-        let text = safe_display_text(&json!({"text": "body", "kind": "note"}));
-        assert!(text.contains("body") && text.contains("kind"), "{text}");
-    }
-
-    #[test]
-    fn credentials_private_reasoning_and_hidden_context_are_removed() {
-        let value = json!({
-            "result": "Kept result",
-            "headers": {"Authorization": "PRIVATE_AUTH", "X-Api-Key": "PRIVATE_KEY"},
-            "nested": {
-                "password": "PRIVATE_PASSWORD",
-                "encrypted_content": "PRIVATE_ENCRYPTED",
-                "content": [
-                    {"type": "reasoning_text", "text": "PRIVATE_THOUGHTS"},
-                    {"type": "output_text", "text": "Public output"},
-                    {"is_meta": true, "text": "PRIVATE_META"}
-                ]
-            },
-            "image_data": "PRIVATE_IMAGE",
-            "session_token": "PRIVATE_TOKEN"
-        });
-        let text = safe_display_text(&value);
-        assert!(text.contains("Kept result"), "{text}");
-        assert!(text.contains("Public output"), "{text}");
-        assert!(text.contains(OMITTED_ENTRIES), "{text}");
-        assert!(!text.contains("PRIVATE_"), "{text}");
-    }
-
-    #[test]
-    fn private_block_keeps_only_an_explicit_summary() {
-        let value = json!([{"type": "thinking", "summary": "Public gist", "thinking": "PRIVATE"}]);
-        assert_eq!(safe_display_text(&value), "Public gist");
-    }
-
-    #[test]
-    fn embedded_data_and_binary_blobs_are_omitted() {
-        assert_eq!(
-            safe_display_str("data:image/png;base64,AAAA"),
-            OMITTED_EMBEDDED_DATA
+        assert!(
+            sanitized(&Value::Object(wide_obj))
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .len()
+                < MAX_ENTRIES
         );
-        assert_eq!(safe_display_str(&"QUJD".repeat(100)), OMITTED_EMBEDDED_DATA);
-        assert_eq!(safe_display_str("short plain text"), "short plain text");
-    }
 
-    #[test]
-    fn json_strings_are_parsed_and_sanitized() {
-        let text = safe_display_str(r#"{"query":"weather","api_key":"PRIVATE_KEY"}"#);
-        assert_eq!(text, "query: weather");
-        assert_eq!(
-            safe_display_str(r#"{"encrypted_content":"PRIVATE_PARTIAL"#),
-            INCOMPLETE_PAYLOAD
-        );
-        assert_eq!(
-            safe_display_str("[Tool output unavailable]"),
-            "[Tool output unavailable]"
-        );
-    }
-
-    #[test]
-    fn numbers_render_like_the_swift_oracle() {
-        assert_eq!(safe_display_text(&json!(120)), "120");
-        assert_eq!(safe_display_text(&json!(2.0)), "2");
-        assert_eq!(safe_display_text(&json!(0.5)), "0.5");
-        assert_eq!(safe_display_text(&json!(true)), "true");
-        assert_eq!(safe_display_text(&Value::Null), "");
-    }
-
-    #[test]
-    fn bounded_counts_characters_not_bytes() {
+        let obj50: Map<String, Value> = (0..50).map(|i| (format!("k{i:02}"), json!(i))).collect();
+        let ot = safe_display_text(&Value::Object(obj50));
+        assert!(ot.contains(OMITTED_FIELDS) && !ot.contains("k45"));
+        let arr100 = Value::Array((0..100).map(|i| json!(format!("e{i}"))).collect());
+        let at = safe_display_text(&arr100);
+        assert!(at.contains("e39") && !at.contains("e40"));
         assert_eq!(bounded("ééé", 3), "ééé");
         assert_eq!(bounded("éééé", 3), format!("ééé{TRUNCATED_MARKER}"));
     }
 
     #[test]
-    fn wide_objects_and_long_arrays_are_cut() {
-        let wide: Map<String, Value> = (0..50)
-            .map(|index| (format!("k{index:02}"), json!(index)))
-            .collect();
-        let text = safe_display_text(&Value::Object(wide));
-        assert!(text.contains(OMITTED_FIELDS), "{text}");
-        assert!(!text.contains("k45"), "{text}");
-        let long = Value::Array((0..100).map(|index| json!(format!("e{index}"))).collect());
-        let text = safe_display_text(&long);
-        assert!(text.contains("e39") && !text.contains("e40"), "{text}");
+    fn redaction_and_safe_display_formatting() {
+        let mixed = safe_display_text(&json!({"text": "body", "kind": "note"}));
+        assert!(mixed.contains("body") && mixed.contains("kind"));
+        let redacted = safe_display_text(&json!({
+            "result": "Kept",
+            "headers": {"Authorization": "PRIVATE_AUTH", "X-Api-Key": "PRIVATE_KEY"},
+            "nested": {
+                "password": "PRIVATE_PW",
+                "encrypted_content": "PRIVATE_ENC",
+                "content": [
+                    {"type": "reasoning_text", "text": "PRIVATE_T"},
+                    {"type": "output_text", "text": "Public"},
+                    {"is_meta": true, "text": "PRIVATE_M"}
+                ]
+            },
+            "image_data": "PRIVATE_IMG",
+            "session_token": "PRIVATE_TOK"
+        }));
+        assert!(redacted.contains("Kept") && redacted.contains("Public"));
+        assert!(redacted.contains(OMITTED_ENTRIES) && !redacted.contains("PRIVATE_"));
+        let thinking = json!([{"type": "thinking", "summary": "Gist", "thinking": "PRIVATE"}]);
+        assert_eq!(safe_display_text(&thinking), "Gist");
+
+        let b64 = "QUJD".repeat(100);
+        for (raw, want) in [
+            ("data:image/png;base64,AAAA", OMITTED_EMBEDDED_DATA),
+            (b64.as_str(), OMITTED_EMBEDDED_DATA),
+            ("short plain text", "short plain text"),
+            (
+                r#"{"query":"weather","api_key":"PRIVATE_KEY"}"#,
+                "query: weather",
+            ),
+            (
+                r#"{"encrypted_content":"PRIVATE_PARTIAL"#,
+                INCOMPLETE_PAYLOAD,
+            ),
+            ("[Tool output unavailable]", "[Tool output unavailable]"),
+        ] {
+            assert_eq!(safe_display_str(raw), want);
+        }
+        for (v, want) in [
+            (json!(120), "120"),
+            (json!(2.0), "2"),
+            (json!(0.5), "0.5"),
+            (json!(true), "true"),
+            (Value::Null, ""),
+        ] {
+            assert_eq!(safe_display_text(&v), want);
+        }
     }
 }

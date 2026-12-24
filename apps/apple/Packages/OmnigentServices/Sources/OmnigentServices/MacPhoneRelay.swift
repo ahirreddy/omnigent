@@ -15,12 +15,6 @@
     /// Whether sharing is waiting for a LAN interface or listener.
     public private(set) var isStarting = false
 
-    @ObservationIgnored private var monitor: NWPathMonitor?
-    @ObservationIgnored private var listener: NWListener?
-    @ObservationIgnored private var interface: NWInterface?
-    @ObservationIgnored private var deadline: Task<Void, Never>?
-    @ObservationIgnored private var policyWatch: Task<Void, Never>?
-    @ObservationIgnored private var tunnels: [ObjectIdentifier: PhoneRelayTunnel] = [:]
     /// A workspace is bound to the exact signed-in connection selected when sharing began.
     public struct Workspace {
       let authorize:
@@ -28,6 +22,7 @@
       let available: @MainActor () -> Bool
       let sandbox: (chrome: MacSandboxChrome, accountID: String)?
       let handle: @MainActor (PairedWorkspaceRequest) async -> PairedWorkspaceReply
+
       /// Binds requests and liveness checks to one account.
       public init(
         available: @escaping @MainActor () -> Bool,
@@ -43,6 +38,13 @@
         self.handle = handle
       }
     }
+
+    @ObservationIgnored private var monitor: NWPathMonitor?
+    @ObservationIgnored private var listener: NWListener?
+    @ObservationIgnored private var interface: NWInterface?
+    @ObservationIgnored private var deadline: Task<Void, Never>?
+    @ObservationIgnored private var policyWatch: Task<Void, Never>?
+    @ObservationIgnored private var tunnels: [ObjectIdentifier: PhoneRelayTunnel] = [:]
     @ObservationIgnored private var workspace: Workspace?
     @ObservationIgnored private var exchanges:
       [ObjectIdentifier: (NWConnection, Task<Void, Never>)] = [:]
@@ -51,10 +53,12 @@
 
     /// Creates an inactive relay.
     public convenience init() { self.init(loopback: false) }
+
     init(
       loopback: Bool,
-      gatewayPolicy: @escaping (String) throws -> PhoneRelayGateway? = PhoneRelayGateway.managed(
-        for:)
+      gatewayPolicy: @escaping (String) throws -> PhoneRelayGateway? = {
+        try PhoneRelayGateway.managed(for: $0)
+      }
     ) {
       self.loopback = loopback
       self.gatewayPolicy = gatewayPolicy
@@ -63,10 +67,6 @@
     isolated deinit { stop() }
 
     /// Starts a sharing session with a fresh key, revoking any previous session.
-    /// - Parameters:
-    ///   - serverURL: The selected HTTPS workspace.
-    ///   - workspace: The signed-in Mac session exposed by this listener.
-    /// - Throws: A pairing or network error if sharing cannot start.
     public func start(serverURL: URL, workspace: Workspace? = nil) throws {
       stop()
       do {
@@ -81,53 +81,18 @@
         watchGateway(target)
         isStarting = true
         deadline = Task { [weak self] in
-          do { try await Task.sleep(for: .seconds(10)) } catch { return }
+          guard (try? await Task.sleep(for: .seconds(10))) != nil else { return }
           self?.fail(RelayError.noLAN)
         }
         if loopback {
           try listen(serverURL, target: target, interface: nil)
-          return
+        } else {
+          listenOnLAN(serverURL, target: target)
         }
-        listenOnLAN(serverURL, target: target)
       } catch {
         fail(error)
         throw error
       }
-    }
-
-    private func listenOnLAN(_ serverURL: URL, target: PhoneRelayTarget) {
-      let monitor = NWPathMonitor()
-      self.monitor = monitor
-      monitor.pathUpdateHandler = { [weak self, weak monitor] path in
-        MainActor.assumeIsolated {
-          guard let self, let monitor, self.monitor === monitor else { return }
-          let interfaces = path.availableInterfaces
-          if let previous = self.interface {
-            guard interfaces.contains(previous) else {
-              self.fail(RelayError.noLAN)
-              return
-            }
-            if let link = self.link {
-              do { try self.publish(link, port: link.port) } catch { self.fail(error) }
-            }
-            return
-          }
-          guard let index = Self.listenerInterfaceIndex(in: interfaces.map(\.type))
-          else {
-            self.fail(RelayError.noLAN)
-            return
-          }
-          do { try self.listen(serverURL, target: target, interface: interfaces[index]) } catch {
-            self.fail(error)
-          }
-        }
-      }
-      monitor.start(queue: .main)
-    }
-
-    static func listenerInterfaceIndex(in available: [NWInterface.InterfaceType]) -> Int? {
-      // A VPN can be the preferred internet route while the phone is reachable over Wi-Fi.
-      available.firstIndex { $0 == .wifi || $0 == .wiredEthernet }
     }
 
     /// Closes the listener and every active tunnel and discards the pairing link.
@@ -158,6 +123,38 @@
       isStarting = false
     }
 
+    private func catching(_ body: () throws -> Void) {
+      do { try body() } catch { fail(error) }
+    }
+
+    private func listenOnLAN(_ serverURL: URL, target: PhoneRelayTarget) {
+      let monitor = NWPathMonitor()
+      self.monitor = monitor
+      monitor.pathUpdateHandler = { [weak self, weak monitor] path in
+        MainActor.assumeIsolated {
+          guard let self, let monitor, self.monitor === monitor else { return }
+          let interfaces = path.availableInterfaces
+          if let previous = self.interface {
+            guard interfaces.contains(previous) else {
+              self.fail(RelayError.noLAN)
+              return
+            }
+            if let link = self.link { self.catching { try self.publish(link, port: link.port) } }
+            return
+          }
+          // A VPN can be the preferred internet route while the phone is reachable over Wi-Fi.
+          guard
+            let chosen = interfaces.first(where: { $0.type == .wifi || $0.type == .wiredEthernet })
+          else {
+            self.fail(RelayError.noLAN)
+            return
+          }
+          self.catching { try self.listen(serverURL, target: target, interface: chosen) }
+        }
+      }
+      monitor.start(queue: .main)
+    }
+
     private func fail(_ error: any Error) {
       stop()
       errorMessage = error.localizedDescription
@@ -166,7 +163,7 @@
     private func watchGateway(_ target: PhoneRelayTarget) {
       policyWatch = Task { [weak self] in
         while !Task.isCancelled {
-          do { try await Task.sleep(for: .seconds(2)) } catch { return }
+          guard (try? await Task.sleep(for: .seconds(2))) != nil else { return }
           do {
             if self?.workspace?.available() == false { throw RelayError.signedOut }
             if try target.gatewayIsCurrent() { continue }
@@ -220,7 +217,7 @@
               self.fail(RelayError.noLAN)
               return
             }
-            do { try self.publish(provisional, port: port) } catch { self.fail(error) }
+            self.catching { try self.publish(provisional, port: port) }
           case .waiting(let error), .failed(let error): self.fail(error)
           case .cancelled: self.fail(RelayError.noLAN)
           default: break
@@ -252,17 +249,17 @@
       client.start(queue: PairedWorkspaceChannel.queue)
       let exchange = MacWorkspaceExchange(
         client: client, serverURL: serverURL, workspace: workspace, target: target)
-      let task = Task { [weak self] in
-        await exchange.serve()
-        client.cancel()
-        self?.exchanges[id] = nil
-      }
-      exchanges[id] = (client, task)
+      exchanges[id] = (
+        client,
+        Task { [weak self] in
+          await exchange.serve()
+          client.cancel()
+          self?.exchanges[id] = nil
+        }
+      )
     }
 
-    private func startTunnel(
-      _ client: NWConnection, target: PhoneRelayTarget
-    ) {
+    private func startTunnel(_ client: NWConnection, target: PhoneRelayTarget) {
       let id = ObjectIdentifier(client)
       let tunnel = PhoneRelayTunnel(
         client: client, target: target,
@@ -271,16 +268,13 @@
       tunnels[id] = tunnel
       tunnel.start()
     }
-  }
 
-  extension MacPhoneRelay {
     private func publish(_ provisional: PhoneRelayLink, port: UInt16) throws {
       let host = try interface.map { try Self.pairingHost(on: $0.name) } ?? provisional.host
       guard link?.host != host || link?.port != port else { return }
       link = try PhoneRelayLink(
-        serverURL: provisional.serverURL, host: host, port: port,
-        key: provisional.key, sharesAccount: provisional.sharesAccount,
-        nearbyID: provisional.nearbyID)
+        serverURL: provisional.serverURL, host: host, port: port, key: provisional.key,
+        sharesAccount: provisional.sharesAccount, nearbyID: provisional.nearbyID)
       isStarting = false
       deadline?.cancel()
       deadline = nil
@@ -290,8 +284,8 @@
       let addresses = [kSCEntNetIPv4, kSCEntNetIPv6].flatMap { family -> [String] in
         let key = SCDynamicStoreKeyCreateNetworkInterfaceEntity(
           nil, kSCDynamicStoreDomainState, interface as CFString, family)
-        let state = SCDynamicStoreCopyValue(nil, key) as? [String: Any]
-        return state?["Addresses"] as? [String] ?? []
+        return (SCDynamicStoreCopyValue(nil, key) as? [String: Any])?["Addresses"] as? [String]
+          ?? []
       }
       if let address = PhoneRelayLink.preferredLANAddress(in: addresses) { return address }
       guard let name = SCDynamicStoreCopyLocalHostName(nil) as String? else {
@@ -329,9 +323,7 @@
     let gateway: PhoneRelayGateway?
     private let gatewayPolicy: (String) throws -> PhoneRelayGateway?
 
-    func gatewayIsCurrent() throws -> Bool {
-      try gatewayPolicy(origin) == gateway
-    }
+    func gatewayIsCurrent() throws -> Bool { try gatewayPolicy(origin) == gateway }
 
     func connection() -> NWConnection {
       if let gateway { return NWConnection(to: gateway.endpoint, using: .tls) }
@@ -341,8 +333,9 @@
 
     init(
       _ url: URL, loopback: Bool = false,
-      gatewayPolicy: @escaping (String) throws -> PhoneRelayGateway? = PhoneRelayGateway.managed(
-        for:)
+      gatewayPolicy: @escaping (String) throws -> PhoneRelayGateway? = {
+        try PhoneRelayGateway.managed(for: $0)
+      }
     ) throws {
       guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
         parts.scheme?.lowercased() == "https", parts.user == nil, parts.password == nil,
@@ -365,10 +358,8 @@
     func permits(head: Data) -> Bool {
       guard let text = String(data: head, encoding: .ascii) else { return false }
       let lines = text.components(separatedBy: "\r\n")
-      guard let line = lines.first else { return false }
-      let request = line.components(separatedBy: " ")
-      guard request.count == 3, request[0] == "CONNECT", request[1].lowercased() == authority,
-        request[2] == "HTTP/1.1"
+      guard let request = lines.first?.components(separatedBy: " "), request.count == 3,
+        request[0] == "CONNECT", request[1].lowercased() == authority, request[2] == "HTTP/1.1"
       else { return false }
       var hasHost = false
       for field in lines.dropFirst() {
@@ -377,17 +368,14 @@
         let value = field[field.index(after: colon)...]
         guard
           name.utf8.allSatisfy({
-            (65...90).contains($0) || (97...122).contains($0)
-              || (48...57).contains($0) || "!#$%&'*+-.^_\u{60}|~".utf8.contains($0)
-          }),
-          value.utf8.allSatisfy({ $0 == 9 || (32...126).contains($0) })
+            (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0)
+              || "!#$%&'*+-.^_\u{60}|~".utf8.contains($0)
+          }), value.utf8.allSatisfy({ $0 == 9 || (32...126).contains($0) })
         else { return false }
         switch name.lowercased() {
         case "host":
           guard !hasHost, value.trimmingCharacters(in: .whitespaces).lowercased() == authority
-          else {
-            return false
-          }
+          else { return false }
           hasHost = true
         case "content-length", "transfer-encoding", "proxy-authorization", "authorization":
           return false
@@ -400,7 +388,6 @@
 
   // MARK: - PhoneRelayClientHello
 
-  /// Checks the TLS server name before the Mac forwards bytes to a potentially shared HTTPS address.
   enum PhoneRelayClientHello {
     enum Result: Equatable {
       case readThrough(Int)
@@ -414,7 +401,7 @@
       // A normal ClientHello spans one or two records. Bound both storage and parsing work.
       for _ in 0..<32 {
         guard bytes.count >= offset + 5 else { return .readThrough(offset + 5) }
-        let length = Int(bytes[offset + 3]) * 256 + Int(bytes[offset + 4])
+        let length = readBigEndianUInt(bytes[(offset + 3)..<(offset + 5)])
         guard bytes[offset] == 22, bytes[offset + 1] == 3, bytes[offset + 2] <= 3,
           (1...16_384).contains(length), handshake.count + length <= 65_535
         else { return .denied }
@@ -424,7 +411,7 @@
         offset = end
         guard handshake.first == 1 else { return .denied }
         if handshake.count < 4 { continue }
-        let size = 4 + Int(handshake[1]) * 65_536 + Int(handshake[2]) * 256 + Int(handshake[3])
+        let size = 4 + readBigEndianUInt(handshake[1..<4])
         guard size <= 65_535, handshake.count <= size else { return .denied }
         if handshake.count == size {
           return matches(handshake.dropFirst(4), hostname: hostname) ? .allowed : .denied
@@ -441,8 +428,7 @@
       else { return false }
       var found = false
       while !extensions.isEmpty {
-        guard let type = number(&extensions, width: 2),
-          var value = vector(&extensions, width: 2)
+        guard let type = number(&extensions, width: 2), var value = vector(&extensions, width: 2)
         else { return false }
         if type == 0 {
           guard !found, var names = vector(&value, width: 2), value.isEmpty,
@@ -457,31 +443,24 @@
 
     private static func number(_ bytes: inout ArraySlice<UInt8>, width: Int) -> Int? {
       guard bytes.count >= width else { return nil }
-      let value = bytes.prefix(width).reduce(0) { $0 * 256 + Int($1) }
-      bytes = bytes.dropFirst(width)
-      return value
+      defer { bytes = bytes.dropFirst(width) }
+      return readBigEndianUInt(bytes.prefix(width))
     }
 
     private static func vector(_ bytes: inout ArraySlice<UInt8>, width: Int) -> ArraySlice<UInt8>? {
       guard let size = number(&bytes, width: width), bytes.count >= size else { return nil }
-      let value = bytes.prefix(size)
-      bytes = bytes.dropFirst(size)
-      return value
+      defer { bytes = bytes.dropFirst(size) }
+      return bytes.prefix(size)
     }
   }
 
   // MARK: - PhoneRelayGateway
 
-  /// The organization's HTTPS proxy for a particular paired server.
   struct PhoneRelayGateway: Equatable {
     static let preference = "phoneRelayHTTPSProxies"
     let endpoint: NWEndpoint
 
-    static func managed(for origin: String) throws -> Self? {
-      try managed(for: origin, defaults: .standard)
-    }
-
-    static func managed(for origin: String, defaults: UserDefaults) throws -> Self? {
+    static func managed(for origin: String, defaults: UserDefaults = .standard) throws -> Self? {
       guard defaults.objectIsForced(forKey: preference) else { return nil }
       return try configured(for: origin, entries: defaults.object(forKey: preference))
     }
@@ -499,33 +478,14 @@
       return Self(endpoint: .hostPort(host: .init(host), port: port))
     }
 
-    /// The caller supplies the already validated authority, never headers from the phone.
     static func open(_ connection: NWConnection, authority: String) async throws {
-      let request = Data("CONNECT \(authority) HTTP/1.1\r\nHost: \(authority)\r\n\r\n".utf8)
-      try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
-        connection.send(
-          content: request,
-          completion: .contentProcessed { error in
-            if let error { done.resume(throwing: error) } else { done.resume() }
-          })
-      }
+      try await connection.sendAsync(
+        Data("CONNECT \(authority) HTTP/1.1\r\nHost: \(authority)\r\n\r\n".utf8))
       var head = Data()
       while head.count < 8192 {
-        let remaining = 8192 - head.count
-        let part: Data = try await withCheckedThrowingContinuation { done in
-          connection.receive(
-            minimumIncompleteLength: 1, maximumLength: remaining,
-            completion: { data, _, _, error in
-              if let error {
-                done.resume(throwing: error)
-              } else if let data, !data.isEmpty {
-                done.resume(returning: data)
-              } else {
-                done.resume(throwing: RelayError.gatewayDenied)
-              }
-            })
-        }
-        head.append(part)
+        head.append(
+          try await connection.receiveChunk(
+            maximumLength: 8192 - head.count, onEOF: RelayError.gatewayDenied))
         if let end = head.range(of: Data("\r\n\r\n".utf8)) {
           guard end.upperBound == head.endIndex, accepts(head[..<end.lowerBound]) else {
             throw RelayError.gatewayDenied
@@ -537,8 +497,7 @@
     }
 
     static func accepts(_ head: Data) -> Bool {
-      guard let response = String(data: head, encoding: .ascii),
-        let line = response.components(separatedBy: "\r\n").first
+      guard let line = String(data: head, encoding: .ascii)?.components(separatedBy: "\r\n").first
       else { return false }
       let fields = line.split(separator: " ", maxSplits: 2)
       return fields.count >= 2 && ["HTTP/1.0", "HTTP/1.1"].contains(fields[0]) && fields[1] == "200"
@@ -547,7 +506,6 @@
 
   // MARK: - PhoneRelayTunnel
 
-  /// One authenticated CONNECT session. Network.framework applies backpressure in each direction.
   @MainActor final class PhoneRelayTunnel {
     private static let queue = DispatchQueue(label: "ai.omnigent.phone-relay", qos: .utility)
     private static let maxHead = 8192
@@ -575,8 +533,7 @@
 
     func start() {
       deadline = Task { [weak self] in
-        do { try await Task.sleep(for: .seconds(10)) } catch { return }
-        guard let self else { return }
+        guard (try? await Task.sleep(for: .seconds(10))) != nil, let self else { return }
         if upstream != nil, !sentConnectResponse { onRoute(connectionError) }
         stop()
       }
@@ -600,36 +557,47 @@
       onStop()
     }
 
-    private func readHead() {
-      let remaining = Self.maxHead - head.count
-      client.receive(
-        minimumIncompleteLength: 1, maximumLength: remaining,
-        completion: { [weak self] data, _, eof, error in
-          Task { @MainActor in
-            guard let self, !self.stopped else { return }
-            guard error == nil, let data, !data.isEmpty else {
-              self.stop()
-              return
-            }
-            let searchStart = max(0, self.head.count - 3)
-            self.head.append(data)
-            if let separator = self.head.range(
-              of: Data("\r\n\r\n".utf8), in: searchStart..<self.head.count)
-            {
-              guard self.target.permits(head: self.head[..<separator.lowerBound]) else {
-                self.reject("403 Forbidden")
-                return
-              }
-              let earlyBytes = Data(self.head[separator.upperBound...])
-              self.head = Data()
-              self.connect(earlyBytes, eof: eof)
-            } else if self.head.count == Self.maxHead || eof {
-              self.reject("400 Bad Request")
-            } else {
-              self.readHead()
-            }
+    private var connectionError: RelayError {
+      target.gateway == nil ? .serverUnreachable : .gatewayDenied
+    }
+
+    private func receiveClient(
+      min: Int, max: Int,
+      onData: @escaping @Sendable @MainActor (PhoneRelayTunnel, Data, Bool) -> Void
+    ) {
+      client.receive(minimumIncompleteLength: min, maximumLength: max) {
+        [weak self] data, _, eof, error in
+        Task { @MainActor in
+          guard let self, !self.stopped else { return }
+          guard error == nil, let data, !data.isEmpty else {
+            self.stop()
+            return
           }
-        })
+          onData(self, data, eof)
+        }
+      }
+    }
+
+    private func readHead() {
+      receiveClient(min: 1, max: Self.maxHead - head.count) { tunnel, data, eof in
+        let searchStart = max(0, tunnel.head.count - 3)
+        tunnel.head.append(data)
+        if let separator = tunnel.head.range(
+          of: Data("\r\n\r\n".utf8), in: searchStart..<tunnel.head.count)
+        {
+          guard tunnel.target.permits(head: tunnel.head[..<separator.lowerBound]) else {
+            tunnel.reject("403 Forbidden")
+            return
+          }
+          let earlyBytes = Data(tunnel.head[separator.upperBound...])
+          tunnel.head = Data()
+          tunnel.connect(earlyBytes, eof: eof)
+        } else if tunnel.head.count == Self.maxHead || eof {
+          tunnel.reject("400 Bad Request")
+        } else {
+          tunnel.readHead()
+        }
+      }
     }
 
     private func reject(_ status: String) {
@@ -649,30 +617,19 @@
       remote.stateUpdateHandler = { [weak self, weak remote] state in
         Task { @MainActor in
           guard let self, let remote, self.upstream === remote, !self.stopped else { return }
-          await self.upstreamChanged(state, remote: remote, earlyBytes: earlyBytes, eof: eof)
+          switch state {
+          case .ready: await self.acceptUpstream(remote, earlyBytes: earlyBytes, eof: eof)
+          case .waiting:
+            // Network.framework can resume a pending connection within the handshake deadline.
+            if self.deadline == nil { self.stop() }
+          case .failed:
+            self.onRoute(self.connectionError)
+            if self.sentConnectResponse { self.stop() } else { self.reject("502 Bad Gateway") }
+          default: break
+          }
         }
       }
       remote.start(queue: Self.queue)
-    }
-
-    private func upstreamChanged(
-      _ state: NWConnection.State, remote: NWConnection, earlyBytes: Data, eof: Bool
-    ) async {
-      switch state {
-      case .ready:
-        await self.acceptUpstream(remote, earlyBytes: earlyBytes, eof: eof)
-      case .waiting:
-        // Network.framework can resume a pending connection within the handshake deadline.
-        if self.deadline == nil { self.stop() }
-      case .failed:
-        self.onRoute(connectionError)
-        if self.sentConnectResponse { self.stop() } else { self.reject("502 Bad Gateway") }
-      default: break
-      }
-    }
-
-    private var connectionError: RelayError {
-      target.gateway == nil ? .serverUnreachable : .gatewayDenied
     }
 
     private func acceptUpstream(_ remote: NWConnection, earlyBytes: Data, eof: Bool) async {
@@ -689,10 +646,6 @@
         return
       }
       onRoute(nil)
-      beginForwarding(remote, earlyBytes: earlyBytes, eof: eof)
-    }
-
-    private func beginForwarding(_ remote: NWConnection, earlyBytes: Data, eof: Bool) {
       sentConnectResponse = true
       client.send(
         content: Data("HTTP/1.1 200 Connection Established\r\n\r\n".utf8),
@@ -710,28 +663,17 @@
 
     private func verifyServerName(_ bytes: Data, eof: Bool, remote: NWConnection) {
       switch PhoneRelayClientHello.inspect(bytes, hostname: target.hostname) {
-      case .denied:
-        stop()
-      case .allowed:
-        startCopying(bytes, eof: eof, remote: remote)
+      case .denied: stop()
+      case .allowed: startCopying(bytes, eof: eof, remote: remote)
       case .readThrough(let count):
         guard !eof else {
           stop()
           return
         }
         let remaining = count - bytes.count
-        client.receive(
-          minimumIncompleteLength: remaining, maximumLength: remaining,
-          completion: { [weak self] more, _, ended, error in
-            Task { @MainActor in
-              guard let self, !self.stopped else { return }
-              guard error == nil, let more, !more.isEmpty else {
-                self.stop()
-                return
-              }
-              self.verifyServerName(bytes + more, eof: ended, remote: remote)
-            }
-          })
+        receiveClient(min: remaining, max: remaining) { tunnel, more, ended in
+          tunnel.verifyServerName(bytes + more, eof: ended, remote: remote)
+        }
       }
     }
 

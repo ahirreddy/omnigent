@@ -8,9 +8,7 @@ public import OmnigentCoreFFI
 import VideoToolbox
 import os
 
-/// Feeds access units to an `AVSampleBufferDisplayLayer`, which decodes H.264 in hardware on
-/// macOS and iOS. Deltas wait for a keyframe; a decode failure, a flush the system requires (iOS
-/// background) or a format change flushes the layer and asks for a new keyframe.
+/// Feeds access units to an `AVSampleBufferDisplayLayer`.
 public final class RemoteVideoRenderer {
   /// The layer to show; size and position it over the content rect.
   public let layer = AVSampleBufferDisplayLayer()
@@ -18,9 +16,7 @@ public final class RemoteVideoRenderer {
   public var requestKeyframe: (KeyframeReason) -> Void = { _ in }
   /// The decoded picture size changed (a new format), in video pixels.
   public var videoSizeChanged: (CGSize) -> Void = { _ in }
-  /// The display layer accepted a keyframe, including after switching back from JPEG.
   var keyframeEnqueued: () -> Void = {}
-  /// A decoded Chrome picture (nil when hidden) and whether its CSS dimensions changed.
   var showPicture: (CGImage?, Bool) -> Void = { _, _ in }
   /// The coded picture size of the current format, in video pixels.
   public private(set) var videoSize: CGSize?
@@ -103,14 +99,13 @@ public final class RemoteVideoRenderer {
     }
   }
 
-  /// The colour along the top edge of the picture on screen, or `nil` for a busy edge or no picture.
+  /// The colour along the top edge of the picture on screen.
   public func sampleTopEdge() -> RemoteEdgeColor? {
     guard let buffer = layer.sampleBufferRenderer.displayedPixelBuffer() else { return nil }
     return RemoteEdgeColor.sample(buffer)
   }
 
-  /// Drops the shown picture and waits for the next keyframe (for example after the tab was
-  /// hidden), asking for one.
+  /// Drops the shown picture and waits for the next keyframe, asking for one.
   public func reset() {
     layer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
     awaitKeyframe(.flush)
@@ -123,7 +118,6 @@ public final class RemoteVideoRenderer {
       needsFlush: renderer.requiresFlushToResumeDecoding)
   }
 
-  /// A failed decoder is reported and restarted; a required flush only asks for a new keyframe.
   func recover(failed: Bool, error: (any Error)?, needsFlush: Bool) {
     let renderer = layer.sampleBufferRenderer
     if failed {
@@ -160,9 +154,7 @@ public final class RemoteVideoRenderer {
   }
 }
 
-/// The colour along the top edge of the page, for tinting the status bar area and the address
-/// pill as Safari does with a page's theme colour. Sampled from the decoded video on the client,
-/// so it needs nothing from the host.
+/// The colour along the top edge of the page.
 nonisolated public struct RemoteEdgeColor: Hashable, Sendable {
   /// sRGB components, 0–1.
   public var red: Double
@@ -178,8 +170,7 @@ nonisolated public struct RemoteEdgeColor: Hashable, Sendable {
     self.blue = blue
   }
 
-  /// Relative luminance (Rec. 709 weights on the encoded values, close enough to pick a text
-  /// colour).
+  /// Relative luminance.
   public var luminance: Double { 0.2126 * red + 0.7152 * green + 0.0722 * blue }
 
   /// Whether light text reads better on it.
@@ -219,7 +210,6 @@ nonisolated public struct RemoteEdgeColor: Hashable, Sendable {
     return dominant(samples)
   }
 
-  /// The mean of `samples` when at least 85% of them are within 6% of it.
   static func dominant(_ samples: [Self]) -> Self? {
     guard !samples.isEmpty else { return nil }
     let count = Double(samples.count)
@@ -262,7 +252,6 @@ nonisolated public struct RemoteEdgeColor: Hashable, Sendable {
       }
     }
 
-    /// YCbCr (0–1 code values) to sRGB-encoded RGB.
     static func convert(
       luma: Double, blueChroma: Double, redChroma: Double, fullRange: Bool, bt601: Bool
     ) -> RemoteEdgeColor {
@@ -278,7 +267,6 @@ nonisolated public struct RemoteEdgeColor: Hashable, Sendable {
       return RemoteEdgeColor(red: clamp(red), green: clamp(green), blue: clamp(blue))
     }
 
-    /// `count` bytes at a byte column and row of a plane, as 0–1 values; empty outside it.
     private func bytes(_ buffer: CVPixelBuffer, plane: Int?, column: Int, row: Int, count: Int)
       -> [Double]
     {
@@ -307,11 +295,8 @@ nonisolated public struct RemoteEdgeColor: Hashable, Sendable {
 
 /// Why a frame could not be handed to the decoder.
 nonisolated public enum RemoteVideoError: Error, Hashable, Sendable, CustomStringConvertible {
-  /// CoreMedia rejected the SPS/PPS.
   case badParameterSets(String)
-  /// The access unit could not be wrapped in a sample buffer.
   case sampleBufferFailed(String)
-  /// A delta arrived before any keyframe.
   case noFormat
 
   /// A readable message.
@@ -324,8 +309,7 @@ nonisolated public enum RemoteVideoError: Error, Hashable, Sendable, CustomStrin
   }
 }
 
-/// CoreMedia wrapping for the stream the core delivers: a format description from SPS/PPS, and
-/// one `CMSampleBuffer` per AVCC access unit, marked to display immediately.
+/// CoreMedia wrapping for the stream the core delivers.
 nonisolated public enum H264SampleBuffers {
   /// The format description for a keyframe's parameter sets (4-byte NAL lengths).
   public static func formatDescription(_ parameterSets: H264ParameterSets) throws(RemoteVideoError)
@@ -368,9 +352,7 @@ nonisolated public enum H264SampleBuffers {
   }
 }
 
-/// Whether VideoToolbox decodes a format in hardware, read from a probe session that requires
-/// the hardware decoder (`kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder`).
-/// `AVSampleBufferDisplayLayer` picks the same decoder for the same format.
+/// Whether VideoToolbox decodes a format in hardware.
 nonisolated public struct HardwareDecodeReport: Hashable, Sendable, CustomStringConvertible {
   /// `VTIsHardwareDecodeSupported` for H.264.
   public var codecSupported: Bool
@@ -412,14 +394,12 @@ nonisolated public struct HardwareDecodeReport: Hashable, Sendable, CustomString
   }
 }
 
-/// Keep a decoded picture and its input coordinate space together across resizes.
 nonisolated struct ChromePicture: Sendable {
   let image: CGImage
   let viewport: RemoteViewport
 
   enum DecodeError: Error { case invalidImage, excessiveDimensions }
 
-  /// Decode off the main actor. Chrome can briefly send an old image under a new page size.
   @concurrent
   static func decode(_ frame: ChromeBrowserFrame) async throws -> Self? {
     let data = frame.jpeg as CFData

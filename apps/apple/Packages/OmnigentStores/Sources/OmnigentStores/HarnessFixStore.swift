@@ -5,32 +5,19 @@ import os
 
 /// Where fixing a harness stands, as the web's `HarnessFixDialog` phases.
 public enum HarnessFixPhase: Equatable, Sendable {
-  /// Nothing running.
   case idle
-  /// Asking before signing the host out of `account` to switch accounts.
   case confirmSwitch(account: String?)
-  /// Signing out, updating or starting a sign-in.
   case working(String)
-  /// Waiting for the user to enter `login`'s code at its link.
   case deviceCode(HarnessLoginStart)
-  /// Another sign-in is in progress on the host; waiting for it.
   case waitingForOtherSignIn
-  /// Run `command` on the host, then Check Again. `stillNotReady` after a check that failed.
   case runCommand(String, stillNotReady: Bool)
-  /// Run the managed gateway setup on the host, then refresh its reported state.
   case managedGateway(stillNotReady: Bool)
-  /// Updated, but the harness still needs sign-in: continue with the setup sheet.
   case needsSetup(String)
-  /// Failed; nothing changed on the host.
   case failed(String)
-  /// Done, with what changed.
   case done(String)
 }
 
-/// Fixes one harness on one host beyond first setup: switching accounts, Codex's device
-/// sign-in, updating an outdated harness and checking again after a command run on the host.
-/// Each successful step applies the host's reported readiness to the ``HarnessSetupStore``.
-/// Writes are never retried; a closed sheet cancels a pending sign-in.
+/// Fixes one harness on one host beyond first setup.
 @Observable
 public final class HarnessFixStore {
   /// The flow's phase.
@@ -53,8 +40,7 @@ public final class HarnessFixStore {
     self.pollInterval = pollInterval
   }
 
-  /// Starts fixing `harness` on `hostID` in `mode`. Switching asks first; Update installs the
-  /// latest version; Reconfigure runs Codex's device sign-in when the host supports it.
+  /// Starts fixing `harness` on `hostID` in `mode`.
   public func begin(_ mode: HarnessFixMode, detail: HarnessDetail, hostID: String) async {
     cancel()
     switch mode {
@@ -63,13 +49,21 @@ public final class HarnessFixStore {
     case .update, .install:
       await install(detail: detail, hostID: hostID, updating: mode == .update)
     case .reconfigure:
-      if detail.supportsDeviceLogin {
-        await startDeviceLogin(detail: detail, hostID: hostID)
-      } else if let command = detail.personalLoginCommand {
-        phase = .runCommand(command, stillNotReady: false)
-      } else {
-        phase = .needsSetup("Set up \(detail.name) on \(detail.hostName).")
-      }
+      await beginSignIn(
+        detail: detail, hostID: hostID, command: detail.personalLoginCommand,
+        fallback: "Set up \(detail.name) on \(detail.hostName).")
+    }
+  }
+
+  private func beginSignIn(
+    detail: HarnessDetail, hostID: String, command: String?, fallback: String
+  ) async {
+    if detail.supportsDeviceLogin {
+      await startDeviceLogin(detail: detail, hostID: hostID)
+    } else if let command {
+      phase = .runCommand(command, stillNotReady: false)
+    } else {
+      phase = .needsSetup(fallback)
     }
   }
 
@@ -79,35 +73,24 @@ public final class HarnessFixStore {
     phase = .managedGateway(stillNotReady: false)
   }
 
-  /// Signs the host out, then signs in again: Codex with a device code, others with a command
-  /// to run on the host. `email` picks Claude's account.
+  /// Signs the host out, then signs in again.
   public func confirmSwitch(detail: HarnessDetail, hostID: String, email: String?) async {
-    let id = nextRun()
-    phase = .working("Signing out of \(detail.name) on \(detail.hostName)\u{2026}")
-    do {
+    await runStep("Signing out of \(detail.name) on \(detail.hostName)\u{2026}") { id in
       let snapshot = try await core.signOutHarness(hostId: hostID, harness: detail.harness)
       guard id == run else { return }
       setup.apply(snapshot, hostID: hostID)
-      if detail.supportsDeviceLogin {
-        await startDeviceLogin(detail: detail, hostID: hostID)
-      } else if let catalog = setup.catalog.value,
-        let command = harnessPersonalLoginCommand(
-          catalog: catalog, harness: detail.harness, email: email)
-      {
-        phase = .runCommand(command, stillNotReady: false)
-      } else {
-        phase = .needsSetup("Sign in to \(detail.name) on \(detail.hostName).")
+      let command = setup.catalog.value.flatMap {
+        harnessPersonalLoginCommand(catalog: $0, harness: detail.harness, email: email)
       }
-    } catch {
-      fail(error, run: id)
+      await beginSignIn(
+        detail: detail, hostID: hostID, command: command,
+        fallback: "Sign in to \(detail.name) on \(detail.hostName).")
     }
   }
 
   /// Starts Codex's device sign-in and polls it until it finishes.
   public func startDeviceLogin(detail: HarnessDetail, hostID: String) async {
-    let id = nextRun()
-    phase = .working("Starting sign-in on \(detail.hostName)\u{2026}")
-    do {
+    await runStep("Starting sign-in on \(detail.hostName)\u{2026}") { id in
       let outcome = try await core.startHarnessLogin(hostId: hostID, harness: detail.harness)
       let loginID: String
       switch outcome {
@@ -126,18 +109,15 @@ public final class HarnessFixStore {
       poll = Task { [weak self] in
         await self?.pollLogin(loginID, detail: detail, hostID: hostID, run: id)
       }
-    } catch {
-      fail(error, run: id)
     }
   }
 
   /// Asks the host to check the harness again after a command run there.
   public func checkAgain(detail: HarnessDetail, hostID: String) async {
     guard !isChecking else { return }
-    let id = run
     isChecking = true
     defer { isChecking = false }
-    do {
+    await runStep { id in
       let snapshot = try await core.refreshHarnesses(hostId: hostID)
       guard id == run else { return }
       setup.apply(snapshot, hostID: hostID)
@@ -148,15 +128,13 @@ public final class HarnessFixStore {
       } else if case .managedGateway = phase {
         phase = .managedGateway(stillNotReady: true)
       }
-    } catch {
-      fail(error, run: id)
     }
   }
 
   /// Reads `harness`'s startup command on `hostID` once.
   public func loadStartup(harness: String, hostID: String, hostName: String) async {
     let key = "\(hostID)/\(harness)"
-    if startup[key] != nil { return }
+    guard startup[key] == nil else { return }
     await loadEntry(on: self, \.startup, for: key) {
       try await core.harnessStartup(hostId: hostID, harness: harness, hostName: hostName)
     }
@@ -175,12 +153,11 @@ public final class HarnessFixStore {
   }
 
   private func install(detail: HarnessDetail, hostID: String, updating: Bool) async {
-    let id = nextRun()
-    phase = .working(
+    let working =
       updating
-        ? "Updating \(detail.name) to the latest version on \(detail.hostName)\u{2026}"
-        : "Installing \(detail.name) on \(detail.hostName)\u{2026}")
-    do {
+      ? "Updating \(detail.name) to the latest version on \(detail.hostName)\u{2026}"
+      : "Installing \(detail.name) on \(detail.hostName)\u{2026}"
+    await runStep(working) { id in
       let outcome = try await core.installHarnessReporting(hostId: hostID, harness: detail.harness)
       guard id == run else { return }
       setup.apply(outcome.snapshot, hostID: hostID)
@@ -192,9 +169,13 @@ public final class HarnessFixStore {
           "\(detail.name) was \(updating ? "updated" : "installed") but still needs to be set up on \(detail.hostName)."
         )
       }
-    } catch {
-      fail(error, run: id)
     }
+  }
+
+  private func runStep(_ message: String? = nil, _ body: (Int) async throws -> Void) async {
+    let id = message == nil ? run : nextRun()
+    if let message { phase = .working(message) }
+    do { try await body(id) } catch { fail(error, run: id) }
   }
 
   private func pollLogin(_ loginID: String, detail: HarnessDetail, hostID: String, run id: Int)
@@ -272,7 +253,6 @@ public final class HarnessFixStore {
   private static let logger = Logger(subsystem: "ai.omnigent", category: "harness-fix")
 }
 
-/// A device sign-in the host is running for the flow, cancelled when the flow stops.
 private struct PendingLogin {
   let hostID: String
   let harness: String

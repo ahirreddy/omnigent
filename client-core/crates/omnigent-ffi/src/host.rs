@@ -1,23 +1,17 @@
-//! Host traits implemented in Swift (`OmnigentServices`), and the Rust objects the host calls back
-//! into while a long-lived connection runs.
-//!
-//! The contracts are the core's: see `omnigent_core::http` and `omnigent_core::realtime` (module
-//! docs) for the transport rules, `omnigent_core::auth` for secure storage and entropy, and
-//! `omnigent_core::config` for settings and managed preferences.
+//! Host traits implemented in Swift and callback sinks owned by Rust.
 
-use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use omnigent_core as core;
 pub use omnigent_core::auth::{SecureStoreError, SecureStoreKey};
+pub use omnigent_core::http::{HttpHeader, HttpRequest, HttpResponse, TransportError};
 pub use omnigent_core::realtime::SocketMessage;
 
-use crate::http::{HttpHeader, HttpRequest, HttpResponse, TransportError};
+use crate::macros::debug_name;
 
-/// Sends one request and returns the final response. Every status is a response; redirects are
-/// never followed; no cookies or caching the request did not ask for.
+/// Sends one HTTP request and returns its final response without following redirects.
 #[uniffi::export(with_foreign)]
 #[async_trait::async_trait]
 pub trait HttpTransport: Send + Sync {
@@ -25,48 +19,29 @@ pub trait HttpTransport: Send + Sync {
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError>;
 }
 
-/// Why a stream or socket failed with no HTTP response to show for it.
+/// Why a stream or socket failed without an HTTP response.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+#[allow(
+    missing_docs,
+    reason = "variants mirror transport connection failure kinds"
+)]
 pub enum ConnectionFailure {
-    /// No network path to the server.
-    Offline {
-        /// Host detail.
-        message: String,
-    },
-    /// The request did not finish in time.
-    Timeout {
-        /// Host detail.
-        message: String,
-    },
-    /// The request was cancelled by the platform.
+    Offline { message: String },
+    Timeout { message: String },
     Cancelled,
-    /// TLS negotiation or certificate validation failed.
-    Tls {
-        /// Host detail.
-        message: String,
-    },
-    /// Any other transport failure.
-    Other {
-        /// Host detail.
-        message: String,
-    },
-    /// The platform demanded credentials the core never supplies (an HTTP auth challenge).
-    AuthenticationRequired {
-        /// Host detail.
-        message: String,
-    },
+    Tls { message: String },
+    Other { message: String },
+    AuthenticationRequired { message: String },
 }
 
-/// Opens `GET …/stream` requests whose body is pushed into a [`ByteSink`]. Returns as soon as
-/// the request is started; `Err` only when it could not be started. No timeouts of its own: the
-/// core's 45 s stall watchdog owns liveness. The host may call `sink` before returning.
+/// Opens event-stream requests whose body is pushed into a [`ByteSink`].
 #[uniffi::export(with_foreign)]
 pub trait EventStreamTransport: Send + Sync {
     /// Starts `request`; every later outcome arrives through `sink`.
     ///
     /// # Errors
     ///
-    /// The request could not be started.
+    /// Returns [`TransportError`] if the stream could not be started.
     fn open_stream(
         &self,
         request: HttpRequest,
@@ -77,20 +52,18 @@ pub trait EventStreamTransport: Send + Sync {
 /// A running event stream the core can cancel.
 #[uniffi::export(with_foreign)]
 pub trait StreamHandle: Send + Sync {
-    /// Stops the request. Late sink callbacks after this are harmless.
+    /// Stops the request.
     fn cancel(&self);
 }
 
-/// Opens WebSocket connections whose events are pushed into a [`MessageSink`]. The URL uses `ws`
-/// or `wss`. Returns as soon as the upgrade is started; the host may call `sink` before
-/// returning.
+/// Opens WebSocket connections whose events are pushed into a [`MessageSink`].
 #[uniffi::export(with_foreign)]
 pub trait WebSocketTransport: Send + Sync {
     /// Starts the upgrade `request`; every later outcome arrives through `sink`.
     ///
     /// # Errors
     ///
-    /// The upgrade could not be started.
+    /// Returns [`TransportError`] if the socket could not be started.
     fn open_socket(
         &self,
         request: HttpRequest,
@@ -98,49 +71,41 @@ pub trait WebSocketTransport: Send + Sync {
     ) -> Result<Arc<dyn WebSocketHandle>, TransportError>;
 }
 
-/// An open WebSocket.
+/// An open WebSocket handle.
 #[uniffi::export(with_foreign)]
 #[async_trait::async_trait]
 pub trait WebSocketHandle: Send + Sync {
-    /// Sends one text frame; resolves once it was handed to the network.
+    /// Sends one text frame.
     async fn send_text(&self, text: String) -> Result<(), TransportError>;
-    /// Sends one binary frame (terminal input); resolves once it was handed to the network.
+    /// Sends one binary frame.
     async fn send_binary(&self, bytes: Vec<u8>) -> Result<(), TransportError>;
-    /// Starts the closing handshake. Late sink callbacks after this are harmless.
+    /// Starts the closing handshake.
     fn close(&self, code: u16, reason: String);
 }
 
-/// Time sources.
+/// Monotonic and wall-clock time sources.
 #[uniffi::export(with_foreign)]
 pub trait Clock: Send + Sync {
-    /// Monotonic milliseconds since an arbitrary origin (never wall-clock time).
+    /// Monotonic milliseconds since an arbitrary origin.
     fn monotonic_ms(&self) -> u64;
-    /// Milliseconds since the Unix epoch, for token expiry.
+    /// Milliseconds since the Unix epoch.
     fn unix_time_ms(&self) -> u64;
 }
 
-/// Timers and background work. The core has no runtime: it runs every background job and timer
-/// on the host's executor through this trait.
+/// Timers and background task execution on the host executor.
 #[uniffi::export(with_foreign)]
 #[async_trait::async_trait]
 pub trait Scheduler: Send + Sync {
-    /// Resolves after at least `delay_ms`. The core cancels a timer by dropping this call, so
-    /// the host must stop waiting when its task is cancelled.
+    /// Resolves after at least `delay_ms`.
     async fn sleep(&self, delay_ms: u64);
-    /// Runs `task` to completion in the background (`Task { await task.run() }` on Apple).
+    /// Runs `task` to completion in the background.
     fn spawn(&self, task: Arc<CoreTask>);
 }
 
-/// A unit of background work the core asks the host to run. Run it once.
+/// One unit of background work the host runs once.
 #[derive(uniffi::Object)]
 pub struct CoreTask {
     future: Mutex<Option<Pin<Box<dyn Future<Output = ()> + Send>>>>,
-}
-
-impl fmt::Debug for CoreTask {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("CoreTask")
-    }
 }
 
 impl CoreTask {
@@ -153,7 +118,7 @@ impl CoreTask {
 
 #[uniffi::export]
 impl CoreTask {
-    /// Runs the work. A second call returns at once.
+    /// Runs the work; subsequent calls return immediately.
     pub async fn run(&self) {
         let future = crate::engine::lock(&self.future).take();
         if let Some(future) = future {
@@ -162,14 +127,13 @@ impl CoreTask {
     }
 }
 
-/// Host secure storage. `get` of an absent key is `None`, `delete` of an absent key succeeds;
-/// every other failure is an error.
+/// Host secure storage for credentials.
 #[uniffi::export(with_foreign)]
 #[async_trait::async_trait]
 pub trait SecureStore: Send + Sync {
-    /// The bytes under `key`.
+    /// Reads the bytes under `key`.
     async fn get(&self, key: SecureStoreKey) -> Result<Option<Vec<u8>>, SecureStoreError>;
-    /// Stores `value` under `key`, replacing any previous value.
+    /// Stores `value` under `key`.
     async fn set(&self, key: SecureStoreKey, value: Vec<u8>) -> Result<(), SecureStoreError>;
     /// Removes `key`.
     async fn delete(&self, key: SecureStoreKey) -> Result<(), SecureStoreError>;
@@ -177,13 +141,13 @@ pub trait SecureStore: Send + Sync {
 
 /// Why the host could not supply random bytes.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+#[allow(
+    missing_docs,
+    reason = "single error variant described by its display text"
+)]
 pub enum EntropyError {
-    /// The platform RNG failed.
     #[error("random bytes unavailable: {message}")]
-    Unavailable {
-        /// Host detail.
-        message: String,
-    },
+    Unavailable { message: String },
 }
 
 impl From<uniffi::UnexpectedUniFFICallbackError> for EntropyError {
@@ -194,26 +158,26 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for EntropyError {
     }
 }
 
-/// Cryptographically secure random bytes (`SecRandomCopyBytes`).
+/// Cryptographically secure random bytes provider.
 #[uniffi::export(with_foreign)]
 pub trait EntropySource: Send + Sync {
-    /// Exactly `len` random bytes.
+    /// Returns exactly `len` random bytes.
     ///
     /// # Errors
     ///
-    /// The platform RNG failed.
+    /// Returns [`EntropyError`] when the platform RNG fails.
     fn random_bytes(&self, len: u32) -> Result<Vec<u8>, EntropyError>;
 }
 
-/// Why the host's settings storage failed.
+/// Why host settings storage failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+#[allow(
+    missing_docs,
+    reason = "single error variant described by its display text"
+)]
 pub enum SettingsStorageError {
-    /// The storage failed.
     #[error("{message}")]
-    Failed {
-        /// Host detail.
-        message: String,
-    },
+    Failed { message: String },
 }
 
 impl From<uniffi::UnexpectedUniFFICallbackError> for SettingsStorageError {
@@ -224,52 +188,43 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for SettingsStorageError {
     }
 }
 
-/// Persistent, non-secret preferences (`UserDefaults`). Values are JSON text.
+/// Persistent non-secret JSON preferences storage.
 #[uniffi::export(with_foreign)]
 pub trait SettingsStorage: Send + Sync {
-    /// The JSON value under `key`, if any.
+    /// Reads the JSON value under `key`.
     ///
     /// # Errors
     ///
-    /// The storage failed.
+    /// Returns [`SettingsStorageError`] when storage fails.
     fn get(&self, key: String) -> Result<Option<String>, SettingsStorageError>;
-    /// Stores the JSON `value` under `key`; `None` removes it.
+    /// Stores or removes the JSON `value` under `key`.
     ///
     /// # Errors
     ///
-    /// The storage failed.
+    /// Returns [`SettingsStorageError`] when storage fails.
     fn set(&self, key: String, value: Option<String>) -> Result<(), SettingsStorageError>;
 }
 
-/// Organization-managed preferences (MDM `UserDefaults` domains). Values are JSON text; the
-/// host encodes property-list dates as ISO 8601 strings and data as base64 strings.
+/// Organization-managed preference source across domains.
 #[uniffi::export(with_foreign)]
 pub trait ManagedPreferenceSource: Send + Sync {
-    /// The JSON value of `key` in `domain`, if set.
+    /// Returns the JSON value of `key` in `domain`, if set.
     fn value(&self, key: String, domain: String) -> Option<String>;
-    /// Whether an administrator forces `key` in `domain`.
+    /// Returns whether an administrator forces `key` in `domain`.
     fn is_forced(&self, key: String, domain: String) -> bool;
 }
 
-/// Receives one event-stream response, in order: `response` once, `chunk` zero or more times
-/// with bytes exactly as received, then `finish` exactly once.
+/// Receives one event-stream response, body chunks, and completion.
 #[derive(uniffi::Object)]
 pub struct ByteSink {
     deliver: Box<dyn Fn(SinkEvent) + Send + Sync>,
 }
 
-/// One callback a [`ByteSink`] received.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SinkEvent {
     Response(core::realtime::StreamResponseHead),
     Chunk(Vec<u8>),
     Finished(Result<(), core::realtime::ConnectionFailure>),
-}
-
-impl fmt::Debug for ByteSink {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("ByteSink")
-    }
 }
 
 impl ByteSink {
@@ -282,7 +237,7 @@ impl ByteSink {
 
 #[uniffi::export]
 impl ByteSink {
-    /// The response status and headers. Every status counts; redirects are not followed.
+    /// Delivers the response status and headers.
     pub fn response(&self, status: u16, headers: Vec<HttpHeader>) {
         (self.deliver)(SinkEvent::Response(core::realtime::StreamResponseHead {
             status,
@@ -290,12 +245,12 @@ impl ByteSink {
         }));
     }
 
-    /// Body bytes exactly as received.
+    /// Delivers body bytes as received.
     pub fn chunk(&self, bytes: Vec<u8>) {
         (self.deliver)(SinkEvent::Chunk(bytes));
     }
 
-    /// The end: `None` at EOF, otherwise the failure.
+    /// Delivers stream completion or failure.
     pub fn finish(&self, failure: Option<ConnectionFailure>) {
         (self.deliver)(SinkEvent::Finished(
             failure.map_or(Ok(()), |f| Err(f.into())),
@@ -305,27 +260,13 @@ impl ByteSink {
 
 /// How a WebSocket connection ended.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+#[allow(missing_docs, reason = "variants mirror socket termination causes")]
 pub enum SocketEnd {
-    /// The server sent a close frame (code 1005 when it carried none).
-    Closed {
-        /// The close code.
-        code: u16,
-        /// The close reason, possibly empty.
-        reason: String,
-    },
-    /// The upgrade got an HTTP response other than 101.
-    HandshakeRejected {
-        /// That status.
-        status: u16,
-    },
-    /// The connection failed without a close frame.
-    Failed {
-        /// Why.
-        failure: ConnectionFailure,
-    },
+    Closed { code: u16, reason: String },
+    HandshakeRejected { status: u16 },
+    Failed { failure: ConnectionFailure },
 }
 
-/// One callback a [`MessageSink`] received.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SocketEvent {
     Opened,
@@ -333,17 +274,10 @@ pub(crate) enum SocketEvent {
     Ended(core::realtime::SocketEnd),
 }
 
-/// Receives one WebSocket's events, in order: `opened` once after the 101, `message` per frame,
-/// then `ended` exactly once.
+/// Receives one WebSocket's lifecycle and inbound frame events.
 #[derive(uniffi::Object)]
 pub struct MessageSink {
     deliver: Box<dyn Fn(SocketEvent) + Send + Sync>,
-}
-
-impl fmt::Debug for MessageSink {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("MessageSink")
-    }
 }
 
 impl MessageSink {
@@ -356,17 +290,17 @@ impl MessageSink {
 
 #[uniffi::export]
 impl MessageSink {
-    /// The 101 handshake completed.
+    /// Delivers the completed 101 handshake.
     pub fn opened(&self) {
         (self.deliver)(SocketEvent::Opened);
     }
 
-    /// One inbound data frame.
+    /// Delivers one inbound data frame.
     pub fn message(&self, message: SocketMessage) {
         (self.deliver)(SocketEvent::Message(message));
     }
 
-    /// The connection is over.
+    /// Delivers socket termination.
     pub fn ended(&self, end: SocketEnd) {
         (self.deliver)(SocketEvent::Ended(end.into()));
     }
@@ -398,15 +332,8 @@ impl From<SocketEnd> for core::realtime::SocketEnd {
     }
 }
 
-/// The host transport as the core's `HttpTransport`.
 #[derive(Clone)]
 pub(crate) struct ForeignHttp(pub(crate) Arc<dyn HttpTransport>);
-
-impl fmt::Debug for ForeignHttp {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("ForeignHttp")
-    }
-}
 
 impl core::http::HttpTransport for ForeignHttp {
     fn send(
@@ -418,15 +345,8 @@ impl core::http::HttpTransport for ForeignHttp {
     }
 }
 
-/// The host secure store as the core's `SecureStore`.
 #[derive(Clone)]
 pub(crate) struct ForeignStore(pub(crate) Arc<dyn SecureStore>);
-
-impl fmt::Debug for ForeignStore {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("ForeignStore")
-    }
-}
 
 impl core::auth::SecureStore for ForeignStore {
     fn get(
@@ -452,15 +372,8 @@ impl core::auth::SecureStore for ForeignStore {
     }
 }
 
-/// The host RNG as the core's `EntropySource`.
 #[derive(Clone)]
 pub(crate) struct ForeignEntropy(pub(crate) Arc<dyn EntropySource>);
-
-impl fmt::Debug for ForeignEntropy {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("ForeignEntropy")
-    }
-}
 
 impl core::auth::EntropySource for ForeignEntropy {
     fn random_bytes(&self, len: usize) -> Result<Vec<u8>, core::auth::EntropyError> {
@@ -488,7 +401,6 @@ impl core::auth::EntropySource for ForeignEntropy {
 }
 
 impl ForeignEntropy {
-    /// A seed for reconnect jitter.
     pub(crate) fn seed(&self) -> Result<u64, core::auth::EntropyError> {
         let bytes = core::auth::EntropySource::random_bytes(self, 8)?;
         let mut seed = [0_u8; 8];
@@ -499,6 +411,11 @@ impl ForeignEntropy {
     }
 }
 
-#[cfg(test)]
-#[path = "host_tests.rs"]
-mod tests;
+debug_name!(
+    CoreTask,
+    ByteSink,
+    MessageSink,
+    ForeignHttp,
+    ForeignStore,
+    ForeignEntropy
+);

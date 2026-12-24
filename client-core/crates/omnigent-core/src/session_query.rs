@@ -148,136 +148,94 @@ mod tests {
     use crate::client::sessions::{SummaryStatus, decode_list_row};
 
     fn session(id: &str, title: &str, preview: &str, updated_at: i64) -> SessionSummary {
-        SessionSummary {
-            updated_at,
-            ..SessionSummary::new(id, title, preview)
-        }
+        let mut s = SessionSummary::new(id, title, preview);
+        s.updated_at = updated_at;
+        s
+    }
+
+    fn ids(xs: &[SessionSummary]) -> Vec<&str> {
+        xs.iter().map(|s| s.id.as_str()).collect()
     }
 
     #[test]
-    fn harness_children_stay_out_of_every_sidebar_filter() {
+    fn search_folding_pins_children_and_tiebreak() {
         let mut child = session("child", "Research", "", 1);
-        child
-            .configuration
-            .get_or_insert_with(Default::default)
-            .parent_id = Some("parent".into());
-        for filter in SessionFilter::ALL {
-            assert_eq!(
-                matching(std::slice::from_ref(&child), "", filter),
-                Vec::<SessionSummary>::new()
-            );
+        let cfg = child.configuration.get_or_insert_with(Default::default);
+        cfg.parent_id = Some("parent".into());
+        for f in SessionFilter::ALL {
+            assert_eq!(matching(std::slice::from_ref(&child), "", f), []);
         }
-    }
-
-    #[test]
-    fn folding_reduces_every_accented_latin_letter() {
         assert_eq!(
             fold("ÀÇÈÌÑÒÙÝŠŽ àçèìñòùýšž Straße"),
             "aceinouysz aceinouysz straße"
         );
-    }
 
-    fn ids(sessions: &[SessionSummary]) -> Vec<&str> {
-        sessions.iter().map(|session| session.id.as_str()).collect()
-    }
-
-    #[test]
-    fn queries_search_context_and_group_pins_before_recents() {
-        let older_pin = SessionSummary {
-            workspace: "Omni / iOS".into(),
-            agent_name: "Codex".into(),
-            is_pinned: true,
-            ..session("pin", "Café design", "Review", 1)
-        };
-        let recent = session("new", "Build", "Fix the keyboard", 3);
-        let earlier = session("old", "Notes", "", 2);
-        let sessions = [earlier, recent, older_pin];
+        let mut pin = session("pin", "Café design", "Review", 1);
+        (pin.workspace, pin.agent_name, pin.is_pinned) =
+            ("Omni / iOS".into(), "Codex".into(), true);
+        let rows = [
+            session("old", "Notes", "", 2),
+            session("new", "Build", "Fix keyboard", 3),
+            pin,
+        ];
         assert_eq!(
-            ids(&matching(&sessions, "", SessionFilter::All)),
+            ids(&matching(&rows, "", SessionFilter::All)),
             ["pin", "new", "old"]
         );
-        for query in [" café ", "iOS", "Codex", "review", "cafe"] {
-            assert_eq!(
-                ids(&matching(&sessions, query, SessionFilter::All)),
-                ["pin"],
-                "{query}"
-            );
+        for q in [" café ", "iOS", "Codex", "review", "cafe"] {
+            assert_eq!(ids(&matching(&rows, q, SessionFilter::All)), ["pin"], "{q}");
         }
         assert_eq!(
-            ids(&matching(&sessions, "keyboard", SessionFilter::All)),
+            ids(&matching(&rows, "keyboard", SessionFilter::All)),
             ["new"]
         );
-        assert_eq!(matching(&sessions, "unmatched", SessionFilter::All), []);
+        assert_eq!(matching(&rows, "unmatched", SessionFilter::All), []);
+
+        let tied: Vec<_> = ["z", "a", "b"]
+            .into_iter()
+            .map(|id| session(id, id, "", 10))
+            .collect();
+        assert_eq!(
+            ids(&matching(&tied, "", SessionFilter::All)),
+            ["a", "b", "z"]
+        );
     }
 
     #[test]
-    fn archived_decisions_stay_in_attention_and_filters_are_exclusive() {
-        let archived = SessionSummary {
-            status: SummaryStatus::NeedsResponse,
-            pending_requests: 1,
-            is_archived: true,
-            ..session("archive", "Waiting", "", 0)
-        };
-        let running = SessionSummary {
-            status: SummaryStatus::Running,
-            ..session("running", "Busy", "", 0)
-        };
-        let sessions = [archived, running];
-        assert_eq!(
-            ids(&matching(&sessions, "", SessionFilter::All)),
-            ["running"]
-        );
-        assert_eq!(
-            ids(&matching(&sessions, "", SessionFilter::Running)),
-            ["running"]
-        );
-        assert_eq!(
-            ids(&matching(&sessions, "", SessionFilter::NeedsResponse)),
-            ["archive"]
-        );
-        assert_eq!(
-            ids(&matching(&sessions, "", SessionFilter::Archived)),
-            ["archive"]
-        );
-        assert_eq!(SessionFilter::ALL.map(SessionFilter::title)[2], "Needs you");
-    }
+    fn filters_archived_decisions_and_list_rows() {
+        use SessionFilter as F;
 
-    #[test]
-    fn running_and_needs_you_read_list_rows_as_the_web_does() {
-        let row = |fields: Value| {
-            decode_list_row(wire(&fields, true))
+        let mut archived = session("archive", "Waiting", "", 0);
+        archived.status = SummaryStatus::NeedsResponse;
+        (archived.pending_requests, archived.is_archived) = (1, true);
+        let mut running = session("running", "Busy", "", 0);
+        running.status = SummaryStatus::Running;
+        let pair = [archived, running];
+        for (f, want) in [
+            (F::All, "running"),
+            (F::Running, "running"),
+            (F::NeedsResponse, "archive"),
+            (F::Archived, "archive"),
+        ] {
+            assert_eq!(ids(&matching(&pair, "", f)), [want]);
+        }
+        assert_eq!(F::ALL.map(F::title)[2], "Needs you");
+
+        let row = |v: Value| {
+            decode_list_row(wire(&v, true))
                 .unwrap()
                 .summary(None)
                 .unwrap()
         };
-        let sessions = [
+        let rows = [
             row(json!({"id": "turn", "status": "running"})),
-            // The turn ended, but a background shell or a goal is still running.
             row(json!({"id": "shell", "created_at": 2, "background_work_running": true})),
-            // Running, but parked on a prompt in the agent's terminal.
-            row(json!({"id": "prompt", "status": "running", "created_at": 3,
-                       "blocked_on": "permission prompt"})),
+            row(
+                json!({"id": "prompt", "status": "running", "created_at": 3, "blocked_on": "permission prompt"}),
+            ),
             row(json!({"id": "done", "created_at": 4, "background_work_running": false})),
         ];
-        assert_eq!(
-            ids(&matching(&sessions, "", SessionFilter::Running)),
-            ["shell", "turn"]
-        );
-        assert_eq!(
-            ids(&matching(&sessions, "", SessionFilter::NeedsResponse)),
-            ["prompt"]
-        );
-    }
-
-    #[test]
-    fn equal_timestamps_have_stable_ordering() {
-        let sessions: Vec<SessionSummary> = ["z", "a", "b"]
-            .iter()
-            .map(|id| session(id, id, "", 10))
-            .collect();
-        assert_eq!(
-            ids(&matching(&sessions, "", SessionFilter::All)),
-            ["a", "b", "z"]
-        );
+        assert_eq!(ids(&matching(&rows, "", F::Running)), ["shell", "turn"]);
+        assert_eq!(ids(&matching(&rows, "", F::NeedsResponse)), ["prompt"]);
     }
 }

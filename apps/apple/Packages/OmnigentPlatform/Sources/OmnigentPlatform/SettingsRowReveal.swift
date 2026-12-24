@@ -2,6 +2,8 @@ import Foundation
 
 #if os(macOS)
   public import AppKit
+#else
+  public import UIKit
 #endif
 
 /// One selection in Settings search. Picking the same result again issues a new request.
@@ -12,6 +14,55 @@ public struct SettingsRowRequest: Equatable, Sendable {
 
   /// Creates a fresh request for the indexed control.
   public init(anchor: String) { self.anchor = anchor }
+}
+
+/// Cross-platform Settings search highlight and scroll-reveal coordinator for a settings row.
+@MainActor public final class NativeSettingsRowReveal {
+  private let anchor: String
+  private weak var row: NativeView?
+  private weak var control: NativeControl?
+  private let reveal: (NativeView) -> Void
+  #if os(macOS)
+    private let appKit: AppKitSettingsRow
+  #endif
+
+  /// Coordinates search highlight and focus reveal for `row` and its `control`.
+  public init(
+    _ anchor: String, row: NativeView, control: NativeControl,
+    reveal: @escaping (NativeView) -> Void = { _ in }
+  ) {
+    self.anchor = anchor
+    self.row = row
+    self.control = control
+    self.reveal = reveal
+    #if os(macOS)
+      appKit = AppKitSettingsRow(anchor, row: row, control: control)
+    #endif
+  }
+
+  /// Returns the row highlight fill color and schedules reveal if `context` targets this row.
+  public func update(in context: NativeViewContext) -> NativeColor? {
+    #if os(macOS)
+      return appKit.update(in: context)
+    #else
+      if let request = context.requestedSettingsRow, request.anchor == anchor {
+        Task { @MainActor [weak self] in
+          guard let self, let row, row.isAttachedToWindow else { return }
+          self.reveal(row)
+          context.foundSettingsRow?.value = request
+          unsafe UIAccessibility.post(notification: .layoutChanged, argument: self.control)
+        }
+      }
+      return context.markedSettingsRow?.anchor == anchor ? context.settingsMarkColor : nil
+    #endif
+  }
+
+  /// Retries a pending reveal once the row attaches to a window.
+  public func revealIfMounted() {
+    #if os(macOS)
+      appKit.revealIfMounted()
+    #endif
+  }
 }
 
 #if os(macOS)

@@ -1,16 +1,14 @@
 public import Foundation
+import OmnigentDeepLinks
 
-/// Host mode: this Mac running agent work for a server.
 extension LocalServerManager {
-  /// The line `omnigent host` prints once its tunnel is up (`omnigent/host/connect.py`).
   private static let hostConnectedMarker = "\u{2713} Connected"
 
-  /// Connects this Mac as a host. Its own local server needs no permission; another server's
-  /// sessions could run anything here, so that asks first.
+  /// Connects this Mac as a host.
   public func startHost(serverURL: URL? = nil) async {
     guard capability.isAvailable, host.canStart else { return }
     guard let target = serverURL ?? server.endpoint?.url else {
-      failHost(.noServerForHost)
+      fail(.host, .noServerForHost)
       return
     }
     if isOwnServer(target) {
@@ -26,8 +24,7 @@ extension LocalServerManager {
     await connectHost(target)
   }
 
-  /// Hosts for this Mac's own local server, unless the user stopped hosting. Other servers wait
-  /// for the user to ask.
+  /// Hosts for this Mac's own local server, unless the user stopped hosting.
   public func resumeHost(serverURL: URL) async {
     guard capability.isAvailable, host.canStart, isOwnServer(serverURL),
       !preferences.localHostingStopped
@@ -40,31 +37,24 @@ extension LocalServerManager {
     hostCrashes = 0
     host = .connecting(serverURL: target)
     if case .failure(let error) = await signInCLI(to: target) {
-      failHost(error)
+      fail(.host, error)
       return
     }
     await launchHost(target, restartAttempt: nil)
   }
 
-  /// Whether `url` is the local server running on this Mac. A loopback address alone isn't: it
-  /// can be a tunnel to another machine.
   private func isOwnServer(_ url: URL) -> Bool {
     guard let own = server.endpoint?.url else { return false }
     return own.host(percentEncoded: false) == url.host(percentEncoded: false)
       && own.port == url.port
   }
 
-  /// The user stopped hosting: disconnects this Mac, and it stays disconnected from the local
-  /// server until the user starts hosting again.
+  /// The user stopped hosting.
   public func stopHost() async {
-    if let hosted = host.serverURL, isOwnServer(hosted) {
-      preferences.localHostingStopped = true
-    }
+    if let hosted = host.serverURL, isOwnServer(hosted) { preferences.localHostingStopped = true }
     await disconnectHost()
   }
 
-  /// Disconnects this Mac. A host the app started is signaled; one it found already running is
-  /// stopped with `omnigent host stop`.
   func disconnectHost() async {
     hostRestart?.cancel()
     hostRestart = nil
@@ -74,26 +64,19 @@ extension LocalServerManager {
       hostLog.appendEvent("Stopping the host.")
       let result = await terminate(run, log: hostLog)
       clearRun(run)
-      finishHostStop(result)
+      finishStop(kind: .host, result)
     } else if case .connected(let url, .adopted) = host {
       host = .stopping
-      finishHostStop(
-        await runCLI(["host", "stop", "--server", url.absoluteString], log: hostLog))
+      finishStop(
+        kind: .host, await runCLI(["host", "stop", "--server", url.absoluteString], log: hostLog))
     } else if host.canStop || host.canStart {
       host = .stopped
     }
   }
 
-  private func finishHostStop(_ result: Result<Void, LocalServerError>) {
-    switch result {
-    case .success: host = .stopped
-    case .failure(let error): failHost(error)
-    }
-  }
-
   private func launchHost(_ target: URL, restartAttempt: Int?) async {
     guard let resolution = await resolveCLI() else {
-      failHost(cliError)
+      fail(.host, cliError)
       return
     }
     host = .connecting(serverURL: target)
@@ -106,18 +89,18 @@ extension LocalServerManager {
         onLine: { run, line in Self.observeHostLine(line, run: run) },
         onExit: { [weak self] run, exit in self?.hostExited(run, exit) })
     } catch {
-      failHost(error)
+      fail(.host, error)
       return
     }
     run.serverURL = target
     hostRun = run
-    writeRecord(for: run, log: hostLog)
+    writeRecord(for: run)
     await finishHostLaunch(run, target: target, restartAttempt: restartAttempt)
   }
 
   private func finishHostLaunch(_ run: ProcessRun, target: URL, restartAttempt: Int?) async {
     let outcome = await waitForHostConnected(run, target: target)
-    if run.stopRequested { return }  // `stopHost` owns the state now.
+    if run.stopRequested { return }
     if case .success = outcome, !run.alreadyHosted {
       run.readyAt = dependencies.clock.now
       host = .connected(serverURL: target, .owned)
@@ -132,12 +115,10 @@ extension LocalServerManager {
       hostLog.appendEvent(error.message)
       hostCrashed(target, run.exit ?? .unknown, uptime: nil)
     case .failure(let error):
-      failHost(error)
+      fail(.host, error)
     }
   }
 
-  /// Polls until the host prints its connected line, exits, or time runs out. A conflict with a
-  /// daemon already hosting for the server counts as success with `run.alreadyHosted` set.
   private func waitForHostConnected(_ run: ProcessRun, target: URL) async -> Result<
     Void, LocalServerError
   > {
@@ -175,7 +156,6 @@ extension LocalServerManager {
     }
   }
 
-  /// Mirrors `isAuthError` in the Electron shell's `server_manager.js`.
   private static func isAuthenticationFailure(_ text: String) -> Bool {
     let lowered = text.lowercased()
     return ["authentication failed", "http 401", "unauthor", "login page", "omnigent login"]
@@ -183,8 +163,7 @@ extension LocalServerManager {
   }
 
   private func hostExited(_ run: ProcessRun, _ exit: LocalProcessExit) {
-    guard hostRun === run, !run.stopRequested, let readyAt = run.readyAt,
-      let target = run.serverURL
+    guard hostRun === run, !run.stopRequested, let readyAt = run.readyAt, let target = run.serverURL
     else { return }
     clearRun(run)
     hostCrashed(target, exit, uptime: dependencies.clock.now - readyAt)
@@ -193,23 +172,18 @@ extension LocalServerManager {
   private func hostCrashed(_ target: URL, _ exit: LocalProcessExit, uptime: Duration?) {
     handleCrash(
       kind: .host, exit: exit, uptime: uptime,
-      hooks: CrashHooks(
-        setCrashed: { self.host = .crashed(serverURL: target, exit, restartAt: $0) },
-        onLimitReached: { self.failHost($0) },
-        restartMessage: { delay, attempt, _ in
-          "Reconnecting in \(delay) s (attempt \(attempt))."
-        },
-        restart: { [weak self] attempt in
-          guard let self, case .crashed = host else { return }
-          // Consent was given for this session; a restart does not ask again.
-          await launchHost(target, restartAttempt: attempt)
-        }))
+      setCrashed: { self.host = .crashed(serverURL: target, exit, restartAt: $0) },
+      onLimitReached: { self.fail(.host, $0) },
+      restartMessage: { delay, attempt, _ in "Reconnecting in \(delay) s (attempt \(attempt))." },
+      restart: { [weak self] attempt in
+        guard let self, case .crashed = host else { return }
+        // Consent was given for this session; a restart does not ask again.
+        await launchHost(target, restartAttempt: attempt)
+      })
   }
 
   // MARK: Adoption
-  // Finding servers that are already running and processes an earlier launch left behind.
 
-  /// A healthy server found through a record.
   struct FoundServer {
     var endpoint: LocalServerEndpoint
     var identity: LocalProcessIdentity
@@ -217,27 +191,20 @@ extension LocalServerManager {
     var commandLine: String
   }
 
-  /// The app's own record first (a server an earlier launch started, `.recovered`), then the
-  /// CLI's canonical pidfile (`.adopted`). Each must name a live process and answer the probe;
-  /// a stale app record is removed, and a stale CLI record is left for the CLI.
   func existingServer() async -> FoundServer? {
     if let recovered = await recoveredServer() { return recovered }
     let record: CanonicalServerRecord?
-    do {
-      record = try CanonicalServerRecord.read(dataDirectory: dataDirectory)
-    } catch {
+    do { record = try CanonicalServerRecord.read(dataDirectory: dataDirectory) } catch {
       note(error, in: serverLog)
       return nil
     }
     guard let record, let identity = dependencies.runner.identity(of: record.pid),
-      let endpoint = LocalServerEndpoint(port: record.port, pid: record.pid, manifest: nil)
+      let (endpoint, result) = await probeEndpoint(port: record.port, pid: record.pid)
     else { return nil }
-    switch await dependencies.probe.probe(endpoint.url) {
-    case .ready(let manifest):
-      var ready = endpoint
-      ready.manifest = manifest
+    switch result {
+    case .ready:
       return FoundServer(
-        endpoint: ready, identity: identity, ownership: .adopted,
+        endpoint: endpoint, identity: identity, ownership: .adopted,
         commandLine: "omnigent server (PID \(record.pid))")
     case .notReady(let problem), .rejected(let problem):
       serverLog.appendEvent(
@@ -250,13 +217,11 @@ extension LocalServerManager {
     guard let record = readRecord(.server) else { return nil }
     let alive = isAlive(record.process)
     if alive, let port = record.port,
-      let endpoint = LocalServerEndpoint(port: port, pid: record.process.pid, manifest: nil),
-      case .ready(let manifest) = await dependencies.probe.probe(endpoint.url)
+      let (endpoint, result) = await probeEndpoint(port: port, pid: record.process.pid),
+      case .ready = result
     {
-      var ready = endpoint
-      ready.manifest = manifest
       return FoundServer(
-        endpoint: ready, identity: record.process, ownership: .recovered,
+        endpoint: endpoint, identity: record.process, ownership: .recovered,
         commandLine: record.commandLine)
     }
     if alive {
@@ -266,11 +231,10 @@ extension LocalServerManager {
     } else {
       serverLog.appendEvent("Removed the record of a server that is no longer running.")
     }
-    removeRecord(.server, log: serverLog)
+    removeRecord(.server)
     return nil
   }
 
-  /// Uses a found server: watches its PID and marks it running.
   func adopt(_ found: FoundServer, trigger: LocalServerStartTrigger) {
     let run = watch(
       kind: .server, ownership: found.ownership, identity: found.identity,
@@ -286,7 +250,6 @@ extension LocalServerManager {
     onServerReady(found.endpoint, trigger)
   }
 
-  /// Stops a host an earlier launch started: consent to host lasts one app session.
   func stopLeftoverHost() async {
     guard let record = readRecord(.host) else { return }
     if isAlive(record.process) {
@@ -295,31 +258,21 @@ extension LocalServerManager {
           + "Start it again from the Server menu to keep hosting.")
       await terminateRecovered(record)
     }
-    removeRecord(.host, log: hostLog)
+    removeRecord(.host)
   }
 }
 
 /// Installing the `omnigent` CLI from onboarding.
 nonisolated public enum LocalCLIInstallState: Equatable, Sendable {
-  /// Not installing.
   case idle
-  /// The installer is running.
   case installing
-  /// The installer failed, with why.
   case failed(String)
 }
 
-/// Installs the CLI the way the Electron shell's `cli_install.js` does: makes sure `uv` is
-/// installed (the installer's non-interactive mode will not), then runs the published installer
-/// (`scripts/install_oss.sh --non-interactive`), which runs `uv tool install omnigent` and wires
-/// up `PATH`. Output goes to the server log, which the setup screens show.
 extension LocalServerManager {
-  /// The published installer, the one the install guide gives.
   static let installScriptURL =
     "https://raw.githubusercontent.com/omnigent-ai/omnigent/main/scripts/install_oss.sh"
-  /// uv's official installer, the one `install_oss.sh` offers interactively.
   static let uvInstallCommand = "curl -LsSf https://astral.sh/uv/install.sh | sh"
-  /// Installing pulls uv, a Python toolchain and the package.
   private static let installTimeout: Duration = .seconds(600)
 
   /// Installs the CLI, then looks for it again. A failure stays in ``cliInstall``.
@@ -352,11 +305,11 @@ extension LocalServerManager {
     var environment = dependencies.environment
     var shellDirectories: [String]
     do {
-      let path = try await dependencies.cliSystem.loginShellPath()
-      shellDirectories = path.split(separator: ":").map(String.init)
+      shellDirectories = try await dependencies.cliSystem.loginShellPath()
+        .split(separator: ":").map(String.init)
     } catch {
       serverLog.appendEvent("Could not read your login shell's PATH: \(error.message)")
-      shellDirectories = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+      shellDirectories = Self.fallbackShellDirectories
     }
     environment["PATH"] = mergedPath(
       leading: [], shellDirectories: shellDirectories, knownFirst: true)
@@ -371,7 +324,6 @@ extension LocalServerManager {
     }
   }
 
-  /// Runs `command` with `/bin/sh -c`, logging its output; whether it exited cleanly.
   private func runInstallStep(_ command: String, environment: [String: String]) async -> Bool {
     let launch = LocalProcessLaunch(
       executable: URL(filePath: "/bin/sh"), arguments: ["-c", command],
@@ -396,21 +348,15 @@ extension LocalServerManager {
 
 /// Whether the CLI is signed in to a server, as `GET /v1/me` with its stored token answers.
 nonisolated public enum CLISignInProbe: Equatable, Sendable {
-  /// `200`: signed in.
   case signedIn
-  /// Anything else (a `401`, a redirect to a sign-in page): `omnigent login` is needed.
   case signInNeeded
-  /// Nothing answered; the host's own connect reports the clearer error.
   case unreachable
 }
 
-/// The CLI's stored session tokens (`~/.omnigent/auth_tokens.json`, always under the home
-/// directory), keyed by server URL. A Databricks pointer record has no token to send.
 nonisolated enum CLIAuthTokens {
-  /// The unexpired token for `serverURL`, or `nil` when absent, expired, or unreadable.
   static func bearer(for serverURL: URL, home: URL, now: Date = Date()) -> String? {
     let file = home.appending(path: ".omnigent/auth_tokens.json")
-    guard let data = try? Data(contentsOf: file),  // Missing or unreadable: no token to offer.
+    guard let data = try? Data(contentsOf: file),
       let records = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     else { return nil }
     var key = serverURL.absoluteString
@@ -425,16 +371,11 @@ nonisolated enum CLIAuthTokens {
   }
 }
 
-/// Signing the CLI in to a remote server before this Mac hosts for it, as the Electron shell's
-/// `ensureServerAuth` does: `omnigent host --non-interactive` cannot open a browser itself.
 extension LocalServerManager {
-  /// How long `omnigent login` may wait for the user to finish in the browser; the CLI's own
-  /// ticket deadline is 300 seconds.
   private static let loginTimeout: Duration = .seconds(305)
 
-  /// Signs the CLI in to `target` when it is remote and not signed in.
   private func signInCLI(to target: URL) async -> Result<Void, LocalServerError> {
-    guard !Self.isLoopback(target) else { return .success(()) }
+    guard (try? ServerOrigin(url: target))?.isLoopback != true else { return .success(()) }
     let bearer = CLIAuthTokens.bearer(for: target, home: dependencies.homeDirectory)
     switch await dependencies.probe.signInProbe(target, bearer: bearer) {
     case .signedIn, .unreachable: return .success(())
@@ -444,7 +385,7 @@ extension LocalServerManager {
     hostLog.appendEvent(
       "Signing in to \(target.absoluteString). If a browser window opens, finish signing in there.")
     let launch = cliLaunch(resolution, ["login", target.absoluteString])
-    // The output is not logged: on OIDC servers it carries the login ticket URL.
+    // Output is not logged: on OIDC servers it carries the login ticket URL.
     let failed = LocalServerError.hostAuthenticationRequired(
       serverURL: target, detail: "omnigent login did not complete")
     do {
@@ -459,54 +400,34 @@ extension LocalServerManager {
       return .failure(failed)
     }
   }
-
-  private static func isLoopback(_ url: URL) -> Bool {
-    let host = url.host(percentEncoded: false)?.lowercased() ?? ""
-    return ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host)
-  }
 }
 
 extension URLSessionLocalServerProbe {
-  /// `GET <server>/v1/me` with `bearer`, never following a redirect, so a Databricks sign-in
-  /// redirect reads as sign-in needed rather than as its `200` login page.
+  /// `GET <server>/v1/me` with `bearer`, never following a redirect.
   public func signInProbe(_ serverURL: URL, bearer: String?) async -> CLISignInProbe {
     var request = URLRequest(url: serverURL.appending(path: "v1/me"), timeoutInterval: 10)
     if let bearer { request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization") }
-    do {
-      let status = try await statusCode(for: request)
-      return status == 200 ? .signedIn : .signInNeeded
-    } catch {
+    do { return try await statusCode(for: request) == 200 ? .signedIn : .signInNeeded } catch {
       return .unreachable
     }
   }
 }
 
-/// This Mac's identity as a host: the CLI's `config.yaml`, which holds its host id.
 extension LocalServerManager {
-  /// The CLI's config file: `$OMNIGENT_CONFIG_HOME/config.yaml`, or `~/.omnigent/config.yaml`
-  /// (`omnigent/host/identity.py`).
+  /// The CLI's config file.
   public var cliConfigFile: URL {
-    let home = dependencies.homeDirectory
-    let raw = dependencies.environment["OMNIGENT_CONFIG_HOME"]?
-      .trimmingCharacters(in: .whitespaces)
-    let directory: URL
-    if let raw, !raw.isEmpty {
-      directory =
-        raw.hasPrefix("~")
-        ? home.appending(path: String(raw.dropFirst()).trimmingPrefix("/"))
-        : URL(filePath: raw, directoryHint: .isDirectory)
-    } else {
-      directory = home.appending(path: ".omnigent", directoryHint: .isDirectory)
-    }
-    return directory.appending(path: "config.yaml")
+    LocalServerPreferences.omnigentDirectory(
+      envKey: "OMNIGENT_CONFIG_HOME", environment: dependencies.environment,
+      home: dependencies.homeDirectory
+    ).appending(path: "config.yaml")
   }
 
   /// The CLI config's text naming this Mac's host id, or `nil` when unavailable or absent.
   public func cliConfigText() throws -> String? {
     guard capability.isAvailable else { return nil }
-    do {
-      return try String(contentsOf: cliConfigFile, encoding: .utf8)
-    } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile {
+    do { return try String(contentsOf: cliConfigFile, encoding: .utf8) } catch
+      CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile
+    {
       return nil
     }
   }

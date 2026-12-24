@@ -3,13 +3,9 @@ public import Observation
 
 /// The CLI lookup's state.
 nonisolated public enum LocalCLIState: Equatable, Sendable {
-  /// Not looked for yet.
   case notChecked
-  /// Looking.
   case checking
-  /// Found.
   case found(LocalCLIResolution)
-  /// Not found, or the configured path is invalid.
   case missing(LocalServerError)
 
   /// The resolution when found.
@@ -19,31 +15,12 @@ nonisolated public enum LocalCLIState: Equatable, Sendable {
   }
 }
 
-/// Runs Omnigent entirely on this Mac: starts, adopts, supervises and stops `omnigent server`
-/// and, with the user's confirmation, `omnigent host`, as the Electron shell's `server_manager.js`
-/// does.
-///
-/// - Server: `omnigent server --host 127.0.0.1 --no-open` in the foreground under the app, so its
-///   output streams into `serverLog`. With an automatic port it is the CLI's canonical local
-///   server (6767, or a free port when that is taken), registered in `<data dir>/local_server.pid`
-///   so `omnigent run` in Terminal reuses it. A fixed port runs a dedicated server with
-///   `--port`. Ready means `/health` answers `{"status":"ok"}` and the manifest is valid or 404.
-/// - Host: `omnigent host --server <url> --non-interactive`, only after `confirmHostMode`
-///   approves, because host mode runs agents with this user's permissions. Connected means the
-///   CLI printed its `✓ Connected` line. Hosting is never started automatically.
-/// - Ownership: a process this launch spawned is `.owned`. One an earlier launch spawned and left
-///   behind (the app crashed; macOS has no parent-death signal) is found through the app's
-///   record and is `.recovered`: a server is reused and a host is stopped, since consent to host
-///   lasts one session. A server started in Terminal is `.adopted` and never stopped on quit.
-/// - Crashes: an owned process that exits on its own restarts with `restartPolicy` backoff when
-///   `preferences.restartOnCrash` is on.
-/// - Errors: every failure becomes `server`, `host` or `cli` state and goes to `reportIssue`.
+/// Runs Omnigent entirely on this Mac.
 @Observable
 public final class LocalServerManager {
   /// Timeouts and polling.
   public struct Timing: Sendable {
-    /// How long a server may take to become ready. A first boot runs migrations; the CLI allows
-    /// up to 120 seconds.
+    /// How long a server may take to become ready.
     public var serverReadiness: Duration = .seconds(120)
     /// How long a host may take to connect.
     public var hostConnect: Duration = .seconds(60)
@@ -138,13 +115,11 @@ public final class LocalServerManager {
   /// Installing the CLI from onboarding.
   public internal(set) var cliInstall: LocalCLIInstallState = .idle
 
-  /// Asks the user to allow host mode for a server. Defaults to declining; the desktop binds it
-  /// to `HostModeConfirmation.confirm`.
+  /// Asks the user to allow host mode for a server.
   @ObservationIgnored public var confirmHostMode: (URL) async -> Bool = { _ in false }
   /// Called when a server becomes ready or is adopted.
   @ObservationIgnored public var onServerReady:
-    (LocalServerEndpoint, LocalServerStartTrigger) ->
-      Void = { _, _ in }
+    (LocalServerEndpoint, LocalServerStartTrigger) -> Void = { _, _ in }
   /// Receives every error, in addition to the state.
   @ObservationIgnored public var reportIssue: (LocalServerError) -> Void = { _ in }
 
@@ -155,7 +130,7 @@ public final class LocalServerManager {
   @ObservationIgnored var hostCrashes = 0
   @ObservationIgnored var serverRestart: Task<Void, Never>?
   @ObservationIgnored var hostRestart: Task<Void, Never>?
-  @ObservationIgnored private var cliCacheKey: CLICacheKey?
+  @ObservationIgnored private var cachedCLIPath: String??
 
   /// Creates a manager. Nothing runs until `launch()` or a start call.
   public init(
@@ -165,13 +140,12 @@ public final class LocalServerManager {
     self.capability = capability
     self.preferences = preferences
     self.dependencies = dependencies
-    switch capability {
-    case .available:
-      server = .stopped
-      host = .stopped
-    case .unavailable(let reason):
+    if case .unavailable(let reason) = capability {
       server = .unavailable(reason)
       host = .unavailable(reason)
+    } else {
+      server = .stopped
+      host = .stopped
     }
   }
 
@@ -187,10 +161,8 @@ public final class LocalServerManager {
   }
 
   /// The source checkout this package was built from, for debug builds, when it has a `.venv`.
-  /// Release builds return `nil`.
   public static var sourceCheckout: URL? {
     #if DEBUG
-      // apps/apple/Packages/OmnigentDesktop/Sources/OmnigentDesktop/LocalServer/<file>.
       var url = URL(filePath: #filePath)
       for _ in 0..<8 { url.deleteLastPathComponent() }
       let venv = url.appending(path: ".venv/bin/omnigent").path
@@ -205,8 +177,7 @@ public final class LocalServerManager {
     serverRun?.ownership.stopsOnQuit == true || hostRun?.ownership.stopsOnQuit == true
   }
 
-  /// At app launch: stops a host an earlier launch left behind, finds the CLI, reuses a running
-  /// server, and starts one when `preferences.startOnLaunch` is on.
+  /// At app launch.
   public func launch() async {
     guard capability.isAvailable else { return }
     await stopLeftoverHost()
@@ -216,27 +187,21 @@ public final class LocalServerManager {
       return
     }
     server = .stopped
-    guard preferences.startOnLaunch else {
-      await resolveCLI()
-      return
-    }
-    await startServer(trigger: .launch)
+    if preferences.startOnLaunch { await startServer(trigger: .launch) } else { await resolveCLI() }
   }
 
   /// Looks for the CLI again, for Settings > Refresh and after the CLI path changes.
   public func refreshCLI() async {
-    cliCacheKey = nil
+    cachedCLIPath = nil
     await resolveCLI()
   }
 
   /// Stops what the app started (owned and recovered processes) and leaves adopted ones running.
-  /// Call when the app quits.
   public func stopOwnedProcesses() async {
     if hostRun?.ownership.stopsOnQuit == true { await disconnectHost() }
     if serverRun?.ownership.stopsOnQuit == true { await stopServer() }
   }
 
-  /// Waits for scheduled restarts to run, for tests.
   func waitForScheduledRestarts() async {
     while let task = serverRestart ?? hostRestart {
       await task.value
@@ -245,51 +210,43 @@ public final class LocalServerManager {
     }
   }
 
-  /// The cached CLI, or a fresh lookup when the configured path changed.
   @discardableResult
   func resolveCLI() async -> LocalCLIResolution? {
-    let key = CLICacheKey(configuredPath: preferences.cliPath)
     if let fixed = dependencies.fixedCLI {
       cli = .found(fixed)
       return fixed
     }
-    if cliCacheKey == key, let resolution = cli.resolution { return resolution }
+    let key = preferences.cliPath
+    if let cached = cachedCLIPath, cached == key, let resolution = cli.resolution {
+      return resolution
+    }
     cli = .checking
     let discovery = LocalCLIDiscovery(
-      configuredPath: preferences.cliPath, developmentCheckout: dependencies.developmentCheckout,
+      configuredPath: key, developmentCheckout: dependencies.developmentCheckout,
       system: dependencies.cliSystem)
     do {
       let resolution = try await discovery.discover()
       cli = .found(resolution)
-      cliCacheKey = key
+      cachedCLIPath = .some(key)
       for warning in resolution.warnings { serverLog.appendEvent(warning) }
       return resolution
     } catch {
       cli = .missing(error)
-      cliCacheKey = nil
+      cachedCLIPath = nil
       return nil
     }
   }
 
-  /// Why the CLI is unavailable, after `resolveCLI()` returned `nil`.
   var cliError: LocalServerError {
     if case .missing(let error) = cli { return error }
     return .cliNotFound(searched: [])
   }
 
-  /// Records an error as state and reports it.
-  private func failServer(_ error: LocalServerError) {
-    server = .failed(error)
-    note(error, in: serverLog)
+  func fail(_ kind: LocalServerRecord.Kind, _ error: LocalServerError) {
+    if kind == .server { server = .failed(error) } else { host = .failed(error) }
+    note(error, in: log(for: kind))
   }
 
-  /// Records a host error as state and reports it.
-  func failHost(_ error: LocalServerError) {
-    host = .failed(error)
-    note(error, in: hostLog)
-  }
-
-  /// Logs and reports an error that does not change state, such as an unreadable stale record.
   func note(_ error: LocalServerError, in log: LocalProcessLog) {
     log.appendEvent(error.message)
     reportIssue(error)
@@ -300,12 +257,6 @@ public final class LocalServerManager {
   }
 }
 
-/// What a cached CLI lookup depended on.
-struct CLICacheKey: Equatable {
-  var configuredPath: String?
-}
-
-/// One supervised process: spawned by this launch (`handle` set) or found through a record.
 final class ProcessRun {
   let kind: LocalServerRecord.Kind
   let ownership: LocalServiceOwnership
@@ -343,12 +294,9 @@ final class ProcessRun {
   }
 }
 
-/// The local server: start, readiness, crashes, restarts and stop.
 extension LocalServerManager {
-  /// How waiting for readiness ended.
   enum ServerReadiness {
     case ready(LocalServerEndpoint)
-    /// The canonical CLI found a healthy server and exited 0 to let it be reused.
     case reuseExisting
     case failed(LocalServerError)
     case stopRequested
@@ -369,17 +317,17 @@ extension LocalServerManager {
       return
     }
     guard let resolution = await resolveCLI() else {
-      failServer(cliError)
+      fail(.server, cliError)
       return
     }
     if let port = preferences.port {
       do {
         guard try dependencies.runner.isLoopbackPortAvailable(port) else {
-          failServer(.portUnavailable(port: port))
+          fail(.server, .portUnavailable(port: port))
           return
         }
       } catch {
-        failServer(error)
+        fail(.server, error)
         return
       }
     }
@@ -393,9 +341,7 @@ extension LocalServerManager {
     return try !dependencies.runner.isLoopbackPortAvailable(port)
   }
 
-  /// Stops the server. One the app started is signaled; one started outside the app is stopped
-  /// with `omnigent server stop`, because the user asked. A host the app started for this server
-  /// is stopped first, since it cannot work without it.
+  /// Stops the server.
   public func stopServer() async {
     serverRestart?.cancel()
     serverRestart = nil
@@ -416,13 +362,9 @@ extension LocalServerManager {
       run.ownership == .adopted
       ? await runCLI(["server", "stop"], log: serverLog) : await terminate(run, log: serverLog)
     clearRun(run)
-    switch result {
-    case .success: server = .stopped
-    case .failure(let error): failServer(error)
-    }
+    finishStop(kind: .server, result)
   }
 
-  /// `omnigent server --host 127.0.0.1 --no-open`, plus `--port` for a fixed port.
   private func serverLaunch(_ resolution: LocalCLIResolution) -> LocalProcessLaunch {
     var subcommand = ["server", "--host", "127.0.0.1", "--no-open"]
     if let port = preferences.port { subcommand += ["--port", String(port)] }
@@ -441,21 +383,19 @@ extension LocalServerManager {
     do {
       run = try spawn(
         serverLaunch(resolution), kind: .server, log: serverLog,
-        onLine: { run, line in
-          if run.port == nil { run.port = Self.announcedPort(in: line) }
-        },
+        onLine: { run, line in if run.port == nil { run.port = Self.announcedPort(in: line) } },
         onExit: { [weak self] run, exit in self?.serverExited(run, exit) })
     } catch {
-      failServer(error)
+      fail(.server, error)
       return
     }
     run.port = preferences.port
     serverRun = run
-    writeRecord(for: run, log: serverLog)
+    writeRecord(for: run)
     switch await waitForServerReady(run) {
     case .ready(let endpoint):
       run.readyAt = dependencies.clock.now
-      writeRecord(for: run, log: serverLog)
+      writeRecord(for: run)
       server = .running(endpoint, .owned)
       serverLog.appendEvent("Ready at \(endpoint.url.absoluteString).")
       onServerReady(endpoint, trigger)
@@ -464,7 +404,7 @@ extension LocalServerManager {
       if let found = await existingServer() {
         adopt(found, trigger: trigger)
       } else {
-        failServer(.exitedBeforeReady(.exited(0), lastLines: serverLog.lastProcessLines(10)))
+        fail(.server, .exitedBeforeReady(.exited(0), lastLines: serverLog.lastProcessLines(10)))
       }
     case .failed(let error):
       await terminateAndClear(run)
@@ -472,14 +412,13 @@ extension LocalServerManager {
         serverLog.appendEvent(error.message)
         serverCrashed(run.exit ?? .unknown, uptime: nil)
       } else {
-        failServer(error)
+        fail(.server, error)
       }
     case .stopRequested:
       return
     }
   }
 
-  /// Polls until the server answers `/health` and its manifest, it exits, or time runs out.
   private func waitForServerReady(_ run: ProcessRun) async -> ServerReadiness {
     let clock = dependencies.clock
     let deadline = clock.now + dependencies.timing.serverReadiness
@@ -504,20 +443,16 @@ extension LocalServerManager {
     return .stopRequested
   }
 
-  /// One probe of the run's port: an outcome when ready or rejected, `nil` to keep waiting.
   private func probeOnce(_ run: ProcessRun, problem: inout String?) async -> ServerReadiness? {
     guard let port = run.port else {
       problem = problem ?? "the server has not reported its port yet"
       return nil
     }
-    guard let endpoint = LocalServerEndpoint(port: port, pid: run.pid, manifest: nil) else {
+    guard let (endpoint, result) = await probeEndpoint(port: port, pid: run.pid) else {
       return .failed(.spawnSetupFailed("port \(port) is out of range"))
     }
-    switch await dependencies.probe.probe(endpoint.url) {
-    case .ready(let manifest):
-      var ready = endpoint
-      ready.manifest = manifest
-      return .ready(ready)
+    switch result {
+    case .ready: return .ready(endpoint)
     case .notReady(let reason):
       problem = reason
       return nil
@@ -526,8 +461,26 @@ extension LocalServerManager {
     }
   }
 
-  /// The port in the CLI's pidfile when it was written after `launchDate`, which is how the
-  /// canonical server reports a fallback port.
+  func probeEndpoint(port: Int, pid: Int32) async -> (
+    endpoint: LocalServerEndpoint, result: LocalServerProbeResult
+  )? {
+    guard var endpoint = LocalServerEndpoint(port: port, pid: pid, manifest: nil) else {
+      return nil
+    }
+    let result = await dependencies.probe.probe(endpoint.url)
+    if case .ready(let manifest) = result { endpoint.manifest = manifest }
+    return (endpoint, result)
+  }
+
+  func finishStop(kind: LocalServerRecord.Kind, _ result: Result<Void, LocalServerError>) {
+    switch result {
+    case .success:
+      if kind == .server { server = .stopped } else { host = .stopped }
+    case .failure(let error):
+      fail(kind, error)
+    }
+  }
+
   private func canonicalPort(since launchDate: Date, problem: inout String?) -> Int? {
     do {
       guard let record = try CanonicalServerRecord.read(dataDirectory: dataDirectory),
@@ -540,10 +493,8 @@ extension LocalServerManager {
     }
   }
 
-  /// The port in the CLI's startup line `Starting omnigent server on 127.0.0.1:6767`.
   static func announcedPort(in line: String) -> Int? {
-    let marker = "Starting omnigent server on "
-    guard let range = line.range(of: marker) else { return nil }
+    guard let range = line.range(of: "Starting omnigent server on ") else { return nil }
     let address = line[range.upperBound...].prefix { !$0.isWhitespace }
     guard let colon = address.lastIndex(of: ":"),
       let port = Int(address[address.index(after: colon)...]), (1...65_535).contains(port)
@@ -563,48 +514,42 @@ extension LocalServerManager {
     serverCrashed(exit, uptime: dependencies.clock.now - readyAt)
   }
 
-  /// Schedules a restart with backoff, or gives up.
   private func serverCrashed(_ exit: LocalProcessExit, uptime: Duration?) {
     handleCrash(
       kind: .server, exit: exit, uptime: uptime,
-      hooks: CrashHooks(
-        setCrashed: { self.server = .crashed(exit, restartAt: $0) },
-        onLimitReached: { self.failServer($0) },
-        restartMessage: { "Restarting in \($0) s (attempt \($1) of \($2))." },
-        restart: { [weak self] attempt in
-          await self?.startServer(trigger: .restart(attempt: attempt))
-        }))
+      setCrashed: { self.server = .crashed(exit, restartAt: $0) },
+      onLimitReached: { self.fail(.server, $0) },
+      restartMessage: { "Restarting in \($0) s (attempt \($1) of \($2))." },
+      restart: { [weak self] attempt in
+        await self?.startServer(trigger: .restart(attempt: attempt))
+      })
   }
 }
 
 extension Duration {
-  /// Seconds as a `TimeInterval`.
   var timeInterval: TimeInterval {
     let parts = components
     return TimeInterval(parts.seconds) + TimeInterval(parts.attoseconds) / 1e18
   }
 }
 
-/// Spawning, watching and stopping processes, shared by the server and the host.
 extension LocalServerManager {
-  /// Environment variables never passed to children: Xcode's dylib injection, XPC and
-  /// CoreFoundation bookkeeping, and the sandbox marker.
   private static let droppedEnvironmentPrefixes = [
     "DYLD_", "__XPC_", "XPC_", "__CF", "APP_SANDBOX_", "OS_ACTIVITY_", "FORCE_COLOR",
     "CLICOLOR_FORCE",
   ]
+  static let fallbackShellDirectories = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
 
-  /// The children's environment with the login shell's `PATH`, unbuffered Python, stderr logs,
-  /// and the configured data directory.
   func childEnvironment(_ resolution: LocalCLIResolution) -> [String: String] {
     var environment = dependencies.environment.filter { key, _ in
       !Self.droppedEnvironmentPrefixes.contains { key.hasPrefix($0) }
     }
-    let shellPath = resolution.loginShellPath ?? "/usr/bin:/bin:/usr/sbin:/sbin"
+    let shellDirs =
+      resolution.loginShellPath?.split(separator: ":").map(String.init)
+      ?? Self.fallbackShellDirectories
     environment["PATH"] = mergedPath(
       leading: [resolution.command.executable.deletingLastPathComponent().path],
-      shellDirectories: shellPath.split(separator: ":").map(String.init),
-      knownFirst: false)
+      shellDirectories: shellDirs, knownFirst: false)
     environment["HOME"] = environment["HOME"] ?? dependencies.homeDirectory.path
     environment["PYTHONUNBUFFERED"] = "1"
     // Naming stderr streams CLI logs into the log window while still writing its log file.
@@ -615,7 +560,6 @@ extension LocalServerManager {
     return environment
   }
 
-  /// Deduplicates `PATH` entries combining shell directories with known CLI install locations.
   func mergedPath(leading: [String], shellDirectories: [String], knownFirst: Bool) -> String {
     let known = LocalCLIDiscovery(
       configuredPath: nil, developmentCheckout: nil, system: dependencies.cliSystem
@@ -629,14 +573,10 @@ extension LocalServerManager {
     return directories.joined(separator: ":")
   }
 
-  /// The features for this app's own server, adding one-click agent installs: the server and
-  /// its host are this Mac, for this user. An explicit `-harness_install` still wins.
   static func serverFeatures(_ existing: String?) -> String {
-    [existing, "harness_install"].compactMap { $0 }.filter { !$0.isEmpty }
-      .joined(separator: ",")
+    [existing, "harness_install"].compactMap(\.self).filter { !$0.isEmpty }.joined(separator: ",")
   }
 
-  /// Builds a launch descriptor for a CLI subcommand.
   func cliLaunch(
     _ resolution: LocalCLIResolution, _ subcommand: [String],
     extraEnvironment: [String: String] = [:]
@@ -649,19 +589,16 @@ extension LocalServerManager {
       environment: environment, workingDirectory: dependencies.homeDirectory)
   }
 
-  /// Cancels a run's tasks, clears its active slot if still current, and removes its record.
   func clearRun(_ run: ProcessRun) {
     run.cancelTasks()
-    switch run.kind {
-    case .server:
+    if run.kind == .server {
       if serverRun === run { serverRun = nil }
-    case .host:
-      if hostRun === run { hostRun = nil }
+    } else if hostRun === run {
+      hostRun = nil
     }
-    if run.ownership != .adopted { removeRecord(run.kind, log: log(for: run.kind)) }
+    if run.ownership != .adopted { removeRecord(run.kind) }
   }
 
-  /// Terminates a still-running process if needed, then clears its slot and record.
   func terminateAndClear(_ run: ProcessRun) async {
     let processLog = log(for: run.kind)
     if run.exit == nil, case .failure(let error) = await terminate(run, log: processLog) {
@@ -670,22 +607,16 @@ extension LocalServerManager {
     clearRun(run)
   }
 
-  /// Callbacks customizing crash state updates and restart execution per process kind.
-  struct CrashHooks {
-    let setCrashed: (Date?) -> Void
-    let onLimitReached: (LocalServerError) -> Void
-    let restartMessage: (_ delaySeconds: Int64, _ attempt: Int, _ maxAttempts: Int) -> String
-    let restart: (Int) async -> Void
-  }
-
-  /// Schedules a backoff restart after a server or host crash, or transitions to failed at limit.
   func handleCrash(
-    kind: LocalServerRecord.Kind, exit: LocalProcessExit, uptime: Duration?, hooks: CrashHooks
+    kind: LocalServerRecord.Kind, exit: LocalProcessExit, uptime: Duration?,
+    setCrashed: (Date?) -> Void, onLimitReached: (LocalServerError) -> Void,
+    restartMessage: (_ delaySeconds: Int64, _ attempt: Int, _ maxAttempts: Int) -> String,
+    restart: @escaping (Int) async -> Void
   ) {
     let processLog = log(for: kind)
     let policy = dependencies.restartPolicy
     guard preferences.restartOnCrash else {
-      hooks.setCrashed(nil)
+      setCrashed(nil)
       reportIssue(.exitedBeforeReady(exit, lastLines: processLog.lastProcessLines(10)))
       return
     }
@@ -693,41 +624,42 @@ extension LocalServerManager {
       after: kind == .server ? serverCrashes : hostCrashes, uptime: uptime)
     if kind == .server { serverCrashes = attempt } else { hostCrashes = attempt }
     guard let delay = policy.delay(forAttempt: attempt) else {
-      hooks.onLimitReached(.restartLimitReached(attempts: attempt - 1, lastExit: exit))
+      onLimitReached(.restartLimitReached(attempts: attempt - 1, lastExit: exit))
       return
     }
-    hooks.setCrashed(Date().addingTimeInterval(delay.timeInterval))
+    setCrashed(Date().addingTimeInterval(delay.timeInterval))
     processLog.appendEvent(
-      hooks.restartMessage(delay.components.seconds, attempt, policy.maximumAttempts))
+      restartMessage(delay.components.seconds, attempt, policy.maximumAttempts))
     let clock = dependencies.clock
-    let restart = hooks.restart
     let task = Task {
-      do {
-        try await clock.sleep(for: delay)
-      } catch {
-        return  // Cancelled by Stop or quit.
-      }
+      do { try await clock.sleep(for: delay) } catch { return }
       await restart(attempt)
     }
     if kind == .server { serverRestart = task } else { hostRestart = task }
   }
 
-  /// Reads a stored process record, noting any error in the corresponding log.
   func readRecord(_ kind: LocalServerRecord.Kind) -> LocalServerRecord? {
+    recording(kind) { try dependencies.records.read(kind) }.flatMap(\.self)
+  }
+
+  private func recording<Result>(
+    _ kind: LocalServerRecord.Kind, _ body: () throws -> Result
+  ) -> Result? {
     do {
-      return try dependencies.records.read(kind)
-    } catch {
+      return try body()
+    } catch let error as LocalServerError {
       note(error, in: log(for: kind))
+      return nil
+    } catch {
+      log(for: kind).appendEvent(error.localizedDescription)
       return nil
     }
   }
 
-  /// Whether `process` still matches the live process with its PID.
   func isAlive(_ process: LocalProcessIdentity) -> Bool {
     dependencies.runner.identity(of: process.pid) == process
   }
 
-  /// Terminates a recovered process from a previous launch and cancels its watcher.
   func terminateRecovered(_ record: LocalServerRecord) async {
     let processLog = log(for: record.kind)
     let run = watch(
@@ -739,7 +671,6 @@ extension LocalServerManager {
     run.cancelTasks()
   }
 
-  /// Spawns a process and starts consuming its output and exit.
   func spawn(
     _ launch: LocalProcessLaunch, kind: LocalServerRecord.Kind, log: LocalProcessLog,
     onLine: @escaping (ProcessRun, String) -> Void,
@@ -759,8 +690,7 @@ extension LocalServerManager {
     }
     let exit = Task {
       let exit = await handle.waitForExit()
-      // Read output up to the exit so error messages include the last lines, but not forever:
-      // a grandchild can hold the pipes open after the process itself exited.
+      // Bound pipe drain so a grandchild holding FDs open cannot block exit handling.
       await firstOf(output, orSeconds: 2)
       run.exit = exit
       log.appendEvent("The process \(exit.summary).")
@@ -770,7 +700,6 @@ extension LocalServerManager {
     return run
   }
 
-  /// Wraps a process the app did not spawn in this launch and watches for its exit.
   func watch(
     kind: LocalServerRecord.Kind, ownership: LocalServiceOwnership,
     identity: LocalProcessIdentity, commandLine: String,
@@ -792,7 +721,6 @@ extension LocalServerManager {
     return run
   }
 
-  /// SIGINT (as Control-C in Terminal), then SIGKILL after `timing.stopGrace`.
   func terminate(_ run: ProcessRun, log: LocalProcessLog) async -> Result<Void, LocalServerError> {
     run.stopRequested = true
     for (signal, grace) in [
@@ -802,27 +730,19 @@ extension LocalServerManager {
       if signal == .kill {
         log.appendEvent("Still running after \(grace.components.seconds) seconds; killing it.")
       }
-      do {
-        try send(signal, to: run)
-      } catch {
-        return .failure(error)
-      }
+      do { try send(signal, to: run) } catch { return .failure(error) }
       if await waitForExit(run, within: grace) { return .success(()) }
     }
     return .failure(
-      .commandFailed(
-        command: "kill -9 \(run.pid)", exit: nil, output: "the process did not exit"))
+      .commandFailed(command: "kill -9 \(run.pid)", exit: nil, output: "the process did not exit"))
   }
 
-  /// Signals a run's process group. For a process the app did not spawn this launch, the
-  /// identity is checked first, so a reused PID is never signaled.
   func send(_ signal: LocalProcessSignal, to run: ProcessRun) throws(LocalServerError) {
     if let handle = run.handle {
       try handle.send(signal)
       return
     }
-    guard let identity = run.identity, dependencies.runner.identity(of: run.pid) == identity
-    else {
+    guard let identity = run.identity, dependencies.runner.identity(of: run.pid) == identity else {
       run.exit = run.exit ?? .unknown
       return
     }
@@ -839,7 +759,6 @@ extension LocalServerManager {
     return true
   }
 
-  /// Sleeps one poll step, returning `false` if cancelled.
   func sleepStep(_ duration: Duration) async -> Bool {
     do {
       try await dependencies.clock.sleep(for: duration)
@@ -849,17 +768,14 @@ extension LocalServerManager {
     }
   }
 
-  /// Runs a short CLI command such as `server stop`.
-  func runCLI(_ subcommand: [String], log: LocalProcessLog) async -> Result<
-    Void, LocalServerError
-  > {
+  func runCLI(_ subcommand: [String], log: LocalProcessLog) async -> Result<Void, LocalServerError>
+  {
     guard let resolution = await resolveCLI() else { return .failure(cliError) }
     let launch = cliLaunch(resolution, subcommand)
     log.appendEvent("Running \(launch.commandLine).")
     return await runLoggedCommand(launch, timeout: dependencies.timing.command, log: log)
   }
 
-  /// Runs a command with a timeout, appending its combined output lines to `log`.
   func runLoggedCommand(
     _ launch: LocalProcessLaunch, timeout: Duration, log: LocalProcessLog
   ) async -> Result<Void, LocalServerError> {
@@ -880,45 +796,26 @@ extension LocalServerManager {
     }
   }
 
-  /// Writes a record, reporting a failure without stopping the process: the record only helps
-  /// a later launch.
-  func writeRecord(for run: ProcessRun, log: LocalProcessLog) {
+  func writeRecord(for run: ProcessRun) {
     guard let identity = run.identity else {
-      // The process exited before its start time could be read; there is nothing to find later.
-      log.appendEvent("PID \(run.pid) exited before it could be recorded.")
+      log(for: run.kind).appendEvent("PID \(run.pid) exited before it could be recorded.")
       return
     }
     let record = LocalServerRecord(
       kind: run.kind, process: identity, port: run.port, serverURL: run.serverURL,
       commandLine: run.commandLine)
-    do {
-      try dependencies.records.write(record)
-    } catch {
-      note(error, in: log)
-    }
+    _ = recording(run.kind) { try dependencies.records.write(record) }
   }
 
-  /// Removes a record, reporting a failure.
-  func removeRecord(_ kind: LocalServerRecord.Kind, log: LocalProcessLog) {
-    do {
-      try dependencies.records.remove(kind)
-    } catch {
-      note(error, in: log)
-    }
+  func removeRecord(_ kind: LocalServerRecord.Kind) {
+    _ = recording(kind) { try dependencies.records.remove(kind) }
   }
 }
 
-/// Waits for `task` to finish or for `seconds` of real time, whichever comes first.
 func firstOf(_ task: Task<Void, Never>, orSeconds seconds: Int) async {
   await withTaskGroup(of: Void.self) { group in
     group.addTask { await task.value }
-    group.addTask {
-      do {
-        try await Task.sleep(for: .seconds(seconds))
-      } catch {
-        return  // Cancelled because the task finished first.
-      }
-    }
+    group.addTask { do { try await Task.sleep(for: .seconds(seconds)) } catch {} }
     await group.next()
     group.cancelAll()
   }

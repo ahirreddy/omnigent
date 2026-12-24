@@ -234,138 +234,119 @@ mod tests {
         APPS_DOMAIN, AZURE_WORKSPACE_DOMAIN, FixedEntropy, WORKSPACE_DOMAIN, header,
     };
 
-    fn workspace() -> String {
+    fn ws() -> String {
         format!("https://dbc-123.cloud.{WORKSPACE_DOMAIN}")
     }
 
-    fn callback(query: &str) -> Url {
-        url(&format!("{REDIRECT}?{query}"))
-    }
-
     #[test]
-    fn authorize_url_uses_workspace_pkce_fresh_entropy_and_rejects_bad_workspaces() {
+    fn authorize_url_pkce_entropy_and_workspace_rejection() {
+        use DatabricksError as E;
+
         let entropy = FixedEntropy::counting();
-        let attempt = OAuthAttempt::new(
-            &url(&format!(
-                "https://DBC-123.cloud.{WORKSPACE_DOMAIN}/omnigent/c/abc?o=123&view=chat"
-            )),
-            &config_with("client+&value"),
-            &entropy,
-        )
-        .unwrap();
-        let parsed = Url::parse(&attempt.authorization_url()).unwrap();
+        let raw =
+            format!("https://DBC-123.cloud.{WORKSPACE_DOMAIN}/omnigent/c/abc?o=123&view=chat");
+        let att = OAuthAttempt::new(&url(&raw), &config_with("client+&value"), &entropy).unwrap();
+        let parsed = Url::parse(&att.authorization_url()).unwrap();
         assert_eq!(parsed.path(), "/oidc/v1/authorize");
         assert!(!parsed.query().unwrap().contains('+'));
-        let query: BTreeMap<String, String> = query::items(parsed.query().unwrap())
-            .unwrap()
+        let items = query::items(parsed.query().unwrap()).unwrap();
+        let q: BTreeMap<_, _> = items
             .into_iter()
             .map(|i| (i.name, i.value.unwrap()))
             .collect();
-        assert_eq!(query["client_id"], "client+&value");
         assert_eq!(
-            query["code_challenge"],
-            pkce::code_challenge_s256(attempt.verifier().expose())
+            (q["client_id"].as_str(), q["o"].as_str()),
+            ("client+&value", "123")
         );
-        assert_eq!(query["o"], "123");
-        assert!(!query.contains_key("view") && !query.contains_key("code_verifier"));
-
-        let second = attempt_for(&workspace(), &entropy);
-        assert_ne!(attempt.state(), second.state());
-        assert!(!format!("{attempt:?}").contains(attempt.verifier().expose()));
-        assert!(matches!(
-            OAuthAttempt::new(&url(&workspace()), &config(), &FixedEntropy::failing()),
-            Err(DatabricksError::RandomGenerationFailed(_))
-        ));
-
-        let unbound =
-            OAuthConfiguration::new("client", crate::auth::databricks::config::LOOPBACK_REDIRECT)
-                .unwrap();
         assert_eq!(
-            OAuthAttempt::new(&url(&workspace()), &unbound, &entropy).map(|_| ()),
-            Err(DatabricksError::InvalidRedirectUrl)
+            q["code_challenge"],
+            pkce::code_challenge_s256(att.verifier().expose())
+        );
+        assert!(!q.contains_key("view") && !q.contains_key("code_verifier"));
+
+        let second = attempt_for(&ws(), &entropy);
+        assert_ne!(att.state(), second.state());
+        assert!(!format!("{att:?}").contains(att.verifier().expose()));
+        let fail_rng = OAuthAttempt::new(&url(&ws()), &config(), &FixedEntropy::failing());
+        assert!(matches!(fail_rng, Err(E::RandomGenerationFailed(_))));
+        let loop_r = crate::auth::databricks::config::LOOPBACK_REDIRECT;
+        let unbound = OAuthConfiguration::new("client", loop_r).unwrap();
+        assert_eq!(
+            OAuthAttempt::new(&url(&ws()), &unbound, &entropy).map(|_| ()),
+            Err(E::InvalidRedirectUrl)
         );
         for bad in [
             format!("http://dbc-123.cloud.{WORKSPACE_DOMAIN}"),
             format!("https://my-app.{APPS_DOMAIN}"),
-            "https://databricks.com.example.org".to_owned(),
+            "https://databricks.com.example.org".into(),
             format!("https://dbc-123.cloud.{WORKSPACE_DOMAIN}:8443"),
         ] {
             assert_eq!(
                 OAuthAttempt::new(&url(&bad), &config(), &entropy),
-                Err(DatabricksError::InvalidWorkspace),
+                Err(E::InvalidWorkspace),
                 "{bad}"
             );
         }
     }
 
     #[test]
-    fn callback_validates_redirect_state_issuer_and_sanitizes_provider_errors() {
-        let attempt = attempt_for(&workspace(), &FixedEntropy::counting());
-        let state = attempt.state().expose().to_owned();
-        let ok = attempt
-            .authorization_response(&callback(&format!("state={state}&code=code%2Bvalue")))
-            .unwrap();
+    fn callback_validation_and_token_request_encoding() {
+        use DatabricksError as E;
+
+        let att = attempt_for(&ws(), &FixedEntropy::counting());
+        let st = att.state().expose().to_owned();
+        let cb = |q: &str| att.authorization_response(&url(&format!("{REDIRECT}?{q}")));
+        let ok = cb(&format!("state={st}&code=code%2Bvalue")).unwrap();
         assert_eq!(ok.code.expose(), "code+value");
-        assert_eq!(ok.issuer.as_str(), format!("{}/oidc", workspace()));
-        let with_iss = attempt
-            .authorization_response(&callback(&format!(
-                "state={state}&code=c&iss={}",
-                pkce::percent_encode(ACCOUNT_ISSUER)
-            )))
-            .unwrap();
+        assert_eq!(ok.issuer.as_str(), format!("{}/oidc", ws()));
+        let enc_iss = pkce::percent_encode(ACCOUNT_ISSUER);
+        let with_iss = cb(&format!("state={st}&code=c&iss={enc_iss}")).unwrap();
         assert_eq!(with_iss.issuer.as_str(), ACCOUNT_ISSUER);
 
         for bad in [
-            format!("https://example.org/mobile-redirect?state={state}&code=v"),
+            format!("https://example.org/mobile-redirect?state={st}&code=v"),
             format!("{REDIRECT}?state=wrong&code=v"),
-            format!("{REDIRECT}?state={state}&code=v#frag"),
-            format!("{REDIRECT}?state={state}&code=a&code=b"),
-            format!("{REDIRECT}?state={state}&code=v&error=access_denied"),
+            format!("{REDIRECT}?state={st}&code=v#frag"),
+            format!("{REDIRECT}?state={st}&code=a&code=b"),
+            format!("{REDIRECT}?state={st}&code=v&error=access_denied"),
             format!("{REDIRECT}?error=access_denied"),
         ] {
             assert_eq!(
-                attempt.authorization_response(&url(&bad)),
-                Err(DatabricksError::InvalidCallback),
+                att.authorization_response(&url(&bad)),
+                Err(E::InvalidCallback),
                 "{bad}"
             );
         }
         assert_eq!(
-            attempt.authorization_response(&callback(&format!(
-                "state={state}&code=c&iss=https://example.com/oidc"
-            ))),
-            Err(DatabricksError::InvalidIssuer)
+            cb(&format!("state={st}&code=c&iss=https://example.com/oidc")),
+            Err(E::InvalidIssuer)
         );
+        let denied = cb(&format!(
+            "state={st}&error=access_denied&error_description=secret"
+        ))
+        .unwrap_err();
+        assert!(denied == E::AuthorizationDenied && !denied.to_string().contains("secret"));
 
-        let denied = attempt
-            .authorization_response(&callback(&format!(
-                "state={state}&error=access_denied&error_description=secret"
-            )))
-            .unwrap_err();
-        assert_eq!(denied, DatabricksError::AuthorizationDenied);
-        assert!(!denied.to_string().contains("secret"));
-    }
-
-    #[test]
-    fn token_request_percent_encodes_opaque_values_without_secrets_in_url() {
-        let attempt = OAuthAttempt::new(
-            &url(&format!(
-                "https://adb-123.{AZURE_WORKSPACE_DOMAIN}/omnigent"
-            )),
+        let az = format!("https://adb-123.{AZURE_WORKSPACE_DOMAIN}");
+        let az_u = url(&format!("{az}/omnigent"));
+        let az_att = OAuthAttempt::new(
+            &az_u,
             &config_with("client+&value"),
             &FixedEntropy::counting(),
         )
         .unwrap();
-        let req = attempt.token_request(&SecretString::new("code+/=& value"), None);
-        assert_eq!(
-            req.url,
-            format!("https://adb-123.{AZURE_WORKSPACE_DOMAIN}/oidc/v1/token")
-        );
+        let req = az_att.token_request(&SecretString::new("code+/=& value"), None);
+        assert_eq!(req.url, format!("{az}/oidc/v1/token"));
         assert_eq!(header(&req, "Authorization"), None);
-        let fields = form_fields(&req);
-        assert_eq!(fields["code"], "code+/=& value");
-        assert_eq!(fields["code_verifier"], attempt.verifier().expose());
-        assert_eq!(fields["client_id"], "client+&value");
-        assert!(!fields.contains_key("client_secret"));
-        assert!(!crate::auth::testing::body_text(&req).contains('+'));
+        let f = form_fields(&req);
+        assert_eq!(f["code"], "code+/=& value");
+        assert_eq!(
+            (f["code_verifier"].as_str(), f["client_id"].as_str()),
+            (az_att.verifier().expose(), "client+&value")
+        );
+        assert!(
+            !f.contains_key("client_secret")
+                && !crate::auth::testing::body_text(&req).contains('+')
+        );
     }
 }

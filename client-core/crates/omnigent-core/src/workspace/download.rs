@@ -142,6 +142,7 @@ mod tests {
     #[test]
     fn ranges_downloads_and_error_policy() {
         use WorkspaceError as E;
+
         let range = ByteRange {
             offset: 10,
             length: 5,
@@ -160,18 +161,12 @@ mod tests {
         let err = |s, h, b| dl(s, h, b).unwrap_err();
         let cr = &[ATT, ("Content-Range", "bytes 2-4/6")];
         assert!(matches!(err(206, cr, b"cd"), E::MalformedResponse { .. }));
-        assert!(matches!(
-            err(416, &[("Content-Range", "bytes */6")], b""),
-            E::Rejected { status: 416, .. }
-        ));
-        assert!(matches!(
-            err(200, &[("Content-Type", "application/json")], b"{}"),
-            E::Server { status: 200, .. }
-        ));
-        assert!(matches!(
-            err(404, &[], br#"{"error":{"code":"not_found","message":"x"}}"#),
-            E::NotFound { .. }
-        ));
+        let e416 = err(416, &[("Content-Range", "bytes */6")], b"");
+        assert!(matches!(e416, E::Rejected { status: 416, .. }));
+        let e200 = err(200, &[("Content-Type", "application/json")], b"{}");
+        assert!(matches!(e200, E::Server { status: 200, .. }));
+        let e404 = err(404, &[], br#"{"error":{"code":"not_found","message":"x"}}"#);
+        assert!(matches!(e404, E::NotFound { .. }));
         let off = err(
             503,
             &[],

@@ -1,4 +1,4 @@
-//! Fake host traits and a deterministic executor for driver tests.
+//! Fake host traits and deterministic executor for FFI driver tests.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -13,26 +13,30 @@ use futures::executor::LocalPool;
 use futures::task::LocalSpawnExt;
 
 use crate::client::ClientCore;
-use crate::connection::{HostConfig, OidcRedirect, UrlPolicy};
+use crate::connection::{DatabricksOAuthSettings, HostConfig, OidcRedirect, UrlPolicy};
 use crate::engine::{Engine, Listeners, Msg, Transports, lock};
-use crate::events::{ConnectionPhase, CoreEvent, CoreListener};
+use crate::errors::CoreError;
+use crate::events::{ConnectionPhase, CoreEvent, CoreListener, ErrorScope};
 use crate::host::{
     ByteSink, Clock, CoreTask, EntropyError, EntropySource, EventStreamTransport, ForeignHttp,
-    HttpTransport, MessageSink, Scheduler, SecureStore, SecureStoreError, SecureStoreKey,
-    StreamHandle, WebSocketHandle, WebSocketTransport,
+    HttpHeader, HttpRequest, HttpResponse, HttpTransport, MessageSink, Scheduler, SecureStore,
+    SecureStoreError, SecureStoreKey, StreamHandle, TransportError, WebSocketHandle,
+    WebSocketTransport,
 };
-use crate::http::{HttpHeader, HttpRequest, HttpResponse, TransportError};
 use crate::runtime::{CoreTransport, Host, Sessions};
+use crate::transcript::{Row, apply_row_ops};
+
+pub(crate) const LOCAL_SERVER: &str = "http://127.0.0.1:6767";
+pub(crate) const HEARTBEAT: &[u8] =
+    b"event: session.heartbeat\ndata: {\"type\":\"session.heartbeat\"}\n\n";
 
 pub(crate) fn fixture(path: &str) -> String {
     let full = format!("{}/../../fixtures/{path}", env!("CARGO_MANIFEST_DIR"));
-    std::fs::read_to_string(&full).unwrap_or_else(|error| panic!("{full}: {error}"))
+    std::fs::read_to_string(&full).unwrap_or_else(|e| panic!("{full}: {e}"))
 }
 
-/// The `response` of a recorded `{request, status, response}` envelope, as JSON text.
 pub(crate) fn envelope_response(path: &str) -> String {
-    let value: serde_json::Value = serde_json::from_str(&fixture(path)).unwrap();
-    value["response"].to_string()
+    serde_json::from_str::<serde_json::Value>(&fixture(path)).unwrap()["response"].to_string()
 }
 
 pub(crate) fn json(status: u16, body: &str) -> HttpResponse {
@@ -46,17 +50,60 @@ pub(crate) fn json(status: u16, body: &str) -> HttpResponse {
     }
 }
 
-/// Answers by method and URL path, then by path alone; unknown paths are 404.
+pub(crate) fn event_stream_head() -> Vec<HttpHeader> {
+    vec![HttpHeader {
+        name: "Content-Type".into(),
+        value: "text/event-stream".into(),
+    }]
+}
+
+pub(crate) fn locked() -> SecureStoreError {
+    SecureStoreError::Unavailable {
+        message: "device locked".into(),
+    }
+}
+
+pub(crate) fn offline() -> TransportError {
+    TransportError::Offline {
+        message: "no route".into(),
+    }
+}
+
+pub(crate) fn go_live(harness: &mut Harness) {
+    let (sink, _, _) = harness.streams.last();
+    sink.response(200, event_stream_head());
+    sink.chunk(HEARTBEAT.to_vec());
+    harness.pump();
+}
+
+pub(crate) fn rows_from(events: &[CoreEvent], session_id: &str) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for event in events {
+        match event {
+            CoreEvent::TranscriptReset {
+                session_id: id,
+                rows: reset,
+                ..
+            } if id == session_id => rows.clone_from(reset),
+            CoreEvent::TranscriptChanged {
+                session_id: id,
+                change,
+                ..
+            } if id == session_id => rows = apply_row_ops(rows, change.rows.clone()).unwrap(),
+            _ => {}
+        }
+    }
+    rows
+}
+
 #[derive(Default)]
 pub(crate) struct FakeHttp {
     routes: Mutex<HashMap<String, HttpResponse>>,
     method_routes: Mutex<HashMap<(String, String), HttpResponse>>,
-    /// Answers for a path whose query carries one `name=value` pair, before any other route.
     query_routes: Mutex<HashMap<(String, String, String), HttpResponse>>,
     gates: Mutex<HashMap<String, VecDeque<oneshot::Receiver<()>>>>,
     failures: Mutex<HashMap<String, VecDeque<TransportError>>>,
     pub(crate) requests: Mutex<Vec<HttpRequest>>,
-    /// Every request fails as offline while set.
     pub(crate) offline: AtomicBool,
 }
 
@@ -69,7 +116,6 @@ impl FakeHttp {
         lock(&self.method_routes).insert((method.to_owned(), path.to_owned()), response);
     }
 
-    /// Answers requests to `path` whose query has `name=value` with `response`.
     pub(crate) fn route_query(&self, path: &str, name: &str, value: &str, response: HttpResponse) {
         lock(&self.query_routes).insert(
             (path.to_owned(), name.to_owned(), value.to_owned()),
@@ -77,17 +123,15 @@ impl FakeHttp {
         );
     }
 
-    /// The next request to `path` waits for the returned sender (a dropped sender also frees it).
     pub(crate) fn hold(&self, path: &str) -> oneshot::Sender<()> {
-        let (release, gate) = oneshot::channel();
+        let (tx, rx) = oneshot::channel();
         lock(&self.gates)
             .entry(path.to_owned())
             .or_default()
-            .push_back(gate);
-        release
+            .push_back(rx);
+        tx
     }
 
-    /// The next request to `path` fails with `error` instead of answering.
     pub(crate) fn fail_next(&self, path: &str, error: TransportError) {
         lock(&self.failures)
             .entry(path.to_owned())
@@ -95,46 +139,25 @@ impl FakeHttp {
             .push_back(error);
     }
 
-    /// How many requests went to `path`.
     pub(crate) fn count(&self, path: &str) -> usize {
-        self.paths()
-            .iter()
-            .filter(|sent| sent.as_str() == path)
-            .count()
+        self.paths().iter().filter(|p| p.as_str() == path).count()
     }
 
-    /// `GET /v1/sessions` page reads: every one but the pinned read beside each reload's page.
     pub(crate) fn list_reads(&self) -> usize {
         lock(&self.requests)
             .iter()
-            .filter(|request| {
-                let url = url::Url::parse(&request.url).unwrap();
-                url.path() == "/v1/sessions"
-                    && !url
-                        .query_pairs()
-                        .any(|(name, value)| name == "pinned" && value == "true")
+            .filter(|r| {
+                let u = url::Url::parse(&r.url).unwrap();
+                u.path() == "/v1/sessions"
+                    && !u.query_pairs().any(|(k, v)| k == "pinned" && v == "true")
             })
             .count()
-    }
-
-    /// Requests sent as `METHOD path`.
-    pub(crate) fn lines(&self) -> Vec<String> {
-        lock(&self.requests)
-            .iter()
-            .map(|request| {
-                format!(
-                    "{} {}",
-                    request.method,
-                    url::Url::parse(&request.url).unwrap().path()
-                )
-            })
-            .collect()
     }
 
     pub(crate) fn paths(&self) -> Vec<String> {
         lock(&self.requests)
             .iter()
-            .map(|request| url::Url::parse(&request.url).unwrap().path().to_owned())
+            .map(|r| url::Url::parse(&r.url).unwrap().path().to_owned())
             .collect()
     }
 }
@@ -146,9 +169,9 @@ impl HttpTransport for FakeHttp {
         let path = url.path().to_owned();
         let query_route = {
             let routes = lock(&self.query_routes);
-            url.query_pairs().find_map(|(name, value)| {
+            url.query_pairs().find_map(|(k, v)| {
                 routes
-                    .get(&(path.clone(), name.into_owned(), value.into_owned()))
+                    .get(&(path.clone(), k.into_owned(), v.into_owned()))
                     .cloned()
             })
         };
@@ -158,7 +181,6 @@ impl HttpTransport for FakeHttp {
             .get_mut(&path)
             .and_then(VecDeque::pop_front);
         if let Some(gate) = gate {
-            // A dropped sender frees the request too.
             gate.await.unwrap_or(());
         }
         let failure = lock(&self.failures)
@@ -168,15 +190,13 @@ impl HttpTransport for FakeHttp {
             return Err(error);
         }
         if self.offline.load(Ordering::SeqCst) {
-            return Err(TransportError::Offline {
-                message: "the network is down".into(),
-            });
+            return Err(offline());
         }
-        if let Some(response) = query_route {
-            return Ok(response);
+        if let Some(resp) = query_route {
+            return Ok(resp);
         }
-        if let Some(response) = lock(&self.method_routes).get(&(method, path.clone())) {
-            return Ok(response.clone());
+        if let Some(resp) = lock(&self.method_routes).get(&(method, path.clone())) {
+            return Ok(resp.clone());
         }
         Ok(lock(&self.routes)
             .get(&path)
@@ -196,30 +216,18 @@ impl StreamHandle for FakeHandle {
     }
 }
 
-pub(crate) struct OpenedStream {
-    pub(crate) request: HttpRequest,
-    pub(crate) sink: Arc<ByteSink>,
-    pub(crate) handle: Arc<FakeHandle>,
-}
+type OpenedStream = (HttpRequest, Arc<ByteSink>, Arc<FakeHandle>);
 
 #[derive(Default)]
 pub(crate) struct FakeStreams {
-    pub(crate) opened: Mutex<Vec<OpenedStream>>,
-    /// The next open fails with this.
-    pub(crate) refuse: Mutex<Option<TransportError>>,
+    opened: Mutex<Vec<OpenedStream>>,
 }
 
 impl FakeStreams {
     pub(crate) fn last(&self) -> (Arc<ByteSink>, Arc<FakeHandle>, HttpRequest) {
         lock(&self.opened)
             .last()
-            .map(|last| {
-                (
-                    Arc::clone(&last.sink),
-                    Arc::clone(&last.handle),
-                    last.request.clone(),
-                )
-            })
+            .map(|(r, s, h)| (Arc::clone(s), Arc::clone(h), r.clone()))
             .expect("no stream opened")
     }
 
@@ -234,16 +242,8 @@ impl EventStreamTransport for FakeStreams {
         request: HttpRequest,
         sink: Arc<ByteSink>,
     ) -> Result<Arc<dyn StreamHandle>, TransportError> {
-        let failure = lock(&self.refuse).take();
-        if let Some(error) = failure {
-            return Err(error);
-        }
         let handle = Arc::new(FakeHandle::default());
-        lock(&self.opened).push(OpenedStream {
-            request,
-            sink,
-            handle: Arc::clone(&handle),
-        });
+        lock(&self.opened).push((request, sink, Arc::clone(&handle)));
         Ok(handle)
     }
 }
@@ -253,26 +253,16 @@ pub(crate) struct FakeSocket {
     pub(crate) sent: Mutex<Vec<String>>,
     pub(crate) sent_binary: Mutex<Vec<Vec<u8>>>,
     pub(crate) closes: Mutex<Vec<u16>>,
-    /// Sends fail with this while set.
-    pub(crate) send_failure: Mutex<Option<TransportError>>,
 }
 
 #[async_trait::async_trait]
 impl WebSocketHandle for FakeSocket {
     async fn send_text(&self, text: String) -> Result<(), TransportError> {
-        let failure = lock(&self.send_failure).clone();
-        if let Some(error) = failure {
-            return Err(error);
-        }
         lock(&self.sent).push(text);
         Ok(())
     }
 
     async fn send_binary(&self, bytes: Vec<u8>) -> Result<(), TransportError> {
-        let failure = lock(&self.send_failure).clone();
-        if let Some(error) = failure {
-            return Err(error);
-        }
         lock(&self.sent_binary).push(bytes);
         Ok(())
     }
@@ -287,15 +277,13 @@ pub(crate) type OpenedSocket = (HttpRequest, Arc<MessageSink>, Arc<FakeSocket>);
 #[derive(Default)]
 pub(crate) struct FakeSockets {
     pub(crate) opened: Mutex<Vec<OpenedSocket>>,
-    /// The next open fails with this.
-    pub(crate) refuse: Mutex<Option<TransportError>>,
 }
 
 impl FakeSockets {
     pub(crate) fn last(&self) -> OpenedSocket {
         lock(&self.opened)
             .last()
-            .map(|(request, sink, socket)| (request.clone(), Arc::clone(sink), Arc::clone(socket)))
+            .map(|(r, s, sock)| (r.clone(), Arc::clone(s), Arc::clone(sock)))
             .expect("no socket opened")
     }
 
@@ -310,17 +298,12 @@ impl WebSocketTransport for FakeSockets {
         request: HttpRequest,
         sink: Arc<MessageSink>,
     ) -> Result<Arc<dyn WebSocketHandle>, TransportError> {
-        let failure = lock(&self.refuse).take();
-        if let Some(error) = failure {
-            return Err(error);
-        }
         let socket = Arc::new(FakeSocket::default());
         lock(&self.opened).push((request, sink, Arc::clone(&socket)));
         Ok(socket)
     }
 }
 
-/// Manual time: both clocks move only with [`TestScheduler::advance`].
 #[derive(Default)]
 pub(crate) struct ManualClock {
     now: AtomicU64,
@@ -336,7 +319,6 @@ impl Clock for ManualClock {
     }
 }
 
-/// Queues spawned tasks for the pump and fires sleeps when time is advanced.
 pub(crate) struct TestScheduler {
     clock: Arc<ManualClock>,
     tasks: Mutex<Vec<Arc<CoreTask>>>,
@@ -358,16 +340,15 @@ impl TestScheduler {
         let (due, pending): (Vec<_>, Vec<_>) = timers.drain(..).partition(|(at, _)| *at <= now);
         *timers = pending;
         drop(timers);
-        for (_, sender) in due {
-            // A dropped receiver is a timer the core cancelled; nothing waits for it.
-            sender.send(()).unwrap_or(());
+        for (_, tx) in due {
+            tx.send(()).unwrap_or(());
         }
     }
 
     pub(crate) fn pending_timers(&self) -> usize {
         lock(&self.timers)
             .iter()
-            .filter(|(_, sender)| !sender.is_canceled())
+            .filter(|(_, tx)| !tx.is_canceled())
             .count()
     }
 }
@@ -375,10 +356,9 @@ impl TestScheduler {
 #[async_trait::async_trait]
 impl Scheduler for TestScheduler {
     async fn sleep(&self, delay_ms: u64) {
-        let (sender, receiver) = oneshot::channel();
-        lock(&self.timers).push((self.clock.monotonic_ms() + delay_ms, sender));
-        // A dropped sender means the scheduler went away; the sleep ends either way.
-        receiver.await.unwrap_or(());
+        let (tx, rx) = oneshot::channel();
+        lock(&self.timers).push((self.clock.monotonic_ms() + delay_ms, tx));
+        rx.await.unwrap_or(());
     }
 
     fn spawn(&self, task: Arc<CoreTask>) {
@@ -389,40 +369,32 @@ impl Scheduler for TestScheduler {
 #[derive(Default)]
 pub(crate) struct MemoryStore {
     pub(crate) items: Mutex<HashMap<(String, String), Vec<u8>>>,
-    /// Reads fail with this while set.
     pub(crate) get_failure: Mutex<Option<SecureStoreError>>,
-    /// Writes fail with this while set.
     pub(crate) set_failure: Mutex<Option<SecureStoreError>>,
-    /// Deletes fail with this while set.
     pub(crate) delete_failure: Mutex<Option<SecureStoreError>>,
+}
+
+fn check_store(slot: &Mutex<Option<SecureStoreError>>) -> Result<(), SecureStoreError> {
+    lock(slot).clone().map_or(Ok(()), Err)
 }
 
 #[async_trait::async_trait]
 impl SecureStore for MemoryStore {
     async fn get(&self, key: SecureStoreKey) -> Result<Option<Vec<u8>>, SecureStoreError> {
-        let failure = lock(&self.get_failure).clone();
-        if let Some(error) = failure {
-            return Err(error);
-        }
+        check_store(&self.get_failure)?;
         Ok(lock(&self.items)
             .get(&(key.namespace, key.account))
             .cloned())
     }
 
     async fn set(&self, key: SecureStoreKey, value: Vec<u8>) -> Result<(), SecureStoreError> {
-        let failure = lock(&self.set_failure).clone();
-        if let Some(error) = failure {
-            return Err(error);
-        }
+        check_store(&self.set_failure)?;
         lock(&self.items).insert((key.namespace, key.account), value);
         Ok(())
     }
 
     async fn delete(&self, key: SecureStoreKey) -> Result<(), SecureStoreError> {
-        let failure = lock(&self.delete_failure).clone();
-        if let Some(error) = failure {
-            return Err(error);
-        }
+        check_store(&self.delete_failure)?;
         lock(&self.items).remove(&(key.namespace, key.account));
         Ok(())
     }
@@ -430,7 +402,6 @@ impl SecureStore for MemoryStore {
 
 #[derive(Default)]
 pub(crate) struct FixedEntropy {
-    /// The RNG fails while set.
     pub(crate) failing: AtomicBool,
 }
 
@@ -441,9 +412,7 @@ impl EntropySource for FixedEntropy {
                 message: "no randomness".into(),
             });
         }
-        Ok((0..len)
-            .map(|index| u8::try_from(index % 251).unwrap())
-            .collect())
+        Ok((0..len).map(|i| u8::try_from(i % 251).unwrap()).collect())
     }
 }
 
@@ -468,18 +437,33 @@ impl Recorder {
     }
 }
 
-/// The `ConnectionChanged` phases in `events`, in order.
 pub(crate) fn phases(events: &[CoreEvent]) -> Vec<ConnectionPhase> {
     events
         .iter()
-        .filter_map(|event| match event {
+        .filter_map(|e| match e {
             CoreEvent::ConnectionChanged { phase } => Some(phase.clone()),
             _ => None,
         })
         .collect()
 }
 
-/// A folder of a test's own under the system's temporary folder, removed when dropped.
+pub(crate) fn last_phase(harness: &Harness) -> ConnectionPhase {
+    phases(&harness.events.all()).pop().expect("a phase")
+}
+
+pub(crate) fn connection_errors(events: &[CoreEvent]) -> Vec<CoreError> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            CoreEvent::Error {
+                scope: ErrorScope::Connection,
+                error,
+            } => Some(error.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 pub(crate) struct TempFolder(pub(crate) std::path::PathBuf);
 
 impl TempFolder {
@@ -499,26 +483,20 @@ impl TempFolder {
 
 impl Drop for TempFolder {
     fn drop(&mut self) {
-        // A folder that is already gone, or cannot be removed, is the system's to clean.
         std::fs::remove_dir_all(&self.0).unwrap_or(());
     }
 }
 
-/// A core connected to a routed loopback single-user server.
 pub(crate) fn connected() -> Harness {
     let mut harness = Harness::new(UrlPolicy::Development);
     harness.local_server();
-    let phase = harness
-        .call(|core| async move { core.connect("http://127.0.0.1:6767".into(), None).await })
-        .unwrap();
-    assert!(
-        matches!(phase, ConnectionPhase::Connected { .. }),
-        "{phase:?}"
-    );
+    assert!(matches!(
+        harness.connect_to(LOCAL_SERVER).unwrap(),
+        ConnectionPhase::Connected { .. }
+    ));
     harness
 }
 
-/// A core over fakes, and the pump that runs its background work.
 pub(crate) struct Harness {
     pub(crate) core: Arc<ClientCore>,
     pub(crate) http: Arc<FakeHttp>,
@@ -539,9 +517,9 @@ impl Harness {
 
     pub(crate) fn with_databricks(
         policy: UrlPolicy,
-        databricks: Option<crate::connection::DatabricksOAuthSettings>,
+        databricks: Option<DatabricksOAuthSettings>,
     ) -> Self {
-        Self::with_config(HostConfig {
+        Self::build(Some(HostConfig {
             url_policy: policy,
             oidc_redirect: OidcRedirect::Loopback {
                 path: "/oauth/callback".into(),
@@ -549,21 +527,24 @@ impl Harness {
             databricks,
             cache_directory: None,
             timezone: None,
-        })
+        }))
     }
 
-    /// A harness whose core saves sessions under `directory`.
     pub(crate) fn with_cache(directory: &std::path::Path) -> Self {
-        Self::with_config(HostConfig {
+        Self::build(Some(HostConfig {
             url_policy: UrlPolicy::Development,
             oidc_redirect: OidcRedirect::None,
             databricks: None,
             cache_directory: Some(directory.to_string_lossy().into_owned()),
             timezone: None,
-        })
+        }))
     }
 
-    fn with_config(config: HostConfig) -> Self {
+    pub(crate) fn demo() -> Self {
+        Self::build(None)
+    }
+
+    fn build(config: Option<HostConfig>) -> Self {
         let http = Arc::new(FakeHttp::default());
         let streams = Arc::new(FakeStreams::default());
         let sockets = Arc::new(FakeSockets::default());
@@ -571,52 +552,26 @@ impl Harness {
         let scheduler = Arc::new(TestScheduler::new(Arc::clone(&clock)));
         let store = Arc::new(MemoryStore::default());
         let entropy = Arc::new(FixedEntropy::default());
-        let core = ClientCore::new(
-            http.clone(),
-            streams.clone(),
-            sockets.clone(),
-            clock.clone(),
-            scheduler.clone(),
-            store.clone(),
-            entropy.clone(),
-            config,
-        )
-        .unwrap();
-        Self::assemble(
-            core, http, streams, sockets, clock, scheduler, store, entropy,
-        )
-    }
-
-    pub(crate) fn demo() -> Self {
-        let clock = Arc::new(ManualClock::default());
-        let scheduler = Arc::new(TestScheduler::new(Arc::clone(&clock)));
-        let core = ClientCore::new_demo(clock.clone(), scheduler.clone()).unwrap();
-        Self::assemble(
-            core,
-            Arc::new(FakeHttp::default()),
-            Arc::new(FakeStreams::default()),
-            Arc::new(FakeSockets::default()),
-            clock,
-            scheduler,
-            Arc::new(MemoryStore::default()),
-            Arc::new(FixedEntropy::default()),
-        )
-    }
-
-    #[allow(clippy::too_many_arguments, reason = "one argument per fake")]
-    fn assemble(
-        core: Arc<ClientCore>,
-        http: Arc<FakeHttp>,
-        streams: Arc<FakeStreams>,
-        sockets: Arc<FakeSockets>,
-        clock: Arc<ManualClock>,
-        scheduler: Arc<TestScheduler>,
-        store: Arc<MemoryStore>,
-        entropy: Arc<FixedEntropy>,
-    ) -> Self {
+        let core = config
+            .map_or_else(
+                || ClientCore::new_demo(clock.clone(), scheduler.clone()),
+                |cfg| {
+                    ClientCore::new(
+                        http.clone(),
+                        streams.clone(),
+                        sockets.clone(),
+                        clock.clone(),
+                        scheduler.clone(),
+                        store.clone(),
+                        entropy.clone(),
+                        cfg,
+                    )
+                },
+            )
+            .unwrap();
         let events = Arc::new(Recorder::default());
         core.subscribe(events.clone());
-        let mut harness = Self {
+        let mut h = Self {
             core,
             http,
             streams,
@@ -628,17 +583,15 @@ impl Harness {
             entropy,
             pool: LocalPool::new(),
         };
-        harness.pump();
-        harness
+        h.pump();
+        h
     }
 
-    /// Runs every spawned task until nothing can make progress.
     pub(crate) fn pump(&mut self) {
         loop {
             self.scheduler.fire_due();
             let tasks = std::mem::take(&mut *lock(&self.scheduler.tasks));
-            for task in &tasks {
-                let task = Arc::clone(task);
+            for task in tasks {
                 self.pool
                     .spawner()
                     .spawn_local(async move { task.run().await })
@@ -651,26 +604,17 @@ impl Harness {
         }
     }
 
-    /// Runs `future` (a core call) to completion.
     pub(crate) fn run<T: 'static>(&mut self, future: impl Future<Output = T> + 'static) -> T {
-        let result = Rc::new(RefCell::new(None));
-        let slot = Rc::clone(&result);
-        self.pool
-            .spawner()
-            .spawn_local(async move {
-                *slot.borrow_mut() = Some(future.await);
-            })
-            .unwrap();
+        let slot = self.start(future);
         for _ in 0..100 {
-            self.pump();
-            if result.borrow().is_some() {
+            if slot.borrow().is_some() {
                 break;
             }
+            self.pump();
         }
-        result.borrow_mut().take().expect("the call did not finish")
+        slot.borrow_mut().take().expect("the call did not finish")
     }
 
-    /// Starts `future` (a core call) and returns its slot, empty until it finishes under `pump`.
     pub(crate) fn start<T: 'static>(
         &mut self,
         future: impl Future<Output = T> + 'static,
@@ -679,15 +623,12 @@ impl Harness {
         let slot = Rc::clone(&result);
         self.pool
             .spawner()
-            .spawn_local(async move {
-                *slot.borrow_mut() = Some(future.await);
-            })
+            .spawn_local(async move { *slot.borrow_mut() = Some(future.await) })
             .unwrap();
         self.pump();
         result
     }
 
-    /// Runs the core call `call` builds to completion.
     pub(crate) fn call<T: 'static, F: Future<Output = T> + 'static>(
         &mut self,
         call: impl FnOnce(Arc<ClientCore>) -> F,
@@ -696,50 +637,39 @@ impl Harness {
         self.run(future)
     }
 
-    /// The last request as `METHOD path`.
-    pub(crate) fn last_request_line(&self) -> String {
-        self.http.lines().pop().expect("no request was sent")
+    pub(crate) fn connect_to(&mut self, url: &str) -> Result<ConnectionPhase, CoreError> {
+        let url = url.to_owned();
+        self.call(|c| async move { c.connect(url, None).await })
     }
 
-    /// The last request as `METHOD path` and its JSON body (`null` when it has none).
     pub(crate) fn last_request(&self) -> (String, serde_json::Value) {
-        let request = lock(&self.http.requests)
+        let req = lock(&self.http.requests)
             .last()
-            .expect("no request was sent")
+            .expect("no request")
             .clone();
-        let path = url::Url::parse(&request.url).unwrap().path().to_owned();
-        let body = request
-            .body
-            .as_ref()
-            .map_or(serde_json::Value::Null, |body| {
-                serde_json::from_slice(body).unwrap()
-            });
-        (format!("{} {path}", request.method), body)
+        let path = url::Url::parse(&req.url).unwrap().path().to_owned();
+        let body = req.body.as_ref().map_or(serde_json::Value::Null, |b| {
+            serde_json::from_slice(b).unwrap()
+        });
+        (format!("{} {path}", req.method), body)
     }
 
-    /// A query parameter of the last request.
     pub(crate) fn last_query(&self, name: &str) -> Option<String> {
-        let request = lock(&self.http.requests)
+        let req = lock(&self.http.requests)
             .last()
-            .expect("no request was sent")
+            .expect("no request")
             .clone();
-        url::Url::parse(&request.url)
+        url::Url::parse(&req.url)
             .unwrap()
             .query_pairs()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value.into_owned())
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.into_owned())
     }
 
-    /// Routes what sending to the writable `session_id` reads and writes.
     pub(crate) fn writable_session(&self, session_id: &str) {
         self.http.route(
             &format!("/v1/sessions/{session_id}"),
-            json(
-                200,
-                &format!(
-                    r#"{{"id":"{session_id}","status":"idle","created_at":1,"permission_level":4,"pending_elicitations":[]}}"#
-                ),
-            ),
+            json(200, &format!(r#"{{"id":"{session_id}","status":"idle","created_at":1,"permission_level":4,"pending_elicitations":[]}}"#)),
         );
         self.http.route(
             &format!("/v1/sessions/{session_id}/items"),
@@ -752,8 +682,6 @@ impl Harness {
         self.core.sessions().set_live_session(session_id, true);
     }
 
-    /// An engine over this harness's fakes that nothing runs: a test calls its handlers itself,
-    /// for orders a running engine's queue does not produce.
     pub(crate) fn idle_engine(&self) -> (Engine, UnboundedReceiver<Msg>) {
         let listeners = Arc::new(Listeners::default());
         listeners.add(self.events.clone());
@@ -779,13 +707,11 @@ impl Harness {
         )
     }
 
-    /// Moves time forward and fires due timers.
     pub(crate) fn advance(&mut self, ms: u64) {
         self.clock.now.fetch_add(ms, Ordering::SeqCst);
         self.pump();
     }
 
-    /// Routes a loopback single-user server.
     pub(crate) fn local_server(&self) {
         self.http.route(
             "/.well-known/omnigent.json",
@@ -810,18 +736,14 @@ impl Harness {
     }
 }
 
-/// The domain the core classifies as a Databricks workspace.
-const WORKSPACE_DOMAIN: &str = "databricks.com";
-
-/// The workspace Databricks tests connect to.
 pub(crate) fn workspace_host() -> String {
-    format!("https://dbc-1.cloud.{WORKSPACE_DOMAIN}")
+    format!("https://dbc-1.cloud.{}", "databricks.com")
 }
 
 pub(crate) fn databricks() -> Harness {
     Harness::with_databricks(
         UrlPolicy::Release,
-        Some(crate::connection::DatabricksOAuthSettings {
+        Some(DatabricksOAuthSettings {
             client_id: "omnigent-app".into(),
             redirect_url: "https://login.databricks.com/mobile-redirect".into(),
         }),
@@ -829,28 +751,19 @@ pub(crate) fn databricks() -> Harness {
 }
 
 pub(crate) fn route_databricks(harness: &Harness, access: &str, expires_in: u64) {
+    let host = workspace_host();
     harness.http.route(
         "/oidc/.well-known/openid-configuration",
         json(
             200,
-            &serde_json::json!({
-                "issuer": format!("{}/oidc", workspace_host()),
-                "token_endpoint": format!("{}/oidc/v1/token", workspace_host()),
-            })
-            .to_string(),
+            &format!(r#"{{"issuer":"{host}/oidc","token_endpoint":"{host}/oidc/v1/token"}}"#),
         ),
     );
     harness.http.route(
         "/oidc/v1/token",
         json(
             200,
-            &serde_json::json!({
-                "access_token": access,
-                "refresh_token": format!("refresh-{access}"),
-                "token_type": "Bearer",
-                "expires_in": expires_in,
-            })
-            .to_string(),
+            &format!(r#"{{"access_token":"{access}","refresh_token":"refresh-{access}","token_type":"Bearer","expires_in":{expires_in}}}"#),
         ),
     );
     harness.http.route(

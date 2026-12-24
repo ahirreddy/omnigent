@@ -23,8 +23,7 @@ nonisolated public enum BrowserProfileAvatar: Codable, Hashable, Sendable {
   ]
 }
 
-/// A named, persistent browser profile: its own cookies, storage, cache, history, bookmarks,
-/// zoom levels and permissions.
+/// Named persistent browser profile isolating cookies, storage, history, and settings.
 nonisolated public struct BrowserUserProfile: Codable, Hashable, Identifiable, Sendable {
   /// Prefix of every user profile's storage identifier. Agent profiles never use it.
   public static let identifierPrefix = "user:"
@@ -52,8 +51,7 @@ nonisolated public struct BrowserUserProfile: Codable, Hashable, Identifiable, S
     self.createdAt = createdAt
   }
 
-  /// The engine storage identity: Chromium's `Profile-<key>` request context, WebKit's
-  /// `WKWebsiteDataStore(forIdentifier:)`.
+  /// Engine storage profile identity for Chromium contexts and WebKit data stores.
   public var browserProfile: BrowserProfile {
     BrowserProfile(
       identifier: Self.identifierPrefix + id.uuidString.lowercased(), persistence: .persistent)
@@ -83,8 +81,6 @@ public final class BrowserProfileStore {
   public private(set) var lastError: BrowserError?
 
   @ObservationIgnored private let file: BrowserPersistentFile<Snapshot>
-  /// Removes a deleted profile's data (history, bookmarks, engine storage). Set by
-  /// `BrowserEnvironment`.
   @ObservationIgnored var cleanUp: ((BrowserUserProfile) async throws(BrowserError) -> Void)?
 
   struct Snapshot: Codable {
@@ -95,8 +91,7 @@ public final class BrowserProfileStore {
   /// The file format version.
   public static let fileVersion = 1
 
-  /// Loads profiles from `fileURL`, creating a "Personal" profile when there are none. A damaged
-  /// file is moved aside and reported in `lastError`.
+  /// Loads profiles from `fileURL`, creating a "Personal" profile when there are none.
   public init(fileURL: URL) {
     file = BrowserPersistentFile(url: fileURL, version: Self.fileVersion)
     let (snapshot, error) = file.loadMovingAsideIfDamaged()
@@ -119,9 +114,7 @@ public final class BrowserProfileStore {
   }
 
   /// The default profile.
-  public var defaultProfile: BrowserUserProfile {
-    profile(id: defaultProfileID) ?? profiles[0]
-  }
+  public var defaultProfile: BrowserUserProfile { profile(id: defaultProfileID) ?? profiles[0] }
 
   /// The profile with `id`.
   public func profile(id: UUID) -> BrowserUserProfile? {
@@ -172,13 +165,10 @@ public final class BrowserProfileStore {
     try saveOrThrow()
   }
 
-  /// Deletes a profile and all its data. The last profile cannot be deleted. When the default
-  /// is deleted, the first remaining profile becomes the default.
+  /// Deletes a profile and all its data.
   public func delete(id: UUID) async throws(BrowserError) {
     guard let profile = profile(id: id) else { throw .profileNotFound(id) }
-    guard profiles.count > 1 else {
-      throw .profileInvalid("The last profile cannot be deleted.")
-    }
+    guard profiles.count > 1 else { throw .profileInvalid("The last profile cannot be deleted.") }
     profiles.removeAll { $0.id == id }
     if defaultProfileID == id { defaultProfileID = profiles[0].id }
     try saveOrThrow()

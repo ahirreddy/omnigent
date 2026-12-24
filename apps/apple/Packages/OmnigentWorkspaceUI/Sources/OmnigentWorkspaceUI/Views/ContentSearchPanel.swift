@@ -8,10 +8,7 @@ public import OmnigentPlatform
   public import UIKit
 #endif
 
-/// Content search: a query with case and regex toggles, optional include and exclude globs,
-/// and results grouped by file with the match highlighted. Partial results and server
-/// warnings are labeled; failures (an invalid regex, search turned off) show the server's
-/// reason. Selecting a match opens the file at its line.
+/// Content search panel with case, regex, and glob filters plus grouped match results.
 public struct ContentSearchPanel: WorkspaceScreen {
   let model: ContentSearchModel
   let source: any WorkspaceDataSource
@@ -30,17 +27,11 @@ public struct ContentSearchPanel: WorkspaceScreen {
   }
 
   /// Creates the native content search panel.
-  public func makeView() -> NativeView {
-    let panel = ContentSearchView(frame: .zero)
-    update(panel)
-    return panel
-  }
+  public func makeView() -> NativeView { makeBoundView(ContentSearchView(frame: .zero)) }
 
   /// Updates an existing content search panel in place.
   public func update(_ view: NativeView, context: NativeViewContext?) {
-    guard let panel = view as? ContentSearchView else { return }
-    panel.bind(context) { [weak panel] in
-      guard let panel else { return }
+    updateBoundView(view, as: ContentSearchView.self, context: context) { panel in
       panel.show(
         model: model, source: source, actions: actions, onOpen: onOpen, environment: panel.context)
     }
@@ -130,22 +121,14 @@ public final class ContentSearchView: WorkspaceSurface {
       self?.model?.query.exclude = splitWorkspaceGlobs(raw: $0)
     }
     for field in [query, include, exclude] {
-      #if os(iOS)
-        field.textField.returnKeyType = .search
-      #endif
+      field.configureReturnKey(search: true)
       field.submitted = { [weak self, weak field] in
-        #if os(iOS)
-          field?.textField.resignFirstResponder()
-        #endif
-        _ = field
+        field?.dismissKeyboard()
         if let model = self?.model { Task { await model.search() } }
       }
     }
     for child in [query, matchCase, regex, filters, divider] as [NativeView] { addSubview(child) }
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   public override func attached(_ visible: Bool) {
     if visible { refresh() }

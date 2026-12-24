@@ -1,499 +1,406 @@
 public import Foundation
 public import OmnigentCoreFFI
 
-/// One automation's page: its settings and run history (the web's `/tasks/:id`).
+/// Automation detail page view state (settings and run history).
 nonisolated public struct AutomationDetailState: Hashable, Sendable {
-  /// Id.
+  /// Automation id.
   public var id: String
-  /// Name.
+  /// Automation name.
   public var name: String
-  /// Paused automations do not fire.
+  /// Whether the automation is paused.
   public var isPaused: Bool
-  /// The schedule and next run ("Weekdays at 8:00 AM · Next run in 8 mins"), or that a
-  /// trigger runs when new items match.
+  /// Schedule/next-run or trigger description.
   public var scheduleText: String
-  /// The prompt each run sends, or a trigger's instructions alone.
+  /// Prompt or trigger instructions text.
   public var prompt: String
-  /// The agent's name.
+  /// Agent display name.
   public var agent: String
-  /// Where it runs: a host's name, "New Sandbox" or "Most recently active host".
+  /// Execution host or sandbox label.
   public var host: String
-  /// "Prompt", "Instructions" for a trigger, or "Additional instructions" from a session.
+  /// Section heading for the prompt field.
   public var promptTitle = "Prompt"
-  /// It runs when new items match, so it has no Run now.
+  /// Whether this is an integration trigger.
   public var isTrigger = false
-  /// Whose it is, when shared with the caller; the page is then read-only.
+  /// Owner name when shared with the caller.
   public var sharedBy: String?
-  /// The session every run copies, named; `nil` when it doesn't start from one.
+  /// Label for the copied source session, if any.
   public var startsFrom: String?
-  /// That session, to open it; `nil` for a viewer, who can't.
+  /// Source session id to open, if accessible.
   public var startsFromSessionID: String?
-  /// The saved launch settings, in the web's order.
+  /// Saved launch settings in display order.
   public var configuration: [AutomationConfigField] = []
-  /// Said under the settings, e.g. that a continued session may have changed them.
+  /// Note displayed under launch settings.
   public var configurationNote: String?
-  /// Share is offered.
+  /// Whether Share is offered.
   public var canShare = false
-  /// Why Share shows disabled.
+  /// Reason Share shows disabled, if any.
   public var shareDisabledReason: String?
-  /// A write for it is in flight.
+  /// Whether a write is in flight.
   public var isBusy = false
-  /// The runs, newest first.
+  /// Run history rows, newest first.
   public var runs: [AutomationRunRow] = []
-  /// The first read of the runs is in flight.
+  /// Whether runs are initially loading.
   public var isLoadingRuns = false
-  /// Why the runs could not be read.
+  /// Runs load failure message.
   public var runsError: String?
-  /// Why the last change failed.
+  /// Last action failure message.
   public var actionError: String?
-
-  /// The caller only reads it.
+  /// Whether the caller has read-only access.
   public var isReadOnly: Bool { sharedBy != nil }
-
-  /// Some run shows its session's cost, so the page says what that total is.
-  public var showsSessionCostNote: Bool { runs.contains { $0.sessionCost != nil } }
-
-  /// Creates the state.
+  var showsSessionCostNote: Bool { runs.contains { $0.sessionCost != nil } }
+  /// Creates automation detail state.
   public init(
     id: String, name: String, isPaused: Bool, scheduleText: String, prompt: String,
     agent: String, host: String
   ) {
-    self.id = id
-    self.name = name
-    self.isPaused = isPaused
-    self.scheduleText = scheduleText
-    self.prompt = prompt
-    self.agent = agent
-    self.host = host
+    (self.id, self.name, self.isPaused, self.scheduleText) = (id, name, isPaused, scheduleText)
+    (self.prompt, self.agent, self.host) = (prompt, agent, host)
     configuration = [
       AutomationConfigField(label: "Agent", value: agent),
       AutomationConfigField(label: "Host", value: host),
     ]
   }
 }
-
-/// One saved launch setting: "Model", "Agent default".
+/// One saved launch setting label/value pair.
 nonisolated public struct AutomationConfigField: Hashable, Sendable, Identifiable {
-  /// Label, also the id.
+  /// Setting label.
   public var label: String
-  /// Value.
+  /// Setting value.
   public var value: String
-
-  /// The label.
+  /// Stable identifier.
   public var id: String { label }
-
-  /// Creates a field.
-  public init(label: String, value: String) {
-    self.label = label
-    self.value = value
-  }
+  /// Creates a configuration field.
+  public init(label: String, value: String) { (self.label, self.value) = (label, value) }
 }
-
-/// One PR a run created or worked on.
+/// One PR created or worked on by an automation run.
 nonisolated public struct AutomationRunPullRequest: Hashable, Sendable, Identifiable {
-  /// Its page, also the id.
+  /// PR page URL.
   public var url: URL
-  /// "#212".
+  /// Formatted PR number (e.g. `"#212"`).
   public var number: String
-  /// Its title, else the repository.
+  /// PR title or repository fallback.
   public var title: String
-  /// "Merged", "Closed without merging".
+  /// Status label.
   public var status: String
-  /// `owner/repo`.
+  /// Repository (`owner/repo`).
   public var repository: String
-  /// "Opened by this run" or "Worked on by this run".
+  /// Origin description.
   public var origin: String
-
-  /// The URL.
+  /// Stable identifier.
   public var id: URL { url }
-
-  /// Creates a PR.
+  /// Creates a run pull request item.
   public init(
     url: URL, number: String, title: String, status: String, repository: String, origin: String
   ) {
-    self.url = url
-    self.number = number
-    self.title = title
-    self.status = status
-    self.repository = repository
-    self.origin = origin
+    (self.url, self.number, self.title, self.status) = (url, number, title, status)
+    (self.repository, self.origin) = (repository, origin)
   }
 }
-
-/// One run in an automation's history.
+/// One run row in an automation's history.
 nonisolated public struct AutomationRunRow: Hashable, Sendable, Identifiable {
-  /// How the run's status icon reads.
+  /// Status icon variant for a run.
   public enum Indicator: Hashable, Sendable {
-    /// Failed or incomplete: a warning triangle.
     case failed
-    /// Skipped.
     case skipped
-    /// Starting or running: a spinner.
     case inFlight
-    /// Succeeded, but its session is still working: a spinner.
     case sessionRunning
-    /// Succeeded with news the caller hasn't seen.
     case unread
-    /// Succeeded and seen.
     case completed
-    /// Not started yet.
     case queued
   }
-
-  /// Id.
+  /// Run id.
   public var id: String
-  /// The status icon.
+  /// Status icon variant.
   public var indicator: Indicator
-  /// When it fired: "Today, 8:00 AM".
+  /// Formatted fire timestamp.
   public var timestamp: String
-  /// How long it ran ("1m 42s").
+  /// Formatted run duration.
   public var duration: String?
-  /// "Queued", "Starting", "Running" or "Session running".
+  /// In-flight status label.
   public var statusLabel: String?
-  /// Where it stopped ("Host").
+  /// Stage where the run stopped.
   public var failureStage: String?
-  /// Why it didn't succeed.
+  /// Human-readable failure reason.
   public var failureReason: String?
-  /// The server's description of the failure.
+  /// Server error detail.
   public var errorDetail: String?
-  /// "Session cost $1.23".
+  /// Formatted session cost string.
   public var sessionCost: String?
-  /// Its session waits on an approval or a question.
+  /// Whether the run's session awaits user approval.
   public var needsApproval = false
-  /// "PR #212 merged", "PRs: 2 merged, 1 closed".
+  /// Summary line for run PRs.
   public var pullRequestSummary: String?
-  /// The PRs it created or worked on.
+  /// PRs created or worked on by this run.
   public var pullRequests: [AutomationRunPullRequest] = []
-  /// Its session, to open it.
+  /// Session id for opening the run.
   public var sessionID: String?
-  /// What its agent last wrote about its work, when it follows a plan.
+  /// Latest plan status text written by the agent.
   public var statusText: AutomationRunStatusText?
-  /// Its plan's tasks, control and graph; `nil` when it wrote no plan.
+  /// Plan tasks, control, and graph for this run.
   public var tasks: WorkflowRunRowState?
-  /// Run now just started it, so it lights up briefly.
+  /// Whether this newly started run is highlighted.
   public var isHighlighted = false
-
-  /// Creates a row.
+  /// Creates an automation run row.
   public init(id: String, indicator: Indicator, timestamp: String) {
-    self.id = id
-    self.indicator = indicator
-    self.timestamp = timestamp
+    (self.id, self.indicator, self.timestamp) = (id, indicator, timestamp)
   }
 }
-
-/// What a run's agent last wrote: "Done" and "Opened 2 PRs".
-nonisolated public struct AutomationRunStatusText: Hashable, Sendable {
-  /// The status's label: "Done", "Waiting for you".
-  public var label: String
-  /// The agent's words.
-  public var text: String
-  /// A failed task wrote it, which the line shows in the warning color.
-  public var isFailure: Bool
-
-  /// Creates a line.
+/// Latest status text written by a run's agent.
+public typealias AutomationRunStatusText = OmnigentCoreFFI.RunStatusText
+nonisolated extension RunStatusText {
+  /// Whether a failed task wrote this status line.
+  public var isFailure: Bool { status == .failed }
+  /// Creates a status text line.
   public init(label: String, text: String, isFailure: Bool) {
-    self.label = label
-    self.text = text
-    self.isFailure = isFailure
+    self.init(status: isFailure ? .failed : .done, label: label, text: text)
   }
 }
-
-/// What an automation's page can do. Missing actions hide their controls.
+/// Actions for an automation detail page; `nil` hides the corresponding control.
 public struct AutomationDetailActions {
-  /// Back to the list.
+  /// Return to the Automations list.
   public var back: (@MainActor () -> Void)?
-  /// Open the editor.
+  /// Open the automation editor.
   public var edit: (@MainActor () -> Void)?
-  /// Delete it.
+  /// Delete this automation.
   public var delete: (@MainActor () -> Void)?
-  /// Run it now.
+  /// Trigger an immediate run.
   public var runNow: (@MainActor () -> Void)?
-  /// Pause or resume.
+  /// Pause or resume this automation.
   public var setPaused: (@MainActor (Bool) -> Void)?
-  /// Share it.
+  /// Open the share sheet.
   public var share: (@MainActor () -> Void)?
-  /// Open a run's session.
+  /// Open a run's session by id.
   public var openSession: (@MainActor (String) -> Void)?
-  /// Open a run's PR.
+  /// Open a run's PR URL.
   public var openPullRequest: (@MainActor (URL) -> Void)?
-  /// What a run's tasks, plan control and graph do: open a task or the workflow, stop or
-  /// continue the plan, act on a task.
+  /// Actions for run tasks, plan controls, and graphs.
   public var runTasks = WorkflowDetailActions()
-  /// Read the runs again.
+  /// Retry loading runs.
   public var retry: (@MainActor () -> Void)?
   /// Dismiss the last action error.
   public var dismissError: (@MainActor () -> Void)?
-
-  /// Creates actions.
+  /// Creates empty actions.
   public init() {}
 }
 
 // MARK: - AutomationEditorState
-
-/// The automation editor's fields. Empty ids mean "none".
+/// Editable fields for the automation editor; empty ids represent none.
 nonisolated public struct AutomationDraftState: Hashable, Sendable {
-  /// Name.
+  /// Automation name.
   public var name: String
-  /// Prompt; replaced by the rendered trigger prompt while ``trigger`` is set.
+  /// Prompt or additional instructions.
   public var prompt: String
-  /// The chosen agent's id.
+  /// Selected agent id.
   public var agentID: String
-  /// The schedule; `nil` keeps a rule the editor cannot show (``keptRule``).
+  /// Editable schedule; `nil` preserves ``keptRule``.
   public var schedule: ScheduleChoice?
-  /// A rule kept as it is, described.
+  /// Description of an uneditable schedule rule kept as-is.
   public var keptRule: String?
-  /// Continue one session across runs.
+  /// Whether runs continue in one session.
   public var continuesSession: Bool
-  /// The pinned host's id.
+  /// Pinned host id.
   public var hostID = ""
-  /// The pinned folder on that host; empty is its home.
+  /// Pinned working directory on the host.
   public var workspace = ""
-  /// The ref each run's random worktree branches from (`HEAD`); `nil` runs in the folder.
+  /// Base branch for random worktrees; `nil` runs directly in the folder.
   public var baseBranch: String?
-  /// Run each time in a new sandbox instead of on a host.
+  /// Whether each run starts in a fresh sandbox.
   public var runsInSandbox = false
-  /// The project's id.
+  /// Project id to file sessions into.
   public var projectID = ""
-  /// A project chosen by name, made on save unless one has that name: "Omnigent Automation"
-  /// for a new automation, as the web's default, or one named under New Project.
+  /// Project name resolved or created on save.
   public var projectName: String?
-  /// The model; empty is the agent's.
+  /// Model override id.
   public var model = ""
-  /// The reasoning effort; empty is the agent's.
+  /// Reasoning effort override.
   public var effort = ""
-  /// The permission mode; empty is the agent's.
+  /// Permission mode override.
   public var permissionMode = ""
-  /// A continuing automation's next run starts a new session.
+  /// Reset a continuing automation to a new session on next run.
   public var startNewSession = false
-  /// A trigger whose fields write the prompt: a new one, or a saved one whose header reopens
-  /// its form.
+  /// Integration trigger form fields, when editing a trigger.
   public var trigger: AutomationTriggerDraft?
-  /// The generated template text around an older trigger's instructions, which ``prompt``
-  /// then holds alone. Never shown; saving puts the instructions back into it.
+  /// Preserved template wrapper around an older trigger's instructions.
   public var systemPrompt: String?
-  /// It is a trigger, so its schedule is the polling interval and stays hidden.
+  /// Whether this draft represents an integration trigger.
   public var isTrigger = false
-  /// The cost limit per run in USD as typed; empty is no limit.
+  /// Per-run USD cost limit text.
   public var maxCost = ""
-  /// The IANA time zone its schedule runs in: this device's for a new one.
+  /// IANA timezone identifier.
   public var timezone = TimeZone.current.identifier
-  /// The MCP services every run starts with.
+  /// Selected MCP service ids.
   public var mcpServices: [String] = []
-  /// Create it from this session: each run starts from a copy of it.
+  /// Source session id when creating from an existing session.
   public var sourceSessionID: String?
-  /// That session's title, for the form.
+  /// Source session title for display.
   public var sourceSessionTitle: String?
-  /// The saved workflow each run follows (id and name); `nil` runs the instructions.
+  /// Selected saved workflow option.
   public var workflow: AutomationOption?
-  /// The automation was made from its workflow, which can't change or be cleared.
+  /// Whether the workflow choice is locked.
   public var workflowLocked = false
-  /// The workflow whose saved additional instructions the form keeps; text typed before
-  /// choosing another workflow stays out of its runs.
+  /// Workflow id whose saved additional instructions are retained.
   public var workflowDetailsID: String?
-
-  /// Creates the fields.
+  /// Creates automation editor draft fields.
   public init(
     name: String = "", prompt: String = "", agentID: String = "",
     schedule: ScheduleChoice? = ScheduleChoice(), keptRule: String? = nil,
     continuesSession: Bool = false
   ) {
-    self.name = name
-    self.prompt = prompt
-    self.agentID = agentID
-    self.schedule = schedule
-    self.keptRule = keptRule
-    self.continuesSession = continuesSession
+    (self.name, self.prompt, self.agentID, self.schedule) = (name, prompt, agentID, schedule)
+    (self.keptRule, self.continuesSession) = (keptRule, continuesSession)
   }
-
-  /// Whether the fields the form itself checks are filled; the context adds the server's rules.
-  public var canSave: Bool {
-    !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  var canSave: Bool {
+    name.trimmedNonEmpty != nil
       && (trigger != nil || sourceSessionID != nil || workflow != nil
-        || !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        || prompt.trimmedNonEmpty != nil)
       && !agentID.isEmpty
   }
-
-  /// The instructions show: there's no workflow, or one whose saved additional instructions
-  /// the form keeps (the web's `showsInstructions`).
-  public var showsInstructions: Bool {
-    workflow == nil || workflow?.id == workflowDetailsID
-  }
+  /// Whether the instructions editor is shown.
+  public var showsInstructions: Bool { workflow == nil || workflow?.id == workflowDetailsID }
 }
-
-/// Something the editor offers in a picker: an agent, host, project, model or mode.
+/// Picker option (agent, host, project, model, or mode) in the automation editor.
 nonisolated public struct AutomationOption: Hashable, Sendable, Identifiable {
-  /// Id, the value saved.
+  /// Saved option identifier.
   public var id: String
   /// Display name.
   public var name: String
-
-  /// Creates an option.
-  public init(id: String, name: String) {
-    self.id = id
-    self.name = name
-  }
+  /// Creates a picker option.
+  public init(id: String, name: String) { (self.id, self.name) = (id, name) }
 }
-
-/// An MCP service a run can start with.
+/// MCP service option in the automation editor.
 nonisolated public struct AutomationMcpOption: Hashable, Sendable, Identifiable {
-  /// Id, the value saved.
+  /// Service id.
   public var id: String
-  /// Title.
+  /// Display title.
   public var title: String
-  /// The caller is signed in, so an unattended run can use it.
+  /// Whether the caller's account is connected.
   public var isConnected: Bool
-
-  /// Creates an option.
+  /// Creates an MCP service option.
   public init(id: String, title: String, isConnected: Bool) {
-    self.id = id
-    self.title = title
-    self.isConnected = isConnected
+    (self.id, self.title, self.isConnected) = (id, title, isConnected)
   }
 }
-
-/// The model, effort and permission choices of the chosen agent's harness.
+/// Harness-specific model, effort, and permission choices for the automation editor.
 nonisolated public struct AutomationOverrideOptions: Hashable, Sendable {
-  /// Models.
+  /// Available models.
   public var models: [AutomationOption]
-  /// Reasoning efforts.
+  /// Available reasoning efforts.
   public var efforts: [AutomationOption]
-  /// Permission modes.
+  /// Available permission modes.
   public var permissionModes: [AutomationOption]
-  /// The harness takes a model: models show even while the host lists none.
+  /// Whether the harness accepts a model override.
   public var takesModel = true
-  /// Why no models are listed, e.g. "Connect your host to load models.".
+  /// Explanation shown when no models are listed.
   public var catalogMessage: String?
-
-  /// Creates the options.
+  /// Creates harness override options.
   public init(
     models: [AutomationOption], efforts: [AutomationOption], permissionModes: [AutomationOption]
-  ) {
-    self.models = models
-    self.efforts = efforts
-    self.permissionModes = permissionModes
-  }
+  ) { (self.models, self.efforts, self.permissionModes) = (models, efforts, permissionModes) }
 }
-
-/// The editor's context: what it can offer, what the server supports, and the live checks.
+/// Context and live validation state for the automation editor.
 public struct AutomationEditorContext {
-  /// Agents to choose from.
+  /// Available agents.
   public var agents: [AutomationOption]
-  /// The server can continue one session across runs.
+  /// Whether the server supports continuing sessions.
   public var supportsSessionModes: Bool
-  /// The schedule as text, from the core.
+  /// Formats a schedule choice as human-readable text.
   public var describe: @MainActor (ScheduleChoice) -> String
-  /// Editing an existing automation.
+  /// Whether editing an existing automation.
   public var isEditing: Bool
-  /// The save is in flight.
+  /// Whether a save is in flight.
   public var isSaving: Bool
-  /// Why the save failed.
+  /// Save or catalog load error message.
   public var error: String?
-  /// Hosts to pin, offline ones marked.
+  /// Available hosts to pin.
   public var hosts: [AutomationOption] = []
-  /// The sandbox option's label ("New Sandbox"); `nil` when the server has no sandboxes.
+  /// New-sandbox picker label, or `nil` when unsupported.
   public var sandboxLabel: String?
-  /// What the sandbox provider says about automations in its sandboxes, as it wrote it.
+  /// Provider-supplied sandbox notice text.
   public var sandboxNotice: String?
-  /// Whether the pinned folder is a Git repository, for Random worktree.
+  /// Git repository check result for Random worktree.
   public var worktreeCheck = AutomationWorktreeCheck.unavailable
-  /// A trigger's matching sessions: their harness's models, efforts and modes that don't skip
-  /// approval; `nil` hides their fields.
+  /// Worker harness options for trigger matches.
   public var workerOptions: AutomationOverrideOptions?
-  /// What a new trigger's matching sessions take while they follow the polling session.
+  /// Default worker settings for new triggers.
   public var workerDefaults: AutomationTriggerWorker?
-  /// Matching sessions without a mode of their own run in the polling session's.
+  /// Whether unset worker permission mode inherits the polling session's mode.
   public var workerInheritsPolling = false
-  /// The server applies a session's requested permission mode.
+  /// Whether the server applies requested worker permission modes.
   public var workerModesApply = false
-  /// Lists the pinned host's folders for the Workspace row's Browse; `nil` hides it.
+  /// Host directory browser callback; `nil` hides Browse.
   public var browseWorkspace:
     (@MainActor (String?) async -> Result<FolderListing, FolderBrowseError>)?
-  /// The server can file an automation's sessions into a project.
+  /// Whether the server supports project filing.
   public var supportsProjects = false
-  /// Projects to file sessions into.
+  /// Available projects for filing sessions.
   public var projects: [AutomationOption] = []
-  /// The chosen agent's model, effort and permission choices; `nil` when it takes none.
+  /// Harness override options for the selected agent.
   public var overrides: AutomationOverrideOptions?
-  /// The server runs custom schedules and run-count endings (`automations_v2`).
+  /// Whether the server supports custom schedules and run-count endings.
   public var anchoredScheduling = false
-  /// Offers the Visual | RRULE switch, as the web's schedule picker; `nil` offers no RRULE.
+  /// Visual/RRULE schedule conversion callbacks.
   public var ruleConversion: ScheduleRuleConversion?
-  /// The minutes an Interval schedule may repeat every here.
+  /// Allowed interval minute range.
   public var minuteRange: ClosedRange<Int> = 60...21_960
-  /// Custom schedules offer minutes: the server and where runs go allow under an hour.
+  /// Whether custom schedules offer sub-hour minute intervals.
   public var offersMinutes = false
-  /// Why the schedule can't be saved.
+  /// Schedule validation error message.
   public var scheduleProblem: String?
-  /// What else blocks Save, e.g. "Pick a host before pinning a workspace.".
+  /// Blocking validation message preventing Save.
   public var blocker: String?
-  /// The edited automation continues a session that a reset can replace.
+  /// Whether the edited automation has a continuing session to reset.
   public var hasContinuingSession = false
-  /// Said when an edit switches the agent.
+  /// Notice shown when changing the agent on an existing automation.
   public var agentNote: String?
-  /// The trigger template of ``AutomationDraftState/trigger``.
+  /// Active trigger template and budget.
   public var trigger: AutomationTriggerTemplate?
-  /// The rendered trigger prompt; empty until its fields are complete.
+  /// Rendered trigger prompt; empty until complete.
   public var triggerPrompt = ""
-  /// Why the cost limit can't be saved.
+  /// Cost limit validation error message.
   public var costLimitProblem: String?
-  /// The MCP services runs can start with; none hides the picker.
+  /// Available MCP services.
   public var mcpServices: [AutomationMcpOption] = []
-  /// Why the chosen MCP services can't be saved, e.g. one isn't signed in.
+  /// MCP selection validation error message.
   public var mcpProblem: String?
-  /// A trigger's own service in the MCP catalog, which it reads its items through.
+  /// Trigger's matching MCP catalog service.
   public var triggerMcp: AutomationMcpOption?
-  /// Switches a trigger's event, clearing what the new event reads differently.
+  /// Switch the active trigger event by id.
   public var switchTriggerEvent: (@MainActor (String) -> Void)?
-  /// A trigger's hidden schedule doesn't fit where it runs now.
+  /// Whether a saved trigger's schedule is unsupported for its target.
   public var triggerScheduleUnsupported = false
-  /// Replaces a trigger's hidden schedule with one that fits.
+  /// Replace an unsupported trigger schedule with a supported one.
   public var useSupportedTriggerSchedule: (@MainActor () -> Void)?
-  /// The integrations a new automation can watch instead of a schedule (id, service name), as
-  /// the web's Trigger type; empty where the server runs no triggers.
+  /// Available integration trigger types for a new automation.
   public var triggerTypes: [AutomationOption] = []
-  /// Switches a new automation to watch an integration by its id, or back to a schedule with
-  /// `nil`, keeping each type's draft.
+  /// Switch between an integration trigger id and schedule (`nil`).
   public var switchTriggerType: (@MainActor (String?) -> Void)?
-  /// The caller's saved workflows a run can follow; the Workflow field shows while there are
-  /// some or one is chosen, where the server runs workflows.
+  /// Saved workflows available to pick.
   public var workflows: [AutomationOption] = []
-  /// The server runs saved workflows.
+  /// Whether the server offers saved workflows.
   public var offersWorkflows = false
-  /// Each scheduled run needs a new session to run its workflow.
+  /// Whether scheduled runs must start new sessions for the workflow.
   public var workflowNeedsNewSessions = false
-  /// Each trigger match needs a new worker to run its workflow.
+  /// Whether trigger matches must start new workers for the workflow.
   public var workflowNeedsNewWorkers = false
-
-  /// Creates a context.
+  /// Creates automation editor context.
   public init(
     agents: [AutomationOption], supportsSessionModes: Bool,
     describe: @escaping @MainActor (ScheduleChoice) -> String = { $0.summary },
     isEditing: Bool = false, isSaving: Bool = false, error: String? = nil
   ) {
-    self.agents = agents
-    self.supportsSessionModes = supportsSessionModes
-    self.describe = describe
-    self.isEditing = isEditing
-    self.isSaving = isSaving
+    (self.agents, self.supportsSessionModes) = (agents, supportsSessionModes)
+    (self.describe, self.isEditing, self.isSaving) = (describe, isEditing, isSaving)
     self.error = error
   }
 }
-
-/// Whether the pinned folder is a Git repository, which Random worktree needs (the web's
-/// `useHostWorktrees` read).
+/// Git repository verification state for the pinned workspace directory.
 nonisolated public enum AutomationWorktreeCheck: Hashable, Sendable {
-  /// The folder is a repository.
   case repository
-  /// The folder isn't one.
   case notRepository
-  /// The host is offline.
   case hostOffline
-  /// The read is in flight.
   case checking
-  /// The read failed.
   case unavailable
-
-  /// Why Random worktree can't be used here, as the web says it.
+  /// Explanation shown when Random worktree cannot be enabled.
   public var status: String {
     switch self {
     case .repository, .notRepository: "The selected directory is not a Git repository."

@@ -6,96 +6,56 @@ use super::{
 };
 
 #[test]
-fn detects_leading_bang_offsets_per_harness() {
-    assert_eq!(native_shell_offset("!ls -la", "claude-native"), Some(0));
-    assert_eq!(
-        native_shell_offset("\u{1}\u{2}! \u{7}界", "claude-native"),
-        Some(2)
-    );
-    assert_eq!(native_shell_offset("!!", "claude-native"), Some(0));
-    for non_shell in [" !ls", "!", "!   \n", "say !hi", "!\u{7}\u{3000}\n"] {
-        assert_eq!(
-            native_shell_offset(non_shell, "claude-native"),
-            None,
-            "{non_shell:?}"
-        );
-    }
-
-    assert_eq!(
-        native_shell_offset("  !git status", "codex-native"),
-        Some(2)
-    );
-    assert_eq!(native_shell_offset("\u{a0}!pwd", "codex-native"), Some(2));
-    for non_shell in ["!!git status", "! \u{3000}", "hi !there"] {
-        assert_eq!(
-            native_shell_offset(non_shell, "codex-native"),
-            None,
-            "{non_shell:?}"
-        );
-    }
-
-    assert_eq!(native_shell_offset("!ls", "claude-sdk"), None);
-    assert_eq!(
-        shell_input("!ls", Some("codex"), None, ShellSendContext::default()),
-        None
-    );
-    assert_eq!(
-        shell_input("!ls", None, None, ShellSendContext::default()),
-        None
-    );
-}
-
-#[test]
-fn refuses_incompatible_context_and_enforces_codex_ownership() {
-    let claude = shell_input(
-        "!ls",
-        Some("claude-native"),
-        Some(2),
-        ShellSendContext::default(),
-    )
-    .unwrap();
-    assert_eq!((claude.offset, claude.refusal), (0, None));
-    for (ctx, expected) in [
-        (
-            ShellSendContext {
-                mentions: true,
-                ..ShellSendContext::default()
-            },
-            SHELL_MENTION_REFUSAL,
-        ),
-        (
-            ShellSendContext {
-                quotes: true,
-                ..ShellSendContext::default()
-            },
-            SHELL_QUOTE_REFUSAL,
-        ),
-        (
-            ShellSendContext {
-                review_comments: true,
-                ..ShellSendContext::default()
-            },
-            SHELL_REVIEW_COMMENT_REFUSAL,
-        ),
+fn detects_offsets_and_enforces_context_and_ownership() {
+    for (input, h, want) in [
+        ("!ls -la", "claude-native", Some(0)),
+        ("\u{1}\u{2}! \u{7}界", "claude-native", Some(2)),
+        ("!!", "claude-native", Some(0)),
+        (" !ls", "claude-native", None),
+        ("!", "claude-native", None),
+        ("!   \n", "claude-native", None),
+        ("say !hi", "claude-native", None),
+        ("!\u{7}\u{3000}\n", "claude-native", None),
+        ("  !git status", "codex-native", Some(2)),
+        ("\u{a0}!pwd", "codex-native", Some(2)),
+        ("!!git status", "codex-native", None),
+        ("! \u{3000}", "codex-native", None),
+        ("hi !there", "codex-native", None),
+        ("!ls", "claude-sdk", None),
     ] {
+        assert_eq!(native_shell_offset(input, h), want, "{h} {input:?}");
+    }
+    let def = ShellSendContext::default();
+    assert_eq!(shell_input("!ls", Some("codex"), None, def), None);
+    assert_eq!(shell_input("!ls", None, None, def), None);
+
+    let cl = shell_input("!ls", Some("claude-native"), Some(2), def).unwrap();
+    assert_eq!((cl.offset, cl.refusal), (0, None));
+    for (m, q, r, want) in [
+        (true, false, false, SHELL_MENTION_REFUSAL),
+        (false, true, false, SHELL_QUOTE_REFUSAL),
+        (false, false, true, SHELL_REVIEW_COMMENT_REFUSAL),
+    ] {
+        let ctx = ShellSendContext {
+            mentions: m,
+            quotes: q,
+            review_comments: r,
+        };
         assert_eq!(
             shell_input("!ls", Some("claude-native"), None, ctx)
                 .unwrap()
                 .refusal,
-            Some(expected)
+            Some(want)
         );
     }
 
-    let codex_refusal = |level| {
-        shell_input(
-            "!ls",
-            Some("codex-native"),
-            level,
-            ShellSendContext::default(),
-        )
-        .unwrap()
-        .refusal
+    let cx = |lvl| {
+        shell_input("!ls", Some("codex-native"), lvl, def)
+            .unwrap()
+            .refusal
     };
-    assert_eq!((codex_refusal(Some(4)), codex_refusal(None)), (None, None));
-    assert_eq!(codex_refusal(Some(3)), Some(SHELL_OWNER_REFUSAL));
+    assert_eq!(
+        (cx(Some(4)), cx(None), cx(Some(3))),
+        (None, None, Some(SHELL_OWNER_REFUSAL))
+    );
 }

@@ -835,163 +835,119 @@ mod tests {
 
     const WRITE_PATH: &str = "/v1/sessions/conv_a/read-state";
 
-    fn write_reply(status: u16, body: &str) -> ClientCore<RouteTransport> {
-        let transport = RouteTransport::local();
-        transport.respond(Some("POST"), WRITE_PATH, None, Reply::json(status, body));
-        connected(transport)
+    fn write_core(reply: Reply) -> ClientCore<RouteTransport> {
+        let t = RouteTransport::local();
+        t.respond(Some("POST"), WRITE_PATH, None, reply);
+        connected(t)
     }
 
     #[test]
-    fn a_redirected_or_unreadable_write_is_uncertain_and_a_401_ends_the_session() {
-        let core = write_reply(302, "");
-        assert!(matches!(
-            block_on(core.write_json("POST", WRITE_PATH, &json!({}))),
-            Err(SessionError::DeliveryUncertain { detail }) if detail.contains("HTTP 302")
-        ));
-        let core = write_reply(200, "not json");
-        assert!(matches!(
-            block_on(core.write_json("POST", WRITE_PATH, &json!({}))),
-            Err(SessionError::DeliveryUncertain { detail }) if detail.contains("unreadable")
-        ));
-        let core = write_reply(401, r#"{"detail":"expired"}"#);
-        assert!(matches!(
-            block_on(core.write_json("POST", WRITE_PATH, &json!({}))),
-            Err(SessionError::Unauthorized { .. })
-        ));
-        assert!(!lock(&core.state).is_connected());
-    }
+    fn write_delivery_uncertainty_disconnect_and_malformed_read() {
+        use SessionError as E;
 
-    #[test]
-    fn a_write_that_made_no_connection_was_not_sent_and_any_other_failure_is_uncertain() {
-        let message = || "no answer".to_owned();
-        let failed = |error: TransportError| {
-            let transport = RouteTransport::local();
-            transport.respond(Some("POST"), WRITE_PATH, None, Reply::Fail(error));
-            let core = connected(transport);
-            let outcome = block_on(core.write_json("POST", WRITE_PATH, &json!({})));
-            assert_eq!(lines_after_connect(&core), [format!("POST {WRITE_PATH}")]);
-            outcome.unwrap_err()
-        };
-        let offline = TransportError::Offline { message: message() };
-        assert_eq!(failed(offline.clone()), SessionError::Transport(offline));
-        for sent in [
-            TransportError::Timeout { message: message() },
-            TransportError::Cancelled,
-            TransportError::Tls { message: message() },
-            TransportError::Other { message: message() },
-        ] {
-            assert_eq!(
-                failed(sent.clone()),
-                SessionError::DeliveryUncertain {
-                    detail: sent.to_string()
-                }
-            );
-        }
-    }
-
-    #[test]
-    fn a_write_answered_after_a_disconnect_is_uncertain() {
-        let core = write_reply(200, "{}");
-        let gate = core.transport().gate("POST", WRITE_PATH);
-        let body = json!({});
-        let mut write = pin!(core.write_json("POST", WRITE_PATH, &body));
-        assert!(still_pending(write.as_mut()));
-        core.disconnect();
-        gate.open();
-        assert!(matches!(
-            block_on(write),
-            Err(SessionError::DeliveryUncertain { detail })
-                if detail.contains("while the write was in flight")
-        ));
-    }
-
-    #[test]
-    fn a_read_that_does_not_parse_says_where() {
-        let transport = RouteTransport::local();
-        transport.ok("/v1/odd", "not json");
-        let core = connected(transport);
-        assert!(matches!(
-            block_on(core.get_json("/v1/odd", &[])),
-            Err(SessionError::MalformedResponse { detail }) if detail.starts_with("/v1/odd: ")
-        ));
-    }
-
-    #[test]
-    fn page_query_validates_limit_and_cursor() {
-        assert_eq!(
-            page_query(None, 0),
-            Err(SessionError::InvalidPageLimit { limit: 0 })
+        let post = |reply| block_on(write_core(reply).write_json("POST", WRITE_PATH, &json!({})));
+        assert!(
+            matches!(post(Reply::json(302, "")), Err(E::DeliveryUncertain { detail }) if detail.contains("HTTP 302"))
         );
+        assert!(
+            matches!(post(Reply::json(200, "not json")), Err(E::DeliveryUncertain { detail }) if detail.contains("unreadable"))
+        );
+        let c401 = write_core(Reply::json(401, r#"{"detail":"expired"}"#));
+        assert!(matches!(
+            block_on(c401.write_json("POST", WRITE_PATH, &json!({}))),
+            Err(E::Unauthorized { .. })
+        ));
+        assert!(!lock(&c401.state).is_connected());
+
+        let msg = || "no answer".to_owned();
+        let failed = |err: TransportError| {
+            let core = write_core(Reply::Fail(err));
+            let res = block_on(core.write_json("POST", WRITE_PATH, &json!({})));
+            assert_eq!(lines_after_connect(&core), [format!("POST {WRITE_PATH}")]);
+            res.unwrap_err()
+        };
+        let offline = TransportError::Offline { message: msg() };
+        assert_eq!(failed(offline.clone()), E::Transport(offline));
+        for sent in [
+            TransportError::Timeout { message: msg() },
+            TransportError::Cancelled,
+            TransportError::Tls { message: msg() },
+            TransportError::Other { message: msg() },
+        ] {
+            let detail = sent.to_string();
+            assert_eq!(failed(sent), E::DeliveryUncertain { detail });
+        }
+
+        let disc = write_core(Reply::json(200, "{}"));
+        let gate = disc.transport().gate("POST", WRITE_PATH);
+        let body = json!({});
+        let mut w = pin!(disc.write_json("POST", WRITE_PATH, &body));
+        assert!(still_pending(w.as_mut()));
+        disc.disconnect();
+        gate.open();
+        assert!(
+            matches!(block_on(w), Err(E::DeliveryUncertain { detail }) if detail.contains("while the write was in flight"))
+        );
+
+        let rt = RouteTransport::local();
+        rt.ok("/v1/odd", "not json");
+        let odd = block_on(connected(rt).get_json("/v1/odd", &[]));
+        assert!(
+            matches!(odd, Err(E::MalformedResponse { detail }) if detail.starts_with("/v1/odd: "))
+        );
+    }
+
+    #[test]
+    fn query_identifiers_turns_error_codes_and_rejections() {
+        use SessionError as E;
+
+        assert_eq!(page_query(None, 0), Err(E::InvalidPageLimit { limit: 0 }));
         assert_eq!(
             page_query(None, 1001),
-            Err(SessionError::InvalidPageLimit { limit: 1001 })
+            Err(E::InvalidPageLimit { limit: 1001 })
         );
-        assert_eq!(
-            page_query(Some(""), 5),
-            Err(SessionError::InvalidPagination)
-        );
-        assert_eq!(
-            page_query(Some("c"), 1000).unwrap(),
-            vec![
-                ("limit", "1000".to_owned()),
-                ("order", "desc".to_owned()),
-                ("after", "c".to_owned())
-            ]
-        );
-    }
+        assert_eq!(page_query(Some(""), 5), Err(E::InvalidPagination));
+        let want_q = vec![
+            ("limit", "1000".into()),
+            ("order", "desc".into()),
+            ("after", "c".into()),
+        ];
+        assert_eq!(page_query(Some("c"), 1000).unwrap(), want_q);
 
-    #[test]
-    fn identifiers_must_be_plain_segments() {
         for id in ["", "../info", "a/b", "a?token=x", "a#fragment", "a b"] {
             assert!(validate_identifier(id).is_err(), "{id:?}");
         }
         assert_eq!(validate_identifier("conv_A-1"), Ok(()));
-    }
 
-    #[test]
-    fn title_header_covers_session_creates_and_event_posts() {
-        assert!(starts_session_turn("POST", "/v1/sessions"));
-        assert!(starts_session_turn("POST", "/v1/sessions/conv_1/events"));
-        assert!(!starts_session_turn("GET", "/v1/sessions"));
-        assert!(!starts_session_turn("POST", "/v1/sessions/conv_1/fork"));
-        assert!(!starts_session_turn("POST", "/v1/sessions//events"));
-        assert!(!starts_session_turn("POST", "/v1/sessions/a/b/events"));
-    }
+        for (m, p, want) in [
+            ("POST", "/v1/sessions", true),
+            ("POST", "/v1/sessions/conv_1/events", true),
+            ("GET", "/v1/sessions", false),
+            ("POST", "/v1/sessions/conv_1/fork", false),
+            ("POST", "/v1/sessions//events", false),
+            ("POST", "/v1/sessions/a/b/events", false),
+        ] {
+            assert_eq!(starts_session_turn(m, p), want);
+        }
 
-    #[test]
-    fn error_code_reads_the_omnigent_error_body() {
-        assert_eq!(
-            error_code(br#"{"error":{"code":"host_offline","message":"offline"}}"#).as_deref(),
-            Some("host_offline")
-        );
+        let off = br#"{"error":{"code":"host_offline","message":"off"}}"#;
+        assert_eq!(error_code(off).as_deref(), Some("host_offline"));
         assert_eq!(error_code(br#"{"error":"busy"}"#), None);
         assert_eq!(error_code(b"<html>503</html>"), None);
-    }
 
-    #[test]
-    fn a_refused_session_write_reads_as_no_permission_or_a_missing_session() {
-        let gone = SessionError::SessionNotFound {
+        let gone = E::SessionNotFound {
             session_id: "conv_a".into(),
         };
-        let rejected = |status| SessionError::Rejected {
+        let rej = |status| E::Rejected {
             status,
             message: "no".into(),
         };
-        assert_eq!(
-            refused_write("conv_a")(SessionError::Forbidden),
-            SessionError::ReadOnly
-        );
-        assert_eq!(refused_write("conv_a")(rejected(404)), gone);
-        assert_eq!(refused_write("conv_a")(rejected(409)), rejected(409));
-        assert_eq!(missing_session("conv_a")(rejected(404)), gone);
-        assert_eq!(
-            missing_session("conv_a")(SessionError::Forbidden),
-            SessionError::Forbidden
-        );
-    }
+        assert_eq!(refused_write("conv_a")(E::Forbidden), E::ReadOnly);
+        assert_eq!(refused_write("conv_a")(rej(404)), gone);
+        assert_eq!(refused_write("conv_a")(rej(409)), rej(409));
+        assert_eq!(missing_session("conv_a")(rej(404)), gone);
+        assert_eq!(missing_session("conv_a")(E::Forbidden), E::Forbidden);
 
-    #[test]
-    fn rejection_message_prefers_the_server_text() {
         assert_eq!(
             rejection_message(br#"{"error":{"message":"busy"}}"#, 409),
             "busy"

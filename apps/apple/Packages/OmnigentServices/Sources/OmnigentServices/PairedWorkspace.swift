@@ -30,6 +30,7 @@ public enum PairedWorkspaceReply: Codable, Sendable, Equatable {
     public let title: String
     /// Whether the account can only read this session.
     public let readOnly: Bool
+
     /// Creates a session list entry.
     public init(id: String, title: String, readOnly: Bool) {
       self.id = id
@@ -46,6 +47,7 @@ public enum PairedWorkspaceReply: Codable, Sendable, Equatable {
     public let author: String
     /// Visible message text.
     public let text: String
+
     /// Creates a transcript entry.
     public init(id: String, author: String, text: String) {
       self.id = id
@@ -55,7 +57,6 @@ public enum PairedWorkspaceReply: Codable, Sendable, Equatable {
   }
 }
 
-/// Each exchange is bounded, cancellable and authenticated by the sharing session's TLS key.
 enum PairedWorkspaceChannel {
   static let serviceType = "_omni-share._tcp"
   static let requestLimit = 128 * 1024
@@ -65,6 +66,10 @@ enum PairedWorkspaceChannel {
   static let replyLimit = 8 * 1024 * 1024
   static let queue = DispatchQueue(label: "ai.omnigent.paired-workspace", qos: .userInitiated)
 
+  static func nearbyEndpoint(id: UUID, interface: NWInterface? = nil) -> NWEndpoint {
+    .service(name: id.uuidString, type: serviceType, domain: "local.", interface: interface)
+  }
+
   static func exchange(
     _ request: PairedWorkspaceRequest, link: PhoneRelayLink, host: NWEndpoint.Host,
     route: PairedWorkspaceRoute = PairedWorkspaceRoute()
@@ -73,11 +78,8 @@ enum PairedWorkspaceChannel {
     return try await withTaskCancellationHandler {
       defer { channel.cancel() }
       let connection = try await channel.open()
-      let deadline = Task {
-        let timeout: Duration = if case .identity = request { .seconds(8) } else { .seconds(30) }
-        do { try await Task.sleep(for: timeout) } catch { return }
-        connection.forceCancel()
-      }
+      let timeout: Duration = if case .identity = request { .seconds(8) } else { .seconds(30) }
+      let deadline = afterDelay(timeout) { connection.forceCancel() }
       defer { deadline.cancel() }
       try Task.checkCancellation()
       try await write(request, to: connection, limit: requestLimit)
@@ -90,8 +92,7 @@ enum PairedWorkspaceChannel {
   @concurrent static func read<Value: Decodable & Sendable>(
     _ type: Value.Type, from connection: NWConnection, limit: Int
   ) async throws -> Value {
-    let header = try await bytes(4, from: connection)
-    let length = header.reduce(0) { ($0 << 8) | Int($1) }
+    let length = readBigEndianUInt(try await bytes(4, from: connection))
     guard (1...limit).contains(length) else { throw ChannelError.size }
     return try JSONDecoder().decode(type, from: await bytes(length, from: connection))
   }
@@ -103,36 +104,15 @@ enum PairedWorkspaceChannel {
     encoder.outputFormatting = [.withoutEscapingSlashes]
     let data = try encoder.encode(value)
     guard data.count <= limit else { throw ChannelError.size }
-    let size = UInt32(data.count)
-    var framed = Data([24, 16, 8, 0].map { UInt8(truncatingIfNeeded: size >> $0) })
-    framed.append(data)
-    try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
-      connection.send(
-        content: framed,
-        completion: .contentProcessed { error in
-          if let error { done.resume(throwing: error) } else { done.resume() }
-        })
-    }
+    try await connection.sendAsync(bigEndianBytes(UInt32(data.count)) + data)
   }
 
   private static func bytes(_ count: Int, from connection: NWConnection) async throws -> Data {
     var result = Data()
     while result.count < count {
-      let remaining = min(64 * 1024, count - result.count)
-      let bytes: Data = try await withCheckedThrowingContinuation { done in
-        connection.receive(
-          minimumIncompleteLength: 1, maximumLength: remaining,
-          completion: { data, _, _, error in
-            if let error {
-              done.resume(throwing: error)
-            } else if let data, !data.isEmpty {
-              done.resume(returning: data)
-            } else {
-              done.resume(throwing: ChannelError.closed)
-            }
-          })
-      }
-      result.append(bytes)
+      result.append(
+        try await connection.receiveChunk(
+          maximumLength: min(64 * 1024, count - result.count), onEOF: ChannelError.closed))
     }
     return result
   }
@@ -149,6 +129,7 @@ enum PairedWorkspaceChannel {
       case .closed, .size: .Other(message: localizedDescription)
       }
     }
+
     var errorDescription: String? {
       switch self {
       case .closed: "The Mac sharing connection closed."
@@ -170,7 +151,6 @@ enum PairedWorkspaceChannel {
   }
 }
 
-/// An endpoint preference lives only as long as the scanned route.
 final class PairedWorkspaceRoute: Sendable {
   private let preferred = Mutex<NWEndpoint?>(nil)
 
@@ -186,42 +166,31 @@ final class PairedWorkspaceRoute: Sendable {
     return [lan, nearby]
   }
 
-  func connected(to endpoint: NWEndpoint) {
-    preferred.withLock { $0 = endpoint }
-  }
+  func connected(to endpoint: NWEndpoint) { preferred.withLock { $0 = endpoint } }
 }
 
-/// Chooses a TLS channel before sending the first frame. Never replays an admitted request.
 final class PairedWorkspaceConnection: Sendable {
-  private let link: PhoneRelayLink
-  private let route: PairedWorkspaceRoute
-  private let endpoints: [NWEndpoint]
+  private typealias Channel = PairedWorkspaceChannel
   private struct State {
     var current: NWConnection?
     var browser: NWBrowser?
     var cancelled = false
   }
+
+  private let link: PhoneRelayLink
+  private let route: PairedWorkspaceRoute
+  private let endpoints: [NWEndpoint]
   private let state = Mutex(State())
 
-  convenience init(link: PhoneRelayLink, host: NWEndpoint.Host?, route: PairedWorkspaceRoute) throws
-  {
+  init(link: PhoneRelayLink, host: NWEndpoint.Host?, route: PairedWorkspaceRoute) throws {
     guard link.sharesAccount, let port = NWEndpoint.Port(rawValue: link.port) else {
-      throw PairedWorkspaceChannel.ChannelError.closed
+      throw Channel.ChannelError.closed
     }
-    self.init(
-      link: link, route: route,
-      lan: .hostPort(host: host ?? .init(link.host), port: port),
-      nearby: link.nearbyID.map {
-        .service(
-          name: $0.uuidString, type: PairedWorkspaceChannel.serviceType, domain: "local.",
-          interface: nil)
-      })
-  }
-
-  init(link: PhoneRelayLink, route: PairedWorkspaceRoute, lan: NWEndpoint, nearby: NWEndpoint?) {
     self.link = link
     self.route = route
-    endpoints = route.endpoints(lan: lan, nearby: nearby)
+    endpoints = route.endpoints(
+      lan: .hostPort(host: host ?? .init(link.host), port: port),
+      nearby: link.nearbyID.map { Channel.nearbyEndpoint(id: $0) })
   }
 
   func cancel() {
@@ -243,7 +212,7 @@ final class PairedWorkspaceConnection: Sendable {
   }
 
   func open() async throws -> NWConnection {
-    var failure = PairedWorkspaceChannel.ChannelError.unreachable
+    var failure = Channel.ChannelError.unreachable
     var lanInterface: NWInterface?
     for target in endpoints {
       try Task.checkCancellation()
@@ -281,7 +250,7 @@ final class PairedWorkspaceConnection: Sendable {
         if case .hostPort = target {
           lanInterface = path?.availableInterfaces.first { $0.type == .wifi }
           if path?.status == .satisfied,
-            error as? PairedWorkspaceChannel.ChannelError == .unreachable
+            error as? Channel.ChannelError == .unreachable
               || error as? NWError == .posix(.ETIMEDOUT)
           {
             failure = .localTimeout
@@ -294,20 +263,53 @@ final class PairedWorkspaceConnection: Sendable {
 
   private func checkForTerminalFailure(_ error: any Error, path: NWPath?) throws {
     if Task.isCancelled || state.withLock({ $0.cancelled }) { throw CancellationError() }
-    if case NWError.tls = error { throw PairedWorkspaceChannel.ChannelError.pairing }
+    if case NWError.tls = error { throw Channel.ChannelError.pairing }
     if path?.unsatisfiedReason == .localNetworkDenied {
-      throw PairedWorkspaceChannel.ChannelError.localNetworkDenied
+      throw Channel.ChannelError.localNetworkDenied
     }
   }
 
   private func discover(_ id: UUID, avoiding lan: NWInterface?) async throws -> NWEndpoint? {
-    let search = NearbyMacDiscovery(id: id)
+    let parameters = NWParameters.tcp
+    parameters.includePeerToPeer = true
+    parameters.requiredInterfaceType = .wifi
+    let browser = NWBrowser(
+      for: .bonjour(type: Channel.serviceType, domain: "local."), using: parameters)
     try state.withLock { state in
       guard !state.cancelled else { throw CancellationError() }
-      state.browser = search.browser
+      state.browser = browser
     }
-    defer { state.withLock { $0.browser = nil } }
-    return try await search.find(alternativeTo: lan)
+    let (events, result) = AsyncStream<[NWInterface]>.makeStream(
+      bufferingPolicy: .bufferingNewest(1))
+    browser.browseResultsChangedHandler = { services, _ in
+      let interfaces = services.flatMap { service -> [NWInterface] in
+        guard case .service(let name, _, _, _) = service.endpoint, UUID(uuidString: name) == id
+        else { return [] }
+        return service.interfaces.filter { $0.type == .wifi }
+      }
+      result.yield(interfaces)
+    }
+    browser.stateUpdateHandler = { state in
+      if case .cancelled = state { result.finish() }
+      if case .failed = state { result.finish() }
+    }
+    let deadline = afterDelay(.seconds(3)) { result.finish() }
+    defer {
+      deadline.cancel()
+      result.finish()
+      browser.cancel()
+      state.withLock { $0.browser = nil }
+    }
+    browser.start(queue: Channel.queue)
+    var fallback: NWEndpoint?
+    for await interfaces in events where !interfaces.isEmpty {
+      // If only the original route is visible, let Bonjour resolve any path that appears later.
+      let alternate = lan.flatMap { failed in interfaces.first { $0 != failed } }
+      fallback = Channel.nearbyEndpoint(id: id, interface: alternate)
+      if alternate != nil { break }
+    }
+    try Task.checkCancellation()
+    return fallback
   }
 
   private func makeCandidate(_ endpoint: NWEndpoint) throws -> NWConnection {
@@ -333,24 +335,18 @@ final class PairedWorkspaceConnection: Sendable {
     let (events, result) = AsyncThrowingStream<Void, any Error>.makeStream()
     connection.stateUpdateHandler = { state in
       switch state {
-      case .ready:
-        result.finish()
-      case .failed(let error):
-        result.finish(throwing: error)
+      case .ready: result.finish()
+      case .failed(let error): result.finish(throwing: error)
       case .waiting(let error):
         // Bonjour can still resolve while the peer-to-peer link comes up.
         if case .tls = error { result.finish(throwing: error) }
-      case .cancelled:
-        result.finish(throwing: CancellationError())
+      case .cancelled: result.finish(throwing: CancellationError())
       default: break
       }
     }
-    let deadline = Task {
-      do { try await Task.sleep(for: timeout) } catch { return }
-      result.finish(throwing: PairedWorkspaceChannel.ChannelError.unreachable)
-    }
+    let deadline = afterDelay(timeout) { result.finish(throwing: Channel.ChannelError.unreachable) }
     defer { deadline.cancel() }
-    connection.start(queue: PairedWorkspaceChannel.queue)
+    connection.start(queue: Channel.queue)
     for try await _ in events {}
   }
 }
@@ -375,18 +371,13 @@ public struct PairedWorkspaceIdentity: Codable, Sendable, Equatable {
     name = server.serverName
     userID = server.userId
     accountID = server.accountId
-    if case .unsupported(let value) = server.mode {
-      unsupportedMode = value
-    } else {
-      unsupportedMode = nil
-    }
-    mode =
+    (mode, unsupportedMode) =
       switch server.mode {
-      case .localSingleUser: "localSingleUser"
-      case .accounts: "accounts"
-      case .oidc: "oidc"
-      case .proxy: "proxy"
-      case .unsupported: "unsupported"
+      case .localSingleUser: ("localSingleUser", nil)
+      case .accounts: ("accounts", nil)
+      case .oidc: ("oidc", nil)
+      case .proxy: ("proxy", nil)
+      case .unsupported(let value): ("unsupported", value)
       }
   }
 
@@ -406,11 +397,16 @@ public struct PairedWorkspaceIdentity: Codable, Sendable, Equatable {
   }
 }
 
+private func hasControlCharacters(_ text: String) -> Bool {
+  text.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+}
+
 /// Origin-free request sent over one authenticated sharing connection.
 public struct PairedTransportRequest: Codable, Sendable {
   /// The upstream protocol selected by the phone's core.
   public enum Kind: String, Codable, Sendable {
     case http, events, socket
+    var scheme: String { self == .socket ? "wss" : "https" }
   }
 
   let kind: Kind
@@ -422,8 +418,8 @@ public struct PairedTransportRequest: Codable, Sendable {
   init(request: HttpRequest, kind: Kind, serverURL: URL) throws {
     guard let url = URL(string: request.url, encodingInvalidCharacters: false),
       PhoneRelayLink.origin(for: url) == PhoneRelayLink.origin(for: serverURL),
-      url.scheme?.lowercased() == (kind == .socket ? "wss" : "https"),
-      url.fragment == nil, let parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+      url.scheme?.lowercased() == kind.scheme, url.fragment == nil,
+      let parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
     else { throw PairedTransportError.invalidRequest }
     self.kind = kind
     method = request.method
@@ -436,10 +432,8 @@ public struct PairedTransportRequest: Codable, Sendable {
     _ = try unsignedRequest(serverURL: serverURL)
   }
 
-  /// Rebuild the authority from the selected Mac workspace even for a hand-crafted frame.
   func unsignedRequest(serverURL: URL) throws -> HttpRequest {
-    guard
-      let base = URLComponents(url: serverURL, resolvingAgainstBaseURL: false),
+    guard let base = URLComponents(url: serverURL, resolvingAgainstBaseURL: false),
       var parts = URLComponents(string: route),
       parts.scheme == nil, parts.host == nil, parts.fragment == nil, route.hasPrefix("/"),
       !route.hasPrefix("//"), route.utf8.count <= 32 * 1024,
@@ -451,7 +445,7 @@ public struct PairedTransportRequest: Codable, Sendable {
       ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].contains(method),
       kind == .http || (method == "GET" && bodyLength == nil)
     else { throw PairedTransportError.invalidRequest }
-    parts.scheme = kind == .socket ? "wss" : "https"
+    parts.scheme = kind.scheme
     parts.host = base.host
     parts.port = base.port
     guard let url = parts.url,
@@ -480,12 +474,11 @@ public struct PairedTransportRequest: Codable, Sendable {
   private func validPath(_ path: String, mount: String) -> Bool {
     let prefix = mount.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     guard prefix.isEmpty || path.hasPrefix("/" + prefix + "/") else { return false }
-    let segments = path.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
-    return segments.allSatisfy { segment in
-      guard let value = segment.removingPercentEncoding else { return false }
+    return path.dropFirst().split(separator: "/", omittingEmptySubsequences: false).allSatisfy {
+      guard let value = $0.removingPercentEncoding else { return false }
       return !value.isEmpty && value != "." && value != ".."
         && !value.contains(where: { "/\\%?#".contains($0) || $0.isNewline })
-        && !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+        && !hasControlCharacters(value)
     }
   }
 }
@@ -503,26 +496,25 @@ struct PairedTransportHeader: Codable, Sendable {
 
   static let requestNames: Set<String> = [
     "accept", "content-type", "connect-protocol-version", "if-match", "if-none-match", "range",
-    "last-event-id",
-    "x-omnigent-timezone", "x-omnigent-background-session-titles",
+    "last-event-id", "x-omnigent-timezone", "x-omnigent-background-session-titles",
     "x-omnigent-codex-goal-read", "x-omnigent-hold-when-host-offline",
+  ]
+
+  private static let responseNames: Set<String> = [
+    "content-type", "content-length", "content-disposition", "content-range", "accept-ranges",
+    "etag", "last-modified", "retry-after", "x-omnigent-file-scope",
   ]
 
   var isValidRequestHeader: Bool {
     Self.requestNames.contains(name.lowercased()) && value.utf8.count <= 8192
-      && !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+      && !hasControlCharacters(value)
   }
 
   static func response(_ headers: [HttpHeader]) -> [Self] {
-    let names = [
-      "content-type", "content-length", "content-disposition", "content-range", "accept-ranges",
-      "etag", "last-modified", "retry-after", "x-omnigent-file-scope",
-    ]
-    return headers.filter { names.contains($0.name.lowercased()) }.map(Self.init)
+    headers.filter { responseNames.contains($0.name.lowercased()) }.map(Self.init)
   }
 }
 
-/// Both peers write complete length-prefixed frames. Only sockets accept inbound frames after opening.
 enum PairedTransportFrame: Codable, Sendable {
   case response(status: UInt16, headers: [PairedTransportHeader])
   case bytes(Data)
@@ -537,7 +529,6 @@ enum PairedTransportFrame: Codable, Sendable {
   static func text(_ value: String) -> Self { .text(PairedSocketText(value)) }
 }
 
-/// JSON escaping can expand a terminal control byte sixfold. Bound its wire size just like binary frames.
 struct PairedSocketText: Codable, Sendable {
   let value: String
   init(_ value: String) { self.value = value }
@@ -563,69 +554,5 @@ enum PairedTransportError: LocalizedError {
     case .invalidRequest: "The request is outside the shared workspace."
     case .invalidFrame: "The paired device sent an unexpected transport frame."
     }
-  }
-}
-
-// MARK: - NearbyMacDiscovery
-
-/// Look for the service named in the camera confirmation on a different Wi-Fi path.
-struct NearbyMacDiscovery: Sendable {
-  let browser: NWBrowser
-  private let id: UUID
-
-  init(id: UUID) {
-    self.id = id
-    let parameters = NWParameters.tcp
-    parameters.includePeerToPeer = true
-    parameters.requiredInterfaceType = .wifi
-    browser = NWBrowser(
-      for: .bonjour(type: PairedWorkspaceChannel.serviceType, domain: "local."), using: parameters)
-  }
-
-  func find(alternativeTo lan: NWInterface?) async throws -> NWEndpoint? {
-    let (events, result) = AsyncStream<[NWInterface]>.makeStream(
-      bufferingPolicy: .bufferingNewest(1))
-    browser.browseResultsChangedHandler = { [id] services, _ in
-      let interfaces = services.flatMap { service -> [NWInterface] in
-        guard case .service(let name, _, _, _) = service.endpoint, UUID(uuidString: name) == id
-        else { return [] }
-        return service.interfaces.filter { $0.type == .wifi }
-      }
-      result.yield(interfaces)
-    }
-    browser.stateUpdateHandler = { state in
-      switch state {
-      case .cancelled, .failed: result.finish()
-      default: break
-      }
-    }
-    let deadline = Task {
-      do { try await Task.sleep(for: .seconds(3)) } catch { return }
-      result.finish()
-    }
-    defer {
-      deadline.cancel()
-      result.finish()
-      browser.cancel()
-    }
-    browser.start(queue: PairedWorkspaceChannel.queue)
-    var fallback: NWEndpoint?
-    for await interfaces in events {
-      fallback = Self.endpoint(id: id, interfaces: interfaces, avoiding: lan)
-      if case .service(_, _, _, .some) = fallback { break }
-    }
-    try Task.checkCancellation()
-    return fallback
-  }
-
-  static func endpoint(id: UUID, interfaces: [NWInterface], avoiding lan: NWInterface?)
-    -> NWEndpoint?
-  {
-    guard !interfaces.isEmpty else { return nil }
-    // If only the original route is visible, let Bonjour resolve any path that appears later.
-    let alternate = lan.flatMap { failed in interfaces.first { $0 != failed } }
-    return .service(
-      name: id.uuidString, type: PairedWorkspaceChannel.serviceType, domain: "local.",
-      interface: alternate)
   }
 }

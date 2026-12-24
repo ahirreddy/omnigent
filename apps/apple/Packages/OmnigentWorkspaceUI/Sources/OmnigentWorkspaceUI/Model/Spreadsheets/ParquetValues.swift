@@ -1,46 +1,33 @@
 import Foundation
 
-/// A Parquet value as the web's reader (hyparquet) gives it, before it is shown as text.
 nonisolated enum ParquetValue {
-  /// No value at all: a struct member or map value that wasn't there (JavaScript's
-  /// `undefined`), left out of an object's JSON.
   case missing
   case null
   case bool(Bool)
-  /// A JavaScript number: 32-bit integers, floats, doubles and decimals.
   case number(Double)
-  /// A 64-bit integer (a JavaScript `bigint`), written exactly and quoted in JSON.
   case bigInt(Int64)
   case bigUnsigned(UInt64)
   case text(String)
-  /// Bytes that aren't text, shown by their count.
   case bytes(Int)
-  /// A date or timestamp, in milliseconds since 1970; `nil` past what a JavaScript date holds.
   case date(millis: Int64?)
   case list([Self])
   case object([ParquetField])
 
-  /// The largest time a JavaScript date holds, either side of 1970.
   static let maxDateMillis: Int64 = 8_640_000_000_000_000
 
-  /// A date of `millis`, or an out-of-range one.
   static func date(_ millis: Int64?) -> Self {
     .date(millis: millis.flatMap { abs($0) <= maxDateMillis ? $0 : nil })
   }
 }
 
-/// A struct member.
 nonisolated struct ParquetField {
   let name: String
   let value: ParquetValue
 }
 
-/// Parquet values as the table shows them (web `parquetCellText`).
 nonisolated enum ParquetText {
-  /// What a nested column shows when its values are past the preview's decoding limit.
   static let skippedNested = "(too many values to preview)"
 
-  /// `value` as a cell shows it, for example `2026-03-01` for a date column.
   static func cell(_ value: ParquetValue, isDate: Bool, limit: Int = .max) -> String {
     switch value {
     case .missing, .null: return ""
@@ -55,7 +42,6 @@ nonisolated enum ParquetText {
     }
   }
 
-  /// A date as an ISO date, or a date and time; a time at midnight shows as its date.
   private static func dateText(_ millis: Int64?, isDate: Bool) -> String {
     guard let millis else { return "(out-of-range date)" }
     let iso = isoText(millis)
@@ -65,7 +51,6 @@ nonisolated enum ParquetText {
     return iso.replacing(".000Z", with: "Z")
   }
 
-  /// A nested value as JSON, cut at `limit` and ending in `…` past it.
   private static func json(_ value: ParquetValue, limit: Int) -> String {
     var writer = JSONText(limit: limit)
     do {
@@ -76,15 +61,12 @@ nonisolated enum ParquetText {
     }
   }
 
-  /// `toISOString`'s text, for example `2026-03-01T12:00:00.000Z`.
   static func isoText(_ millis: Int64) -> String {
     let (date, time) = SpreadsheetText.civil(millis)
     return "\(date)T\(time.textWithMillis)Z"
   }
 }
 
-/// A nested value as JSON (web `boundedJson`), stopping once the text passes its limit: a
-/// list repeating one long string can describe far more text than the file holds.
 nonisolated struct JSONText {
   struct PastLimit: Error {}
 
@@ -92,9 +74,7 @@ nonisolated struct JSONText {
   private(set) var text = ""
   private var length = 0
 
-  init(limit: Int) {
-    self.limit = limit
-  }
+  init(limit: Int) { self.limit = limit }
 
   // swiftlint:disable:next cyclomatic_complexity
   mutating func write(_ value: ParquetValue) throws(PastLimit) {
@@ -136,7 +116,6 @@ nonisolated struct JSONText {
     if length > limit { throw PastLimit() }
   }
 
-  /// `JSON.stringify` of a string.
   static func quoted(_ string: String) -> String {
     var quoted = "\""
     for scalar in string.unicodeScalars {
@@ -157,20 +136,13 @@ nonisolated struct JSONText {
   }
 }
 
-// MARK: - Nested Value Assembly
-
-/// One leaf column's levels and values, as its pages decoded them.
 nonisolated struct ParquetLeafData {
   var definitions: [Int] = []
   var repetitions: [Int] = []
   var values: [ParquetValue] = []
 }
 
-/// Builds rows of nested values from leaf columns' levels, as hyparquet's `assembleLists` and
-/// `assembleNested` do: lists from repetition levels, nulls from definition levels, then
-/// structs, lists and maps from the schema.
 nonisolated enum ParquetAssembly {
-  /// A leaf's values per row, nested in a list for each non-required level of its path.
   static func lists(_ data: ParquetLeafData, path: [ParquetRepetition]) throws(ParquetMalformed)
     -> [ParquetValue]
   {
@@ -196,7 +168,6 @@ nonisolated enum ParquetAssembly {
     return lists.rows()
   }
 
-  /// Replaces the leaf columns under `node` in `data` with `node`'s own values.
   static func nested(_ data: inout [String: [ParquetValue]], _ node: ParquetSchemaNode, depth: Int)
     throws(ParquetMalformed)
   {
@@ -235,7 +206,6 @@ nonisolated enum ParquetAssembly {
     }
   }
 
-  /// Each value at `depth` replaced by the first item of its list (an optional level's list).
   private static func flatten(_ values: [ParquetValue], depth: Int) -> [ParquetValue] {
     values.map { value in
       guard case .list(let items) = value else { return depth > 0 ? value : .missing }
@@ -243,7 +213,6 @@ nonisolated enum ParquetAssembly {
     }
   }
 
-  /// Key and value lists paired into objects at `depth`.
   private static func maps(_ keys: [ParquetValue], _ values: [ParquetValue], depth: Int)
     throws(ParquetMalformed) -> [ParquetValue]
   {
@@ -262,7 +231,6 @@ nonisolated enum ParquetAssembly {
     }
   }
 
-  /// Members' values zipped into structs at `depth`.
   private static func invert(_ members: [(String, [ParquetValue])], depth: Int)
     throws(ParquetMalformed) -> [ParquetValue]
   {
@@ -281,8 +249,6 @@ nonisolated enum ParquetAssembly {
   }
 }
 
-/// The lists open while a leaf's levels are read, the innermost last (hyparquet's container
-/// stack), with the schema depth and the definition and repetition levels reached.
 nonisolated private struct OpenLists {
   let path: [ParquetRepetition]
   private var stack: [[ParquetValue]] = [[]]
@@ -290,15 +256,12 @@ nonisolated private struct OpenLists {
   private var definitionLevel = 0
   private var repetitionLevel = 0
 
-  init(path: [ParquetRepetition]) {
-    self.path = path
-  }
+  init(path: [ParquetRepetition]) { self.path = path }
 
   private func repetition(_ index: Int) -> ParquetRepetition? {
     path.indices.contains(index) ? path[index] : nil
   }
 
-  /// Closes the lists past the level a value repeats at.
   mutating func close(repeatingAt level: Int) {
     while depth > 0, level < repetitionLevel || repetition(depth) != .repeated {
       if repetition(depth) != .required {
@@ -324,11 +287,8 @@ nonisolated private struct OpenLists {
     }
   }
 
-  mutating func append(_ value: ParquetValue) {
-    stack[stack.count - 1].append(value)
-  }
+  mutating func append(_ value: ParquetValue) { stack[stack.count - 1].append(value) }
 
-  /// One value per row, every list closed.
   mutating func rows() -> [ParquetValue] {
     while stack.count > 1 { closeInnermost() }
     return stack[0]
@@ -340,18 +300,12 @@ nonisolated private struct OpenLists {
   }
 }
 
-// MARK: - Physical Type Conversion
-
-/// Turns a column's physical values into what the table shows, as hyparquet converts them with
-/// `utf8: false`: dates and timestamps as dates, decimals scaled, 64-bit integers exact, text
-/// only where the schema says so, and other bytes by their count.
 nonisolated struct ParquetConverter {
   let type: ParquetPhysicalType
   let meaning: ParquetMeaning
   let typeLength: Int
 
   private static let dayMillis = SpreadsheetText.dayMillis
-  /// The Julian day of 1970-01-01, for `INT96` timestamps.
   private static let unixJulianDay: Int64 = 2_440_588
 
   func value(_ raw: Int32) -> ParquetValue {
@@ -383,7 +337,6 @@ nonisolated struct ParquetConverter {
 
   func value(_ raw: Bool) -> ParquetValue { .bool(raw) }
 
-  /// A `BYTE_ARRAY`, `FIXED_LEN_BYTE_ARRAY` or `INT96` value.
   func value(_ bytes: ArraySlice<UInt8>) -> ParquetValue {
     if type == .int96 { return int96(bytes) }
     switch meaning {
@@ -395,7 +348,6 @@ nonisolated struct ParquetConverter {
     }
   }
 
-  /// Nanoseconds into the day, then the Julian day.
   private func int96(_ bytes: ArraySlice<UInt8>) -> ParquetValue {
     guard bytes.count == 12 else { return .date(nil) }
     let little = { (range: Range<Int>) in
@@ -410,7 +362,6 @@ nonisolated struct ParquetConverter {
     return .date(overflow ? nil : days.addingReportingOverflow(nanos / 1_000_000).partialValue)
   }
 
-  /// A two's complement big-endian integer, as a JavaScript number (web `parseDecimal`).
   private static func signedBigEndian(_ bytes: ArraySlice<UInt8>) -> Double {
     let value = bytes.reduce(0.0) { $0 * 256 + Double($1) }
     let bits = Double(bytes.count * 8)
@@ -425,7 +376,6 @@ nonisolated struct ParquetConverter {
     return groups.joined(separator: "-")
   }
 
-  /// An IEEE half-precision float, little-endian.
   private static func half(_ bytes: ArraySlice<UInt8>) -> Double {
     let bits = Int(bytes[bytes.startIndex]) | Int(bytes[bytes.startIndex + 1]) << 8
     let sign = bits & 0x8000 != 0 ? -1.0 : 1.0

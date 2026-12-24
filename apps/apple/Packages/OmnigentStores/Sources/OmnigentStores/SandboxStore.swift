@@ -1,9 +1,7 @@
 public import Observation
 public import OmnigentCoreFFI
 
-/// What a new sandbox can launch with on one server: each provider's profiles, the caller's
-/// GitHub repositories and their branches, and a sandbox fork's starting repositories. Reads
-/// only; a newer request for the same thing supersedes an older one's result.
+/// What a new sandbox can launch with on one server.
 @Observable
 public final class SandboxStore {
   /// Profiles by provider.
@@ -14,15 +12,12 @@ public final class SandboxStore {
   public private(set) var branches: [String: CreationLoad<[String]>] = [:]
   /// A fork's starting repositories and profile, by source session.
   public private(set) var forkDefaults: [String: CreationLoad<ForkSandboxDefaults>] = [:]
-  /// Profiles looked up by id, by ``profileKey(provider:id:)``: the current revision, or `nil`
-  /// inside `.loaded` when the provider no longer offers it.
+  /// Profiles looked up by id, by ``profileKey``.
   public private(set) var profileChecks: [String: CreationLoad<SandboxProfile?>] = [:]
 
   private let core: ClientCore
 
-  init(core: ClientCore) {
-    self.core = core
-  }
+  init(core: ClientCore) { self.core = core }
 
   /// Loads `provider`'s profiles once (again after a failure).
   public func loadProfiles(_ provider: String) async {
@@ -34,8 +29,7 @@ public final class SandboxStore {
   /// The key of a profile looked up by id.
   public static func profileKey(provider: String, id: String) -> String { "\(provider)\n\(id)" }
 
-  /// Looks `id` up by id, for its current revision: once, again after a failure or when
-  /// `force`d, as after a launch the server refused.
+  /// Looks `id` up by id, for its current revision.
   public func checkProfile(_ provider: String, id: String, force: Bool = false) async {
     let key = Self.profileKey(provider: provider, id: id)
     let options: LoadOptions = force ? .skipIfLoading : .once
@@ -45,8 +39,7 @@ public final class SandboxStore {
     }
   }
 
-  /// Reads `provider`'s profiles again, and each one looked up, after the server refused a
-  /// launch: a profile may have changed or gone since it was chosen.
+  /// Reads `provider`'s profiles again, and each one looked up, after the server refused a launch.
   public func reloadProfiles(_ provider: String) async {
     await loadEntry(on: self, \.profiles, for: provider) {
       try await core.sandboxProfiles(provider: provider, search: "", profileId: nil)
@@ -88,8 +81,5 @@ public final class SandboxStore {
 
 extension ConnectionStore {
   /// The sandbox reads for this server.
-  public func sandboxes() -> SandboxStore? {
-    guard let core else { return nil }
-    return SandboxStore(core: core)
-  }
+  public func sandboxes() -> SandboxStore? { core.map(SandboxStore.init) }
 }

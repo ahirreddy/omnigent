@@ -28,8 +28,7 @@ nonisolated public struct LocalProcessLaunch: Equatable, Sendable {
 
   /// The command line for logs, without the environment.
   public var commandLine: String {
-    ([executable.path] + arguments).map { $0.contains(" ") ? "'\($0)'" : $0 }
-      .joined(separator: " ")
+    ([executable.path] + arguments).map { $0.contains(" ") ? "'\($0)'" : $0 }.joined(separator: " ")
   }
 }
 
@@ -37,10 +36,10 @@ nonisolated public struct LocalProcessLaunch: Equatable, Sendable {
 nonisolated public struct LocalProcessOutput: Equatable, Sendable {
   /// Which pipe it came from.
   public enum Stream: Equatable, Sendable {
-    /// Standard output.
     case standardOutput
-    /// Standard error.
     case standardError
+
+    var logSource: LocalLogSource { self == .standardOutput ? .standardOutput : .standardError }
   }
 
   /// The pipe.
@@ -57,13 +56,8 @@ nonisolated public struct LocalProcessOutput: Equatable, Sendable {
 
 /// Signals the manager sends.
 nonisolated public enum LocalProcessSignal: Equatable, Sendable {
-  /// `SIGINT`, as Control-C in Terminal. The CLI's graceful path: a foreground
-  /// `omnigent server` clears its pidfile only when stopped this way, because uvicorn re-raises
-  /// SIGTERM after shutdown and skips the cleanup.
   case interrupt
-  /// `SIGTERM`: shut down gracefully.
   case terminate
-  /// `SIGKILL`: stop now.
   case kill
 
   var rawValue: Int32 {
@@ -91,38 +85,24 @@ nonisolated public struct LocalProcessIdentity: Codable, Equatable, Sendable {
 
 /// A child the app spawned.
 nonisolated public protocol LocalProcessHandle: AnyObject, Sendable {
-  /// Its PID, which is also its process group ID.
   var pid: Int32 { get }
-  /// Output from both pipes until both close. Iterate it once.
   var output: AsyncStream<LocalProcessOutput> { get }
-  /// Waits until the process exits and returns how. Safe to call more than once.
   func waitForExit() async -> LocalProcessExit
-  /// Signals the child's whole process group, so a wrapper such as `uv run` and the server it
-  /// started both receive it. Does nothing once the child has exited, so a reused PID is never
-  /// signaled.
   func send(_ signal: LocalProcessSignal) throws(LocalServerError)
 }
 
 /// The OS operations the manager needs, behind a protocol so tests can script them.
 nonisolated public protocol LocalProcessRunning: Sendable {
-  /// Spawns a process in its own process group with both output pipes captured.
   func launch(_ launch: LocalProcessLaunch) throws(LocalServerError) -> any LocalProcessHandle
-  /// The identity of a running process, or `nil` when no such process exists.
   func identity(of pid: Int32) -> LocalProcessIdentity?
-  /// Returns once a process the app did not spawn exits.
   func waitForExit(ofUnrelated pid: Int32) async
-  /// Signals the process group led by `pid`, falling back to the process alone when it does not
-  /// lead a group.
   func send(_ signal: LocalProcessSignal, toGroupOf pid: Int32) throws(LocalServerError)
-  /// Whether `127.0.0.1:port` can be bound now.
   func isLoopbackPortAvailable(_ port: Int) throws(LocalServerError) -> Bool
 }
 
 /// Time for polling and backoff, behind a protocol so tests run instantly.
 nonisolated public protocol LocalServerClock: Sendable {
-  /// The current instant.
   var now: ContinuousClock.Instant { get }
-  /// Sleeps.
   func sleep(for duration: Duration) async throws
 }
 
@@ -135,9 +115,7 @@ nonisolated public struct SystemLocalServerClock: LocalServerClock {
   public var now: ContinuousClock.Instant { ContinuousClock.now }
 
   /// Sleeps on the continuous clock.
-  public func sleep(for duration: Duration) async throws {
-    try await Task.sleep(for: duration)
-  }
+  public func sleep(for duration: Duration) async throws { try await Task.sleep(for: duration) }
 }
 
 /// The result of a short command run to completion.
@@ -158,10 +136,7 @@ nonisolated public struct LocalCommandResult: Equatable, Sendable {
   }
 }
 
-/// Runs short commands (`$SHELL -l -c ...`, `omnigent server stop`) to completion with a
-/// timeout. Long-lived processes go through `LocalServerManager` instead.
 nonisolated enum LocalCommand {
-  /// Runs `launch` and collects its output.
   static func run(
     _ launch: LocalProcessLaunch, runner: any LocalProcessRunning,
     clock: any LocalServerClock, timeout: Duration, drainLimit: Duration = .seconds(2),
@@ -172,19 +147,16 @@ nonisolated enum LocalCommand {
       var stdout = Data()
       var stderr = Data()
       for await chunk in process.output {
-        switch chunk.stream {
-        case .standardOutput: stdout.append(chunk.data)
-        case .standardError: stderr.append(chunk.data)
+        if chunk.stream == .standardOutput {
+          stdout.append(chunk.data)
+        } else {
+          stderr.append(chunk.data)
         }
       }
       return (stdout, stderr)
     }
     let watchdog = Task { () -> String? in
-      do {
-        try await clock.sleep(for: timeout)
-      } catch {
-        return nil  // Cancelled: the command finished first.
-      }
+      do { try await clock.sleep(for: timeout) } catch { return nil }
       do throws(LocalServerError) {
         try process.send(.kill)
         return "timed out after \(timeout.components.seconds) seconds and was killed"
@@ -203,16 +175,12 @@ nonisolated enum LocalCommand {
     }
     watchdog.cancel()
     let timeoutProblem = await watchdog.value
-    // A grandchild (a shell's background helper, say) can hold the pipes open after the command
-    // exits. Stop reading shortly after the exit instead of waiting for an EOF that may not come.
-    // Real time on purpose: this only bounds a hang, and test clocks do not really sleep.
+    // Bound pipe drain in real time so a grandchild holding pipes open cannot hang exit.
     let drainTimer = Task {
       do {
         try await Task.sleep(for: drainLimit)
         collector.cancel()
-      } catch {
-        // Cancelled: the output finished first.
-      }
+      } catch {}
     }
     let (stdout, stderr) = await collector.value
     drainTimer.cancel()
@@ -226,18 +194,12 @@ nonisolated enum LocalCommand {
 
 /// Where a log line came from.
 nonisolated public enum LocalLogSource: Equatable, Sendable {
-  /// The process's standard output.
   case standardOutput
-  /// The process's standard error.
   case standardError
-  /// The app: start, stop, exit and restart events.
   case app
 }
 
 /// The most recent output lines of one process, for Show Server Logs.
-///
-/// Output arrives as raw chunks; this splits them into lines across chunk boundaries, strips
-/// ANSI escapes, caps very long lines, and keeps at most `capacity` lines.
 @Observable
 public final class LocalProcessLog {
   /// One line.
@@ -265,9 +227,7 @@ public final class LocalProcessLog {
   @ObservationIgnored private var partial: [LocalProcessOutput.Stream: Data] = [:]
 
   /// Creates a log.
-  public init(capacity: Int = 5_000) {
-    self.capacity = max(1, capacity)
-  }
+  public init(capacity: Int = 5_000) { self.capacity = max(1, capacity) }
 
   /// Adds a chunk and returns the complete lines it finished.
   @discardableResult
@@ -284,8 +244,7 @@ public final class LocalProcessLog {
       buffer = Data()
     }
     partial[output.stream] = buffer
-    let source: LocalLogSource =
-      output.stream == .standardOutput ? .standardOutput : .standardError
+    let source = output.stream.logSource
     for text in finished { add(text, source: source) }
     return finished
   }
@@ -293,15 +252,13 @@ public final class LocalProcessLog {
   /// Emits any unterminated text, for when the process exits.
   public func flush() {
     for (stream, data) in partial where !data.isEmpty {
-      add(Self.clean(data), source: stream == .standardOutput ? .standardOutput : .standardError)
+      add(Self.clean(data), source: stream.logSource)
     }
     partial = [:]
   }
 
   /// Adds an app event, such as "Started" or "Exited with status 1".
-  public func appendEvent(_ text: String) {
-    add(text, source: .app)
-  }
+  public func appendEvent(_ text: String) { add(text, source: .app) }
 
   /// Removes every line.
   public func clear() {
@@ -331,19 +288,14 @@ public final class LocalProcessLog {
     }
   }
 
-  /// Decodes UTF-8 (replacing invalid bytes), drops a trailing CR, strips ANSI escapes and caps
-  /// the length.
   static func clean(_ bytes: Data) -> String {
     var text = bytes.lossyUTF8
     if text.hasSuffix("\r") { text.removeLast() }
     text = stripANSI(text)
-    if text.count > maximumLineLength {
-      text = String(text.prefix(maximumLineLength)) + " [line cut]"
-    }
-    return text
+    return text.count > maximumLineLength
+      ? String(text.prefix(maximumLineLength)) + " [line cut]" : text
   }
 
-  /// Removes CSI sequences (`ESC [ ... final`) and other two-character escapes.
   static func stripANSI(_ text: String) -> String {
     guard text.contains("\u{1B}") else { return text }
     var result = ""
@@ -355,7 +307,6 @@ public final class LocalProcessLog {
       }
       guard let next = iterator.next() else { break }
       if next == "[" {
-        // Parameters and intermediates run until a final byte in 0x40...0x7E.
         while let byte = iterator.next(), !(0x40...0x7E).contains(byte.value) {}
       }
     }
@@ -364,9 +315,6 @@ public final class LocalProcessLog {
 }
 
 nonisolated extension Data {
-  /// UTF-8 text with invalid bytes replaced by U+FFFD. Process output is not guaranteed to be
-  /// UTF-8, and a log line with one bad byte must still be shown rather than dropped, so this is
-  /// deliberately the lossy conversion.
   var lossyUTF8: String {
     // swiftlint:disable:next optional_data_string_conversion
     String(decoding: self, as: UTF8.self)
@@ -374,22 +322,7 @@ nonisolated extension Data {
 }
 
 /// Runs local processes with `posix_spawn`.
-///
-/// `Foundation.Process` cannot set spawn attributes, so this calls `posix_spawn` directly:
-///
-/// - `POSIX_SPAWN_SETPGROUP` puts each child in its own process group. Stopping signals the
-///   whole group, which reaches the Python server behind a `uv run` wrapper, and a Control-C in
-///   the terminal that launched the app does not reach the child.
-/// - `POSIX_SPAWN_CLOEXEC_DEFAULT` closes every descriptor except standard input (`/dev/null`)
-///   and the two output pipes, so the child cannot hold the app's sockets or files open.
-/// - `POSIX_SPAWN_SETSIGDEF` and `POSIX_SPAWN_SETSIGMASK` give the child default signal
-///   handling and an empty mask whatever the app has blocked or ignored.
-///
-/// macOS has no parent-death signal, so a child outlives an app that crashes. The manager stops
-/// what it started on a normal quit, and its record lets the next launch find a server that
-/// survived a crash (see `LocalServerManager`).
 nonisolated public struct PosixSpawnProcessRunner: LocalProcessRunning {
-  /// Makes each output pipe. A pipe can fail when the process is out of descriptors.
   var makePipe: @Sendable () throws(LocalServerError) -> OutputPipe = {
     () throws(LocalServerError) in try OutputPipe()
   }
@@ -403,16 +336,12 @@ nonisolated public struct PosixSpawnProcessRunner: LocalProcessRunning {
   {
     let stdout = try makePipe()
     let stderr: OutputPipe
-    do {
-      stderr = try makePipe()
-    } catch {
+    do { stderr = try makePipe() } catch {
       stdout.closeBoth()
       throw error
     }
     let pid: pid_t
-    do {
-      pid = try Self.spawn(launch, stdout: stdout.writeEnd, stderr: stderr.writeEnd)
-    } catch {
+    do { pid = try Self.spawn(launch, stdout: stdout.writeEnd, stderr: stderr.writeEnd) } catch {
       stdout.closeBoth()
       stderr.closeBoth()
       throw error
@@ -422,8 +351,7 @@ nonisolated public struct PosixSpawnProcessRunner: LocalProcessRunning {
     return SpawnedProcess(pid: pid, stdout: stdout.readEnd, stderr: stderr.readEnd)
   }
 
-  /// The identity of a running process, or `nil` when no such process exists (or it is a
-  /// zombie waiting to be reaped).
+  /// The identity of a running process, or `nil` when no such process exists.
   public func identity(of pid: Int32) -> LocalProcessIdentity? {
     guard pid > 0 else { return nil }
     var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
@@ -448,7 +376,6 @@ nonisolated public struct PosixSpawnProcessRunner: LocalProcessRunning {
   }
 
   /// Signals the process group led by `pid`, or the process alone when it leads no group.
-  /// `ESRCH` (already gone) is success.
   public func send(_ signal: LocalProcessSignal, toGroupOf pid: Int32) throws(LocalServerError) {
     try Self.send(signalNumber: signal.rawValue, toGroupOf: pid)
   }
@@ -488,7 +415,6 @@ nonisolated public struct PosixSpawnProcessRunner: LocalProcessRunning {
     }
   }
 
-  /// Fails a `posix_spawn` setup step, which returns its error code rather than setting `errno`.
   static func check(_ step: String, _ status: Int32) throws(LocalServerError) {
     guard status == 0 else { throw .spawnSetupFailed("\(step): \(Errno.describe(status))") }
   }
@@ -545,36 +471,29 @@ nonisolated public struct PosixSpawnProcessRunner: LocalProcessRunning {
   }
 }
 
-/// `strerror` text for an errno value.
 nonisolated enum Errno {
   static func describe(_ code: Int32) -> String {
     "\(unsafe String(cString: strerror(code))) (errno \(code))"
   }
 }
 
-/// A NULL-terminated `char *[]` that lives for the duration of a closure.
 nonisolated enum CStringArray {
   static func with<Result>(
     _ strings: [String], _ body: (UnsafePointer<UnsafeMutablePointer<CChar>?>) -> Result
   ) -> Result {
     let pointers: [UnsafeMutablePointer<CChar>?] = unsafe strings.map { unsafe strdup($0) } + [nil]
-    defer {
-      for unsafe pointer in unsafe pointers { unsafe free(pointer) }
-    }
+    defer { for unsafe pointer in unsafe pointers { unsafe free(pointer) } }
     return pointers.withUnsafeBufferPointer { buffer in
-      // `withUnsafeBufferPointer` on a non-empty array always has a base address.
       guard let base = buffer.baseAddress else { preconditionFailure("empty C array") }
       return unsafe body(base)
     }
   }
 }
 
-/// A pipe whose ends are close-on-exec in the parent, so unrelated spawns never inherit them.
 nonisolated struct OutputPipe {
   let readEnd: Int32
   let writeEnd: Int32
 
-  /// Opens the pipe.
   init(
     markCloseOnExec: (Int32) -> Int32 = { fcntl($0, F_SETFD, FD_CLOEXEC) == 0 ? 0 : errno }
   ) throws(LocalServerError) {
@@ -596,9 +515,6 @@ nonisolated struct OutputPipe {
   }
 }
 
-/// A child spawned by `PosixSpawnProcessRunner`. One thread reaps it with `waitpid`, and one
-/// thread per pipe reads its output, because blocking reads are the simplest correct way to see
-/// every byte up to EOF.
 nonisolated final class SpawnedProcess: LocalProcessHandle {
   private enum ExitState {
     case running(waiters: [CheckedContinuation<LocalProcessExit, Never>])
@@ -614,8 +530,9 @@ nonisolated final class SpawnedProcess: LocalProcessHandle {
     let (stream, continuation) = AsyncStream.makeStream(of: LocalProcessOutput.self)
     output = stream
     let openPipes = Mutex(2)
-    let pipes = [(stdout, LocalProcessOutput.Stream.standardOutput), (stderr, .standardError)]
-    for (descriptor, kind) in pipes {
+    for (descriptor, kind) in [
+      (stdout, LocalProcessOutput.Stream.standardOutput), (stderr, .standardError),
+    ] {
       Thread.detachNewThread {
         Self.drain(descriptor, kind, into: continuation)
         let remaining = openPipes.withLock { count in
@@ -693,16 +610,14 @@ nonisolated final class SpawnedProcess: LocalProcessHandle {
     while true {
       let result = unsafe waitpid(pid, &status, 0)
       if result == pid { break }
-      // ECHILD means something else reaped it; nothing more can be learned.
       if result == -1, errno != EINTR { return .unknown }
     }
-    // The <sys/wait.h> macros are not imported: low 7 bits are the signal, 0 for a normal exit.
+    // <sys/wait.h> macros are not imported: low 7 bits are signal, 0 for normal exit.
     let signal = status & 0x7f
     return signal == 0 ? .exited((status >> 8) & 0xff) : .signaled(signal)
   }
 }
 
-/// Waits for a process the app did not spawn to exit, using `DispatchSource.makeProcessSource`.
 nonisolated final class UnrelatedExitWatch: Sendable {
   private struct State {
     var continuation: CheckedContinuation<Void, Never>?
@@ -713,13 +628,10 @@ nonisolated final class UnrelatedExitWatch: Sendable {
   private let pid: Int32
   private let state = Mutex(State())
 
-  init(pid: Int32) {
-    self.pid = pid
-  }
+  init(pid: Int32) { self.pid = pid }
 
   func wait(isAlive: @escaping @Sendable () -> Bool) async {
     await withCheckedContinuation { continuation in
-      // A source released before it is resumed crashes, so a finished watch never makes one.
       let armed = state.withLock { current -> (any DispatchSourceProcess)? in
         if current.finished { return nil }
         let source = DispatchSource.makeProcessSource(

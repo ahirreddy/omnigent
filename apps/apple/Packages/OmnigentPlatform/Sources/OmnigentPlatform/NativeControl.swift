@@ -93,9 +93,7 @@ extension NativeControlConfiguration {
 
 /// Owns a native view's delegate and applies its configuration in place.
 @MainActor
-public final class BoundControl<Configuration: NativeControlConfiguration>: NativeView,
-  NativeMeasuring
-{
+public final class BoundControl<Configuration: NativeControlConfiguration>: NativeLayoutView {
   /// The platform control retained across configuration changes.
   public let control: Configuration.Control
   /// The current inputs and persistent delegate.
@@ -111,16 +109,10 @@ public final class BoundControl<Configuration: NativeControlConfiguration>: Nati
       coordinator: configuration.makeCoordinator(), environment: environment)
     control = configuration.makeControl(context: context)
     super.init(frame: .zero)
-    let content = control.controlView
-    #if os(macOS)
-      setAccessibilityElement(false)
-    #endif
-    addSubview(content)
+    addSubview(control.controlView)
+    attachmentDidChange = { [weak self] _ in self?.syncController() }
     configuration.refresh(control, context: context)
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   isolated deinit {
     Configuration.releaseControl(control, coordinator: context.coordinator)
@@ -135,7 +127,7 @@ public final class BoundControl<Configuration: NativeControlConfiguration>: Nati
   }
 
   /// Prefer the configured measurement, then the control’s own size.
-  public func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+  public override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     if let size = configuration.measure(limit, control: control, context: context) {
       return size
     }
@@ -153,31 +145,9 @@ public final class BoundControl<Configuration: NativeControlConfiguration>: Nati
       ?? control.controlView.intrinsicContentSize
   }
 
-  private func layoutControl() {
-    if control.controlView.frame != bounds { control.controlView.frame = bounds }
+  public override func arrange(in rect: CGRect) {
+    control.controlView.place(in: rect)
   }
-
-  #if os(macOS)
-    public override var isFlipped: Bool { true }
-    public override func layout() {
-      super.layout()
-      layoutControl()
-    }
-    public override func viewDidMoveToWindow() {
-      super.viewDidMoveToWindow()
-      syncController()
-    }
-  #else
-    public override func layoutSubviews() {
-      super.layoutSubviews()
-      layoutControl()
-    }
-    public override func sizeThatFits(_ size: CGSize) -> CGSize { preferredSize(in: .init(size)) }
-    public override func didMoveToWindow() {
-      super.didMoveToWindow()
-      syncController()
-    }
-  #endif
 
   private func syncController() {
     guard let child = control as? NativeViewController else { return }

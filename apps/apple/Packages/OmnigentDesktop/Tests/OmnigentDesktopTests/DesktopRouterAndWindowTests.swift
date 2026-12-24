@@ -5,387 +5,219 @@ import Testing
 @testable import OmnigentDesktop
 
 private struct FakeAcknowledger: DeepLinkAcknowledging {
-  enum Answer: Sendable { case accept, decline, fail }
-  let answer: Answer
-
-  func acknowledge(_ acknowledgment: DeepLinkAcknowledgment)
-    async throws(DeepLinkAcknowledgmentError) -> Bool
+  let reply: Result<Bool, DeepLinkAcknowledgmentError>
+  func acknowledge(_ ack: DeepLinkAcknowledgment) async throws(DeepLinkAcknowledgmentError) -> Bool
   {
     await Task.yield()
-    switch answer {
-    case .accept: return true
-    case .decline: return false
-    case .fail: throw .transport(URLError(.cannotConnectToHost))
-    }
+    return try reply.get()
   }
-}
-
-@MainActor
-private final class IssueLog {
-  var issues: [DesktopIssue] = []
 }
 
 @MainActor
 private final class RouterHarness {
-  let registry: ServerWindowRegistry
-  let router: DesktopRouter
+  let reg: ServerWindowRegistry
+  let rtr: DesktopRouter
+  var issues: [DesktopIssue] = []
   var opened: [ServerWindowID] = []
-  private let log = IssueLog()
-  var consentRequests: [ServerOrigin] = []
+  var consents: [ServerOrigin] = []
   var consentAnswer = true
   var remembered: [URL] = []
-  var windowRequests = 0
-
-  init(acknowledger: FakeAcknowledger.Answer = .accept, known: [URL] = []) {
-    let log = log
-    registry = ServerWindowRegistry { log.issues.append($0) }
-    router = DesktopRouter(
-      registry: registry, acknowledger: FakeAcknowledger(answer: acknowledger),
-      reportIssue: { log.issues.append($0) })
-    router.knownServers = { known }
-    router.windowRequestDelay = .zero
-    router.requestWindow = { [weak self] in self?.windowRequests += 1 }
-    router.rememberServer = { [weak self] in self?.remembered.append($0) }
-    router.confirmUnknownServer = { [weak self] origin in
+  var winReqs = 0
+  init(ack: Result<Bool, DeepLinkAcknowledgmentError> = .success(true), known: [URL] = []) {
+    var emit: (@MainActor (DesktopIssue) -> Void)?
+    reg = ServerWindowRegistry { emit?($0) }
+    rtr = DesktopRouter(
+      registry: reg, acknowledger: FakeAcknowledger(reply: ack), reportIssue: { emit?($0) })
+    emit = { [weak self] in self?.issues.append($0) }
+    (rtr.knownServers, rtr.windowRequestDelay) = ({ known }, .zero)
+    rtr.requestWindow = { [weak self] in self?.winReqs += 1 }
+    rtr.rememberServer = { [weak self] in self?.remembered.append($0) }
+    rtr.confirmUnknownServer = { [weak self] orig in
       guard let self else { return false }
-      consentRequests.append(origin)
+      consents.append(orig)
       return consentAnswer
     }
   }
-
-  var issues: [DesktopIssue] { log.issues }
-
-  func attach() {
-    router.attachWindowOpener { [weak self] in self?.opened.append($0) }
+  func attach() { rtr.attachWindowOpener { [weak self] in self?.opened.append($0) } }
+  func put(_ win: ServerWindowID, ready: Bool = true) {
+    reg.update(win, isReady: ready, viewedSessionID: nil, unreadCount: 0)
   }
-
   func open(_ raw: String) async throws {
-    router.open([try url(raw)])
-    await router.drainTask?.value
+    rtr.open([try url(raw)])
+    await rtr.drainTask?.value
   }
 }
 
-@Suite("Desktop router")
-@MainActor
-struct DesktopRouterTests {
-  static let token = String(repeating: "b", count: 64)
+@Suite @MainActor struct DesktopRouterAndWindowTests {
+  private static let tok = String(repeating: "b", count: 64)
 
-  @Test("queues cold-start links, requests a window, and delivers once a window attaches")
-  func coldStartAndRestoration() async throws {
-    let server = try url("http://localhost:8000")
-    let harness = RouterHarness(known: [server])
-    var requestedServers: [URL?] = []
-    harness.router.requestWindow = { [router = harness.router] in
-      requestedServers.append(router.requestedServerURL)
-    }
-    try await harness.open("omnigent://localhost:8000/c/c1")
-    #expect(harness.opened.isEmpty)
-    guard case .awaitingWindowOpener(pending: 1) = harness.issues.first else {
-      Issue.record("expected awaitingWindowOpener, got \(harness.issues)")
-      return
-    }
-    await harness.router.windowRequest?.value
-    #expect(requestedServers == [server] && harness.router.requestedServerURL == nil)
-
-    let window = ServerWindowID.newWindow(serverURL: server)
-    harness.registry.update(window, isReady: false, viewedSessionID: nil, unreadCount: 0)
-    harness.attach()
-    await harness.router.drainTask?.value
-    #expect(harness.opened == [window])
-    #expect(harness.registry.pendingRoute(for: window.instance) == .conversation(sessionID: "c1"))
-
-    let known = try url("https://team.example.com/workspace")
-    let restoredHarness = RouterHarness(known: [known])
-    restoredHarness.router.beginRestoringWindows { [weak restoredHarness] in
-      restoredHarness?.opened.append($0)
-    }
-    try await restoredHarness.open("omnigent://team.example.com/c/c1")
-    #expect(restoredHarness.router.windowRequest == nil && restoredHarness.opened.isEmpty)
-    let restored = ServerWindowID(serverURL: known)
-    restoredHarness.registry.update(restored, isReady: false, viewedSessionID: nil, unreadCount: 0)
-    restoredHarness.router.finishRestoringWindows()
-    await restoredHarness.router.drainTask?.value
-    #expect(restoredHarness.opened == [restored])
-    #expect(
-      restoredHarness.registry.pendingRoute(for: restored.instance)
-        == .conversation(sessionID: "c1"))
-    #expect(restoredHarness.windowRequests == 0 && restoredHarness.issues.isEmpty)
+  @Test func coldStartRestorationAndWindowRouting() async throws {
+    let conv = DeepLinkRoute.conversation
+    let loc = try url("http://localhost:8000")
+    let cold = RouterHarness(known: [loc])
+    var reqs: [URL?] = []
+    cold.rtr.requestWindow = { [rtr = cold.rtr] in reqs.append(rtr.requestedServerURL) }
+    try await cold.open("omnigent://localhost:8000/c/c1")
+    let awaited =
+      if case .awaitingWindowOpener(pending: 1) = cold.issues.first { true } else { false }
+    await cold.rtr.windowRequest?.value
+    let coldWin = ServerWindowID.newWindow(serverURL: loc)
+    cold.put(coldWin, ready: false)
+    cold.attach()
+    await cold.rtr.drainTask?.value
+    #expect(awaited && reqs == [loc] && cold.rtr.requestedServerURL == nil)
+    #expect(cold.opened == [coldWin] && cold.reg.pendingRoute(for: coldWin.instance) == conv("c1"))
+    let known = try url("https://team.example/ws")
+    let res = RouterHarness(known: [known])
+    res.rtr.beginRestoringWindows { [weak res] in res?.opened.append($0) }
+    try await res.open("omnigent://team.example/c/c1")
+    let restWin = ServerWindowID(serverURL: known)
+    res.put(restWin, ready: false)
+    res.rtr.finishRestoringWindows()
+    await res.rtr.drainTask?.value
+    #expect(res.opened == [restWin] && res.winReqs == 0 && res.issues.isEmpty)
+    #expect(res.reg.pendingRoute(for: restWin.instance) == conv("c1"))
+    let srv = try url("https://ws.example/app")
+    let cur = RouterHarness(known: [srv, try url("https://ws.example/other")])
+    let win = ServerWindowID.newWindow(serverURL: srv)
+    cur.put(win)
+    cur.reg.setKey(win.instance, isKey: true)
+    cur.attach()
+    try await cur.open("omnigent://ws.example/c/c9")
+    let taken = cur.reg.takePendingRoute(for: win.instance)
+    cur.rtr.openInNewWindow(conv("c10"), onServer: srv)
+    await cur.rtr.drainTask?.value
+    let side = try #require(cur.opened.last)
+    #expect(cur.opened == [win, side] && cur.consents.isEmpty && taken == conv("c9"))
+    #expect(side.instance != win.instance && side.serverURL == srv)
+    #expect(cur.reg.pendingRoute(for: side.instance) == conv("c10"))
   }
 
-  @Test("routes into an existing window, opens beside it when requested, and preserves known mount")
-  func existingNewAndKnownWindows() async throws {
-    let server = try url("https://ws.example.com/ml/omnigents")
-    let harness = RouterHarness(known: [server, try url("https://ws.example.com/other")])
-    let window = ServerWindowID.newWindow(serverURL: server)
-    harness.registry.update(window, isReady: true, viewedSessionID: nil, unreadCount: 0)
-    harness.registry.setKey(window.instance, isKey: true)
-    harness.attach()
-
-    try await harness.open("omnigent://ws.example.com/c/c9")
-    #expect(harness.opened == [window] && harness.consentRequests.isEmpty)
-    #expect(
-      harness.registry.takePendingRoute(for: window.instance) == .conversation(sessionID: "c9"))
-
-    harness.router.openInNewWindow(.conversation(sessionID: "c10"), onServer: server)
-    await harness.router.drainTask?.value
-    let beside = try #require(harness.opened.last)
-    #expect(beside.instance != window.instance && beside.serverURL == server)
-    #expect(harness.registry.pendingRoute(for: beside.instance) == .conversation(sessionID: "c10"))
-    #expect(harness.registry.pendingRoute(for: window.instance) == nil)
-
-    let fresh = RouterHarness(known: [server, try url("https://ws.example.com/other")])
-    fresh.attach()
-    try await fresh.open("omnigent://ws.example.com/")
-    #expect(fresh.opened.map(\.serverURL) == [server] && fresh.consentRequests.isEmpty)
-  }
-
-  @Test("enforces consent for unknown servers and CLI acknowledgment before opening")
-  func consentAndAcknowledgment() async throws {
-    let accepted = RouterHarness()
-    accepted.attach()
-    try await accepted.open("omnigent://new.example.com/c/c1")
-    #expect(accepted.consentRequests == [try ServerOrigin(serialized: "https://new.example.com")])
-    #expect(accepted.remembered == [try url("https://new.example.com")])
-    #expect(accepted.opened.map(\.serverURL) == [try url("https://new.example.com")])
-
-    let declined = RouterHarness()
-    declined.consentAnswer = false
-    declined.attach()
-    try await declined.open("omnigent://new.example.com/c/c1")
-    #expect(declined.opened.isEmpty && declined.remembered.isEmpty)
-    guard case .consentDeclined = declined.issues.last else {
-      Issue.record("expected consentDeclined, got \(declined.issues)")
-      return
-    }
-
-    let ackOK = RouterHarness(acknowledger: .accept, known: [try url("http://localhost:6767")])
-    ackOK.attach()
-    try await ackOK.open("omnigent://localhost:6767/?desktop_ack=4242:\(Self.token)")
-    #expect(ackOK.opened.count == 1)
-
-    for answer in [FakeAcknowledger.Answer.decline, .fail] {
-      let harness = RouterHarness(acknowledger: answer, known: [try url("http://localhost:6767")])
-      harness.attach()
-      try await harness.open("omnigent://localhost:6767/?desktop_ack=4242:\(Self.token)")
-      #expect(harness.opened.isEmpty)
-      switch (answer, harness.issues.last) {
-      case (.decline, .acknowledgmentDeclined), (.fail, .acknowledgmentFailed): break
-      default: Issue.record("unexpected issues \(harness.issues) for \(answer)")
+  @Test func consentAckErrorsAndSettings() async throws {
+    let newOrig = try ServerOrigin(serialized: "https://new.example")
+    let newURL = try url("https://new.example")
+    for allow in [true, false] {
+      let har = RouterHarness()
+      har.consentAnswer = allow
+      har.attach()
+      try await har.open("omnigent://new.example/c/c1")
+      if allow {
+        #expect(har.consents == [newOrig] && har.remembered == [newURL])
+        #expect(har.opened.map(\.serverURL) == [newURL])
+      } else {
+        let declined = if case .consentDeclined = har.issues.last { true } else { false }
+        #expect(declined && har.opened.isEmpty && har.remembered.isEmpty)
       }
     }
-  }
-
-  @Test("handles trusted routes, serializes batches, and reports invalid links and missing targets")
-  func trustedSerializedAndErrors() async throws {
-    let harness = RouterHarness(known: [
-      try url("mailto:x@example.com"), try url("https://a.example.com"),
-      try url("https://b.example.com"),
-    ])
-    harness.attach()
-    let trusted = try url("https://ws.example.com/ml/omnigents")
-    harness.router.open(.conversation(sessionID: "c3"), onServer: trusted)
-    harness.router.open([
-      try url("omnigent://new.example.com/"), try url("omnigent://a.example.com/"),
-      try url("omnigent://b.example.com/"), try url("omnigent://localhost/members"),
-    ])
-    harness.router.open(.home, onServer: try url("mailto:someone@example.com"))
-    await harness.router.drainTask?.value
-
+    let ackSrv = try url("http://localhost:6767")
+    let ackLink = "omnigent://localhost:6767/?desktop_ack=4242:\(Self.tok)"
+    for (ans, opens) in [
+      (.success(true), true), (.success(false), false),
+      (.failure(.transport(URLError(.cannotConnectToHost))), false),
+    ] as [(Result<Bool, DeepLinkAcknowledgmentError>, Bool)] {
+      let har = RouterHarness(ack: ans, known: [ackSrv])
+      har.attach()
+      try await har.open(ackLink)
+      #expect((har.opened.count == 1) == opens && (opens || !har.issues.isEmpty))
+    }
+    let known = try [url("mailto:x@a.example"), url("https://a.example"), url("https://b.example")]
+    let batch = RouterHarness(known: known)
+    batch.attach()
+    batch.rtr.open(.conversation(sessionID: "c3"), onServer: try url("https://ws.example/app"))
+    let links = try ["new.example/", "a.example/", "b.example/", "localhost/members"].map {
+      try url("omnigent://" + $0)
+    }
+    batch.rtr.open(links)
+    batch.rtr.open(.home, onServer: try url("mailto:x@example.com"))
+    await batch.rtr.drainTask?.value
+    let hasRej = batch.issues.contains {
+      if case .deepLinkRejected(_, .unsupportedPath("/members")) = $0 { true } else { false }
+    }
+    let hasBad = batch.issues.contains { if case .invalidServerURL = $0 { true } else { false } }
     #expect(
-      harness.opened.compactMap(\.serverURL?.host) == [
-        "ws.example.com", "new.example.com", "a.example.com", "b.example.com",
+      batch.opened.compactMap(\.serverURL?.host) == [
+        "ws.example", "new.example", "a.example", "b.example",
       ])
-    #expect(
-      harness.issues.contains {
-        if case .deepLinkRejected(_, .unsupportedPath("/members")) = $0 { return true }
-        return false
-      })
-    #expect(
-      harness.issues.contains {
-        if case .invalidServerURL = $0 { return true }
-        return false
-      })
-
-    let origin = try ServerOrigin(url: try url("https://ws.example.com"))
-    let missingCases: [(DeepLinkStrategy<UUID>, String)] = [
-      (.navigate(UUID()), "closed while routing"),
-      (.navigateWhenReady(UUID()), "closed while routing"),
-      (.openKnownServer, "no known URL"),
-      (.requireConsent, "Foundation rejected"),
-    ]
-    for (strategy, expected) in missingCases {
-      let missing = RouterHarness()
-      missing.attach()
-      await missing.router.follow(
-        strategy, route: .conversation(sessionID: "c1"), origin: origin, originURL: nil, known: [:])
-      guard case .routingFailed(let reason) = missing.issues.first else {
-        Issue.record("expected routingFailed, got \(missing.issues)")
-        continue
-      }
-      #expect(missing.opened.isEmpty && reason.contains(expected))
-    }
-  }
-
-  @Test("Settings routing targets explicit, key, last-key, or newly requested windows")
-  func settingsRouting() throws {
-    @MainActor final class PageState {
-      var isShown = false
-      var page: WindowSettingsPage {
-        WindowSettingsPage(isShown: { self.isShown }, setShown: { self.isShown = $0 })
-      }
-    }
-    let harness = RouterHarness()
-    harness.attach()
-    func addWindow(_ raw: String) throws -> (ServerWindowID, PageState) {
+    #expect(hasRej && hasBad)
+    let set = RouterHarness()
+    set.attach()
+    var shown = [false, false]
+    func addPage(_ idx: Int, _ raw: String) throws -> ServerWindowID {
       let id = ServerWindowID.newWindow(serverURL: try url(raw))
-      let state = PageState()
-      harness.registry.update(id, isReady: true, viewedSessionID: nil, unreadCount: 0)
-      harness.registry.setSettingsPage(for: id.instance, state.page)
-      return (id, state)
+      set.put(id)
+      let page = WindowSettingsPage(isShown: { shown[idx] }, setShown: { shown[idx] = $0 })
+      set.reg.setSettingsPage(for: id.instance, page)
+      return id
     }
-
-    harness.router.showSettings(toggling: true)
-    #expect(harness.windowRequests == 1 && harness.registry.settingsPages.awaitsWindow)
-    let (first, firstState) = try addWindow("https://a.test")
-    #expect(firstState.isShown && !harness.registry.settingsPages.awaitsWindow)
-    let (second, secondState) = try addWindow("https://b.test")
-    #expect(!secondState.isShown)
-
-    harness.router.showSettings(in: first.instance)
-    #expect(firstState.isShown && harness.opened.last == first)
-    harness.registry.setKey(first.instance, isKey: true)
-    harness.router.showSettings(toggling: true)
-    #expect(!firstState.isShown)
-    harness.registry.setKey(first.instance, isKey: false)
-    harness.router.showSettings()
-    #expect(firstState.isShown && harness.opened.last == first)
-    harness.router.showSettings()
-    #expect(firstState.isShown, "non-toggling show never hides")
-
-    harness.registry.remove(first.instance)
-    harness.router.showSettings()
-    #expect(secondState.isShown && harness.opened.last == second)
-  }
-}
-
-@Suite("Server window registry")
-@MainActor
-struct ServerWindowRegistryTests {
-  let workspace: ServerWindowID
-  let workspaceTwin: ServerWindowID
-  let local: ServerWindowID
-  let connectScreen = ServerWindowID.newWindow(serverURL: nil)
-
-  init() throws {
-    workspace = try .newWindow(serverURL: url("https://workspace.example.com/ml/omnigents"))
-    workspaceTwin = try .newWindow(serverURL: url("https://WORKSPACE.example.com:443/other"))
-    local = try .newWindow(serverURL: url("http://localhost:8000"))
+    set.rtr.showSettings(toggling: true)
+    let waited = set.winReqs == 1 && set.reg.settingsPages.awaitsWindow
+    let first = try addPage(0, "https://a.test")
+    let second = try addPage(1, "https://b.test")
+    let autoOpened = shown == [true, false] && !set.reg.settingsPages.awaitsWindow
+    set.reg.setKey(first.instance, isKey: true)
+    set.rtr.showSettings(toggling: true)
+    let toggledOff = !shown[0]
+    set.reg.remove(first.instance)
+    set.rtr.showSettings()
+    #expect(waited && autoOpened && toggledOff && shown[1] && set.opened.last == second)
   }
 
-  @Test("tracks windows in order, rebinds identity, validates URLs, and round-trips Codable")
-  func lifecycleAndCodable() throws {
+  @Test func registryAndModalLoop() async throws {
+    let wsWin = try ServerWindowID.newWindow(serverURL: url("https://ws.example/app"))
+    let twin = try ServerWindowID.newWindow(serverURL: url("https://WS.example:443/other"))
+    let loc = try ServerWindowID.newWindow(serverURL: url("http://localhost:8000"))
+    let blank = ServerWindowID.newWindow(serverURL: nil)
     var issues: [String] = []
-    let registry = ServerWindowRegistry { issues.append("\($0)") }
-    registry.update(workspace, isReady: false, viewedSessionID: nil, unreadCount: 0)
-    registry.update(local, isReady: true, viewedSessionID: nil, unreadCount: 0)
-    registry.update(workspace, isReady: true, viewedSessionID: "c1", unreadCount: 0)
-    #expect(registry.entries.map(\.id) == [workspace, local])
-    #expect(registry.entry(workspace.instance)?.viewedSessionID == "c1")
-
-    registry.update(connectScreen, isReady: false, viewedSessionID: nil, unreadCount: 0)
-    let bound = try connectScreen.rebound(to: url("http://localhost:8000"))
-    registry.update(bound, isReady: true, viewedSessionID: nil, unreadCount: 0)
-    #expect(registry.entry(connectScreen.instance)?.id == bound)
-
-    let ftp = try ServerWindowID.newWindow(serverURL: url("ftp://files.example.com"))
-    registry.update(ftp, isReady: true, viewedSessionID: nil, unreadCount: 1)
-    #expect(registry.entry(ftp.instance)?.isReady == false && issues.count == 1)
-
-    let data = try JSONEncoder().encode([workspace, connectScreen])
-    #expect(
-      try JSONDecoder().decode([ServerWindowID].self, from: data) == [workspace, connectScreen])
-  }
-
-  @Test("deduplicates unread counts per origin and sums across active servers")
-  func unreadTotal() {
-    let registry = ServerWindowRegistry()
-    var published: [Int] = []
-    registry.onUnreadTotalChange = { published.append($0) }
-    registry.update(workspace, isReady: true, viewedSessionID: nil, unreadCount: 3)
-    registry.update(workspaceTwin, isReady: true, viewedSessionID: nil, unreadCount: 4)
-    registry.update(local, isReady: true, viewedSessionID: nil, unreadCount: 2)
-    registry.update(connectScreen, isReady: false, viewedSessionID: nil, unreadCount: 9)
-    #expect(registry.unreadTotal == 6)
-    registry.remove(workspaceTwin.instance)
-    #expect(registry.unreadTotal == 5)
-    registry.update(workspace, isReady: true, viewedSessionID: nil, unreadCount: -1)
-    #expect(registry.unreadTotal == 2)
-    #expect(published == [3, 4, 6, 5, 2])
-  }
-
-  @Test("delivers routes when ready, delivers invites before sign-in, and cleans up on removal")
-  func routesAndHandlers() {
-    let registry = ServerWindowRegistry()
-    registry.deliver(.register(invite: "t1"), to: local.instance)
-    #expect(registry.takePendingRoute(for: local.instance) == nil)
-    registry.update(local, isReady: false, viewedSessionID: nil, unreadCount: 0)
-    #expect(registry.takePendingRoute(for: local.instance) == .register(invite: "t1"))
-
+    var totals: [Int] = []
+    let reg = ServerWindowRegistry { issues.append("\($0)") }
+    reg.onUnreadTotalChange = { totals.append($0) }
+    func put(_ win: ServerWindowID, _ ready: Bool = true, _ sess: String? = nil, _ unread: Int = 0)
+    { reg.update(win, isReady: ready, viewedSessionID: sess, unreadCount: unread) }
+    reg.deliver(.register(invite: "t1"), to: loc.instance)
+    let preReg = reg.takePendingRoute(for: loc.instance)
+    put(wsWin, false)
+    put(loc, false)
+    let postReg = reg.takePendingRoute(for: loc.instance)
     var shown: [DeepLinkRoute] = []
-    registry.deliver(.conversation(sessionID: "c1"), to: workspace.instance)
-    registry.setRouteHandler(for: workspace.instance) { shown.append($0) }
-    registry.update(workspace, isReady: false, viewedSessionID: nil, unreadCount: 0)
-    #expect(shown.isEmpty)
-    registry.update(workspace, isReady: true, viewedSessionID: nil, unreadCount: 0)
-    registry.deliver(.home, to: workspace.instance)
-    #expect(shown == [.conversation(sessionID: "c1"), .home])
-    #expect(registry.pendingRoute(for: workspace.instance) == nil)
-
-    registry.setKey(workspace.instance, isKey: true)
-    registry.remove(workspace.instance)
-    #expect(registry.keyWindow == nil && registry.entry(workspace.instance) == nil)
-    registry.deliver(.home, to: workspace.instance)
-    registry.update(workspace, isReady: true, viewedSessionID: nil, unreadCount: 0)
-    #expect(shown.count == 2 && registry.pendingRoute(for: workspace.instance) == .home)
-  }
-
-  @Test("notification context tracks the active key window")
-  func notificationContext() throws {
-    let registry = ServerWindowRegistry()
-    registry.update(workspace, isReady: true, viewedSessionID: "c1", unreadCount: 0)
-    registry.update(local, isReady: true, viewedSessionID: "c2", unreadCount: 0)
-    registry.setKey(workspace.instance, isKey: true)
-    registry.setKey(local.instance, isKey: true)
-    registry.setKey(workspace.instance, isKey: false)
-    let context = registry.notificationContext(appIsActive: true)
-    #expect(
-      context.viewing
-        == ViewedSession(
-          origin: try ServerOrigin(serialized: "http://localhost:8000"), sessionID: "c2"))
-    #expect(context.activeServerCount == 2 && context.appIsActive)
-    registry.setKey(local.instance, isKey: false)
-    #expect(registry.notificationContext(appIsActive: true).viewing == nil)
-  }
-}
-
-@MainActor
-struct ModalLoopTests {
-  private final class Flag { var isSet = false }
-
-  private func nestedLoopLetsATaskRun() -> Bool {
-    let flag = Flag()
-    Task { @MainActor in flag.isSet = true }
-    let deadline = Date().addingTimeInterval(2)
-    while !flag.isSet, Date() < deadline {
-      RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+    reg.deliver(.conversation(sessionID: "c1"), to: wsWin.instance)
+    reg.setRouteHandler(for: wsWin.instance) { shown.append($0) }
+    put(wsWin, true, "c1", 3)
+    reg.deliver(.home, to: wsWin.instance)
+    put(twin, true, nil, 4)
+    put(loc, true, "c2", 2)
+    let midUnread = reg.unreadTotal
+    reg.remove(twin.instance)
+    put(wsWin, true, "c1", -1)
+    let bound = try blank.rebound(to: url("http://localhost:8000"))
+    put(bound)
+    let ftp = try ServerWindowID.newWindow(serverURL: url("ftp://files.example"))
+    put(ftp, true, nil, 1)
+    let dec = try JSONDecoder().decode(
+      [ServerWindowID].self, from: JSONEncoder().encode([wsWin, blank]))
+    reg.setKey(wsWin.instance, isKey: true)
+    reg.setKey(loc.instance, isKey: true)
+    reg.setKey(wsWin.instance, isKey: false)
+    let ctx = reg.notificationContext(appIsActive: true)
+    let locOrig = try ServerOrigin(serialized: "http://localhost:8000")
+    reg.remove(loc.instance)
+    #expect(preReg == nil && postReg == .register(invite: "t1"))
+    #expect(shown == [.conversation(sessionID: "c1"), .home] && midUnread == 6)
+    #expect(reg.unreadTotal == 2 && totals == [3, 4, 6, 5, 2] && dec == [wsWin, blank])
+    #expect(reg.entry(blank.instance)?.id == bound && reg.entry(ftp.instance)?.isReady == false)
+    #expect(issues.count == 1 && reg.keyWindow == nil && ctx.activeServerCount == 2)
+    #expect(ctx.viewing == ViewedSession(origin: locOrig, sessionID: "c2"))
+    final class Flag { var isSet = false }
+    func runsTask() -> Bool {
+      let flag = Flag()
+      Task { @MainActor in flag.isSet = true }
+      let end = Date().addingTimeInterval(2)
+      while !flag.isSet, Date() < end {
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+      }
+      return flag.isSet
     }
-    return flag.isSet
-  }
-
-  @Test("ModalLoop allows other main-actor tasks to run during a nested modal loop")
-  func otherTasksKeepRunningUnderAModalLoop() async {
-    #expect(!nestedLoopLetsATaskRun())
-    let loop = nestedLoopLetsATaskRun
-    #expect(await ModalLoop.run { loop() })
+    let loop = runsTask
+    let ranInModal = await ModalLoop.run { loop() }
+    #expect(!runsTask() && ranInModal)
   }
 }

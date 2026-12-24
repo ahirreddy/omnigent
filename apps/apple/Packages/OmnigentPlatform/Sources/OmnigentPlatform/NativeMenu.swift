@@ -263,6 +263,11 @@ extension NativeView {
       while menu.numberOfItems > 1 { menu.removeItem(at: menu.numberOfItems - 1) }
       NativeMenu.populate(menu, with: items())
     }
+
+    /// Refreshes the cached pull-down menu items immediately.
+    public func refreshMenu() {
+      if let menu { menuNeedsUpdate(menu) }
+    }
   }
 #else
   @MainActor
@@ -342,5 +347,8 @@ extension NativeView {
     public func menuActions() -> [UIAction] {
       items().compactMap { NativeMenu.makeUIElement($0) as? UIAction }
     }
+
+    /// No-op on iOS where menu items are evaluated lazily on open.
+    public func refreshMenu() {}
   }
 #endif

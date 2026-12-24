@@ -1,549 +1,516 @@
-import enum OmnigentCoreFFI.ApprovalRisk
-import enum OmnigentCoreFFI.AttachmentKind
-import enum OmnigentCoreFFI.HarnessReadiness
-import struct OmnigentCoreFFI.ApprovalModeOption
-import struct OmnigentCoreFFI.ReplyQuote
-import struct OmnigentCoreFFI.SlashCommand
+import CoreGraphics
 import Foundation
+import ImageIO
 import Observation
+import OmnigentCoreFFI
 import OmnigentPlatform
 import Synchronization
 import Testing
+import UniformTypeIdentifiers
 
 @testable import OmnigentUIComponents
 @testable import OmnigentUITestSupport
 
-@Suite("Composer: approval modes, agent-first configuration, context and send intent")
-struct ComposerRulesTests {
-  @Test func aNewSessionThatCannotStartStaysEditableButCannotSend() {
-    var start = ComposerViewState(purpose: .start)
+private typealias Attachment = OmnigentCoreFFI.Attachment
+
+@Suite("Composer rules, configuration & liveness")
+@MainActor struct ComposerRulesAndConfigurationTests {
+  private func rules(
+    _ state: ComposerViewState, _ draft: String, queue: Bool = true,
+    layout: ComposerLayoutStyle = .platformDefault
+  ) -> ComposerSendRules {
+    ComposerSendRules(state: state, draft: draft, canQueue: queue, layout: layout)
+  }
+  private func comp(
+    _ draft: String, cmds: [SlashCommand] = [], mentions: [String] = []
+  ) -> ComposerCompletions {
+    ComposerCompletions(draft: draft, commands: cmds, mentions: mentions)
+  }
+
+  @Test func sendRulesModesAndConfig() {
+    var (start, session, shell, quick) = (
+      ComposerViewState(purpose: .start), ComposerViewState(purpose: .session),
+      ComposerViewState(purpose: .session), ComposerViewState(purpose: .session)
+    )
     start.availability = .unavailable(reason: "Configure this harness on the host.")
-    #expect(start.isEditable)
-    let rules = ComposerSendRules(state: start, draft: "hello", canQueue: false, layout: .card)
-    #expect(rules.blockedReason(for: .send) == "Configure this harness on the host.")
-
-    var session = ComposerViewState(purpose: .session)
     session.availability = .unavailable(reason: "Waiting for the session.")
-    #expect(!session.isEditable)
-  }
-
-  @Test func aRefusedShellCommandHoldsSendingAndItsHintSaysWhy() {
-    var state = ComposerViewState(purpose: .session)
-    state.shellHint = ComposerShellHint()
-    #expect(state.shellHint?.text == "Shell command")
-    let shell = ComposerSendRules(state: state, draft: "!ls", canQueue: true, layout: .card)
-    #expect(shell.blockedReason(for: .send) == nil)
-    let reason = "Shell commands can't include @mentions; remove them or drop the leading `!`."
-    state.shellHint = ComposerShellHint(refusal: reason)
-    #expect(state.shellHint?.text == reason)
-    let refused = ComposerSendRules(state: state, draft: "!ls", canQueue: true, layout: .card)
-    #expect(refused.blockedReason(for: .send) == reason)
-    #expect(refused.blockedReason(for: .queue) == reason)
-  }
-
-  @Test func aQuickAnswerHoldsSendingAndTheMcpPanelTakesTheCompletions() {
-    var state = ComposerViewState(purpose: .session)
-    state.quickAnswer = ComposerQuickAnswer(question: "why?", answer: "because")
-    let rules = ComposerSendRules(state: state, draft: "hello", canQueue: false, layout: .card)
-    #expect(rules.blockedReason(for: .send) == "Close the quick answer to send.")
-
-    state.slashCommands = [
-      SlashCommand(name: "mcp", prefix: "/", description: "MCP", isSkill: false),
-      SlashCommand(name: "mcp-builder", prefix: "/", description: "Skill", isSkill: true),
+    shell.shellHint = ComposerShellHint(refusal: nil)
+    let refusal = "Shell commands can't include @mentions; remove them or drop the leading `!`."
+    var shellRefused = shell
+    shellRefused.shellHint = ComposerShellHint(refusal: refusal)
+    let refused = rules(shellRefused, "!ls", layout: .card)
+    quick.quickAnswer = ComposerQuickAnswer(question: "why?", answer: "because")
+    quick.slashCommands = [
+      SlashCommand(name: "mcp", description: "MCP"),
+      SlashCommand(name: "mcp-builder", description: "Skill", isSkill: true),
     ]
-    let offered = { ComposerCompletions.offered(draft: "/mcp", dismissed: nil, state: state) }
-    #expect(!offered().items.isEmpty)
-    state.mcpPanel = McpServersPanelState()
-    #expect(offered().items.isEmpty)
-    #expect(McpServersPanelState.isRequested(by: " /mcp "))
-    #expect(!McpServersPanelState.isRequested(by: "/mcp all"))
-  }
-
-  @Test("Modes read as states with shield symbols; Shift-Tab skips launch-only modes")
-  func modesAndCycling() {
-    let codex = ComposerSamples.codexModes()
-    #expect(codex.selected?.label == "Auto-approve")
-    #expect(codex.options.map(\.risk).max() == .fullAccess)
-    for risk in ApprovalRisk.allCases {
-      #expect(risk.systemImage.contains("shield"))
-    }
-
+    let hadMCP = !ComposerCompletions.offered(draft: "/mcp", dismissed: nil, state: quick).items
+      .isEmpty
+    quick.mcpPanel = McpServersPanelState()
+    let codexModes = ComposerSamples.codexModes()
+    #expect(
+      start.isEditable
+        && rules(start, "hello", queue: false, layout: .card).blockedReason(for: .send)
+          == "Configure this harness on the host."
+        && !session.isEditable && shell.shellHint?.text == "Shell command"
+        && rules(shell, "!ls", layout: .card).blockedReason(for: .send) == nil
+        && shellRefused.shellHint?.text == refusal && refused.blockedReason(for: .send) == refusal
+        && refused.blockedReason(for: .queue) == refusal
+        && rules(quick, "hi", queue: false, layout: .card).blockedReason(for: .send)
+          == "Close the quick answer to send."
+        && hadMCP
+        && ComposerCompletions.offered(draft: "/mcp", dismissed: nil, state: quick).items.isEmpty
+        && McpServersPanelState.isRequested(by: " /mcp ")
+        && !McpServersPanelState.isRequested(by: "/mcp all")
+        && codexModes.selected?.label == "Auto-approve"
+        && codexModes.options.map(\.risk).max() == .fullAccess
+        && ApprovalRisk.allCases.allSatisfy { $0.systemImage.contains("shield") })
     var modes = ComposerSamples.claudeModes()
     modes.options.append(
       ApprovalModeOption(
         id: "bypassPermissions", label: "Full access", risk: .fullAccess, isSwitchable: false))
     modes.selectedID = "auto"
-    #expect(modes.next?.id == "default")
+    let nextDefault = modes.next?.id
     modes.selectedID = "bypassPermissions"
-    #expect(modes.next == nil)
+    let nextBypass = modes.next
     modes.selectedID = nil
-    #expect(modes.next == nil && modes.selected == nil)
-  }
-
-  @Test("Defaults resolve their labels; only the selected agent's models and efforts are offered")
-  func configurationLabelsAndValidity() {
-    var codex = ComposerSamples.codexConfiguration
-    #expect(codex.defaultModelTitle == "Default (GPT-5.2 Codex)")
-    #expect(codex.modelTitle == "GPT-5.2 Codex" && codex.isModelInherited)
-    #expect(codex.defaultEffortTitle == "Default (Medium)")
-    #expect(codex.visibleModels.map(\.id) == ["gpt-5.2-codex", "gpt-5.2"])
-    #expect(codex.canSelect(model: nil) && codex.canSelect(model: "gpt-5.2"))
-    #expect(!codex.canSelect(model: "o4-mini") && !codex.canSelect(model: "claude-opus"))
-    #expect(codex.efforts == ["low", "medium", "high"])
-    #expect(codex.effortKept(selecting: "gpt-5.2") == "high")
-    codex.selectedEffort = "minimal"
-    #expect(codex.effortKept(selecting: "gpt-5.2") == "minimal")
-    #expect(codex.effortKept(selecting: "gpt-5.2-codex") == nil)
-
-    codex.selectedModelId = "claude-opus"
-    codex.selectedEffort = "max"
-    let validated = codex.validated
-    #expect(validated.selectedModelId == nil && validated.selectedEffort == nil)
-    #expect(codex.harnessChoices.first { $0.id == "agent_pi" }?.unavailableReason != nil)
-  }
-
-  @Test("Context summary and server display names hide loopback addresses on Mac")
-  func contextAndServerNames() {
-    #expect(ComposerSamples.context.summary() == "Codex \u{00B7} Mac Studio \u{00B7} omnigent / auth-refresh")
-    #expect(ExecutionContext().summary() == "Execution context")
-    #expect(
-      ExecutionContext.serverDisplayName(name: "Team", baseURL: "http://127.0.0.1:6767")
-        == "Team")
-    #expect(
-      ExecutionContext.serverDisplayName(
-        name: nil, baseURL: "http://127.0.0.1:6767", loopbackName: "This Mac") == "This Mac")
-    #expect(
-      ExecutionContext.serverDisplayName(
-        name: nil, baseURL: "http://127.0.0.1:6767", loopbackName: nil) == "127.0.0.1:6767")
-    #expect(
-      ExecutionContext.serverDisplayName(
-        name: nil, baseURL: "https://omni.example.com:8443/x", loopbackName: "This Mac")
-        == "omni.example.com:8443")
-  }
-
-  @Test("Send intent resolves steer vs queue vs send and respects always-steer and queue order")
-  func intents() {
     typealias Intent = ComposerSendIntent
     #expect(
-      Intent.resolve(isRunning: false, canSteer: true, hasQueue: false, canQueue: true) == .send)
-    #expect(
-      Intent.resolve(isRunning: true, canSteer: true, hasQueue: false, canQueue: true) == .steer)
-    #expect(
-      Intent.resolve(isRunning: true, canSteer: false, hasQueue: false, canQueue: true) == .queue)
-    #expect(
-      Intent.resolve(isRunning: true, canSteer: true, hasQueue: true, canQueue: true) == .queue)
-    #expect(
-      Intent.resolve(
-        isRunning: true, canSteer: true, hasQueue: false, canQueue: true, prefersSteer: false)
-        == .queue)
-    #expect(Intent.steer.alternative(canSteer: true, canQueue: true) == .queue)
-    #expect(Intent.queue.alternative(canSteer: true, canQueue: true) == .steer)
-    #expect(Intent.queue.alternative(canSteer: false, canQueue: true) == nil)
+      nextDefault == "default" && nextBypass == nil && modes.next == nil && modes.selected == nil
+        && [
+          (false, true, false, true, Intent.send), (true, true, false, true, .steer),
+          (true, false, false, true, .queue), (true, true, true, true, .queue),
+          (true, true, false, false, .queue),
+        ].allSatisfy {
+          Intent.resolve(
+            isRunning: $0.0, canSteer: $0.1, hasQueue: $0.2, canQueue: true, prefersSteer: $0.3)
+            == $0.4
+        } && Intent.steer.alternative(canSteer: true, canQueue: true) == .queue
+        && Intent.queue.alternative(canSteer: true, canQueue: true) == .steer
+        && Intent.queue.alternative(canSteer: false, canQueue: true) == nil)
   }
 
-  @Test("Blocked reasons cover uploading attachments, blank drafts, quotes and in-flight sends")
-  func blockedAndSendingRules() {
-    var state = ComposerSamples.running
-    state.queue = []
-    state.attachments = [DraftAttachment(id: "a", title: "trace.json", kind: .file)]
-    let ready = ComposerSendRules(state: state, draft: "see attached", canQueue: true)
-    #expect(ready.intent == .steer && ready.blockedReason(for: .steer) == nil)
-    state.attachments[0].state = .uploading(progress: nil)
-    #expect(
-      ComposerSendRules(state: state, draft: "see attached", canQueue: true)
-        .blockedReason(for: .queue) == "Waiting for attachments to upload.")
-
-    var quoting = ComposerSamples.idle
+  @Test func blockedSendsConfigurationAndNames() {
+    var (running, quoting, sending, noQueue) = (
+      ComposerSamples.running, ComposerSamples.idle, ComposerSamples.idle,
+      ComposerViewState(isRunning: true)
+    )
+    running.queue = []
+    running.attachments = [DraftAttachment(id: "a", title: "trace.json", kind: .file)]
+    let ready = rules(running, "see attached")
+    running.attachments[0].state = .uploading(progress: nil)
     quoting.quotes = [ComposerQuote(text: "the error above")]
-    #expect(ComposerSendRules(state: quoting, draft: "", canQueue: true).sendBlockedReason == nil)
-
-    var sending = ComposerSamples.idle
     sending.delivery = .sending
-    #expect(ComposerSendRules(state: sending, draft: "next", canQueue: true).sendBlockedReason == nil)
-    #expect(
-      ComposerSendRules(state: sending, draft: "next", canQueue: false).sendBlockedReason
-        == "Sending")
-    #expect(!DeliveryState.uncertain(message: "Unclear").acceptsSend(canQueue: true))
-  }
-
-  @Test("Native slash commands and busy harnesses without queue support resolve directly to send")
-  func nativeCommandAndQueueLimits() {
-    var state = ComposerSamples.running
-    state.queue = []
-    state.prefersSteer = true
-    state.canSteer = true
-    state.configuration = ComposerConfiguration(harness: "codex-native")
-    for space in ["", " \t", "\u{00A0}"] {
-      #expect(
-        ComposerSendRules(state: state, draft: space, canQueue: true).sendBlockedReason
-          == "Type a message.")
-      let command = ComposerSendRules(
-        state: state, draft: space + "/goal ship it", canQueue: true)
-      #expect(command.intent == .send && command.sendBlockedReason == nil)
-      let prose = ComposerSendRules(state: state, draft: space + "see /goal", canQueue: true)
-      #expect(prose.intent == .steer && prose.sendBlockedReason == nil)
-    }
-
-    var noQueue = ComposerViewState(isRunning: true)
-    noQueue.canQueueWhileRunning = false
-    noQueue.prefersSteer = false
-    let awaiting = ComposerSendRules(state: noQueue, draft: "draft", canQueue: true)
-    #expect(awaiting.intent == .send && awaiting.blockedReason(for: .queue) != nil)
+    (noQueue.canQueueWhileRunning, noQueue.prefersSteer) = (false, false)
+    let awaiting = rules(noQueue, "draft")
     noQueue.canSteer = true
-    let steerOnly = ComposerSendRules(state: noQueue, draft: "draft", canQueue: true)
-    #expect(steerOnly.intent == .steer && steerOnly.alternative == nil)
-  }
-}
-
-struct ComposerCompletionsTests {
-  private let commands = [
-    SlashCommand(name: "compact"), SlashCommand(name: "context"),
-    SlashCommand(name: "triage", isSkill: true), SlashCommand(name: "commit", isSkill: true),
-  ]
-
-  @Test func commandsAndSkillsHaveHeadersAndAreNotCapped() {
-    let many = (0..<12).map { SlashCommand(name: "skill\($0)", isSkill: true) }
-    let completions = ComposerCompletions(draft: "/", commands: commands + many, mentions: [])
-    #expect(completions.items.count == 16)
-    #expect(completions.items.first?.section == "Commands")
-    #expect(completions.items[2].section == "Skills")
-    #expect(completions.items[2].title == "/triage")
-    #expect(completions.items.filter { $0.section != nil }.count == 2)
-  }
-
-  @Test func onlySkillsCompleteAfterOtherText() {
-    let completions = ComposerCompletions(
-      draft: "please run /co", commands: commands, mentions: [])
-    #expect(completions.items.map(\.title) == ["/commit"])
-    #expect(completions.applying(completions.items[0]) == "please run /commit ")
-    #expect(ComposerCompletions(draft: "a /usr/bin", commands: commands, mentions: []).items.isEmpty)
-    #expect(ComposerCompletions(draft: "/co ", commands: commands, mentions: []).items.isEmpty)
-    #expect(ComposerCompletions(draft: "/co", commands: commands, mentions: []).items.count == 3)
-  }
-
-  @Test func mentionsBrowseFoldersAndOpenThemOnReturn() {
-    let mentions = ["src/", "docs/", "README.md", "src/main.swift"]
-    let root = ComposerCompletions(draft: "see @", commands: [], mentions: mentions)
-    #expect(root.mentionFolder?.isEmpty == true)
-    #expect(root.items.map(\.title) == ["src/", "docs/", "README.md", "src/main.swift"])
-    let folder = root.items[0]
-    #expect(folder.isFolder)
-    #expect(root.applying(folder) == "see @src/")
-    #expect(root.removingToken() == "see ")
-    let inside = ComposerCompletions(draft: "@src/", commands: [], mentions: mentions)
-    #expect(inside.mentionFolder == "src")
-    #expect(inside.items.map(\.title) == ["src/main.swift"])
-    let filtered = ComposerCompletions(draft: "@src/ma", commands: [], mentions: mentions)
-    #expect(filtered.applying(filtered.items[0]) == "@src/main.swift ")
-  }
-
-  @Test func mentionRowsStopAtLimitAndCacheFollowsCatalog() {
-    let mentions = (0..<80).map { "file\($0).txt" }
-    #expect(
-      ComposerCompletions(draft: "@", commands: [], mentions: mentions).items.count
-        == ComposerCompletions.mentionLimit)
-
-    let cache = ComposerCompletionCache()
-    let list = [SlashCommand(name: "first")]
-    func titles(_ draft: String, _ options: [SlashCommand], _ paths: [String]) -> [String] {
-      cache.result(draft: draft, commands: options, mentions: paths).items.map(\.title)
-    }
-    #expect(titles("/", list, []) == ["/first"])
-    #expect(titles("/", [], []).isEmpty)
-    #expect(titles("@", list, ["first.swift"]) == ["first.swift"])
-    #expect(titles("@", list, ["next.swift"]) == ["next.swift"])
-  }
-
-  @Test func smartRoutingNamesTheChipAndClearsTheChecks() {
-    var configuration = ComposerConfiguration(
+    let steerOnly = rules(noQueue, "draft")
+    var codex = ComposerSamples.codexConfiguration
+    let (codexDef, codexTitle, codexInh, codexEff, codexVis, codexCan, codexEffs, codexKept) = (
+      codex.defaultModelTitle, codex.modelTitle, codex.isModelInherited, codex.defaultEffortTitle,
+      codex.visibleModels.map(\.id),
+      codex.canSelect(model: nil) && codex.canSelect(model: "gpt-5.2")
+        && !codex.canSelect(model: "o4-mini") && !codex.canSelect(model: "claude-opus"),
+      codex.efforts, codex.effortKept(selecting: "gpt-5.2")
+    )
+    codex.selectedEffort = "minimal"
+    let minKept = (
+      codex.effortKept(selecting: "gpt-5.2"), codex.effortKept(selecting: "gpt-5.2-codex")
+    )
+    (codex.selectedModelId, codex.selectedEffort) = ("claude-opus", "max")
+    var routed = ComposerConfiguration(
       modelOptions: [ModelOption(id: "fast", supportedReasoningEfforts: ["low", "high"])],
       selectedModelId: "fast", selectedEffort: "high")
-    #expect(configuration.modelTitle == "fast" && configuration.pickedModelId == "fast")
-    configuration.smartRouting = .enabled
-    #expect(configuration.modelTitle == "Smart Routing")
-    #expect(configuration.effortTitle == nil && !configuration.isModelInherited)
+    let unrouted = (routed.modelTitle, routed.pickedModelId)
+    routed.smartRouting = .enabled
+    #expect(
+      ready.intent == .steer && ready.blockedReason(for: .steer) == nil
+        && rules(running, "see attached").blockedReason(for: .queue)
+          == "Waiting for attachments to upload."
+        && rules(quoting, "").sendBlockedReason == nil
+        && rules(sending, "next").sendBlockedReason == nil
+        && rules(sending, "next", queue: false).sendBlockedReason == "Sending"
+        && !DeliveryState.uncertain(message: "Unclear").acceptsSend(canQueue: true)
+        && awaiting.intent == .send && awaiting.blockedReason(for: .queue) != nil
+        && steerOnly.intent == .steer && steerOnly.alternative == nil
+        && codexDef == "Default (GPT-5.2 Codex)" && codexTitle == "GPT-5.2 Codex" && codexInh
+        && codexEff == "Default (Medium)" && codexVis == ["gpt-5.2-codex", "gpt-5.2"] && codexCan
+        && codexEffs == ["low", "medium", "high"] && codexKept == "high"
+        && minKept.0 == "minimal" && minKept.1 == nil && codex.validated.selectedModelId == nil
+        && codex.validated.selectedEffort == nil
+        && codex.harnessChoices.first { $0.id == "agent_pi" }?.unavailableReason != nil
+        && unrouted == ("fast", "fast") && routed.modelTitle == "Smart Routing"
+        && routed.effortTitle == nil && !routed.isModelInherited
+        && ComposerSamples.context.summary()
+          == "Codex \u{00B7} Mac Studio \u{00B7} omnigent / auth-refresh"
+        && ExecutionContext().summary() == "Execution context")
+    var native = ComposerSamples.running
+    (native.queue, native.prefersSteer, native.canSteer, native.configuration) = (
+      [], true, true, ComposerConfiguration(harness: "codex-native")
+    )
+    #expect(
+      ["", " \t", "\u{00A0}"].allSatisfy { space in
+        let (cmd, prose) = (
+          rules(native, space + "/goal ship it"), rules(native, space + "see /goal")
+        )
+        return rules(native, space).sendBlockedReason == "Type a message." && cmd.intent == .send
+          && cmd.sendBlockedReason == nil && prose.intent == .steer
+          && prose.sendBlockedReason == nil
+      }
+        && [
+          ("Team" as String?, "http://127.0.0.1:6767", "This Mac" as String?, "Team"),
+          (nil, "http://127.0.0.1:6767", "This Mac", "This Mac"),
+          (nil, "http://127.0.0.1:6767", nil, "127.0.0.1:6767"),
+          (nil, "https://omni.example.com:8443/x", "This Mac", "omni.example.com:8443"),
+        ].allSatisfy {
+          ExecutionContext.serverDisplayName(name: $0.0, baseURL: $0.1, loopbackName: $0.2) == $0.3
+        })
   }
-}
 
-@Suite("Composer draft handed through the conversation screen")
-struct ComposerDraftTests {
-  @Observable
-  final class Model {
-    var text = ""
+  @Test func completionsCachePerformAndTokens() {
+    let cmds = [
+      SlashCommand(name: "compact"), SlashCommand(name: "context"),
+      SlashCommand(name: "triage", isSkill: true), SlashCommand(name: "commit", isSkill: true),
+    ]
+    let many = (0..<12).map { SlashCommand(name: "skill\($0)", isSkill: true) }
+    let (full, mid) = (comp("/", cmds: cmds + many), comp("please run /co", cmds: cmds))
+    let paths = ["src/", "docs/", "README.md", "src/main.swift"]
+    let (root, inside) = (comp("see @", mentions: paths), comp("@src/", mentions: paths))
+    let (filtered, cache) = (comp("@src/ma", mentions: paths), ComposerCompletionCache())
+    var shared = ComposerViewState(
+      slashCommands: [SlashCommand(name: "help"), SlashCommand(name: "context")],
+      mentionCandidates: ["Sources/App.swift", "Sources/"])
+    shared.slashCommandsNote = "Skills load when the agent starts"
+    shared.mentionsNote = "File search failed"
+    #expect(
+      full.items.count == 16 && full.items.first?.section == "Commands"
+        && full.items[2].section == "Skills" && full.items[2].title == "/triage"
+        && full.items.count { $0.section != nil } == 2 && mid.items.map(\.title) == ["/commit"]
+        && mid.applying(mid.items[0]) == "please run /commit "
+        && comp("a /usr/bin", cmds: cmds).items.isEmpty && comp("/co ", cmds: cmds).items.isEmpty
+        && comp("/co", cmds: cmds).items.count == 3 && root.mentionFolder?.isEmpty == true
+        && root.items.map(\.title) == paths && root.items[0].isFolder
+        && root.applying(root.items[0]) == "see @src/" && root.removingToken() == "see "
+        && inside.mentionFolder == "src" && inside.items.map(\.title) == ["src/main.swift"]
+        && filtered.applying(filtered.items[0]) == "@src/main.swift "
+        && comp("@", mentions: (0..<80).map { "file\($0).txt" }).items.count
+          == ComposerCompletions.mentionLimit
+        && cache.result(draft: "/", commands: [SlashCommand(name: "first")], mentions: []).items
+          .map(\.title) == ["/first"]
+        && cache.result(draft: "/", commands: [], mentions: []).items.isEmpty
+        && cache.result(draft: "@", commands: [], mentions: ["first.swift"]).items.map(\.title)
+          == ["first.swift"]
+        && cache.result(draft: "@", commands: [], mentions: ["next.swift"]).items.map(\.title)
+          == ["next.swift"]
+        && ComposerCompletions.offered(draft: "/", dismissed: nil, state: shared).items.count == 2
+        && ComposerCompletions.offered(draft: "/", dismissed: "/", state: shared).items.isEmpty
+        && ComposerCompletions.offered(draft: "/c", dismissed: "/", state: shared).items
+          .map(\.title) == ["/context"]
+        && ComposerCompletions.note(draft: "/", state: shared) == shared.slashCommandsNote
+        && ComposerCompletions.failedMentionNote(draft: "@zzz", dismissed: nil, state: shared)
+          == "File search failed"
+        && ComposerCompletions.failedMentionNote(draft: "@zzz", dismissed: "@zzz", state: shared)
+          == nil
+    )
+    var (sent, queued) = (0, 0)
+    let actions = ComposerActions(
+      send: { sent += 1 }, extras: ComposerExtraActions(queueDraft: { queued += 1 }))
+    let idle = ComposerViewState()
+    var mentionOnly = idle
+    mentionOnly.mentions = ["Sources/App.swift"]
+    let tokenCmds = [
+      SlashCommand(name: "review"), SlashCommand(name: "compact"),
+      SlashCommand(name: "deploy-notes", isSkill: true),
+      SlashCommand(name: "lint", prefix: "$", isSkill: true),
+    ]
+    let mentionPaths = ["src/app.swift", "src/app.swift:3-9", "README.md"]
+    #expect(
+      !actions.perform(.send, rules: rules(idle, " "))
+        && actions.perform(.send, rules: rules(idle, "hi"))
+        && actions.perform(.send, rules: rules(mentionOnly, ""))
+        && actions.perform(.queue, rules: rules(ComposerViewState(isRunning: true), "next"))
+        && sent == 2 && queued == 1
+        && ([
+          ("/review the store", false, [], [.init(kind: .command, range: 0..<7)]),
+          ("/REVIEW now", false, [], [.init(kind: .command, range: 0..<7)]),
+          ("/Deploy-notes", false, [], []), ("please /review", false, [], []),
+          ("!git status", false, [], []),
+          ("$lint src", false, [], [.init(kind: .command, range: 0..<5)]),
+          ("!git status", true, [], [.init(kind: .shell, range: 0..<1)]),
+          (
+            "/review @src/app.swift:3-9, and @README.md.", false, mentionPaths,
+            [
+              .init(kind: .command, range: 0..<7), .init(kind: .mention, range: 8..<26),
+              .init(kind: .mention, range: 32..<42),
+            ]
+          ), ("x@README.md", false, mentionPaths, []), ("@README.mdx", false, mentionPaths, []),
+        ] as [(String, Bool, [String], [ComposerTokens.Token])]).allSatisfy {
+          ComposerTokens(
+            draft: $0.0,
+            source: ComposerTokenSource(commands: tokenCmds, isShell: $0.1, mentions: $0.2)
+          ).tokens == $0.3
+        })
   }
 
-  final class Changes: Sendable {
-    let count = Mutex(0)
-  }
+  @Observable fileprivate final class DraftModel { var text = "" }
 
-  @Test("Making the draft reads nothing; the composer's binding reads and writes the text")
-  func readsOnlyInTheComposer() {
-    let model = Model()
-    let changes = Changes()
+  @Test func draftRecallCreatorsAndHarnessMenus() throws {
+    let model = DraftModel()
+    let changes = Mutex(0)
     let draft = withObservationTracking {
       ComposerDraft(get: { model.text }, set: { model.text = $0 })
     } onChange: {
-      changes.count.withLock { $0 += 1 }
+      changes.withLock { $0 += 1 }
     }
     model.text = "typed"
-    #expect(changes.count.withLock { $0 } == 0)
     let binding = draft.binding
-    #expect(binding.wrappedValue == "typed")
+    let typedVal = binding.wrappedValue
     binding.wrappedValue = "edited"
-    #expect(model.text == "edited")
-  }
-
-  @Test("HasText ignores whitespace and editor snapshots preserve UTF-8 bytes")
-  func draftTextAndSnapshots() {
-    #expect(!ComposerDraftText.hasText("") && !ComposerDraftText.hasText(" \n\t"))
-    #expect(ComposerDraftText.hasText(" a "))
     let pasted = String(repeating: "Cafe\u{301} ☕️\r\n👩‍💻\t確認\n", count: 64)
     let storage = NSMutableAttributedString(string: pasted)
     let snapshot = ComposerDraft.editorText(storage.string)
     storage.mutableString.append("more")
-    #expect(snapshot.isContiguousUTF8 && snapshot.utf8.elementsEqual(pasted.utf8))
-  }
-}
-
-struct ComposerRecallTests {
-  @Test func upWalksBackAndDownReturnsToTheOriginalText() {
     var recall = PromptRecall()
     let prompts = ["first", "second", "third"]
-    #expect(recall.older(draft: "", prompts: prompts) == "third")
-    #expect(recall.older(draft: "third", prompts: prompts) == "second")
-    #expect(recall.older(draft: "second", prompts: prompts) == "first")
-    #expect(recall.older(draft: "first", prompts: prompts) == nil)
-    #expect(recall.newer(draft: "first", prompts: prompts) == "second")
-    #expect(recall.newer(draft: "second", prompts: prompts) == "third")
-    #expect(recall.newer(draft: "third", prompts: prompts)?.isEmpty == true)
-    #expect(recall.newer(draft: "", prompts: prompts) == nil)
-  }
-
-  @Test func typingEndsBrowsingAndTextIsNeverReplaced() {
-    var recall = PromptRecall()
-    let prompts = ["first", "second"]
-    #expect(recall.older(draft: "draft", prompts: prompts) == nil)
-    #expect(recall.older(draft: "", prompts: prompts) == "second")
-    #expect(recall.isBrowsing("second") && !recall.isBrowsing("second, edited"))
-    #expect(recall.newer(draft: "second, edited", prompts: prompts) == nil)
-    #expect(recall.older(draft: "second, edited", prompts: prompts) == nil)
-  }
-
-  @Test func modelAndEffortCycleThroughThePickerAndWrap() {
+    let recallOK =
+      ([
+        (true, "draft", nil), (true, "", "third"), (true, "third", "second"),
+        (true, "second", "first"), (true, "first", nil), (false, "first", "second"),
+        (false, "second", "third"), (false, "third", ""), (false, "", nil), (true, "", "third"),
+      ] as [(Bool, String, String?)]).allSatisfy {
+        ($0.0
+          ? recall.older(draft: $0.1, prompts: prompts)
+          : recall.newer(draft: $0.1, prompts: prompts))
+          == $0.2
+      }
     let efforts = ["low", "medium", "high"]
-    var configuration = ComposerConfiguration(
+    var cycle = ComposerConfiguration(
       modelOptions: [
         ModelOption(id: "a", defaultReasoningEffort: "medium", supportedReasoningEfforts: efforts),
         ModelOption(id: "hidden", hidden: true),
         ModelOption(id: "b", supportedReasoningEfforts: efforts, isDefault: true),
       ])
-    #expect(configuration.nextModelID == "a")
-    configuration.selectedModelId = "a"
-    #expect(configuration.nextModelID == "b")
-    #expect(configuration.nextEffort == "high")
-    configuration.selectedEffort = "high"
-    #expect(configuration.nextEffort == "low")
-    #expect(ComposerConfiguration(modelOptions: [ModelOption(id: "only")]).nextModelID == nil)
-  }
-}
-
-@Suite("Composer behaviour shared by both transcript styles")
-@MainActor
-struct ComposerSharedTests {
-  private static func state(mentionsNote: String? = nil) -> ComposerViewState {
-    var state = ComposerViewState()
-    state.slashCommands = [SlashCommand(name: "help"), SlashCommand(name: "context")]
-    state.mentionCandidates = ["Sources/App.swift", "Sources/"]
-    state.slashCommandsNote = "Skills load when the agent starts"
-    state.mentionsNote = mentionsNote
-    return state
-  }
-
-  @Test("completions dismiss per exact draft and notes follow what is typed")
-  func completionsAndNotes() {
-    let state = Self.state(mentionsNote: "File search failed")
-    #expect(ComposerCompletions.offered(draft: "/", dismissed: nil, state: state).items.count == 2)
-    #expect(ComposerCompletions.offered(draft: "/", dismissed: "/", state: state).items.isEmpty)
+    let firstNext = cycle.nextModelID
+    cycle.selectedModelId = "a"
+    let midCycle = (cycle.nextModelID, cycle.nextEffort)
+    cycle.selectedEffort = "high"
     #expect(
-      ComposerCompletions.offered(draft: "/c", dismissed: "/", state: state).items.map(\.title)
-        == ["/context"])
-    #expect(ComposerCompletions.note(draft: "/", state: state) == state.slashCommandsNote)
-    #expect(
-      ComposerCompletions.failedMentionNote(draft: "@zzz", dismissed: nil, state: state)
-        == "File search failed")
-    #expect(
-      ComposerCompletions.failedMentionNote(draft: "@zzz", dismissed: "@zzz", state: state) == nil)
-  }
-
-  @Test("perform sends, queues, or does nothing while the rules block it")
-  func perform() {
-    var sent = 0
-    var queued = 0
-    let actions = ComposerActions(
-      send: { sent += 1 }, extras: ComposerExtraActions(queueDraft: { queued += 1 }))
-    let idle = ComposerViewState()
-    #expect(
-      !actions.perform(.send, rules: ComposerSendRules(state: idle, draft: " ", canQueue: true)))
-    #expect(
-      actions.perform(.send, rules: ComposerSendRules(state: idle, draft: "hi", canQueue: true)))
-    var mentionOnly = idle
-    mentionOnly.mentions = ["Sources/App.swift"]
-    #expect(
-      actions.perform(
-        .send, rules: ComposerSendRules(state: mentionOnly, draft: "", canQueue: true)))
-    let running = ComposerViewState(isRunning: true)
-    #expect(
-      actions.perform(
-        .queue, rules: ComposerSendRules(state: running, draft: "next", canQueue: true)))
-    #expect(queued == 1 && sent == 2)
-  }
-}
-
-@Suite("Composer: model creators and harness menus")
-@MainActor
-struct ModelAndHarnessMenuTests {
-  @Test func creatorsGroupLongCatalogsInOrder() {
-    func creator(_ id: String, name: String? = nil) -> String {
-      ModelCreator.of(id: id, model: nil, displayName: name).id
-    }
-    #expect(creator("claude-opus-4") == "anthropic")
-    #expect(creator("us.anthropic.claude-sonnet") == "anthropic")
-    #expect(creator("databricks-kimi-k2") == "moonshotai")
-    #expect(creator("openrouter/meta-llama/llama-3") == "meta")
-    #expect(creator("o3-mini") == "openai")
-    #expect(creator("house-model", name: "Gemini 2.5") == "google")
-
-    func model(_ id: String) -> ModelOption {
-      ModelOption(
-        id: id, model: nil, displayName: nil, defaultReasoningEffort: nil,
-        supportedReasoningEfforts: [], isDefault: false, hidden: false)
-    }
+      recallOK
+        && [
+          ("claude-opus-4", nil as String?, "anthropic"),
+          ("us.anthropic.claude-sonnet", nil, "anthropic"),
+          ("databricks-kimi-k2", nil, "moonshotai"), ("openrouter/meta-llama/llama-3", nil, "meta"),
+          ("o3-mini", nil, "openai"), ("house-model", "Gemini 2.5", "google"),
+        ].allSatisfy { ModelCreator.of(id: $0.0, model: nil, displayName: $0.1).id == $0.2 })
     let long =
       ["house-a", "gpt-5", "claude-opus-4", "gemini-2", "claude-haiku"]
       + (1...6).map { "gpt-4.\($0)" }
-    let groups = ModelCreator.groups(long.map(model))
-    #expect(groups.map(\.creator.id) == ["anthropic", "openai", "google", "other"])
-  }
-
-  @Test func harnessMenuFollowsSelectedHarnessAndGating() throws {
-    let config = ComposerConfiguration(
-      modelOptions: [ModelOption(id: "model", supportedReasoningEfforts: ["low", "high"])],
-      selectedModelId: "model", selectedEffort: "high")
     var selections: [String] = []
     var actions = ComposerActions(
       send: {}, selectModel: { selections.append($0 ?? "default model") },
       selectEffort: { selections.append($0 ?? "default effort") })
     actions.extras.selectApprovalMode = { selections.append($0.id) }
     var state = ComposerViewState(
-      configuration: config, approvalModes: ComposerSamples.codexModes())
+      configuration: ComposerConfiguration(
+        modelOptions: [ModelOption(id: "model", supportedReasoningEfforts: ["low", "high"])],
+        selectedModelId: "model", selectedEffort: "high"),
+      approvalModes: ComposerSamples.codexModes())
     let menus = try #require(SessionHarnessMenus(state: state, actions: actions))
-    #expect(menus.offersModel && menus.offersEffort)
     menus.configuration?.actions.selectModel?(nil)
     menus.configuration?.actions.selectEffort?("low")
     menus.approval?.choose("approve-for-me")
-
     state.approvalModes = ComposerSamples.claudeModes()
     state.configuration?.smartRouting = .enabled
     let next = try #require(SessionHarnessMenus(state: state, actions: actions))
-    #expect(next.offersModel && !next.offersEffort)
     next.approval?.choose("acceptEdits")
-    #expect(selections == ["default model", "low", "approve-for-me", "acceptEdits"])
-
     state.isReadOnly = true
-    #expect(SessionHarnessMenus(state: state, actions: actions) == nil)
-    state.isReadOnly = false
-    state.availability = .unavailable(reason: "Disconnected")
-    #expect(SessionHarnessMenus(state: state, actions: actions) == nil)
+    let roMenus = SessionHarnessMenus(state: state, actions: actions)
+    (state.isReadOnly, state.availability) = (false, .unavailable(reason: "Disconnected"))
+    #expect(
+      changes.withLock { $0 } == 0 && typedVal == "typed" && model.text == "edited"
+        && !ComposerDraftText.hasText("") && !ComposerDraftText.hasText(" \n\t")
+        && ComposerDraftText.hasText(" a ") && snapshot.isContiguousUTF8
+        && snapshot.utf8.elementsEqual(pasted.utf8) && recall.isBrowsing("third")
+        && !recall.isBrowsing("third, edited")
+        && recall.newer(draft: "third, edited", prompts: prompts) == nil
+        && recall.older(draft: "third, edited", prompts: prompts) == nil
+        && firstNext == "a" && midCycle == ("b", "high") && cycle.nextEffort == "low"
+        && ComposerConfiguration(modelOptions: [ModelOption(id: "only")]).nextModelID == nil
+        && ModelCreator.groups(long.map { ModelOption(id: $0) }).map(\.creator.id) == [
+          "anthropic", "openai", "google", "other",
+        ] && menus.offersModel && menus.offersEffort && next.offersModel && !next.offersEffort
+        && selections == ["default model", "low", "approve-for-me", "acceptEdits"]
+        && roMenus == nil && SessionHarnessMenus(state: state, actions: actions) == nil)
   }
-}
 
-@Suite("Session liveness")
-struct SessionLivenessTests {
-  private enum Seen {
-    case online, offline, unreported
-
-    var reported: Bool? {
-      switch self {
-      case .online: true
-      case .offline: false
-      case .unreported: nil
-      }
+  @Test func livenessIndicatorsAndHostMove() {
+    func derive(
+      runner: Bool?, host: Bool?, hostID: String? = "host_1",
+      _ edit: (inout SessionLiveness.Signals) -> Void = { _ in }
+    ) -> SessionLiveness {
+      var signals = SessionLiveness.Signals(runnerOnline: runner, hostOnline: host, hostID: hostID)
+      edit(&signals)
+      return SessionLiveness.derive(signals)
     }
-  }
-
-  private func derive(
-    runner: Seen, host: Seen, hostID: String? = "host_1",
-    _ adjust: (inout SessionLiveness.Signals) -> Void = { _ in }
-  ) -> SessionLiveness {
-    var signals = SessionLiveness.Signals(
-      runnerOnline: runner.reported, hostOnline: host.reported, hostID: hostID)
-    adjust(&signals)
-    return SessionLiveness.derive(signals)
-  }
-
-  @Test("follows the web's truth table and builds reconnect commands")
-  func truthTableAndCommands() {
-    #expect(derive(runner: .online, host: .offline) == .online)
-    #expect(derive(runner: .offline, host: .offline) { $0.hostResumable = true } == .asleep)
-    #expect(
-      derive(runner: .offline, host: .offline) {
-        $0.hostResumable = true
-        $0.isTurnActive = true
-      } == .starting)
-    #expect(derive(runner: .unreported, host: .offline) == .hostOffline(isOwner: true))
-    #expect(
-      derive(runner: .offline, host: .offline) { $0.isOwner = false }
-        == .hostOffline(isOwner: false))
-    #expect(derive(runner: .offline, host: .unreported, hostID: nil) == .stranded)
-    #expect(
-      derive(runner: .offline, host: .unreported, hostID: nil) { $0.isSubagent = true } == .asleep)
-
-    let host = SessionLivenessNotice(
-      liveness: .hostOffline(isOwner: true), sessionID: "s1", serverURL: "http://127.0.0.1:6767",
-      wrapper: nil, harness: nil)
-    #expect(host.command == "omnigent host \\\n  --server http://127.0.0.1:6767")
-    let codex = SessionLivenessNotice(
-      liveness: .stranded, sessionID: "s1", serverURL: "https://a.b/x y",
-      wrapper: "codex-native-ui", harness: "codex-native")
-    #expect(codex.command == "omnigent codex \\\n  --resume s1 \\\n  --server 'https://a.b/x y'")
-  }
-}
-
-@Suite("Composer: tinted commands, shell commands and mentions")
-@MainActor
-struct ComposerTokenTests {
-  private let commands = [
-    SlashCommand(name: "review"), SlashCommand(name: "compact"),
-    SlashCommand(name: "deploy-notes", isSkill: true),
-    SlashCommand(name: "lint", prefix: "$", isSkill: true),
-  ]
-
-  private func tokens(_ draft: String, shell: Bool = false, mentions: [String] = [])
-    -> [ComposerTokens.Token]
-  {
-    ComposerTokens(
-      draft: draft,
-      source: ComposerTokenSource(commands: commands, isShell: shell, mentions: mentions)
-    ).tokens
-  }
-
-  @Test("Leading commands, shell `!` and tagged `@` mentions tint at word boundaries")
-  func tokenRanges() {
-    #expect(tokens("/review the store") == [.init(kind: .command, range: 0..<7)])
-    #expect(tokens("/REVIEW now") == [.init(kind: .command, range: 0..<7)])
-    #expect(tokens("/Deploy-notes").isEmpty)
-    #expect(tokens("$lint src") == [.init(kind: .command, range: 0..<5)])
-    #expect(tokens("please /review").isEmpty)
-    #expect(tokens("!git status", shell: true) == [.init(kind: .shell, range: 0..<1)])
-    #expect(tokens("!git status").isEmpty)
-
-    let paths = ["src/app.swift", "src/app.swift:3-9", "README.md"]
-    #expect(
-      tokens("/review @src/app.swift:3-9, and @README.md.", mentions: paths) == [
-        .init(kind: .command, range: 0..<7), .init(kind: .mention, range: 8..<26),
-        .init(kind: .mention, range: 32..<42),
+    func child(_ id: String, _ status: AgentTreeActivity) -> SubagentChild {
+      SubagentChild(id: id, sectionID: "child-\(id)", title: id, status: status)
+    }
+    let indicators = ComposerTaskIndicators(
+      subagents: [
+        child("a", .working), child("b", .needsYou), child("c", .launching),
+        child("d", .disconnected), child("e", .failed),
       ])
-    #expect(tokens("x@README.md", mentions: paths).isEmpty)
-    #expect(tokens("@README.mdx", mentions: paths).isEmpty)
+    let hosts = [
+      HostMoveTarget(id: "old", name: "Old Mac", isOnline: false),
+      HostMoveTarget(id: "here", name: "This Mac", isOnline: true),
+      HostMoveTarget(id: "lab", name: "Lab", isOnline: true),
+    ]
+    let online = hosts.map { HostMoveTarget(id: $0.id, name: $0.name, isOnline: true) }
+    let switchKind = HostMoveKind.switchHost(currentHostID: "old")
+    let withSandbox = online + [HostMoveTarget.sandbox("modal", name: "Modal Sandbox")]
+    let sandboxTargets = HostMoveRules.targets(withSandbox, kind: switchKind, stranded: false)
+    let resumeKind = HostMoveKind.resume(preferredHostID: "lab", workspace: nil)
+    let resumeTargets = HostMoveRules.targets(withSandbox, kind: resumeKind, stranded: false)
+    let opened = ErrorSignInActions.display(.opened(code: "ABCD-1234"), previousCode: nil)
+    let gone = ErrorSignInActions.display(.notPending, previousCode: "ABCD-1234")
+    #expect(
+      derive(runner: true, host: false) == .online
+        && derive(runner: false, host: false) { $0.hostResumable = true } == .asleep
+        && derive(runner: false, host: false) {
+          ($0.hostResumable, $0.isTurnActive) = (true, true)
+        } == .starting
+        && derive(runner: nil, host: false) == .hostOffline(isOwner: true)
+        && derive(runner: false, host: false) { $0.isOwner = false } == .hostOffline(isOwner: false)
+        && derive(runner: false, host: nil, hostID: nil) == .stranded
+        && derive(runner: false, host: nil, hostID: nil) { $0.isSubagent = true } == .asleep
+        && SessionLivenessNotice(
+          liveness: .hostOffline(isOwner: true), sessionID: "s1",
+          serverURL: "http://127.0.0.1:6767", wrapper: nil, harness: nil
+        ).command == "omnigent host \\\n  --server http://127.0.0.1:6767"
+        && SessionLivenessNotice(
+          liveness: .stranded, sessionID: "s1", serverURL: "https://a.b/x y",
+          wrapper: "codex-native-ui", harness: "codex-native"
+        ).command == "omnigent codex \\\n  --resume s1 \\\n  --server 'https://a.b/x y'"
+        && indicators.subagentSummary
+          == "5 sub-agents: 2 active, 1 awaiting input, 1 disconnected, 1 needs attention"
+        && indicators.subagentAlert == .failed
+        && ComposerTaskIndicators(subagents: [child("a", .needsYou)]).subagentAlert == .needsYou
+        && ComposerTaskIndicators(subagents: [child("a", .working)]).subagentAlert == nil
+        && ComposerTaskIndicators().isEmpty
+        && ComposerGoal.usage(tokensUsed: 1_200, tokenBudget: 40_000, seconds: 125)
+          == "1,200 / 40,000 tokens \u{00B7} 2 min"
+        && HostMoveRules.targets(online, kind: switchKind, stranded: false).map(\.id)
+          == ["here", "lab"]
+        && HostMoveRules.targets(online, kind: switchKind, stranded: true).map(\.id)
+          == ["old", "here", "lab"]
+        && HostMoveRules.defaultHost(
+          HostMoveRules.targets(hosts, kind: switchKind, stranded: false), kind: switchKind)
+          == "here"
+        && sandboxTargets.map(\.id) == ["__sandbox__:modal", "here", "lab"]
+        && HostMoveRules.defaultHost(sandboxTargets, kind: switchKind) == "here"
+        && resumeTargets.map(\.id) == ["old", "here", "lab"]
+        && HostMoveRules.defaultHost(resumeTargets, kind: resumeKind) == "lab"
+        && opened.0 == "ABCD-1234" && opened.1 == nil && gone.0 == nil
+        && gone.1?.hasPrefix("No sign-in is pending") == true
+        && [
+          (" /work/app/ ", nil as String?, "/work/app" as String?),
+          ("~/src", "/Users/me/", "/Users/me/src"), ("~/src", nil, nil), ("src", "/Users/me", nil),
+        ].allSatisfy { HostMoveRules.resolvedWorkspace($0.0, home: $0.1) == $0.2 })
+  }
+
+  @Test func attachmentsAndPastedImages() async throws {
+    let bytes = Data([1, 2, 3])
+    var reads: [String] = []
+    let previews = AttachmentPreviews { ref in
+      reads.append(ref)
+      return bytes
+    }
+    async let first = previews.data(for: "file_1")
+    async let second = previews.data(for: "file_1")
+    let (firstData, secondData) = try await (first, second)
+    _ = try await previews.data(for: "file_1")
+    #expect(firstData == bytes && secondData == bytes && reads == ["file_1"])
+    previews.invalidate()
+    await #expect(throws: CancellationError.self) { try await previews.data(for: "file_1") }
+    struct Offline: Error {}
+    var failedCount = 0
+    let failing = AttachmentPreviews { _ in
+      failedCount += 1
+      throw Offline()
+    }
+    for _ in 0..<2 { await #expect(throws: Offline.self) { try await failing.data(for: "file_1") } }
+    #expect(failedCount == 2)
+    for (att, want) in [
+      (Attachment(id: "a", kind: .image, title: "a.png", reference: "file_1"), "file_1" as String?),
+      (Attachment(id: "b", kind: .image, title: "b.png", isEmbedded: true), nil),
+      (
+        Attachment(
+          id: "d", kind: .image, title: "d.png", reference: "message-image/msg_a/2",
+          isEmbedded: true), "message-image/msg_a/2"
+      ), (Attachment(id: "c", kind: .file, title: "c.pdf", reference: "file_2"), nil),
+    ] { #expect(att.previewableImage == want) }
+    let pngSig = Data([0x89, 0x50, 0x4E, 0x47])
+    let pixel = try #require(
+      Data(
+        base64Encoded:
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="
+      ))
+    func encode(_ type: UTType) -> Data? {
+      guard let src = CGImageSourceCreateWithData(pixel as CFData, nil),
+        let img = CGImageSourceCreateImageAtIndex(src, 0, nil)
+      else { return nil }
+      let out = NSMutableData()
+      guard let dst = CGImageDestinationCreateWithData(out, type.identifier as CFString, 1, nil)
+      else { return nil }
+      CGImageDestinationAddImage(dst, img, nil)
+      return CGImageDestinationFinalize(dst) ? out as Data : nil
+    }
+    let png = try #require(encode(.png))
+    let kept = try PastedImage.normalized(png, type: .png)
+    #expect(
+      PastedImage.readingOrder([.tiff, .plainText, .jpeg, .heic, .png]) == [
+        .jpeg, .png, .tiff, .heic,
+      ] && kept.data == png && kept.type == .png)
+    for type in [UTType.tiff, .heic] {
+      let encoded = try #require(encode(type))
+      let converted = try PastedImage.normalized(encoded, type: type)
+      #expect(converted.type == .png && converted.data.prefix(4) == pngSig)
+    }
+    #expect(throws: PastedImage.ConversionError.self) {
+      try PastedImage.normalized(Data("not an image".utf8), type: .tiff)
+    }
+    func provider(
+      _ types: [UTType], failing: Set<UTType>, data: @escaping @Sendable (UTType) -> Data
+    ) -> NSItemProvider {
+      let item = NSItemProvider()
+      for type in types {
+        item.registerDataRepresentation(for: type, visibility: .all) { done in
+          if failing.contains(type) {
+            done(nil, CocoaError(.fileReadUnknown))
+          } else {
+            done(data(type), nil)
+          }
+          return nil
+        }
+      }
+      return item
+    }
+    let tiff = try #require(encode(.tiff))
+    let loaded = try await ItemProviderLoader.load(
+      provider([.png, .tiff], failing: [.png]) { _ in tiff }, index: 0)
+    guard case .data(let data, let name, let type) = loaded else {
+      Issue.record("expected image data")
+      return
+    }
+    #expect(type == .png && name == "Pasted item 1.png" && data.prefix(4) == pngSig)
+    do {
+      _ = try await ItemProviderLoader.load(
+        provider([.png, .jpeg], failing: [.png, .jpeg]) { _ in Data() }, index: 2)
+      Issue.record("expected failure")
+    } catch {
+      #expect(
+        error.localizedDescription.hasPrefix("Pasted item 3 could not be read as an image")
+          && error.localizedDescription.components(separatedBy: ";").count == 3)
+    }
   }
 }

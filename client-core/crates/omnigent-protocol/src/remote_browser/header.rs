@@ -238,66 +238,53 @@ mod tests {
 
     use super::*;
 
-    fn header() -> MediaHeader {
-        MediaHeader {
+    #[test]
+    fn layout_rejections_and_extensions() {
+        let h = MediaHeader {
             kind: MediaKind::H264,
             keyframe: true,
             new_stream: true,
             seq: 1,
             stream_id: 7,
             pts_us: 1_000_000,
-        }
-    }
+        };
+        let b = h.encode();
+        assert_eq!(
+            &b[..16],
+            [0x52, 0x42, 1, 1, 3, 0, 24, 0, 1, 0, 0, 0, 7, 0, 0, 0]
+        );
+        assert_eq!(&b[16..24], &1_000_000_u64.to_le_bytes());
 
-    #[test]
-    fn layout_is_little_endian_with_rb_magic() {
-        let bytes = header().encode();
-        assert_eq!(&bytes[..4], &[0x52, 0x42, 1, 1]);
-        assert_eq!(&bytes[4..8], &[3, 0, 24, 0]);
-        assert_eq!(&bytes[8..12], &[1, 0, 0, 0]);
-        assert_eq!(&bytes[12..16], &[7, 0, 0, 0]);
-        assert_eq!(&bytes[16..24], &1_000_000_u64.to_le_bytes());
-    }
-
-    #[test]
-    fn rejects_short_bad_and_oversized_frames() {
         assert_eq!(
             decode_frame(&[0x52, 0x42]),
             Err(HeaderError::Truncated { len: 2 })
         );
-        let mut swapped = header().encode();
-        swapped[0] = 0x42;
-        swapped[1] = 0x52;
+        let mut swapped = b;
+        (swapped[0], swapped[1]) = (0x42, 0x52);
         assert_eq!(
             decode_frame(&swapped),
             Err(HeaderError::BadMagic { found: 0x5242 })
         );
-        let mut short_len = header().encode();
-        short_len[6] = 16;
-        let error = decode_frame(&short_len).unwrap_err();
-        assert_eq!(error.seq(), Some(1));
-        let mut long_len = header().encode();
-        long_len[6] = 40;
+        let mut short = b;
+        short[6] = 16;
+        assert_eq!(decode_frame(&short).unwrap_err().seq(), Some(1));
+        let mut long = b;
+        long[6] = 40;
         assert!(matches!(
-            decode_frame(&long_len),
+            decode_frame(&long),
             Err(HeaderError::BadHeaderLen { header_len: 40, .. })
         ));
-        let huge = vec![0_u8; MAX_FRAME_BYTES + 1];
+        let big = vec![0_u8; MAX_FRAME_BYTES + 1];
         assert!(matches!(
-            decode_frame(&huge),
+            decode_frame(&big),
             Err(HeaderError::TooLarge { .. })
         ));
-    }
 
-    #[test]
-    fn longer_headers_skip_their_extension_and_unknown_flag_bits_are_ignored() {
-        let mut bytes = header().encode().to_vec();
-        bytes[4] = 0xFF;
-        bytes[6] = 28;
-        bytes.extend_from_slice(&[9, 9, 9, 9, 0xAA]);
-        let frame = decode_frame(&bytes).unwrap();
-        assert_eq!(frame.payload, &[0xAA]);
-        assert!(frame.header.keyframe && frame.header.new_stream);
+        let mut ext = b.to_vec();
+        (ext[4], ext[6]) = (0xFF, 28);
+        ext.extend_from_slice(&[9, 9, 9, 9, 0xAA]);
+        let frame = decode_frame(&ext).unwrap();
+        assert!(frame.payload == [0xAA] && frame.header.keyframe && frame.header.new_stream);
     }
 
     proptest! {
@@ -311,25 +298,17 @@ mod tests {
             pts_us in any::<u64>(),
             payload in proptest::collection::vec(any::<u8>(), 0..256),
         ) {
-            let header = MediaHeader {
-                kind: MediaKind::from_wire(kind),
-                keyframe,
-                new_stream,
-                seq,
-                stream_id,
-                pts_us,
-            };
-            let bytes = header.encode_frame(&payload);
-            let frame = decode_frame(&bytes).unwrap();
-            prop_assert_eq!(frame.header, header);
-            prop_assert_eq!(frame.payload, payload.as_slice());
+            let h = MediaHeader { kind: MediaKind::from_wire(kind), keyframe, new_stream, seq, stream_id, pts_us };
+            let encoded = h.encode_frame(&payload);
+            let f = decode_frame(&encoded).unwrap();
+            prop_assert_eq!((f.header, f.payload), (h, payload.as_slice()));
             prop_assert_eq!(MediaKind::from_wire(kind).to_wire(), kind);
         }
 
         #[test]
         fn arbitrary_bytes_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..64)) {
-            if let Ok(frame) = decode_frame(&bytes) {
-                prop_assert!(frame.payload.len() + HEADER_LEN <= bytes.len());
+            if let Ok(f) = decode_frame(&bytes) {
+                prop_assert!(f.payload.len() + HEADER_LEN <= bytes.len());
             }
         }
     }

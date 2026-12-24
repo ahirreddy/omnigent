@@ -1,22 +1,15 @@
 public import Observation
 public import OmnigentCoreFFI
 
-/// One session's journal for the Tasks tab (web `useSessionJournal`): read once when the tab
-/// needs it, kept current by the entries the stream pushes, and caught up after the stream was
-/// down. Where the tasks stand is the core's (`tasksView`).
+/// One session's journal for the Tasks tab (web `useSessionJournal`).
 @Observable
 public final class SessionTasksStore {
   /// Where the journal read stands.
   public enum Journal: Equatable {
-    /// Not read yet, nor whether the server keeps journals.
     case idle
-    /// The server keeps no journals; only the agent's own list shows.
     case unsupported
-    /// Being read.
     case loading
-    /// Read: its entries, in position order.
     case loaded([JournalEntry])
-    /// The read failed.
     case failed(CoreError)
   }
 
@@ -54,12 +47,8 @@ public final class SessionTasksStore {
   }
 
   /// Reads the journal again, after a failure.
-  public func retry() async {
-    await start(refresh: true)
-  }
+  public func retry() async { await start(refresh: true) }
 
-  /// Asks the server whether it keeps journals (`PanelFeatures.sessionJournal`) and reads this
-  /// one when it does. The journal stays idle meanwhile, so a server without them shows no tab.
   private func start(refresh: Bool) async {
     generation += 1
     let current = generation
@@ -84,8 +73,6 @@ public final class SessionTasksStore {
     }
   }
 
-  /// The stream pushed an entry: it joins the journal read; one the core could not read, or one
-  /// that arrives before the journal was read, has what was missed read.
   func entryAppended(_ entry: JournalEntry?) async {
     guard case .loaded(let entries) = journal else { return }
     guard let entry else {
@@ -95,36 +82,24 @@ public final class SessionTasksStore {
     journal = .loaded(mergeJournalEntries(entries: entries, added: [entry]))
   }
 
-  /// The stream reopened: reads what it missed while it was down.
-  func streamReopened() async {
-    await catchUp()
-  }
+  func streamReopened() async { await catchUp() }
 
-  /// An entry the stream pushed, from the connection's events.
-  func journalAppended(_ entry: JournalEntry?) {
-    Task { await entryAppended(entry) }
-  }
+  func journalAppended(_ entry: JournalEntry?) { Task { await entryAppended(entry) } }
 
-  /// The session's stream changed state; a live one again catches up.
-  func linkChanged(_ state: LinkState) {
-    guard state == .live else { return }
-    Task { await streamReopened() }
-  }
+  func linkChanged(_ state: LinkState) { if state == .live { Task { await streamReopened() } } }
 
   private func read() async {
     generation += 1
     let current = generation
     journal = .loading
-    let result: Journal
-    do {
-      result = .loaded(try await core.sessionJournal(sessionId: sessionID))
-    } catch {
-      result = .failed(coreError(error))
+    let result = await coreResult { try await core.sessionJournal(sessionId: sessionID) }
+    guard current == generation else { return }
+    switch result {
+    case .success(let entries): journal = .loaded(entries)
+    case .failure(let error): journal = .failed(error)
     }
-    if current == generation { journal = result }
   }
 
-  /// Reads the entries after the newest one read; too many missed reads the journal again.
   private func catchUp() async {
     guard !catchingUp, case .loaded(let entries) = journal else { return }
     guard let newest = entries.last else {
@@ -151,10 +126,7 @@ public final class SessionTasksStore {
     guard current == generation, case .loaded(let known) = journal else { return }
     if !missed.isEmpty { journal = .loaded(mergeJournalEntries(entries: known, added: missed)) }
   }
-}
 
-/// The plan's Stop: "Stopping…" from the press until the session stops (web `planStops`).
-extension SessionTasksStore {
   /// Starts a Stop, before its message goes out.
   public func beginPlanStop(latest: LatestRequest?) -> PlanStop {
     stopCount += 1
@@ -166,22 +138,16 @@ extension SessionTasksStore {
   /// The stop message went out (`taken`), or didn't, which brings Stop back.
   public func planStopDelivered(_ stop: PlanStop, taken: Bool) {
     guard planStop?.id == stop.id else { return }
-    if taken {
-      planStop?.sent = true
-    } else {
-      planStop = nil
-    }
+    if taken { planStop?.sent = true } else { planStop = nil }
   }
 
-  /// Whether the run is stopping; reading it settles a Stop the session is seen to have
-  /// finished, or one another request followed.
+  /// Whether the run is stopping.
   public func isPlanStopping(working: Bool, latest: LatestRequest?) -> Bool {
     settlement.stopping(planStop, working: working, latest: latest)
   }
 }
 
 extension ConnectionStore {
-  /// Drops the workspace, terminal list and journal of a session that closed.
   func dropStores(of sessionID: String) {
     workspaceStores[sessionID] = nil
     terminalStores[sessionID] = nil

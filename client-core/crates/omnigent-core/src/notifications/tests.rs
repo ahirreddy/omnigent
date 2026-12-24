@@ -9,17 +9,20 @@ use crate::auth::endpoint::ServerEndpoint;
 use crate::auth::testing::WORKSPACE_DOMAIN;
 use crate::http::{HttpRequest, HttpResponse, TransportError};
 
-const TOKEN: &str = "fixture-token-not-a-real-credential";
+type NErr = NotificationError;
+type NKind = NotificationKind;
+type PErr = PushError;
+type Pres = PushPresentation;
 
-fn payload(server: &str, user: &str, workspace: &str, session: &str, event: &str) -> Value {
-    json!({"omnigent": {
-        "version": 1, "server_url": server, "user_id": user, "workspace_id": workspace,
-        "session_id": session, "event_id": event, "kind": "approval"
-    }})
+const TOKEN: &str = "fixture-token-not-a-real-credential";
+const BASE: &str = "https://example.invalid";
+
+fn val(raw: &str) -> Value {
+    serde_json::from_str(raw).unwrap()
 }
 
-fn default_payload() -> Value {
-    payload("https://example.invalid", "alice", "0", "conv_a", "event_a")
+fn payload(server: &str, user: &str, ws: &str, session: &str, event: &str) -> Value {
+    json!({"omnigent": {"version": 1, "server_url": server, "user_id": user, "workspace_id": ws, "session_id": session, "event_id": event, "kind": "approval"}})
 }
 
 fn route(value: &Value) -> NotificationRoute {
@@ -30,436 +33,262 @@ fn route(value: &Value) -> NotificationRoute {
     clippy::unnecessary_wraps,
     reason = "mappers take host transport Result"
 )]
-fn response(status: u16, body: &str) -> Result<HttpResponse, TransportError> {
+fn resp(status: u16, body: &str) -> Result<HttpResponse, TransportError> {
+    let (headers, body) = (Vec::new(), body.as_bytes().to_vec());
     Ok(HttpResponse {
         status,
-        headers: Vec::new(),
-        body: body.as_bytes().to_vec(),
+        headers,
+        body,
     })
 }
 
-fn header<'a>(request: &'a HttpRequest, name: &str) -> Option<&'a str> {
-    request
+fn header<'a>(req: &'a HttpRequest, name: &str) -> Option<&'a str> {
+    let found = req
         .headers
         .iter()
-        .find(|h| h.name.eq_ignore_ascii_case(name))
-        .map(|h| h.value.as_str())
+        .find(|hdr| hdr.name.eq_ignore_ascii_case(name));
+    Some(found?.value.as_str())
 }
 
-fn row(id: &str, status: &str, extra: &Value) -> SessionListItem {
-    let mut value =
-        json!({"id": id, "status": status, "created_at": 1, "title": format!("Title {id}")});
-    if let (Some(obj), Some(extra)) = (value.as_object_mut(), extra.as_object()) {
-        obj.extend(extra.clone());
-    }
-    serde_json::from_value(value).unwrap()
-}
-
-fn idle_view() -> ViewContext {
+fn view(active: Option<&str>, window_focused: bool) -> ViewContext {
+    let active_session_id = active.map(str::to_owned);
     ViewContext {
-        active_session_id: Some("viewed".to_owned()),
-        window_focused: true,
+        active_session_id,
+        window_focused,
     }
 }
 
-fn turns(count: u64) -> Value {
-    json!({ "turns_started": count })
+fn row(spec: &str) -> SessionListItem {
+    let mut parts = spec.split_whitespace();
+    let (id, st) = (parts.next().unwrap(), parts.next().unwrap());
+    let mut item = json!({"id": id, "status": st, "created_at": 1, "title": format!("Title {id}")});
+    for flag in parts {
+        match flag.split_once('=') {
+            Some(("t", num)) => item["turns_started"] = json!(num.parse::<u64>().unwrap()),
+            Some((_, num)) => {
+                item["pending_elicitations_count"] = json!(num.parse::<u64>().unwrap());
+            }
+            None if flag == "offline" => item["runner_online"] = json!(false),
+            None => item["archived"] = json!(true),
+        }
+    }
+    serde_json::from_value(item).unwrap()
+}
+
+fn play(tr: &mut AttentionTracker, vw: &ViewContext, script: &str) -> Vec<AttentionNotification> {
+    let mut last = Vec::new();
+    for step in script.split(';').map(str::trim) {
+        let (spec, at) = step.rsplit_once('@').unwrap();
+        let rows: Vec<_> = (spec != "-").then(|| row(spec)).into_iter().collect();
+        last = tr.observe(&rows, vw, at.parse().unwrap(), true);
+    }
+    last
 }
 
 #[test]
-#[allow(clippy::too_many_lines, reason = "consolidated scenario test")]
 fn scoped_route_canonicalizes_validates_and_checks_loopback() {
-    let canonical = route(&payload(
-        "https://EXAMPLE.invalid:443/api/one/",
-        "alice",
-        "0",
-        "conv_a",
-        "e1",
-    ));
-    assert_eq!(
-        canonical.scope.server_url(),
-        "https://example.invalid/api/one"
-    );
-    assert_ne!(
-        canonical.scope,
-        NotificationScope::in_default_workspace("https://example.invalid/api/two", "alice")
-            .unwrap()
-    );
-    assert_ne!(
-        canonical.scope,
-        NotificationScope::in_default_workspace(canonical.scope.server_url(), "bob").unwrap()
-    );
-    assert_ne!(
-        canonical.scope,
-        NotificationScope::new(canonical.scope.server_url(), "alice", "1").unwrap()
-    );
-    assert_eq!(
-        NotificationRoute::from_payload(&json!({"navigatePath": "/s/a"})),
-        Err(NotificationError::MissingPayload)
-    );
-
-    for bad_session in ["../other", "conv_a?x=1", "conv_a/other", ""] {
-        assert_eq!(
-            NotificationRoute::from_payload(&payload(
-                "https://example.invalid",
-                "alice",
-                "0",
-                bad_session,
-                "e"
-            )),
-            Err(NotificationError::InvalidIdentifier {
-                field: "session_id"
-            })
+    let pay = |srv: &str, sess: &str| payload(srv, "alice", "0", sess, "e");
+    let canon = route(&pay("https://EXAMPLE.invalid:443/api/one/", "conv_a"));
+    let url = canon.scope.server_url();
+    assert_eq!(url, "https://example.invalid/api/one");
+    let diff = "https://example.invalid/api/two alice 0|U bob 0|U alice 1";
+    for item in diff.split('|') {
+        let parts: Vec<_> = item.split(' ').collect();
+        let srv = if parts[0] == "U" { url } else { parts[0] };
+        assert_ne!(
+            canon.scope,
+            NotificationScope::new(srv, parts[1], parts[2]).unwrap()
         );
     }
-    for bad_server in [
-        "file:///tmp",
-        "https://u:p@example.invalid",
-        "https://example.invalid?q=1",
-    ] {
-        assert!(matches!(
-            NotificationRoute::from_payload(&payload(bad_server, "alice", "0", "conv_a", "e")),
-            Err(NotificationError::InvalidServerUrl(_))
-        ));
+    let missing = NotificationRoute::from_payload(&val(r#"{"navigatePath":"/s/a"}"#));
+    assert_eq!(missing, Err(NErr::MissingPayload));
+    let bad_id = Err(NErr::InvalidIdentifier {
+        field: "session_id",
+    });
+    for bad in ["../other", "conv_a?x=1", "conv_a/other", ""] {
+        assert_eq!(NotificationRoute::from_payload(&pay(BASE, bad)), bad_id);
     }
-    let mut bad_kind = default_payload();
-    bad_kind["omnigent"]["kind"] = json!("open_url");
+    let bad_urls = "file:///tmp https://u:p@example.invalid https://example.invalid?q=1";
+    for bad in bad_urls.split(' ') {
+        let res = NotificationRoute::from_payload(&pay(bad, "conv_a"));
+        assert!(matches!(res, Err(NErr::InvalidServerUrl(_))));
+    }
+    let mut bad = pay(BASE, "conv_a");
+    bad["omnigent"]["kind"] = json!("open_url");
     assert!(matches!(
-        NotificationRoute::from_payload(&bad_kind),
-        Err(NotificationError::UnknownKind { .. })
+        NotificationRoute::from_payload(&bad),
+        Err(NErr::UnknownKind { .. })
     ));
-    let mut v2 = default_payload();
-    v2["omnigent"]["version"] = json!(2);
-    assert!(matches!(
-        NotificationRoute::from_payload(&v2),
-        Err(NotificationError::UnsupportedVersion { .. })
-    ));
-    assert_eq!(
-        NotificationScope::new("http://127.0.0.1", "", "0"),
-        Err(NotificationError::EmptyIdentity { field: "user_id" })
-    );
-    assert_eq!(
-        NotificationScope::new("https://example.com", "u", ""),
-        Err(NotificationError::EmptyIdentity {
-            field: "workspace_id"
-        })
-    );
-
-    assert!(
-        NotificationScope::in_default_workspace("http://127.0.0.1:6767", "local")
-            .unwrap()
-            .is_loopback_development()
-    );
-    assert!(
-        NotificationScope::in_default_workspace("http://[::1]:6767", "local")
-            .unwrap()
-            .is_loopback_development()
-    );
+    bad["omnigent"]["kind"] = json!("approval");
+    bad["omnigent"]["version"] = json!(2);
+    let ver_res = NotificationRoute::from_payload(&bad);
+    assert!(matches!(ver_res, Err(NErr::UnsupportedVersion { .. })));
+    for (srv, user, ws, field) in [
+        ("http://127.0.0.1", "", "0", "user_id"),
+        ("https://example.com", "u", "", "workspace_id"),
+    ] {
+        assert_eq!(
+            NotificationScope::new(srv, user, ws),
+            Err(NErr::EmptyIdentity { field })
+        );
+    }
+    let loopbacks = "http://127.0.0.1:6767 local 0 1|http://[::1]:6767 local 0 1|http://127.0.0.1 alice 0 0|http://127.0.0.1 local 1 0";
+    for item in loopbacks.split('|') {
+        let parts: Vec<_> = item.split(' ').collect();
+        let sc = NotificationScope::new(parts[0], parts[1], parts[2]).unwrap();
+        assert_eq!(sc.is_loopback_development(), parts[3] == "1");
+    }
     assert!(NotificationScope::in_default_workspace("http://localhost:6767", "local").is_err());
-    assert!(
-        !NotificationScope::in_default_workspace("http://127.0.0.1", "alice")
-            .unwrap()
-            .is_loopback_development()
-    );
-    assert!(
-        !NotificationScope::new("http://127.0.0.1", "local", "1")
-            .unwrap()
-            .is_loopback_development()
-    );
 }
 
 #[test]
 fn ledger_dedups_persists_bounds_and_validates_saved_json() {
     let mut ledger = NotificationLedger::new();
-    let first = route(&default_payload());
+    let first = route(&payload(BASE, "alice", "0", "conv_a", "event_a"));
     assert!(ledger.insert(&first) && !ledger.insert(&first));
     let mut ledger = NotificationLedger::from_json(&ledger.to_json()).unwrap();
     assert!(!ledger.insert(&first));
-    for value in [
-        payload("https://other.invalid", "alice", "0", "conv_a", "event_a"),
-        payload("https://example.invalid", "bob", "0", "conv_a", "event_a"),
-        payload("https://example.invalid", "alice", "1", "conv_a", "event_a"),
-        payload("https://example.invalid", "alice", "0", "conv_b", "event_a"),
-        payload("https://example.invalid", "alice", "0", "conv_a", "event_b"),
-    ] {
-        assert!(ledger.insert(&route(&value)));
+    let distinct = "https://other.invalid alice 0 conv_a event_a|B bob 0 conv_a event_a|B alice 1 conv_a event_a|B alice 0 conv_b event_a|B alice 0 conv_a event_b";
+    for item in distinct.split('|') {
+        let parts: Vec<_> = item.split(' ').collect();
+        let srv = if parts[0] == "B" { BASE } else { parts[0] };
+        assert!(ledger.insert(&route(&payload(
+            srv, parts[1], parts[2], parts[3], parts[4]
+        ))));
     }
-    assert!(NotificationLedger::from_json(&json!({"version": 1, "keys": [1]})).is_err());
-
-    let event = |i: usize| {
-        route(&payload(
-            "https://example.invalid",
-            "alice",
-            "0",
-            "conv_a",
-            &format!("e_{i}"),
-        ))
-    };
+    assert!(NotificationLedger::from_json(&val(r#"{"version":1,"keys":[1]}"#)).is_err());
+    let ev = |idx: usize| route(&payload(BASE, "alice", "0", "conv_a", &format!("e_{idx}")));
     let mut bounded = NotificationLedger::new();
-    for i in 0..=MAX_LEDGER_ENTRIES {
-        assert!(bounded.insert(&event(i)));
+    for idx in 0..=MAX_LEDGER_ENTRIES {
+        assert!(bounded.insert(&ev(idx)));
     }
-    assert_eq!(bounded.len(), MAX_LEDGER_ENTRIES);
-    assert!(!bounded.insert(&event(MAX_LEDGER_ENTRIES)) && bounded.insert(&event(0)));
-
-    let keys: Vec<String> = (0..MAX_LEDGER_ENTRIES + 3)
-        .map(|i| format!("key{i}"))
+    assert!(bounded.len() == MAX_LEDGER_ENTRIES && !bounded.insert(&ev(MAX_LEDGER_ENTRIES)));
+    assert!(bounded.insert(&ev(0)));
+    let keys: Vec<_> = (0..MAX_LEDGER_ENTRIES + 3)
+        .map(|idx| format!("key{idx}"))
         .collect();
-    let trimmed = NotificationLedger::from_json(&json!({"version": 1, "keys": keys}))
-        .unwrap()
-        .to_json();
-    assert_eq!(
-        (
-            trimmed["keys"].as_array().unwrap().len(),
-            &trimmed["keys"][0]
-        ),
-        (MAX_LEDGER_ENTRIES, &json!("key3"))
-    );
+    let raw = json!({"version": 1, "keys": keys});
+    let trimmed = NotificationLedger::from_json(&raw).unwrap().to_json();
+    let arr = trimmed["keys"].as_array().unwrap();
+    assert!(arr.len() == MAX_LEDGER_ENTRIES && arr[0] == json!("key3"));
 }
 
 #[test]
-#[allow(clippy::too_many_lines, reason = "consolidated scenario test")]
 fn http_push_contract_databricks_routing_and_foreground_presentation() {
-    let endpoint = ServerEndpoint::new("https://example.invalid").unwrap();
-    let reg = PushRegistration::new(
-        "install_a",
-        "ab",
-        "sandbox",
-        "ai.test",
-        ["conv_b", "conv_a", "conv_a"].map(str::to_owned),
-    )
-    .unwrap();
-    let req = register_request(&endpoint, None, &reg).unwrap();
+    let ep = ServerEndpoint::new(BASE).unwrap();
+    let sessions = ["conv_b", "conv_a", "conv_a"].map(str::to_owned);
+    let reg = PushRegistration::new("install_a", "ab", "sandbox", "ai.test", sessions).unwrap();
+    let req = register_request(&ep, None, &reg).unwrap();
     let body: Value = serde_json::from_slice(req.body.as_deref().unwrap()).unwrap();
+    assert!(req.method == "PUT" && body.get("user_id").is_none());
+    assert_eq!(body["session_ids"], json!(["conv_a", "conv_b"]));
+    for (install, tok) in [("install/a", "ab"), ("install_a", "")] {
+        assert!(PushRegistration::new(install, tok, "sandbox", "ai.test", Vec::new()).is_err());
+    }
+    let cancelled = PErr::Transport(TransportError::Cancelled);
+    for (res, want) in [
+        (resp(204, ""), Ok(PushSupport::Supported(()))),
+        (resp(404, ""), Ok(PushSupport::Unsupported)),
+        (resp(401, ""), Err(PErr::Unauthorized)),
+        (resp(403, ""), Err(PErr::Forbidden)),
+        (Err(TransportError::Cancelled), Err(cancelled)),
+    ] {
+        assert_eq!(mutation_response(res), want);
+    }
+    let err500 = mutation_response(resp(500, "boom"));
+    assert!(matches!(err500, Err(PErr::HttpStatus { status: 500, .. })));
     assert_eq!(
-        (
-            req.method.as_str(),
-            &body["session_ids"],
-            body.get("user_id")
-        ),
-        ("PUT", &json!(["conv_a", "conv_b"]), None)
+        capabilities_response(resp(302, "")),
+        Err(PErr::Redirect { status: 302 })
     );
-    assert!(PushRegistration::new("install/a", "ab", "sandbox", "ai.test", Vec::new()).is_err());
-    assert!(PushRegistration::new("install_a", "", "sandbox", "ai.test", Vec::new()).is_err());
-
-    assert_eq!(
-        mutation_response(response(204, "")),
-        Ok(PushSupport::Supported(()))
-    );
-    assert_eq!(
-        mutation_response(response(404, "")),
-        Ok(PushSupport::Unsupported)
-    );
-    assert_eq!(
-        capabilities_response(response(302, "")),
-        Err(PushError::Redirect { status: 302 })
-    );
-    assert_eq!(
-        mutation_response(response(401, "")),
-        Err(PushError::Unauthorized)
-    );
-    assert_eq!(
-        mutation_response(response(403, "")),
-        Err(PushError::Forbidden)
-    );
-    assert!(matches!(
-        mutation_response(response(500, "boom")),
-        Err(PushError::HttpStatus { status: 500, .. })
-    ));
-    assert_eq!(
-        mutation_response(Err(TransportError::Cancelled)),
-        Err(PushError::Transport(TransportError::Cancelled))
-    );
-    assert!(capabilities_response(response(200, r#"{"available":false,"missing_configuration":["APNS"],"workspace_id":"0","local_development":null}"#)).is_ok());
-    assert!(
-        capabilities_response(response(200, r#"{"available":"yes","workspace_id":"0"}"#)).is_err()
-    );
-
+    let cap = r#"{"available":false,"missing_configuration":["APNS"],"workspace_id":"0","local_development":null}"#;
+    assert!(capabilities_response(resp(200, cap)).is_ok());
+    assert!(capabilities_response(resp(200, r#"{"available":"yes","workspace_id":"0"}"#)).is_err());
     let root = format!("https://fixture.cloud.{WORKSPACE_DOMAIN}/api/2.0/omnigent");
     let dbx = ServerEndpoint::new(&format!("{root}?o=123")).unwrap();
     let bearer = SecretString::new(TOKEN);
-    for r in [
+    let auth = format!("Bearer {TOKEN}");
+    let pfx = format!("{root}/v1/notifications/");
+    for req in [
         unregister_request(&dbx, Some(&bearer), "install_a").unwrap(),
         register_request(&dbx, Some(&bearer), &reg).unwrap(),
         capabilities_request(&dbx, Some(&bearer)).unwrap(),
     ] {
-        assert_eq!(header(&r, "X-Databricks-Org-Id"), Some("123"));
-        assert_eq!(
-            header(&r, "Authorization"),
-            Some(format!("Bearer {TOKEN}").as_str())
-        );
-        assert!(!r.url.contains('?') && r.url.starts_with(&format!("{root}/v1/notifications/")));
+        assert_eq!(header(&req, "X-Databricks-Org-Id"), Some("123"));
+        assert_eq!(header(&req, "Authorization"), Some(auth.as_str()));
+        assert!(!req.url.contains('?') && req.url.starts_with(&pfx));
     }
     assert!(unregister_request(&dbx, Some(&bearer), "../install").is_err());
-
-    let pushed = route(&default_payload());
-    let viewing = ViewContext {
-        active_session_id: Some("conv_a".into()),
-        window_focused: true,
+    let pushed = route(&payload(BASE, "alice", "0", "conv_a", "event_a"));
+    let mut seen = NotificationLedger::new();
+    let fg = |vw: &ViewContext, ledger: &mut NotificationLedger| {
+        foreground_presentation(&pushed, Some(&pushed.scope), vw, ledger)
     };
-    let mut presented = NotificationLedger::new();
     assert_eq!(
-        foreground_presentation(&pushed, Some(&pushed.scope), &viewing, &mut presented),
-        PushPresentation::SuppressViewed
+        fg(&view(Some("conv_a"), true), &mut seen),
+        Pres::SuppressViewed
     );
-    assert_eq!(
-        foreground_presentation(
-            &pushed,
-            Some(&pushed.scope),
-            &ViewContext::default(),
-            &mut presented
-        ),
-        PushPresentation::Duplicate
-    );
-    assert_eq!(
-        foreground_presentation(
-            &pushed,
-            Some(&pushed.scope),
-            &ViewContext {
-                window_focused: false,
-                ..viewing
-            },
-            &mut NotificationLedger::new()
-        ),
-        PushPresentation::Present
-    );
+    assert_eq!(fg(&ViewContext::default(), &mut seen), Pres::Duplicate);
+    let mut fresh = NotificationLedger::new();
+    assert_eq!(fg(&view(Some("conv_a"), false), &mut fresh), Pres::Present);
 }
 
 #[test]
-fn attention_tracker_settles_cancels_tracks_unseen_turns_and_elicitations() {
-    let view = idle_view();
-    let none = json!({});
-    let mut tracker = AttentionTracker::new();
-    tracker.observe(&[row("a", "running", &none)], &view, 0, true);
-    tracker.observe(&[row("a", "idle", &none)], &view, 1_000, true);
-    assert_eq!(tracker.due(&view, 1_000 + IDLE_SETTLE_MS - 1), []);
-    let fired = tracker.due(&view, 1_000 + IDLE_SETTLE_MS);
-    assert_eq!(
-        (fired.len(), fired[0].kind, fired[0].default_body()),
-        (1, NotificationKind::Completed, IDLE_BODY)
-    );
-
-    // Second finish stays silent until viewed, then reports Failed.
-    tracker.observe(&[row("a", "running", &none)], &view, 20_000, true);
-    tracker.observe(&[row("a", "failed", &none)], &view, 21_000, true);
-    assert_eq!(tracker.next_deadline_ms(), None);
-    let viewing_a = ViewContext {
-        active_session_id: Some("a".into()),
-        window_focused: true,
-    };
-    tracker.observe(&[row("a", "failed", &none)], &viewing_a, 22_000, true);
-    tracker.observe(&[row("a", "running", &none)], &view, 23_000, true);
-    tracker.observe(&[row("a", "failed", &none)], &view, 24_000, true);
-    assert_eq!(
-        tracker.due(&view, 24_000 + IDLE_SETTLE_MS)[0].kind,
-        NotificationKind::Failed
-    );
-
-    // Resuming within settle window or leaving the list cancels the cue.
-    tracker.observe(&[row("b", "running", &none)], &view, 40_000, true);
-    tracker.observe(&[row("b", "idle", &none)], &view, 41_000, true);
-    tracker.observe(&[row("b", "running", &none)], &view, 42_000, true);
-    assert_eq!(tracker.next_deadline_ms(), None);
-    tracker.observe(&[row("b", "idle", &none)], &view, 43_000, true);
-    tracker.observe(&[], &view, 44_000, true);
-    assert_eq!(tracker.due(&view, 90_000), []);
-
-    // Turn wholly between snapshots notifies once; viewed session advances without notifying.
+fn attention_tracker_suppression_and_unread_badge_rules() {
+    let (vw, vw_a) = (view(Some("viewed"), true), view(Some("a"), true));
+    let mut tr = AttentionTracker::new();
+    play(&mut tr, &vw, "a running@0; a idle@1000");
+    assert_eq!(tr.due(&vw, 1_000 + IDLE_SETTLE_MS - 1), []);
+    let fired = tr.due(&vw, 1_000 + IDLE_SETTLE_MS);
+    assert!(fired.len() == 1 && fired[0].kind == NKind::Completed);
+    assert_eq!(fired[0].default_body(), IDLE_BODY);
+    play(&mut tr, &vw, "a running@20000; a failed@21000");
+    assert_eq!(tr.next_deadline_ms(), None);
+    play(&mut tr, &vw_a, "a failed@22000");
+    play(&mut tr, &vw, "a running@23000; a failed@24000");
+    assert_eq!(tr.due(&vw, 24_000 + IDLE_SETTLE_MS)[0].kind, NKind::Failed);
+    let resume = "b running@40000; b idle@41000; b running@42000";
+    play(&mut tr, &vw, resume);
+    assert_eq!(tr.next_deadline_ms(), None);
+    play(&mut tr, &vw, "b idle@43000; -@44000");
+    assert_eq!(tr.due(&vw, 90_000), []);
     let mut unseen = AttentionTracker::new();
-    unseen.observe(&[row("a", "idle", &turns(3))], &view, 0, true);
-    unseen.observe(&[row("a", "idle", &turns(4))], &view, 4_000, true);
-    assert_eq!(unseen.due(&view, 4_000 + IDLE_SETTLE_MS).len(), 1);
-    unseen.observe(&[row("a", "idle", &turns(5))], &viewing_a, 25_000, true);
-    unseen.observe(&[row("a", "idle", &turns(5))], &view, 26_000, true);
-    assert_eq!(unseen.due(&view, 80_000), []);
-
-    // New elicitation fires immediately and cancels pending turn-end settle.
-    let zero = json!({"pending_elicitations_count": 0});
-    let one = json!({"pending_elicitations_count": 1});
+    play(&mut unseen, &vw, "a idle t=3@0; a idle t=4@4000");
+    assert_eq!(unseen.due(&vw, 4_000 + IDLE_SETTLE_MS).len(), 1);
+    play(&mut unseen, &vw_a, "a idle t=5@25000");
+    play(&mut unseen, &vw, "a idle t=5@26000");
+    assert_eq!(unseen.due(&vw, 80_000), []);
     let mut elicit = AttentionTracker::new();
-    assert_eq!(
-        elicit.observe(&[row("e", "running", &one)], &view, 0, true),
-        []
-    );
-    elicit.observe(&[row("e", "running", &zero)], &view, 1_000, true);
-    elicit.observe(&[row("e", "idle", &zero)], &view, 2_000, true);
-    let alert = elicit.observe(&[row("e", "idle", &one)], &view, 3_000, true);
-    assert_eq!(
-        (alert.len(), alert[0].kind, alert[0].default_body()),
-        (1, NotificationKind::Approval, ELICITATION_BODY)
-    );
-    assert_eq!(elicit.next_deadline_ms(), None);
-}
+    assert_eq!(play(&mut elicit, &vw, "e running e=1@0"), []);
+    let seq = "e running e=0@1000; e idle e=0@2000; e idle e=1@3000";
+    let alert = play(&mut elicit, &vw, seq);
+    assert!(alert.len() == 1 && alert[0].kind == NKind::Approval);
+    assert!(alert[0].default_body() == ELICITATION_BODY && elicit.next_deadline_ms().is_none());
 
-#[test]
-fn suppressed_sessions_and_unread_badge_rules() {
-    let view = idle_view();
-    for (id, flags, before, after, can_notify) in [
-        (
-            "viewed",
-            json!({}),
-            json!({"pending_elicitations_count": 0}),
-            json!({"pending_elicitations_count": 1}),
-            true,
-        ),
-        (
-            "offline",
-            json!({"runner_online": false}),
-            json!({"runner_online": false, "pending_elicitations_count": 0}),
-            json!({"runner_online": false, "pending_elicitations_count": 1}),
-            true,
-        ),
-        (
-            "archived",
-            json!({"archived": true}),
-            json!({"archived": true, "pending_elicitations_count": 0}),
-            json!({"archived": true, "pending_elicitations_count": 1}),
-            true,
-        ),
-        (
-            "muted",
-            json!({}),
-            json!({"pending_elicitations_count": 0}),
-            json!({"pending_elicitations_count": 1}),
-            false,
-        ),
+    for (id, flag, notify) in [
+        ("viewed", "", true),
+        ("offline", "offline", true),
+        ("archived", "archived", true),
+        ("muted", "", false),
     ] {
-        let mut tracker = AttentionTracker::new();
-        tracker.observe(&[row(id, "running", &before)], &view, 0, can_notify);
-        tracker.observe(&[row(id, "idle", &flags)], &view, 1_000, can_notify);
-        assert_eq!(tracker.due(&view, 60_000), [], "{id}");
+        let mut tr = AttentionTracker::new();
+        let obs =
+            |tr: &mut AttentionTracker, spec: &str, at| tr.observe(&[row(spec)], &vw, at, notify);
+        obs(&mut tr, &format!("{id} running {flag} e=0"), 0);
+        obs(&mut tr, &format!("{id} idle {flag}"), 1_000);
+        assert_eq!(tr.due(&vw, 60_000), [], "{id}");
         assert_eq!(
-            tracker.observe(&[row(id, "idle", &after)], &view, 61_000, can_notify),
+            obs(&mut tr, &format!("{id} idle {flag} e=1"), 61_000),
             [],
             "{id}"
         );
     }
-
-    let rows = [
-        row("viewed", "idle", &json!({"pending_elicitations_count": 1})),
-        row("waiting", "idle", &json!({"pending_elicitations_count": 2})),
-        row("unseen", "idle", &json!({})),
-        row("seen", "idle", &json!({})),
-        row(
-            "archived",
-            "idle",
-            &json!({"archived": true, "pending_elicitations_count": 1}),
-        ),
-    ];
-    let ids: Vec<_> = unread_badge_ids(&rows, &view, |r| r.id == "unseen")
-        .into_iter()
-        .collect();
-    assert_eq!(ids, ["unseen", "waiting"]);
+    let spec = "viewed idle e=1;waiting idle e=2;unseen idle;seen idle;archived idle archived e=1";
+    let rows: Vec<_> = spec.split(';').map(row).collect();
+    let badge = unread_badge_ids(&rows, &vw, |item| item.id == "unseen");
+    assert_eq!(badge.into_iter().collect::<Vec<_>>(), ["unseen", "waiting"]);
     assert_eq!(
-        unread_badge_ids(
-            &rows,
-            &ViewContext {
-                window_focused: false,
-                ..view
-            },
-            |_| false
-        )
-        .len(),
+        unread_badge_ids(&rows, &view(Some("viewed"), false), |_| false).len(),
         2
     );
 }

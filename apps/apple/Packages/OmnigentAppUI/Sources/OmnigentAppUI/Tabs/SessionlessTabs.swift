@@ -13,8 +13,6 @@ import OmnigentUIComponents
 
 // MARK: - Sessionless New Tab
 
-/// Inbox, grids and other session-less pages have no tab strip. Let the user choose the
-/// session whose host should run the browser.
 struct SessionlessNewTab: PageAdapter {
   let tabs: WindowTabs
   let isPresented: NativeValue<Bool>
@@ -27,9 +25,9 @@ struct SessionlessNewTab: PageAdapter {
       return
     }
     let dismiss: @MainActor () -> Void = { isPresented.value = false }
-    let title = String(localized: "New Tab", locale: page.context.locale)
     page.present(
-      SessionlessNewTabPage(tabs: tabs, close: dismiss), id: identity, title: title,
+      SessionlessNewTabPage(tabs: tabs, close: dismiss), id: identity,
+      title: String(localized: "New Tab", locale: page.context.locale),
       size: CGSize(width: 460, height: 500), onDismiss: dismiss)
   }
 }
@@ -39,16 +37,20 @@ struct SessionlessTabOption: Equatable, Identifiable {
   let title: String
   let workspace: String
 
+  init(id: String, title: String, workspace: String) {
+    self.id = id
+    self.title = title
+    self.workspace = workspace
+  }
+
+  init(_ session: OmnigentCoreFFI.SessionSummary) {
+    self.init(id: session.id, title: session.title, workspace: session.workspace)
+  }
+
   func matches(_ search: String) -> Bool {
     search.isEmpty || title.localizedCaseInsensitiveContains(search)
       || workspace.localizedCaseInsensitiveContains(search)
       || id.localizedCaseInsensitiveContains(search)
-  }
-}
-
-extension SessionlessTabOption {
-  init(_ session: OmnigentCoreFFI.SessionSummary) {
-    self.init(id: session.id, title: session.title, workspace: session.workspace)
   }
 }
 
@@ -140,50 +142,49 @@ private final class SessionlessPicker: NativeLayoutView {
     let header = NativeStack(.horizontal, spacing: 8, alignment: .center)
     header.append(heading, share: 1)
     header.append(done)
-    column.append(header)
-    column.append(newSession)
-    column.append(NativeRule(.horizontal))
-    column.append(
+    for view in [
+      header, newSession, NativeRule(.horizontal),
       NativeStack(
         .horizontal, spacing: 6, alignment: .center,
-        views: [NativeIcon(symbol: TabKind.remoteBrowser.systemImage, pointSize: 16), browser]))
-    column.append(instruction)
-    column.append(search)
+        views: [NativeIcon(symbol: TabKind.remoteBrowser.systemImage, pointSize: 16), browser]),
+      instruction, search,
+    ] { column.append(view) }
     column.append(list, share: 1)
     addSubview(column)
-    #if os(macOS)
+    if AppPlatform.isMac {
       attachmentDidChange = { [weak self] attached in
         if attached { self?.search.focus() }
       }
-    #endif
+    }
+  }
+
+  private func loc(_ key: String.LocalizationValue) -> String {
+    String(localized: key, locale: locale)
   }
 
   func show(_ source: SessionlessNewTabPage, in context: NativeViewContext) {
     screen = source
     let issue = source.tabs.session.remoteBrowserLaunchIssue
-    let locale = context.locale
-    let message =
-      issue?.detail
-      ?? String(
-        localized: "Choose the session whose host will stream the browser.", locale: locale)
-    let rows = source.tabs.sessionlessTabOptions()
-    let canOpen = issue != .missingConnector
-    let localeChanged = !hasShown || self.locale != locale
+    let localeChanged = !hasShown || locale != context.locale
     if localeChanged {
-      self.locale = locale
-      heading.value = String(localized: "New Tab", locale: locale)
-      done.setTitle(String(localized: "Done", locale: locale))
-      newSession.setTitle(String(localized: "New Session", locale: locale))
-      browser.value = String(localized: "Remote Browser", locale: locale)
-      let placeholder = String(localized: "Find a session", locale: locale)
+      locale = context.locale
+      heading.value = loc("New Tab")
+      done.setTitle(loc("Done"))
+      newSession.setTitle(loc("New Session"))
+      browser.value = loc("Remote Browser")
+      let placeholder = loc("Find a session")
       search.placeholder = placeholder
       search.searchField.configureAccessibility(label: placeholder)
-      list.tableView.configureAccessibility(label: String(localized: "Sessions", locale: locale))
+      list.tableView.configureAccessibility(label: loc("Sessions"))
     }
+    let message =
+      issue?.detail ?? loc("Choose the session whose host will stream the browser.")
     if instruction.value != message {
       instruction.value = message
       invalidateMeasurement()
     }
+    let rows = source.tabs.sessionlessTabOptions()
+    let canOpen = issue != .missingConnector
     guard !hasShown || localeChanged || rows != options || list.isEnabled != canOpen else { return }
     hasShown = true
     options = rows
@@ -199,31 +200,29 @@ private final class SessionlessPicker: NativeLayoutView {
 
   private func refreshList() {
     filtered = query.isEmpty ? options : options.filter { $0.matches(query) }
-    filteredByID = Dictionary(
-      filtered.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    filteredByID = Dictionary(filtered.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     let kept = list.selection.filter { filteredByID[$0] != nil }
     empty.label.value =
       query.isEmpty
-      ? String(
-        localized: "Open or create a session to use its remote browser.", locale: locale)
-      : String(localized: "No matching sessions.", locale: locale)
+      ? loc("Open or create a session to use its remote browser.") : loc("No matching sessions.")
     empty.requestLayout()
     list.apply(rows: filtered.map(\.id))
     list.setSelection(kept)
-    if kept.isEmpty, let first = filtered.first {
-      list.reveal(first.id, position: .nearest)
-    }
+    if kept.isEmpty, let first = filtered.first { list.reveal(first.id, position: .nearest) }
   }
 
   private func moveSelection(_ delta: Int) {
-    guard list.isEnabled, !filtered.isEmpty else { return }
-    _ = list.moveSelection(by: list.selection.isEmpty ? 1 : delta)
+    if list.isEnabled, !filtered.isEmpty {
+      _ = list.moveSelection(by: list.selection.isEmpty ? 1 : delta)
+    }
   }
 
   private func activateSelection() {
-    let target =
-      filtered.first(where: { list.selection.contains($0.id) })?.id ?? filtered.first?.id
-    if let target { activate(target) }
+    if let target = filtered.first(where: { list.selection.contains($0.id) })?.id
+      ?? filtered.first?.id
+    {
+      activate(target)
+    }
   }
 
   private func activate(_ id: String) {
@@ -239,9 +238,7 @@ private final class CenteredEmptyLabel: NativeLayoutView {
   override init(frame: CGRect) {
     super.init(frame: frame)
     label.align(.center)
-    #if os(iOS)
-      isUserInteractionEnabled = false
-    #endif
+    hitTestBehavior = .ignoreAll
     addSubview(label)
   }
 
@@ -251,10 +248,6 @@ private final class CenteredEmptyLabel: NativeLayoutView {
       x: 0, y: max(0, floor((rect.height - size.height) / 2)), width: rect.width,
       height: size.height)
   }
-
-  #if os(macOS)
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-  #endif
 }
 
 private final class SessionlessRowView: NativeLayoutView {

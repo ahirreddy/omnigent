@@ -1,22 +1,7 @@
 public import Observation
 public import OmnigentCoreFFI
 
-/// The server's sessions, kept in step with the core's `SessionListChanged` events. Ordering,
-/// filtering and attention are the core's (`SessionIndex`), which is handed the rows that changed
-/// and says what each change altered.
-///
-/// The list's status comes from the server's session rows, which arrive a moment after a
-/// decision is answered or a turn is stopped. Those two actions record the status they expect
-/// (``expect(_:for:)``) so the row changes at once; the session's next server row replaces the
-/// expectation, confirming or reverting it.
-///
-/// A rename, pin, archive, move, delete or leave shows the same way from the core: its list
-/// event arrives before the server answers, and a refused one arrives again with the row as it
-/// was. This store keeps only the failure (``editError``) and what to offer beside it.
-///
-/// It is also the one source of attention (the core's `sessionAttention` and
-/// `attentionTotals`): every surface that says what needs the user reads ``attention(of:)`` and
-/// ``attentionTotals`` instead of counting rows itself, so their numbers agree.
+/// The server's sessions, kept in step with the core's `SessionListChanged` events.
 @Observable
 public final class SessionListStore {
   /// Every known session, by id, with any expected status applied.
@@ -25,8 +10,7 @@ public final class SessionListStore {
   public private(set) var archivedByID: [String: Bool] = [:]
   /// Each known session's attention (Needs you > Failed > Working > Unread > Idle), by id.
   public private(set) var attentionByID: [String: SessionAttention] = [:]
-  /// Totals across every known session. `sessionsNeedingYou` is the badge number (sidebar Inbox
-  /// and Needs you, Dock, menu bar); `requests` is the pending decisions behind it.
+  /// Totals across every known session.
   public private(set) var attentionTotals = AttentionTotals(
     sessionsNeedingYou: 0, requests: 0, working: 0, failed: 0, unread: 0)
 
@@ -35,9 +19,7 @@ public final class SessionListStore {
     access(keyPath: \.[total: field])
     return _attentionTotals[keyPath: field]
   }
-  /// Sessions with activity the user has not seen, as the core reports them (`unreadChanged`):
-  /// the server's per-viewer read state, with this device's marks as the fallback. Opening or
-  /// focusing a session (`ConnectionStore.setView`) marks it seen.
+  /// Sessions with activity the user has not seen, as the core reports them (`unreadChanged`).
   public var unreadIDs: Set<String> = [] {
     didSet { if unreadIDs != oldValue { unreadChanged(from: oldValue) } }
   }
@@ -45,24 +27,19 @@ public final class SessionListStore {
   public private(set) var visible: [SessionSummary] = []
   /// Whether more than one session is shown, for views that need only that of the list.
   public private(set) var hasSeveralVisible = false
-  /// Sessions that need the user (``AttentionState/needsYou``), archived or not, in display
-  /// order. Its count is ``attentionTotals``' `sessionsNeedingYou`. Kept current here, so the
-  /// views reading it (the palette, the Inbox) cost nothing per read.
+  /// Sessions that need the user (``AttentionState/needsYou``), archived or not, in display order.
   public private(set) var needsResponse: [SessionSummary] = []
   /// Whether the first list read finished.
   public private(set) var isLoaded = false
   /// Completed list reads, including a refresh that confirms the same membership.
   public private(set) var loadRevision = 0
   /// Search text, matched by the core.
-  public var searchText = "" {
-    didSet { if searchText != oldValue { queryChanged() } }
-  }
+  public var searchText = "" { didSet { if searchText != oldValue { queryChanged() } } }
   /// Which sessions show. The list holds archived sessions only while they show, as the web's.
   public var filter: SessionFilter = .all {
     didSet { if filter != oldValue { filterChanged(from: oldValue) } }
   }
-  /// Counts the changes that can move a row in a list of the sessions: the visible sessions or
-  /// their order changed, or a session's facts beyond what its own row says (its `placement`).
+  /// Counts the changes that can move a row in a list of the sessions.
   public private(set) var placementRevision = 0
   /// The last list failure, until the next successful load.
   public internal(set) var lastError: CoreError?
@@ -72,16 +49,10 @@ public final class SessionListStore {
   }
   /// The edit behind ``editError``, for its alert to offer again; it goes with the failure.
   public internal(set) var editRetry: EditRetry?
-  /// Sessions whose archive, delete or leave the server has not answered. Their rows have left
-  /// the list already; their tabs wait for the answer.
+  /// Sessions whose archive, delete or leave the server has not answered.
   public internal(set) var departing: Set<String> = []
 
-  /// The core edits go through; set by the owning ``ConnectionStore``.
-  @ObservationIgnored var core: ClientCore? {
-    didSet { paging.core = core }
-  }
-  /// Waits until the events the core sent before answering a call are applied; set by the
-  /// owning ``ConnectionStore``. Without one, the answer is all there is.
+  @ObservationIgnored var core: ClientCore? { didSet { paging.core = core } }
   @ObservationIgnored var eventsBeforeAnswer: () async -> Void = {}
   /// Pages loaded beyond the first ("Load more", project folders).
   public let paging = SessionListPaging()
@@ -102,24 +73,18 @@ public final class SessionListStore {
   public internal(set) var viewerID: String?
   /// Where a session on each host runs, by host id (the sidebar's Environment detail).
   public internal(set) var hostEnvironments: [String: SessionEnvironment] = [:]
-  /// This device's host id, read each time the hosts load; `nil` when it is not a host (or
-  /// the app cannot tell), and a local server's only online machine stands in for it.
+  /// This device's host id, read each time the hosts load.
   @ObservationIgnored public var thisMachineHostID: () -> String? = { nil }
   /// The last host list failure, until the next successful read.
   public internal(set) var hostsError: CoreError?
-  /// The host reads the list asks for.
   @ObservationIgnored var hostReads = SessionListHostReads()
   /// Sessions whose composer holds an unsent draft.
   public internal(set) var draftSessionIDs: Set<String> = [] {
     didSet { if draftSessionIDs != oldValue { draftsChanged(from: oldValue) } }
   }
 
-  /// The server's rows, as the core last reported them.
   private var serverSessions: [String: SessionSummary] = [:]
-  /// Statuses expected after a local action, until the session's next server row.
   private var expectations: [String: Expectation] = [:]
-  /// How long an expectation may stand without a server row, so a missed row cannot leave a
-  /// wrong status behind.
   @ObservationIgnored var expectationLifetime: Duration = .seconds(30)
 
   private struct Expectation {
@@ -129,28 +94,18 @@ public final class SessionListStore {
 
   @ObservationIgnored private var nextToken: UInt64 = 0
 
-  /// The core's copy of the sessions in display order, with each one's attention.
   @ObservationIgnored private let index = SessionIndex()
-  /// Where each session of ``visible`` is in it.
   @ObservationIgnored private var visiblePositions: [String: Int] = [:]
-  /// Who is told after each change (``follow(_:)``).
   @ObservationIgnored private var followers: [WeakSessionListFollower] = []
 
   @ObservationIgnored private var openGoals: [String: OpenGoal] = [:]
 
   /// Creates an empty list.
-  public init() {
-    paging.reportFailure = { [weak self] in self?.reportFailure($0) }
-  }
+  public init() { paging.reportFailure = { [weak self] in self?.reportFailure($0) } }
 
-  /// Records `error` as the edit failure; `nil` clears it.
-  func setEditError(_ error: CoreError?) {
-    editError = error
-  }
+  func setEditError(_ error: CoreError?) { editError = error }
 
-  /// Shows `sessionID` with `status` until its next server row arrives, which confirms or
-  /// reverts it (or ``expectationLifetime`` passes). For a session the list does not know, this
-  /// does nothing.
+  /// Shows `sessionID` with `status` until its next server row arrives.
   @discardableResult
   public func expect(_ status: SessionListStatus, for sessionID: String) -> UInt64? {
     guard serverSessions[sessionID] != nil else { return nil }
@@ -166,8 +121,7 @@ public final class SessionListStore {
     return token
   }
 
-  /// Drops the expectation `token` of `sessionID` (its action failed, or it timed out), if it is
-  /// still the current one.
+  /// Drops the expectation `token` of `sessionID`, if it is still the current one.
   public func withdrawExpectation(_ token: UInt64, for sessionID: String) {
     guard expectations[sessionID]?.token == token else { return }
     expectations[sessionID] = nil
@@ -175,38 +129,25 @@ public final class SessionListStore {
   }
 
   func edit(_ sessionID: String, _ change: SessionChange) async -> Bool {
-    guard let core else {
-      editError = .InvalidState(message: "Connect to a server before editing sessions.")
-      return false
-    }
-    do {
-      let updated = try await core.editSession(sessionId: sessionID, change: change)
-      await eventsBeforeAnswer()
-      serverSessions[updated.id] = updated
-      expectations[updated.id] = nil
-      refresh([updated.id])
-      editError = nil
-      return true
-    } catch {
-      // The row is back as it was before the failure shows.
-      await eventsBeforeAnswer()
-      editError = coreError(error)
-      return false
-    }
+    guard
+      let updated = await performValue({
+        try await $0.editSession(sessionId: sessionID, change: change)
+      })
+    else { return false }
+    serverSessions[updated.id] = updated
+    expectations[updated.id] = nil
+    refresh([updated.id])
+    return true
   }
 
-  /// The rows and marks as they are now, read without observing them: for a reader that observes
-  /// ``placementRevision`` or is told of changes (``follow(_:)``) instead.
+  /// The rows and marks as they are now, read without observing them.
   public var contents: SessionListContents {
     SessionListContents(
       visible: _visible, attention: _attentionByID, totals: _attentionTotals,
       unreadIDs: _unreadIDs, draftSessionIDs: _draftSessionIDs)
   }
 
-  /// One session's summary and attention as the observation registrar knows them: a view that
-  /// read one session is not redrawn for another session's row.
   subscript(summaryOf sessionID: String) -> SessionSummary? { _sessionsByID[sessionID] }
-  /// The summary without its preview and time, for a reader that a new message should not redraw.
   subscript(withoutActivityOf sessionID: String) -> SessionSummary? {
     _sessionsByID[sessionID]?.withoutActivity
   }
@@ -215,11 +156,9 @@ public final class SessionListStore {
   }
   subscript(unreadOf sessionID: String) -> Bool { _unreadIDs.contains(sessionID) }
   subscript(draftOf sessionID: String) -> Bool { _draftSessionIDs.contains(sessionID) }
-}
 
-// MARK: - Updates, Loading & Hosts
+  // MARK: - Updates, Loading & Hosts
 
-extension SessionListStore {
   func apply(_ change: SessionListChange) {
     // Every server row settles its session's expectation.
     switch change {
@@ -246,7 +185,6 @@ extension SessionListStore {
     }
   }
 
-  /// The row of `sessionID` as it shows: the server's, with any expected status applied.
   private func shownRow(_ sessionID: String) -> SessionSummary? {
     guard var session = serverSessions[sessionID] else { return nil }
     guard let expectation = expectations[sessionID] else { return session }
@@ -256,8 +194,6 @@ extension SessionListStore {
     return session
   }
 
-  /// Brings the sessions of `ids` up to date with the server's rows and the expectations. Only
-  /// the rows that differ cross to the core's index, unless every row was replaced.
   private func refresh(_ ids: Set<String>, resetting: Bool = false) {
     var rows: [SessionSummary] = []
     var removed: [String] = []
@@ -291,7 +227,6 @@ extension SessionListStore {
     settle(change, moves: moves)
   }
 
-  /// Puts the changed `rows` where they already are in each list whose order the change kept.
   private func replace(_ rows: [SessionSummary], keptBy change: SessionIndexChange) {
     if change.visible == nil {
       let shown = rows.compactMap { row in visiblePositions[row.id].map { ($0, row) } }
@@ -318,8 +253,6 @@ extension SessionListStore {
     }
   }
 
-  /// Applies what the index reported: the lists it reordered and the totals. Each assignment
-  /// notifies every view that read the property, so an unchanged value is not assigned.
   private func settle(_ change: SessionIndexChange, moves: Bool = false) {
     if let ids = change.visible {
       visible = ids.compactMap { sessionsByID[$0] }
@@ -362,9 +295,7 @@ extension SessionListStore {
     tellFollowers { $0.sessionDraftsChanged(self, ids: ids) }
   }
 
-  private func queryChanged() {
-    settle(index.setQuery(text: searchText, filter: filter))
-  }
+  private func queryChanged() { settle(index.setQuery(text: searchText, filter: filter)) }
 
   func loaded() {
     loadRevision &+= 1
@@ -372,7 +303,6 @@ extension SessionListStore {
     lastError = nil
   }
 
-  /// Forgets everything of the account that was signed in.
   func clear() {
     openGoals = [:]
     serverSessions = [:]
@@ -393,20 +323,15 @@ extension SessionListStore {
     refresh(Set(sessionsByID.keys), resetting: true)
   }
 
-  /// The list's last read failed.
-  func failed(_ error: CoreError) {
-    lastError = error
-  }
+  func failed(_ error: CoreError) { lastError = error }
 
-  /// The projects and their sort mode, as the core read them.
   func projectsLoaded(_ projects: [ProjectSummary], sortMode: ProjectSortMode) {
     if projects != self.projects { self.projects = projects }
     if sortMode != projectSortMode { projectSortMode = sortMode }
     if projectsError != nil { projectsError = nil }
   }
 
-  /// Re-reads the project list (empty on a server without projects) and its sort mode, at once:
-  /// the folders show as soon as their list lands.
+  /// Re-reads the project list and its sort mode, at once.
   public func loadProjects() async {
     guard let core else { return }
     async let mode = core.projectSortMode()
@@ -427,16 +352,12 @@ extension SessionListStore {
     }
   }
 
-  /// The connection is back: read failures that only said the server could not be reached go;
-  /// the core reads the list, projects and hosts again.
   func connectionRecovered() {
     if lastError?.isConnectivityProblem == true { lastError = nil }
     if projectsError?.isConnectivityProblem == true { projectsError = nil }
     if hostsError?.isConnectivityProblem == true { hostsError = nil }
   }
 
-  /// The filter changed. To or from Archived, the core also reads the pages with or without
-  /// archived sessions.
   private func filterChanged(from previous: SessionFilter) {
     if (filter == .archived) != (previous == .archived) {
       core?.setSidebarShowsArchived(shown: filter == .archived)
@@ -452,8 +373,7 @@ extension SessionListStore {
       let hosts = try await core.hosts()
       let environments = OmnigentCoreFFI.hostEnvironments(
         hosts: hosts, serverUrl: serverURL, thisMachineHostId: thisMachineHostID())
-      let byID = Dictionary(
-        environments.map { ($0.hostId, $0.environment) }, uniquingKeysWith: { first, _ in first })
+      let byID = environments.keyedFirst { ($0.hostId, $0.environment) }
       if byID != hostEnvironments { hostEnvironments = byID }
       hostReads.hasRead = true
       hostsError = nil
@@ -464,8 +384,6 @@ extension SessionListStore {
     }
   }
 
-  /// Re-reads the hosts when an owned session names one the last read did not list. A server
-  /// tells only clients on its own replica of a new host, such as a new session's sandbox.
   private func askForUnlistedHosts(_ sessions: [SessionSummary]) {
     guard hostReads.hasRead else { return }
     let unlisted = Set(
@@ -480,11 +398,8 @@ extension SessionListStore {
     hostReads.askedFor.formUnion(unlisted)
     hostReads.reload()
   }
-}
 
-// MARK: - Readers & Observation Following
-
-extension SessionListStore {
+  // MARK: - Readers & Observation Following
   struct OpenGoal: Equatable {
     let goal: SessionGoal?
     let reportedAt: Int64
@@ -522,24 +437,14 @@ extension SessionListStore {
 
   /// The newest sessions on the server, archived included, without changing the sidebar’s page.
   public func paletteRecents(limit: UInt32) async throws(CoreError) -> [SessionSummary] {
-    guard let core else {
-      throw .InvalidState(message: "Connect to a server before reading sessions.")
-    }
-    do {
-      return try await core.recentPaletteSessions(limit: limit)
-    } catch {
-      throw coreError(error)
+    try await withCore(message: "Connect to a server before reading sessions.") {
+      try await $0.recentPaletteSessions(limit: limit)
     }
   }
 
-  /// How many of `project`'s sessions, archived included, have an agent still working, which
-  /// deleting the project stops.
+  /// How many of `project`'s sessions, archived included, have an agent still working.
   public func workingSessions(in project: ProjectSummary) async -> Int? {
-    var count: UInt32?
-    let read = await perform { core in
-      count = try await core.projectWorkingSessions(project: project)
-    }
-    return read ? count.map(Int.init) : nil
+    await performValue { Int(try await $0.projectWorkingSessions(project: project)) }
   }
 
   /// The summary of `sessionID`, if known.
@@ -554,8 +459,7 @@ extension SessionListStore {
     return self[attentionOf: sessionID] ?? SessionAttention(state: .idle, requests: 0)
   }
 
-  /// Whether `sessionID` has activity the user has not seen; a view that reads it is not redrawn
-  /// for another session's mark.
+  /// Whether `sessionID` has activity the user has not seen.
   public func isUnread(_ sessionID: String) -> Bool {
     access(keyPath: \.[unreadOf: sessionID])
     return self[unreadOf: sessionID]
@@ -567,8 +471,7 @@ extension SessionListStore {
     return self[draftOf: sessionID]
   }
 
-  /// The summary of `sessionID` without its preview and last-active time, which come back blank:
-  /// a view that reads it is not redrawn for each message the session receives.
+  /// The summary of `sessionID` without its preview and last-active time, which come back blank.
   public func sessionWithoutActivity(_ sessionID: String) -> SessionSummary? {
     access(keyPath: \.[withoutActivityOf: sessionID])
     return self[withoutActivityOf: sessionID]
@@ -579,7 +482,6 @@ extension SessionListStore {
     sessionWithoutActivity(sessionID)?.configuration?.parentId.flatMap { $0.isEmpty ? nil : $0 }
   }
 
-  /// The sessions whose summary, attention or marks a change altered.
   struct ChangedSessions {
     var summaries: [String] = []
     var withoutActivity: [String] = []
@@ -615,8 +517,7 @@ extension SessionListStore {
     }
   }
 
-  /// Tells `follower` after each change, for a reader that decides for itself what a change
-  /// means to it. The list holds it weakly.
+  /// Tells `follower` after each change.
   public func follow(_ follower: any SessionListFollower) {
     followers.removeAll { $0.follower == nil || $0.follower === follower }
     followers.append(WeakSessionListFollower(follower: follower))
@@ -631,21 +532,15 @@ extension SessionListStore {
 
 // MARK: - Supporting Types
 
-/// The host reads a session list asks for.
 struct SessionListHostReads {
-  /// Re-reads the hosts; set by the owning ``ConnectionStore``.
   var reload: () -> Void = {}
-  /// The hosts were read since connecting.
   var hasRead = false
-  /// Unlisted hosts of owned sessions a re-read was asked for, so each asks once.
   var askedFor: Set<String> = []
 }
 
 /// Told after each change to a ``SessionListStore``'s rows, attention, read marks or drafts.
 public protocol SessionListFollower: AnyObject {
-  /// The list changed; its values are already the new ones.
   func sessionListChanged(_ list: SessionListStore)
-  /// Only the draft marks for these sessions changed.
   func sessionDraftsChanged(_ list: SessionListStore, ids: Set<String>)
 }
 
@@ -656,7 +551,6 @@ extension SessionListFollower {
   }
 }
 
-/// A follower the list does not keep alive.
 private struct WeakSessionListFollower {
   weak var follower: (any SessionListFollower)?
 }
@@ -676,8 +570,6 @@ public struct SessionListContents: Equatable, Sendable {
 }
 
 extension SessionSummary {
-  /// This summary with its preview and last-active time blank: what stays the same when the
-  /// session only says something new.
   var withoutActivity: SessionSummary {
     var summary = self
     summary.preview = ""
@@ -685,10 +577,6 @@ extension SessionSummary {
     return summary
   }
 
-  /// This summary without what its own row says (title, preview, time, status, requests,
-  /// background work, terminal prompt, failure, whether its host and runner are up): what is
-  /// left decides where the row is and what is around it. A watch's first snapshot tells each
-  /// row's liveness, which the list reads leave out, and moves nothing.
   var placement: SessionSummary {
     var summary = withoutActivity
     summary.title = ""
@@ -710,11 +598,7 @@ extension SessionSummary {
 
 // MARK: - SessionListPaging
 
-/// Which pages of sessions are loaded beyond the list's first: the sidebar's and the Inbox's
-/// "Load more" (the core's list window, reported by `SessionListPagingChanged`), and each
-/// project folder's own pages (`?project=`, as the web's folders read them), which the core
-/// reads for the open folders and reports by `ProjectFoldersChanged`. Loaded sessions reach
-/// ``SessionListStore`` as list upserts.
+/// Which pages of sessions are loaded beyond the list's first.
 @Observable
 public final class SessionListPaging {
   /// One project folder's pages.
@@ -749,52 +633,38 @@ public final class SessionListPaging {
     setOpenFolders(account.map(savedOpenFolders) ?? [])
   }
 
-  /// The folders the sidebar shows open.
   @ObservationIgnored private var sidebarFolders: Set<String> = []
-  /// The folders whose board is shown; they stay loaded as an open folder does.
   @ObservationIgnored private var boardFolders: [String: Int] = [:]
 
-  /// The core pages load through; set by the owning ``ConnectionStore``.
   @ObservationIgnored var core: ClientCore?
-  /// Reports a failed folder read where list edit failures show.
   @ObservationIgnored var reportFailure: (CoreError) -> Void = { _ in }
 
   /// Creates paging with nothing loaded beyond the first page.
   public init() {}
 
   /// Loads the page of sessions after the loaded ones, unless none remain or one is loading.
-  /// ``isLoading`` follows the core's report, which a second request before it arrives cannot
-  /// double (the core reads one page at a time).
-  public func loadMore() {
-    guard hasMore, !isLoading, let core else { return }
-    core.loadMoreSessions()
-  }
+  public func loadMore() { if hasMore, !isLoading { core?.loadMoreSessions() } }
 
-  /// Loads a folder's first page, or its next one once that was read. The core reads nothing
-  /// while a page is loading, for a first page it read already, or once every member is loaded.
+  /// Loads a folder's first page, or its next one once that was read.
   public func loadProject(_ project: ProjectSummary) {
     let folderID = projectFolderId(project: project)
-    let isLoaded = projects[folderID]?.isLoaded == true
     if folderFailures[folderID] != nil { folderFailures[folderID] = nil }
-    core?.loadProjectFolder(project: project, next: isLoaded)
+    core?.loadProjectFolder(project: project, next: projects[folderID]?.isLoaded == true)
   }
 
-  /// Tells the core which folders the sidebar shows open, so it reads their first pages as soon
-  /// as the projects are known and keeps them through list reloads.
+  /// Tells the core which folders the sidebar shows open.
   public func setOpenFolders(_ folderIDs: Set<String>) {
     sidebarFolders = folderIDs
     reportOpenFolders()
   }
 
-  /// A project's board shows (`true`) or leaves: while any board of it shows, the core keeps its
-  /// folder's pages through list reloads, as it does an open folder's.
+  /// A project's board shows (`true`) or leaves.
   public func setBoardShown(_ folderID: String, _ isShown: Bool) {
     let count = (boardFolders[folderID] ?? 0) + (isShown ? 1 : -1)
     boardFolders[folderID] = count > 0 ? count : nil
     reportOpenFolders()
   }
 
-  /// The folders the core keeps read: open in the sidebar, or with a board shown.
   var openFolderIDs: Set<String> { sidebarFolders.union(boardFolders.keys) }
 
   private func reportOpenFolders() {
@@ -813,17 +683,17 @@ public final class SessionListPaging {
 
   func foldersChanged(_ folders: [ProjectFolderPaging]) {
     let pages = Dictionary(
-      folders.map { folder in
+      folders.map {
         (
-          folder.folderId,
+          $0.folderId,
           ProjectPages(
-            isLoaded: folder.isLoaded, hasMoreAfter: folder.hasMoreAfter,
-            isLoading: folder.isLoading)
+            isLoaded: $0.isLoaded, hasMoreAfter: $0.hasMoreAfter, isLoading: $0.isLoading)
         )
       }, uniquingKeysWith: { _, last in last })
     if pages != projects { projects = pages }
-    let read = folders.filter { $0.isLoaded || $0.isLoading }.map(\.folderId)
-    for folderID in read where folderFailures[folderID] != nil { folderFailures[folderID] = nil }
+    for folder in folders where folder.isLoaded || folder.isLoading {
+      if folderFailures[folder.folderId] != nil { folderFailures[folder.folderId] = nil }
+    }
   }
 
   func clear() {

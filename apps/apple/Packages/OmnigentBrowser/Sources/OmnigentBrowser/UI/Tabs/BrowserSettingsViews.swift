@@ -29,7 +29,46 @@ private enum BrowserSettingsMenus {
 }
 
 #if os(macOS)
-  final class MacBrowsingForm: NativeLayoutView {
+  class MacSettingsHighlightView: NativeLayoutView {
+    let stack: NativeStack
+    private var highlightColor: NSColor?
+    private var highlightRadius: CGFloat
+    var highlightTarget: NSView? { nil }
+    var settingsRow: AppKitSettingsRow? { nil }
+
+    init(spacing: CGFloat, cornerRadius: CGFloat) {
+      stack = NativeStack(.vertical, spacing: spacing)
+      highlightRadius = cornerRadius
+      super.init(frame: .zero)
+      addSubview(stack)
+    }
+
+    func applyHighlight(in context: NativeViewContext) {
+      let fill = settingsRow?.update(in: context)
+      if fill != highlightColor {
+        highlightColor = fill
+        needsDisplay = true
+      }
+      invalidateMeasurement()
+    }
+
+    func height(at width: CGFloat) -> CGFloat { stack.contentSizeThatFits(width: width).height }
+
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      settingsRow?.revealIfMounted()
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+      if let highlightColor, let target = highlightTarget {
+        highlightColor.setFill()
+        NSBezierPath(roundedRect: target.frame, xRadius: highlightRadius, yRadius: highlightRadius)
+          .fill()
+      }
+    }
+  }
+
+  final class MacBrowsingForm: MacSettingsHighlightView {
     static let engineID = "settings.browser.searchEngine"
     private let profile = MacBrowserProfileRow()
     private let popup = NativeChoicePicker(id: engineID)
@@ -37,23 +76,25 @@ private enum BrowserSettingsMenus {
     private let agentsSwitch = NativeToggle(id: "settings.browser.agentDevTools")
     private let advancedSwitch = NativeToggle(id: "settings.browser.advancedAgentTools")
     private let templateField = NativeTextField(id: "settings.browser.searchTemplate")
-    private let templateWarning = NativeLabel.browser("", secondary: true, lines: 0, style: .caption1)
+    private let templateWarning = NativeLabel.browser(
+      "", secondary: true, lines: 0, style: .caption1)
     private let engine: BrowsingControlRow
     private let bookmarks: BrowsingControlRow
     private let agents: BrowsingControlRow
     private let advanced: BrowsingControlRow
-    private let stack = NativeStack(.vertical, spacing: 10)
     private lazy var reveal = AppKitSettingsRow(Self.engineID, row: engine, control: popup)
     private var settings: BrowserSettings?
     private var labelsLocale: Locale?
-    private var highlight: NSColor?
+
+    override var highlightTarget: NSView? { engine }
+    override var settingsRow: AppKitSettingsRow? { reveal }
 
     init() {
       engine = BrowsingControlRow(control: popup)
       bookmarks = BrowsingControlRow(control: bookmarksSwitch)
       agents = BrowsingControlRow(control: agentsSwitch)
       advanced = BrowsingControlRow(control: advancedSwitch)
-      super.init(frame: .zero)
+      super.init(spacing: 10, cornerRadius: 5)
       popup.cell?.setAccessibilityIdentifier(Self.engineID)
       templateField.textField.cell?.setAccessibilityIdentifier("settings.browser.searchTemplate")
       templateField.changed = { [weak self] in self?.settings?.customSearchTemplate = $0 }
@@ -65,24 +106,19 @@ private enum BrowserSettingsMenus {
       for child in [
         engine, templateField, templateWarning, NativeRule(), bookmarks, NativeRule(), agents,
         NativeRule(), advanced, NativeRule(), profile,
-      ] as [NativeView] {
-        stack.append(child)
-      }
-      addSubview(stack)
+      ] as [NativeView] { stack.append(child) }
     }
 
     func configure(_ browser: BrowserEnvironment, context environment: NativeViewContext) {
       let settings = browser.settings
       profile.update(browser, context: environment)
       self.settings = settings
-      let direction: NSUserInterfaceLayoutDirection =
-        environment.isRightToLeft ? .rightToLeft : .leftToRight
-      if userInterfaceLayoutDirection != direction { userInterfaceLayoutDirection = direction }
+      applyLayoutDirection(environment.layoutDirection)
       if labelsLocale != environment.locale { setLabels(locale: environment.locale) }
       let custom = settings.searchEngineID == "custom"
-      let invalid = custom && !BrowserSearchEngine.isValidTemplate(settings.customSearchTemplate)
       templateField.isHidden = !custom
-      templateWarning.isHidden = !invalid
+      templateWarning.isHidden =
+        !custom || BrowserSearchEngine.isValidTemplate(settings.customSearchTemplate)
       templateField.value = settings.customSearchTemplate
       templateField.isEnabled = environment.isEnabled
       if popup.selectedID != settings.searchEngineID { popup.selectedID = settings.searchEngineID }
@@ -93,12 +129,7 @@ private enum BrowserSettingsMenus {
         control.isEnabled = environment.isEnabled
       }
       for row in [engine, bookmarks, agents, advanced] { row.place(rtl: environment.isRightToLeft) }
-      let fill = reveal.update(in: environment)
-      if fill != highlight {
-        highlight = fill
-        needsDisplay = true
-      }
-      invalidateMeasurement()
+      applyHighlight(in: environment)
     }
 
     private func setLabels(locale: Locale) {
@@ -122,22 +153,6 @@ private enum BrowserSettingsMenus {
       let help = String(localized: BrowserSettingsSections.advancedHelp, locale: locale)
       advancedSwitch.setToolTip(help)
       advancedSwitch.configureAccessibility(help: help)
-    }
-
-    override func viewDidMoveToWindow() {
-      super.viewDidMoveToWindow()
-      reveal.revealIfMounted()
-    }
-
-    func height(at width: CGFloat) -> CGFloat {
-      stack.contentSizeThatFits(width: width).height
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-      if let highlight {
-        highlight.setFill()
-        NSBezierPath(roundedRect: engine.frame, xRadius: 5, yRadius: 5).fill()
-      }
     }
   }
 
@@ -175,29 +190,17 @@ private enum BrowserSettingsMenus {
       invalidateMeasurement()
     }
 
-    func setOn(_ value: Bool) {
-      if let toggle = control as? NativeToggle {
-        toggle.isOn = value
-      } else if let toggle = control as? NSSwitch, (toggle.state == .on) != value {
-        toggle.state = value ? .on : .off
-      }
-    }
-
     func place(rtl: Bool) {
-      let direction: NSUserInterfaceLayoutDirection = rtl ? .rightToLeft : .leftToRight
-      if userInterfaceLayoutDirection != direction { userInterfaceLayoutDirection = direction }
+      applyLayoutDirection(rtl ? .rightToLeft : .leftToRight)
       textLabel.align(rtl ? .right : .left)
       requestLayout()
     }
 
-    func height(at width: CGFloat) -> CGFloat {
-      let minimum: CGFloat = control is NSSwitch ? 17 : 24
-      return max(minimum, row.contentSizeThatFits(width: width).height)
-    }
-
     override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
       let width = limit.width ?? row.contentSizeThatFits().width
-      return CGSize(width: width, height: height(at: width))
+      let minimum: CGFloat = control is NSSwitch ? 17 : 24
+      return CGSize(
+        width: width, height: max(minimum, row.contentSizeThatFits(width: width).height))
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -207,25 +210,25 @@ private enum BrowserSettingsMenus {
     }
   }
 
-  final class MacBrowserEngineControl: NativeLayoutView {
+  final class MacBrowserEngineControl: MacSettingsHighlightView {
     private let popup = NativeChoicePicker(id: "settings.browserEngine")
     private let row: BrowsingControlRow
     private let warning = NativeLabel.browser("", lines: 0, style: .caption1)
-    private let stack = NativeStack(.vertical, spacing: 8)
     private var choices: [BrowserEngineKind] = []
     private var preferences: BrowserPreferences?
     private var localizedLabel: String?
-    private var fill: NSColor?
     private lazy var search = AppKitSettingsRow("settings.browserEngine", row: row, control: popup)
+
+    override var highlightTarget: NSView? { row }
+    override var settingsRow: AppKitSettingsRow? { search }
 
     init() {
       row = BrowsingControlRow(control: popup)
-      super.init(frame: .zero)
+      super.init(spacing: 8, cornerRadius: 6)
       warning.textColor = .systemRed
       warning.isHidden = true
       stack.append(row)
       stack.append(warning)
-      addSubview(stack)
     }
 
     func apply(
@@ -254,28 +257,7 @@ private enum BrowserSettingsMenus {
       } else {
         warning.isHidden = true
       }
-      let highlight = search.update(in: context)
-      if highlight != fill {
-        fill = highlight
-        needsDisplay = true
-      }
-      invalidateMeasurement()
-    }
-
-    func height(at width: CGFloat) -> CGFloat {
-      stack.contentSizeThatFits(width: width).height
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-      if let fill {
-        fill.setFill()
-        NSBezierPath(roundedRect: row.frame, xRadius: 6, yRadius: 6).fill()
-      }
-    }
-
-    override func viewDidMoveToWindow() {
-      super.viewDidMoveToWindow()
-      search.revealIfMounted()
+      applyHighlight(in: context)
     }
   }
 
@@ -304,7 +286,7 @@ private enum BrowserSettingsMenus {
         BrowserSheets.present(
           BrowserProfileManagerView(environment: browser), from: self, width: 520, height: 420)
       }
-      userInterfaceLayoutDirection = context.isRightToLeft ? .rightToLeft : .leftToRight
+      applyLayoutDirection(context.layoutDirection)
       requestLayout()
     }
 
@@ -314,15 +296,11 @@ private enum BrowserSettingsMenus {
   }
 #endif
 
-/// Cross-platform download folder and confirmation controls used in both settings and the popover.
 final class DownloadSettingsControls: NativeLayoutView {
   private let folder = NativeLabel.browser(style: .callout)
   private let askLabel = NativeLabel.browser(
     "Ask where to save each download", lines: 0, style: .callout)
   private let ask = NativeToggle(id: "browser.downloads.ask")
-  #if os(macOS)
-    private let change = NativeButton.bordered("")
-  #endif
   private let stack = NativeStack(.vertical, spacing: 6)
   private var settings: BrowserDownloadSettings?
   private var locale: Locale?
@@ -332,11 +310,7 @@ final class DownloadSettingsControls: NativeLayoutView {
     ask.onChange = { [weak self] in self?.settings?.askBeforeDownload = $0 }
     let folderRow = NativeStack(.horizontal, spacing: 8, alignment: .center)
     folderRow.append(folder, share: 1)
-    #if os(macOS)
-      change.font = .preferredFont(forTextStyle: .callout)
-      change.onPress = { [weak self] in self?.chooseFolder() }
-      folderRow.append(change)
-    #endif
+    appendFolderPicker(to: folderRow)
     let askRow = NativeStack(.horizontal, spacing: 8, alignment: .center)
     askRow.append(askLabel, share: 1)
     askRow.append(ask)
@@ -352,15 +326,11 @@ final class DownloadSettingsControls: NativeLayoutView {
       let title = String(localized: "Ask where to save each download", locale: context.locale)
       askLabel.value = title
       ask.configureAccessibility(label: title)
-      #if os(macOS)
-        change.setTitle(String(localized: "Change…", locale: context.locale))
-      #endif
+      updateFolderPickerTitle(locale: context.locale)
     }
     let rtl = context.isRightToLeft
-    #if os(macOS)
-      userInterfaceLayoutDirection = rtl ? .rightToLeft : .leftToRight
-      change.isEnabled = context.isEnabled
-    #endif
+    applyLayoutDirection(context.layoutDirection)
+    setFolderPickerEnabled(context.isEnabled)
     folder.align(rtl ? .right : .left)
     askLabel.align(rtl ? .right : .left)
     folder.value = String(
@@ -370,7 +340,23 @@ final class DownloadSettingsControls: NativeLayoutView {
     invalidateMeasurement()
   }
 
+  func height(at width: CGFloat) -> CGFloat { stack.contentSizeThatFits(width: width).height }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    stack.contentSizeThatFits(width: limit.width, height: limit.height)
+  }
+
   #if os(macOS)
+    private let change = NativeButton.bordered("")
+    private func appendFolderPicker(to row: NativeStack) {
+      change.font = .preferredFont(forTextStyle: .callout)
+      change.onPress = { [weak self] in self?.chooseFolder() }
+      row.append(change)
+    }
+    private func updateFolderPickerTitle(locale: Locale) {
+      change.setTitle(String(localized: "Change…", locale: locale))
+    }
+    private func setFolderPickerEnabled(_ enabled: Bool) { change.isEnabled = enabled }
     private func chooseFolder() {
       guard let settings else { return }
       let panel = NSOpenPanel()
@@ -379,15 +365,11 @@ final class DownloadSettingsControls: NativeLayoutView {
       panel.directoryURL = settings.directory
       if panel.runModal() == .OK, let url = panel.url { settings.directory = url }
     }
+  #else
+    private func appendFolderPicker(to row: NativeStack) {}
+    private func updateFolderPickerTitle(locale: Locale) {}
+    private func setFolderPickerEnabled(_ enabled: Bool) {}
   #endif
-
-  func height(at width: CGFloat) -> CGFloat {
-    stack.contentSizeThatFits(width: width).height
-  }
-
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    stack.contentSizeThatFits(width: limit.width, height: limit.height)
-  }
 }
 
 #if os(iOS)

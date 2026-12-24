@@ -171,17 +171,15 @@ mod tests {
     #[test]
     fn issuer_parsing_and_discovery_validation() {
         let ws = format!("https://workspace.cloud.{WORKSPACE_DOMAIN}");
-        for raw in [
-            format!("{ws}/oidc"),
-            "https://accounts.cloud.databricks.com/oidc/accounts/test-account".to_owned(),
-            format!("https://accounts.{AZURE_WORKSPACE_DOMAIN}/oidc/accounts/test-account"),
-        ] {
-            let issuer = OAuthIssuer::parse(&raw).unwrap();
+        let acc = "https://accounts.cloud.databricks.com/oidc/accounts/test-account";
+        let az = format!("https://accounts.{AZURE_WORKSPACE_DOMAIN}/oidc/accounts/test-account");
+        for raw in [format!("{ws}/oidc"), acc.into(), az] {
+            let iss = OAuthIssuer::parse(&raw).unwrap();
             assert_eq!(
-                issuer.discovery_url(),
+                iss.discovery_url(),
                 format!("{raw}/.well-known/openid-configuration")
             );
-            assert_eq!(issuer.token_endpoint(), format!("{raw}/v1/token"));
+            assert_eq!(iss.token_endpoint(), format!("{raw}/v1/token"));
         }
         assert!(
             !OAuthIssuer::workspace(&Url::parse(&ws).unwrap())
@@ -192,11 +190,11 @@ mod tests {
         let host = format!("workspace.cloud.{WORKSPACE_DOMAIN}");
         for bad in [
             format!("http://{host}/oidc"),
-            "https://example.com/oidc".to_owned(),
+            "https://example.com/oidc".into(),
             format!("https://my-app.{APPS_DOMAIN}/oidc"),
             format!("https://{host}:8443/oidc"),
-            "https://accounts.cloud.databricks.com/oidc/accounts/a/b".to_owned(),
-            "https://accounts.cloud.databricks.com/x/../oidc".to_owned(),
+            "https://accounts.cloud.databricks.com/oidc/accounts/a/b".into(),
+            "https://accounts.cloud.databricks.com/x/../oidc".into(),
             format!("https://WORKSPACE.cloud.{WORKSPACE_DOMAIN}/oidc"),
         ] {
             assert_eq!(
@@ -206,20 +204,19 @@ mod tests {
             );
         }
 
-        let issuer =
-            OAuthIssuer::parse("https://accounts.cloud.databricks.com/oidc/accounts/test-account")
-                .unwrap();
-        let valid = serde_json::json!({"issuer": issuer.as_str(), "token_endpoint": issuer.token_endpoint()}).to_string();
-        assert_eq!(
-            issuer.validate_discovery(&response(200, "application/json", &valid)),
-            Ok(())
+        let iss = OAuthIssuer::parse(acc).unwrap();
+        let valid = format!(
+            r#"{{"issuer":"{}","token_endpoint":"{}"}}"#,
+            iss.as_str(),
+            iss.token_endpoint()
         );
+        let disc = |st| iss.validate_discovery(&response(st, "application/json", &valid));
+        assert_eq!(disc(200), Ok(()));
+        assert_eq!(disc(302), Err(DatabricksError::InvalidDiscovery));
+        let bad =
+            br#"{"issuer":"https://example.com/oidc","token_endpoint":"https://example.com/t"}"#;
         assert_eq!(
-            issuer.validate_discovery(&response(302, "application/json", &valid)),
-            Err(DatabricksError::InvalidDiscovery)
-        );
-        assert_eq!(
-            issuer.validate_discovery_document(br#"{"issuer":"https://example.com/oidc","token_endpoint":"https://example.com/t"}"#),
+            iss.validate_discovery_document(bad),
             Err(DatabricksError::InvalidDiscovery)
         );
     }

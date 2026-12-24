@@ -106,27 +106,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_json_type_has_a_short_name() {
-        assert_eq!(kind(&json!(null)), "null");
-        assert_eq!(kind(&json!({})), "object");
-        assert_eq!(kind(&json!(true)), "boolean");
-    }
-
-    #[test]
-    fn missing_and_null_are_absent_but_wrong_types_are_errors() {
-        let value = json!({"s": "x", "n": null, "b": true, "i": -3, "u": 4, "a": [], "o": {}});
-        let object = value.as_object().unwrap();
-        assert_eq!(opt_str(object, "s"), Ok(Some("x".into())));
-        assert_eq!(opt_str(object, "n"), Ok(None));
-        assert_eq!(opt_str(object, "missing"), Ok(None));
-        assert!(opt_str(object, "b").is_err());
-        assert_eq!(opt_bool(object, "b"), Ok(Some(true)));
-        assert!(opt_bool(object, "s").is_err());
-        assert!(opt_u64(object, "i").is_err());
-        assert_eq!(opt_u64(object, "u"), Ok(Some(4)));
-        assert!(opt_array(object, "a").unwrap().is_some());
-        assert!(opt_object(object, "o").unwrap().is_some());
-        assert!(opt_object(object, "a").is_err());
-        assert!(req_str(object, "n").is_err());
+    fn json_kind_and_typed_field_extractors() {
+        assert_eq!(
+            (kind(&json!(null)), kind(&json!({})), kind(&json!(true))),
+            ("null", "object", "boolean")
+        );
+        let v = json!({"s": "x", "n": null, "b": true, "i": -3, "u": 4, "a": [], "o": {}});
+        let o = v.as_object().unwrap();
+        assert_eq!(
+            (opt_str(o, "s"), opt_str(o, "n"), opt_str(o, "missing")),
+            (Ok(Some("x".into())), Ok(None), Ok(None))
+        );
+        assert_eq!(
+            (opt_bool(o, "b"), opt_u64(o, "u")),
+            (Ok(Some(true)), Ok(Some(4)))
+        );
+        assert!(opt_array(o, "a").unwrap().is_some() && opt_object(o, "o").unwrap().is_some());
+        assert!(opt_str(o, "b").is_err() && opt_bool(o, "s").is_err() && opt_u64(o, "i").is_err());
+        assert!(opt_object(o, "a").is_err() && req_str(o, "n").is_err());
     }
 }

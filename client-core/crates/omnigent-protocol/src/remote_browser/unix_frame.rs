@@ -171,87 +171,59 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_oversized_frame_or_close_reason_is_refused() {
-        let huge = UnixFrame::Binary(vec![0; MAX_FRAME_BYTES + 1]);
+    fn rejects_oversized_and_forbidden_frames() {
+        use UnixFrameError as E;
+
+        let over = MAX_FRAME_BYTES + 1;
         assert_eq!(
-            huge.encode(),
-            Err(UnixFrameError::TooLarge {
-                len: MAX_FRAME_BYTES + 1
-            })
+            UnixFrame::Binary(vec![0; over]).encode(),
+            Err(E::TooLarge { len: over })
         );
         let mut payload = 4404_u16.to_le_bytes().to_vec();
         payload.extend(vec![b'x'; MAX_CLOSE_REASON + 1]);
         let len = payload.len();
         assert_eq!(
             UnixFrame::from_parts(KIND_CLOSE, payload),
-            Err(UnixFrameError::BadClose { len })
+            Err(E::BadClose { len })
         );
-    }
+        let bad_close = UnixFrame::Close {
+            code: 1000,
+            reason: "x".repeat(124),
+        };
+        assert!(bad_close.encode().is_err());
 
-    fn frames() -> Vec<UnixFrame> {
-        vec![
-            UnixFrame::Text(r#"{"type":"attach"}"#.to_owned()),
-            UnixFrame::Binary(vec![1, 2, 3, 4, 5]),
-            UnixFrame::Binary(Vec::new()),
-            UnixFrame::Close {
-                code: 4404,
-                reason: "tab closed".to_owned(),
-            },
-        ]
-    }
-
-    #[test]
-    fn rejects_forbidden_frames() {
-        let mut decoder = UnixFrameDecoder::new();
-        assert_eq!(
-            decoder.push(&[0, 0, 0, 0, 9]),
-            Err(UnixFrameError::UnknownKind { kind: 9 })
-        );
-        let mut decoder = UnixFrameDecoder::new();
-        assert_eq!(
-            decoder.push(&[0xFF, 0xFF, 0xFF, 0x7F, 1]),
-            Err(UnixFrameError::TooLarge { len: 0x7FFF_FFFF })
-        );
-        let mut decoder = UnixFrameDecoder::new();
-        assert_eq!(
-            decoder.push(&[1, 0, 0, 0, 3, 0]),
-            Err(UnixFrameError::BadClose { len: 1 })
-        );
-        let mut decoder = UnixFrameDecoder::new();
-        assert_eq!(
-            decoder.push(&[1, 0, 0, 0, 1, 0xFF]),
-            Err(UnixFrameError::NotUtf8)
-        );
-        assert!(
-            UnixFrame::Close {
-                code: 1000,
-                reason: "x".repeat(124)
-            }
-            .encode()
-            .is_err()
-        );
+        for (raw, want) in [
+            (&[0, 0, 0, 0, 9][..], E::UnknownKind { kind: 9 }),
+            (
+                &[0xFF, 0xFF, 0xFF, 0x7F, 1],
+                E::TooLarge { len: 0x7FFF_FFFF },
+            ),
+            (&[1, 0, 0, 0, 3, 0], E::BadClose { len: 1 }),
+            (&[1, 0, 0, 0, 1, 0xFF], E::NotUtf8),
+        ] {
+            assert_eq!(UnixFrameDecoder::new().push(raw), Err(want));
+        }
     }
 
     proptest! {
         #[test]
         fn any_chunking_yields_the_same_frames(cuts in proptest::collection::vec(0_usize..64, 0..12)) {
-            let expected = frames();
-            let mut stream = Vec::new();
-            for frame in &expected {
-                stream.extend(frame.encode().unwrap());
+            let expected = vec![
+                UnixFrame::Text(r#"{"type":"attach"}"#.into()),
+                UnixFrame::Binary(vec![1, 2, 3, 4, 5]),
+                UnixFrame::Binary(Vec::new()),
+                UnixFrame::Close { code: 4404, reason: "tab closed".into() },
+            ];
+            let stream: Vec<u8> = expected.iter().flat_map(|f| f.encode().unwrap()).collect();
+            let mut pts: Vec<usize> = cuts.into_iter().map(|c| c % (stream.len() + 1)).collect();
+            pts.push(stream.len());
+            pts.sort_unstable();
+            let (mut dec, mut decoded, mut last) = (UnixFrameDecoder::new(), Vec::new(), 0);
+            for pt in pts {
+                decoded.extend(dec.push(&stream[last..pt]).unwrap());
+                last = pt;
             }
-            let mut points: Vec<usize> = cuts.into_iter().map(|cut| cut % (stream.len() + 1)).collect();
-            points.push(stream.len());
-            points.sort_unstable();
-            let mut decoder = UnixFrameDecoder::new();
-            let mut decoded = Vec::new();
-            let mut last = 0;
-            for point in points {
-                decoded.extend(decoder.push(&stream[last..point]).unwrap());
-                last = point;
-            }
-            prop_assert_eq!(decoded, expected);
-            prop_assert_eq!(decoder.pending(), 0);
+            prop_assert_eq!((decoded, dec.pending()), (expected, 0));
         }
     }
 }

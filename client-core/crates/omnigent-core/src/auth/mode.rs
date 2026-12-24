@@ -360,153 +360,117 @@ mod tests {
     use crate::auth::testing::{APPS_DOMAIN, AZURE_WORKSPACE_DOMAIN, WORKSPACE_DOMAIN, response};
 
     #[test]
-    fn host_classification_separates_workspace_apps_and_lookalikes() {
-        for origin in [
-            "https://databricks.com".to_owned(),
-            format!(
-                "https://DBC-123.CLOUD.{}",
-                WORKSPACE_DOMAIN.to_ascii_uppercase()
-            ),
-            format!("https://adb-123.{AZURE_WORKSPACE_DOMAIN}:8443/omnigent?o=123"),
-        ] {
-            assert_eq!(
-                ServerAuthentication::for_origin(Some(&origin)),
-                ServerAuthentication::DatabricksWorkspace,
-                "{origin}"
-            );
-        }
-        for origin in [
-            "https://databricksapps.com".to_owned(),
-            format!("https://MY-APP.AZURE.{}", APPS_DOMAIN.to_ascii_uppercase()),
-        ] {
-            assert_eq!(
-                ServerAuthentication::for_origin(Some(&origin)),
-                ServerAuthentication::DatabricksApp,
-                "{origin}"
-            );
-        }
-        for origin in [
-            "https://example.com",
-            "https://notdatabricks.com",
-            "https://databricks.com.example.org",
-            "https://databricksapps.com.example.org",
-            "https://databricks.com@example.org",
-            "not a URL",
-        ] {
-            assert_eq!(
-                ServerAuthentication::for_origin(Some(origin)),
-                ServerAuthentication::Oidc,
-                "{origin}"
-            );
-        }
-        assert!(ServerAuthentication::DatabricksApp.uses_in_web_view_auth());
-        assert!(!ServerAuthentication::DatabricksWorkspace.uses_in_web_view_auth());
-        assert!(!ServerAuthentication::Oidc.uses_in_web_view_auth());
-    }
+    fn host_classification_and_mode_resolution() {
+        use AuthenticationMode as M;
+        use ServerAuthentication as A;
 
-    #[test]
-    fn mode_resolution_and_manifest_precedence() {
+        let ws_up = WORKSPACE_DOMAIN.to_ascii_uppercase();
+        let app_up = APPS_DOMAIN.to_ascii_uppercase();
+        let az = format!("https://adb-123.{AZURE_WORKSPACE_DOMAIN}:8443/omnigent?o=123");
+        for o in [
+            "https://databricks.com".into(),
+            format!("https://DBC-123.CLOUD.{ws_up}"),
+            az,
+        ] {
+            assert_eq!(A::for_origin(Some(&o)), A::DatabricksWorkspace, "{o}");
+        }
+        let app = format!("https://MY-APP.AZURE.{app_up}");
+        for o in ["https://databricksapps.com".into(), app] {
+            assert_eq!(A::for_origin(Some(&o)), A::DatabricksApp, "{o}");
+        }
+        let oidc_hosts = "https://example.com https://notdatabricks.com \
+            https://databricks.com.example.org https://databricksapps.com.example.org \
+            https://databricks.com@example.org";
+        for o in oidc_hosts.split(' ').chain(["not a URL"]) {
+            assert_eq!(A::for_origin(Some(o)), A::Oidc, "{o}");
+        }
+        assert!(A::DatabricksApp.uses_in_web_view_auth());
+        assert!(!A::DatabricksWorkspace.uses_in_web_view_auth());
+        assert!(!A::Oidc.uses_in_web_view_auth());
+
         let hosted = ServerEndpoint::new("https://h.example.com/api").unwrap();
         let local = ServerEndpoint::new("http://127.0.0.1:6767").unwrap();
-        let org =
-            ServerEndpoint::new(&format!("https://acme.cloud.{WORKSPACE_DOMAIN}/api?o=1")).unwrap();
-        let info = |json: &str| ServerInfo::from_json(json.as_bytes()).unwrap();
-        let accounts =
-            info(r#"{"single_user":false,"accounts_enabled":true,"login_url":"/login"}"#);
-        let oidc =
+        let org_u = format!("https://acme.cloud.{WORKSPACE_DOMAIN}/api?o=1");
+        let org = ServerEndpoint::new(&org_u).unwrap();
+        let info = |s: &str| ServerInfo::from_json(s.as_bytes()).unwrap();
+        let ac = info(r#"{"single_user":false,"accounts_enabled":true,"login_url":"/login"}"#);
+        let oi =
             info(r#"{"single_user":false,"accounts_enabled":false,"login_url":"/auth/login"}"#);
-        let single = info(r#"{"single_user":true,"accounts_enabled":false}"#);
-        assert_eq!(
-            mode_from_info(&hosted, &accounts),
-            AuthenticationMode::Accounts
-        );
-        assert_eq!(mode_from_info(&hosted, &oidc), AuthenticationMode::Oidc);
-        assert_eq!(mode_from_info(&org, &oidc), AuthenticationMode::Proxy);
-        assert_eq!(
-            mode_from_info(&local, &single),
-            AuthenticationMode::LocalSingleUser
-        );
-        assert_eq!(mode_from_info(&hosted, &single), AuthenticationMode::Proxy);
-
-        let auth = |mode: AuthMode| ManifestAuth {
+        let sg = info(r#"{"single_user":true,"accounts_enabled":false}"#);
+        for (ep, i, want) in [
+            (&hosted, &ac, M::Accounts),
+            (&hosted, &oi, M::Oidc),
+            (&org, &oi, M::Proxy),
+            (&local, &sg, M::LocalSingleUser),
+            (&hosted, &sg, M::Proxy),
+        ] {
+            assert_eq!(mode_from_info(ep, i), want);
+        }
+        let auth = |mode| ManifestAuth {
             mode,
             session_cookie: None,
             native_redirect_uris: vec![],
         };
         assert_eq!(
-            resolve_mode(&hosted, Some(&auth(AuthMode::Oidc)), &single),
-            AuthenticationMode::Oidc
+            resolve_mode(&hosted, Some(&auth(AuthMode::Oidc)), &sg),
+            M::Oidc
         );
         assert_eq!(
-            resolve_mode(&local, Some(&auth(AuthMode::None)), &single),
-            AuthenticationMode::LocalSingleUser
+            resolve_mode(&local, Some(&auth(AuthMode::None)), &sg),
+            M::LocalSingleUser
         );
         assert_eq!(
-            resolve_mode(&hosted, Some(&auth(AuthMode::None)), &single),
-            AuthenticationMode::Proxy
+            resolve_mode(&hosted, Some(&auth(AuthMode::None)), &sg),
+            M::Proxy
         );
-        assert_eq!(
-            resolve_mode(
-                &hosted,
-                Some(&auth(AuthMode::Unknown {
-                    value: "saml".into()
-                })),
-                &single
-            ),
-            AuthenticationMode::Unsupported {
-                mode: "saml".into()
-            }
-        );
+        let saml = auth(AuthMode::Unknown {
+            value: "saml".into(),
+        });
+        let want = M::Unsupported {
+            mode: "saml".into(),
+        };
+        assert_eq!(resolve_mode(&hosted, Some(&saml), &sg), want);
     }
 
     #[test]
     fn info_decoding_and_json_response_policy() {
+        use HostedAuthError as E;
+
         assert!(matches!(
             ServerInfo::from_json(b"{}"),
-            Err(HostedAuthError::MalformedResponse { .. })
+            Err(E::MalformedResponse { .. })
         ));
-        assert!(
-            ServerInfo::from_json(
-                br#"{"single_user":false,"accounts_enabled":false,"login_url":5}"#
-            )
-            .is_err()
-        );
-
-        assert_eq!(
-            check_json_response(
-                &response(200, "application/json; charset=utf-8", "{}"),
-                false
+        let bad = br#"{"single_user":false,"accounts_enabled":false,"login_url":5}"#;
+        assert!(ServerInfo::from_json(bad).is_err());
+        let unauth = E::Unauthorized {
+            reason: Some("nope".into()),
+        };
+        for (st, ct, body, accept_202, want) in [
+            (200, "application/json; charset=utf-8", "{}", false, Ok(())),
+            (
+                202,
+                "application/json",
+                "{}",
+                false,
+                Err(E::HttpStatus { status: 202 }),
             ),
-            Ok(())
-        );
-        assert_eq!(
-            check_json_response(&response(202, "application/json", "{}"), false),
-            Err(HostedAuthError::HttpStatus { status: 202 })
-        );
-        assert_eq!(
-            check_json_response(&response(202, "application/json", "{}"), true),
-            Ok(())
-        );
-        assert_eq!(
-            check_json_response(&response(302, "text/html", ""), false),
-            Err(HostedAuthError::RedirectNotAllowed)
-        );
-        assert_eq!(
-            check_json_response(&response(403, "application/json", "{}"), false),
-            Err(HostedAuthError::Forbidden)
-        );
-        assert_eq!(
-            check_json_response(
-                &response(401, "application/json", r#"{"error":"nope"}"#),
-                false
+            (202, "application/json", "{}", true, Ok(())),
+            (302, "text/html", "", false, Err(E::RedirectNotAllowed)),
+            (403, "application/json", "{}", false, Err(E::Forbidden)),
+            (
+                401,
+                "application/json",
+                r#"{"error":"nope"}"#,
+                false,
+                Err(unauth),
             ),
-            Err(HostedAuthError::Unauthorized {
-                reason: Some("nope".into())
-            })
-        );
-        assert!(matches!(
-            check_json_response(&response(200, "text/html", "<html>"), false),
-            Err(HostedAuthError::MalformedResponse { .. })
-        ));
+        ] {
+            assert_eq!(
+                check_json_response(&response(st, ct, body), accept_202),
+                want
+            );
+        }
+        let html = check_json_response(&response(200, "text/html", "<html>"), false);
+        assert!(matches!(html, Err(E::MalformedResponse { .. })));
     }
 }

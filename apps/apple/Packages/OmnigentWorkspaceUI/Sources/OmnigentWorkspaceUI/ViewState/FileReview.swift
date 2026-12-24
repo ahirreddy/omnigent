@@ -5,8 +5,7 @@ public import Foundation
 nonisolated public enum FileSaveResult: Hashable, Sendable {
   /// The text was written.
   case saved
-  /// Someone else changed the file since it was read, so nothing was written. `latest` is its
-  /// text now, `nil` when it was deleted or is no longer text.
+  /// Someone else changed the file since it was read, so nothing was written.
   case conflict(latest: String?)
 }
 
@@ -124,7 +123,6 @@ nonisolated public struct FileTextSpan: Hashable, Sendable {
       firstLine: line, lastLine: line, text: String(content))
   }
 
-  /// The source range for a 1-based line, excluding its terminator.
   static func range(ofLine line: UInt64, in text: String) -> Range<String.Index>? {
     guard line > 0 else { return nil }
     let scalars = text.unicodeScalars
@@ -147,8 +145,7 @@ nonisolated public struct FileTextSpan: Hashable, Sendable {
     return firstLine == lastLine ? "line \(firstLine)" : "lines \(firstLine)-\(lastLine)"
   }
 
-  /// Text selected in an HTML file's rendered preview, stored as the web stores it: the
-  /// rendered text, with the offsets of the same text in the source.
+  /// Text selected in rendered HTML preview with its corresponding source byte offsets.
   public static func html(
     _ selected: String, range: Range<UInt64>?, in text: String, path: String
   ) -> Self {

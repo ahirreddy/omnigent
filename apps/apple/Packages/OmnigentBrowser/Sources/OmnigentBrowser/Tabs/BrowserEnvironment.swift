@@ -3,8 +3,8 @@ public import Foundation
 internal import ImageIO
 public import Observation
 public import OmnigentPlatform
-internal import os
 internal import UniformTypeIdentifiers
+internal import os
 
 #if os(macOS)
   public import AppKit
@@ -22,8 +22,7 @@ public struct BrowserTabOpenContext {
   public let requestedSize: CGSize?
 }
 
-/// Everything browser tabs share: profiles, settings, the prompt presenter, and each profile's
-/// history, bookmarks and zoom. One per app. See INTEGRATION.md.
+/// Shared browser state: profiles, settings, prompts, and per-profile data stores.
 @Observable
 public final class BrowserEnvironment {
   /// Where the browser's files live; nil keeps everything in memory (tests, previews).
@@ -42,15 +41,13 @@ public final class BrowserEnvironment {
   public let recentlyClosed: BrowserRecentlyClosedStore
   /// Chrome extensions, in editions whose engines run them; nil elsewhere.
   public let extensions: BrowserExtensionStore?
-  /// Opens a tab the browser asks for (popups, links, view source). The model is created;
-  /// insert it into the tab strip. Without a handler, page popups open in their own window.
+  /// Opens a tab the browser asks for (popups, links, view source).
   @ObservationIgnored public var onOpenTab: ((BrowserTabModel, BrowserTabOpenContext) -> Void)?
   /// Selects an open tab (the omnibox's "Switch to tab").
   @ObservationIgnored public var onSwitchToTab: ((UUID) -> Void)?
   /// Closes a tab whose page called `window.close()`. Without a handler the model just closes.
   @ObservationIgnored public var onCloseTab: ((BrowserTabModel) -> Void)?
-  /// Takes a design tool's request (Annotate, Draw) from a tab, to send to the session the tab
-  /// belongs to; throws why it can't. Without one, tabs don't offer the tools.
+  /// Sends a tab's Annotate or Draw design request to the owning session.
   @ObservationIgnored public var designRequestSender:
     ((BrowserDesignRequest, BrowserTabModel) throws(BrowserError) -> Void)?
 
@@ -61,7 +58,7 @@ public final class BrowserEnvironment {
   @ObservationIgnored private let models = NSHashTable<BrowserTabModel>.weakObjects()
   @ObservationIgnored private var terminationObserver: (any NSObjectProtocol)?
 
-  /// Creates an environment (`directory: nil` keeps profiles, history, bookmarks and zoom in memory).
+  /// Creates an environment (`directory: nil` keeps all browser data in memory).
   public init(
     directory: URL?, provider: any BrowserEngineProvider, preferences: BrowserPreferences,
     presenter: BrowserPromptPresenter = BrowserPromptPresenter(),
@@ -99,8 +96,6 @@ public final class BrowserEnvironment {
       path: "\(bundle)/Browser", directoryHint: .isDirectory)
   }
 
-  // MARK: Per-profile stores
-
   /// A profile's history.
   public func history(for profileID: UUID) -> BrowserHistoryStore {
     if let store = historyStores[profileID] { return store }
@@ -133,16 +128,12 @@ public final class BrowserEnvironment {
     profileDirectory(profileID)?.appending(path: name)
   }
 
-  // MARK: Tabs
-
   /// Every open tab model.
   public var liveTabs: [BrowserTabModel] {
     models.allObjects.filter { !$0.isClosed }
   }
 
-  /// A new tab in `profileID` (the default profile when nil) at `url` (`settings.newTabURL`
-  /// when nil). It loads when its content view first appears, in `engine` when given (an
-  /// agent's tab needs Chromium), else the preferred engine.
+  /// Creates a tab in `profileID` (or default) at `url` (or `settings.newTabURL`).
   public func makeTab(
     profileID: UUID? = nil, url: URL? = nil, engine: BrowserEngineKind? = nil
   ) -> BrowserTabModel {
@@ -153,8 +144,7 @@ public final class BrowserEnvironment {
     return model
   }
 
-  /// A tab from saved state. It shows the saved title and icon at once and rebuilds its
-  /// history when its content view first appears. A deleted profile falls back to the default.
+  /// A tab from saved state.
   public func restoreTab(_ state: BrowserTabRestoreState) -> BrowserTabModel {
     var state = state
     state.profileID = resolvedProfileID(state.profileID)
@@ -166,12 +156,9 @@ public final class BrowserEnvironment {
   }
 
   /// Restores the most recently closed tab, or nil when there is none. Insert it in the strip.
-  public func reopenClosedTab() -> BrowserTabModel? {
-    recentlyClosed.popLast().map(restoreTab)
-  }
+  public func reopenClosedTab() -> BrowserTabModel? { recentlyClosed.popLast().map(restoreTab) }
 
-  /// Opens `url` (the new-tab page when nil) in a new tab of `profileID` through `onOpenTab`,
-  /// in `engine` when given (an extension's page needs Chromium).
+  /// Opens `url` in a new tab of `profileID` via `onOpenTab`, optionally pinned to `engine`.
   @discardableResult
   public func openTab(
     url: URL?, profileID: UUID, opener: BrowserTabModel?,
@@ -217,12 +204,7 @@ public final class BrowserEnvironment {
   private func open(_ popup: BrowserPopup) {
     let opener = liveTabs.first { $0.tab === popup.opener }
     guard let onOpenTab else {
-      #if os(macOS)
-        presenter.openInWindow(popup)
-      #else
-        if let url = popup.targetURL { popup.opener.load(url) }
-        popup.tab.close()
-      #endif
+      presenter.openInWindow(popup)
       return
     }
     let profileID =
@@ -240,10 +222,7 @@ public final class BrowserEnvironment {
     return id
   }
 
-  // MARK: Data
-
-  /// Clears `types` of one profile's data changed since `since` (nil: all time). Site settings
-  /// and the downloads list are cleared for all time.
+  /// Clears `types` of one profile's data changed since `since` (nil: all time).
   public func clearBrowsingData(
     profileID: UUID, types: BrowserDataTypes, since: Date?
   ) async throws(BrowserError) {
@@ -315,15 +294,12 @@ nonisolated public struct BrowserFavicon: Hashable, Sendable {
   public let pngData: Data
 
   /// Wraps PNG data.
-  public init(pngData: Data) {
-    self.pngData = pngData
-  }
+  public init(pngData: Data) { self.pngData = pngData }
 
   /// The icon as a native image, or nil when the data does not decode.
   @MainActor public var image: NativeImage? { NativeImage(data: pngData) }
 
-  /// Decodes any ImageIO format (PNG, ICO, JPEG, GIF, WebP) and scales the largest frame to
-  /// `size` pixels square.
+  /// Decodes any ImageIO image and scales its largest frame to `size` pixels square.
   public static func normalized(_ data: Data, size: Int = 32) throws(BrowserError) -> Self {
     guard let source = CGImageSourceCreateWithData(data as CFData, nil),
       CGImageSourceGetCount(source) > 0
@@ -346,9 +322,7 @@ nonisolated public struct BrowserFavicon: Hashable, Sendable {
         data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
         space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-    else {
-      throw .snapshotFailed("The icon could not be decoded.")
-    }
+    else { throw .snapshotFailed("The icon could not be decoded.") }
     context.interpolationQuality = .high
     context.draw(image, in: CGRect(x: 0, y: 0, width: size, height: size))
     let failure = BrowserError.snapshotFailed("The icon could not be scaled.")
@@ -364,8 +338,7 @@ nonisolated public struct BrowserFavicon: Hashable, Sendable {
   }
 }
 
-/// Fetches and caches page icons. Requests carry no cookies (an ephemeral session), so loading
-/// an icon never touches any profile's storage.
+/// Fetches and caches page icons.
 public final class BrowserFaviconLoader {
   private var cache: [URL: BrowserFavicon] = [:]
   private var inFlight: [URL: Task<Result<BrowserFavicon, BrowserError>, Never>] = [:]
@@ -379,10 +352,7 @@ public final class BrowserFaviconLoader {
     session = URLSession(configuration: configuration)
   }
 
-  /// A loader fetching through `session`.
-  init(session: URLSession) {
-    self.session = session
-  }
+  init(session: URLSession) { self.session = session }
 
   /// The icon at `url`, fetched once and cached for the session.
   public func favicon(at url: URL) async throws(BrowserError) -> BrowserFavicon {

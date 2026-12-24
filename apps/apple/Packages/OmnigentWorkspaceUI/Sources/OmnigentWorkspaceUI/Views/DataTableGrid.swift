@@ -7,9 +7,7 @@ import OmnigentPlatform
 #endif
 
 #if os(macOS)
-  // MARK: - macOS Grid
 
-  /// Native columns preserve user widths and selection while matches advance or rows reorder.
   final class DataTableGrid: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
     let table = DataGridTable()
     private var data: DataTableRows?
@@ -40,8 +38,7 @@ import OmnigentPlatform
       }
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
     func show(_ rows: DataTableRows, context: NativeViewContext) {
       let previous = data
@@ -167,11 +164,7 @@ import OmnigentPlatform
       return NativeMenu.makeNSMenu(commands)
     }
   }
-#endif
-
-#if os(iOS)
-  // MARK: - iOS Grid
-
+#else
   final class DataTableGrid: UICollectionView, UICollectionViewDataSource, UICollectionViewDelegate
   {
     private let geometry = MobileDataTableLayout()
@@ -369,9 +362,6 @@ import OmnigentPlatform
     }
   }
 
-  // MARK: - iOS Layout
-
-  /// Calculates just the visible cells, in both axes. A compact table has one card per record.
   final class MobileDataTableLayout: UICollectionViewLayout {
     var compact = false
     var columnCount = 1
@@ -452,13 +442,10 @@ import OmnigentPlatform
     }
   }
 
-  // MARK: - iOS Record List
-
   private func displayText(_ cell: String) -> String {
     cell.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "\u{2014}" : cell
   }
 
-  /// A compact record shows the first field as its title and the next three as name/value pairs.
   final class DataTableSummary: UICollectionViewCell {
     private static let fieldLimit = 3
     private let title = WorkspaceLabel(style: .heading, lines: 2)

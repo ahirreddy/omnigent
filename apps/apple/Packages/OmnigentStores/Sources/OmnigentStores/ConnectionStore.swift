@@ -3,19 +3,14 @@ public import Observation
 public import OmnigentCoreFFI
 public import OmnigentServices
 
-/// Connection to one Omnigent server: discovery, sign-in, and the root of the stores fed by the
-/// core's events (session list, open conversations, notifications). Errors are kept as state.
+/// Connection to one Omnigent server.
 @Observable
 public final class ConnectionStore {
   /// Where discovery stands.
   public enum State: Equatable {
-    /// No discovery has run yet, or the store was reset.
     case idle
-    /// Discovery of `serverURL` is in flight.
     case loading(serverURL: String)
-    /// The server answered with its manifest.
     case connected(ServerDiscovery)
-    /// Discovery of `serverURL` failed; `message` is suitable for display.
     case failed(serverURL: String, message: String)
 
     /// The server URL being or last discovered, `nil` while idle.
@@ -52,21 +47,17 @@ public final class ConnectionStore {
   public internal(set) var issues: [CoreIssue] = []
   /// A browser-ticket sign-in waiting for approval.
   public internal(set) var browserLogin: BrowserLoginInfo?
-  /// The server whose saved sessions show because it could not be reached; `nil` when online
-  /// or when nothing was saved. See ``isOffline``.
+  /// The server whose saved sessions show because it could not be reached.
   public internal(set) var offlineServerURL: String?
-  /// The server whose saved sessions show while the app connects to it, until its own list
-  /// replaces them; `nil` otherwise. See ``isShowingSavedList``.
+  /// The server whose saved sessions show while the app connects to it.
   public internal(set) var savedListServerURL: String?
   /// The owner reported by the displayed saved list. Older caches may omit it.
   public internal(set) var savedListViewerID: String?
-  /// Verified owner when the same saved list continues offline.
   var offlineListAccountID: String?
   /// Bumped when the server's host inventory changes.
   public internal(set) var hostsRevision = 0
   /// Bumped when the server's project list changes.
   public internal(set) var projectsRevision = 0
-  /// File changes that reached each open session's workspace; read with `fileChanges(in:)`.
   @ObservationIgnored var fileChangeCounts: [String: Int] = [:]
   /// Bumped when the bearer was renewed in place (no reconnect).
   public internal(set) var credentialRotations = 0
@@ -76,8 +67,7 @@ public final class ConnectionStore {
   public internal(set) var databricksChallenge: DatabricksChallenge?
   /// Update frame types this client did not know, newest last.
   public internal(set) var unknownUpdates: [String] = []
-  /// Muted sessions with activity the user has not seen (`mutedUnseenChanged`): they show no
-  /// unread, but their menus offer Mark as read.
+  /// Muted sessions with activity the user has not seen (`mutedUnseenChanged`).
   public internal(set) var mutedUnseenIDs: Set<String> = []
   /// Events applied so far.
   public internal(set) var eventsApplied = 0
@@ -96,7 +86,6 @@ public final class ConnectionStore {
   public internal(set) var terminalStores: [String: SessionTerminalsStore] = [:]
   /// The Tasks tab's journals of open sessions, by session id.
   public internal(set) var tasksStores: [String: SessionTasksStore] = [:]
-  /// Invalidates capability reads when credentials, the connection or the offered pages refresh.
   @ObservationIgnored var panelFeatureRevision: UInt64 = 0
   /// The new-session form, once created.
   public internal(set) var creationStore: CreationStore?
@@ -109,28 +98,21 @@ public final class ConnectionStore {
   /// The server's extensions; `nil` when the core did not start.
   public let extensions: ExtensionsStore?
   /// Keeps composer drafts across launches; `nil` keeps them in memory only.
-  public var draftArchive: ComposerDraftArchive? {
-    didSet { markSavedDrafts() }
-  }
+  public var draftArchive: ComposerDraftArchive? { didSet { markSavedDrafts() } }
 
   /// The core, or `nil` when it could not start (see ``issues``).
   public let core: ClientCore?
   @ObservationIgnored var uploadHTTP: (any HttpTransport)?
   let relay = CoreEventRelay()
-  /// Callers of ``eventsSentSoFarApplied()``, each with the count of events it waits for.
   var eventWaiters: [(target: Int, resume: CheckedContinuation<Void, Never>)] = []
   private var pump: Task<Void, Never>?
   private var preferenceWatch: Task<Void, Never>?
-  /// The offered pages' read and its retries, while they run.
   @ObservationIgnored var offeredPagesReload: Task<Void, Never>?
-  /// The issue a failed read of the offered pages recorded, until a read succeeds.
   @ObservationIgnored var offeredPagesIssueID: Int?
-  /// How long to wait before reading the offered pages again after `failures` failed reads.
   @ObservationIgnored var offeredPagesRetryDelay: (Int) -> Duration = ConnectionStore
     .offeredPagesBackoff
   private var attempt = 0
   private var nextIssueID = 0
-  /// Who connected last; open conversations belong to them.
   private var signedInUserID: String?
 
   /// Creates a store over an existing core and starts applying its events.
@@ -194,11 +176,8 @@ public final class ConnectionStore {
   }
 
   /// Runs discovery against `serverURL` and publishes the outcome in ``state``.
-  ///
-  /// A newer call supersedes an in-flight one: the older outcome is dropped because the user has
-  /// already asked for a different server.
   public func discover(serverURL: String) async {
-    let trimmed = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmed = serverURL.trimmed
     attempt += 1
     let current = attempt
     state = .loading(serverURL: trimmed)
@@ -217,9 +196,6 @@ public final class ConnectionStore {
   }
 
   /// Signs in with a username and password (accounts mode).
-  ///
-  /// The returned server is the outcome: ``phase`` follows through the core's events, which can
-  /// arrive after this returns, so it may still read `signingIn` here.
   public func signIn(username: String, password: String) async -> ConnectedServer? {
     await connectionCall { try await $0.signInWithPassword(username: username, password: password) }
   }
@@ -251,21 +227,19 @@ public final class ConnectionStore {
     }
   }
 
-  private func connectionCall<Value>(_ body: (ClientCore) async throws -> Value) async -> Value? {
+  private func connectionCall<Value>(
+    scope: ErrorScope = .connection, _ body: (ClientCore) async throws -> Value
+  ) async -> Value? {
     guard let core else { return nil }
-    do {
-      return try await body(core)
-    } catch {
-      record(scope: .connection, coreError(error))
+    do { return try await body(core) } catch {
+      record(scope: scope, coreError(error))
       return nil
     }
   }
 
   private func syncConnectionCall<Value>(_ body: (ClientCore) throws -> Value) -> Value? {
     guard let core else { return nil }
-    do {
-      return try body(core)
-    } catch {
+    do { return try body(core) } catch {
       record(scope: .connection, coreError(error))
       return nil
     }
@@ -342,9 +316,6 @@ public final class ConnectionStore {
     core?.closeSession(sessionId: sessionID)
   }
 
-}
-
-extension ConnectionStore {
   private func startPump() {
     let relay = relay
     pump = Task { [weak self] in
@@ -355,7 +326,6 @@ extension ConnectionStore {
     }
   }
 
-  /// Records a failure in ``issues``.
   @discardableResult
   func record(scope: ErrorScope, _ error: CoreError) -> Int {
     nextIssueID += 1
@@ -363,9 +333,7 @@ extension ConnectionStore {
     if issues.count > 50 { issues.removeFirst(issues.count - 50) }
     return nextIssueID
   }
-}
 
-extension ConnectionStore {
   // MARK: - Stores
 
   /// The session the user is looking at, for notifications and the badge.
@@ -373,19 +341,12 @@ extension ConnectionStore {
     core?.setView(activeSessionId: sessionID, windowFocused: focused)
   }
 
-  /// Marks `sessionID` seen, as opening it does, for a session read somewhere other than its
-  /// open view (for example from a notification). ``setView(sessionID:focused:)`` already marks
-  /// the viewed session. A failure is recorded in ``issues``; the mark stays on this device.
+  /// Marks `sessionID` seen, as opening it does.
   @discardableResult
   public func markSeen(_ sessionID: String) async -> Bool {
-    guard let core else { return false }
-    do {
-      try await core.markSessionSeen(sessionId: sessionID)
-      return true
-    } catch {
-      record(scope: .session(sessionId: sessionID), coreError(error))
-      return false
-    }
+    await connectionCall(scope: .session(sessionId: sessionID)) {
+      try await $0.markSessionSeen(sessionId: sessionID)
+    } != nil
   }
 
   /// The store of `sessionID`, opening the conversation (stream and history) on first use.
@@ -407,10 +368,7 @@ extension ConnectionStore {
     if sharedOnlyIDs.remove(sessionID) != nil { closeConversation(sessionID) }
   }
 
-  /// Starts a Databricks workspace sign-in. With a loopback client, pass the port the local
-  /// listener bound and open ``databricksChallenge``'s `authorizeUrl` in the system browser;
-  /// otherwise present it in the sign-in sheet, intercepting the HTTPS callback at its callback
-  /// host and path.
+  /// Starts a Databricks workspace sign-in.
   @discardableResult
   public func beginDatabricksSignIn(loopbackPort: UInt16? = nil) -> DatabricksChallenge? {
     syncConnectionCall { core in
@@ -462,9 +420,7 @@ extension ConnectionStore {
   }
 
   /// A store for this server's settings in the Settings window.
-  public func serverSettings() -> ServerSettingsStore? {
-    core.map { ServerSettingsStore(core: $0) }
-  }
+  public func serverSettings() -> ServerSettingsStore? { core.map(ServerSettingsStore.init) }
 
   /// The workspace (files, search, changes, diffs) of `sessionID`, created on first use.
   public func workspace(_ sessionID: String, environmentID: String = "default") -> WorkspaceStore? {
@@ -490,8 +446,7 @@ extension ConnectionStore {
     return store
   }
 
-  /// The terminal list of `sessionID`, created on first use. It is kept current while the
-  /// session is open (see ``conversation(_:)``).
+  /// The terminal list of `sessionID`, created on first use.
   public func terminals(_ sessionID: String) -> SessionTerminalsStore? {
     if let existing = terminalStores[sessionID] { return existing }
     guard let core else { return nil }
@@ -501,12 +456,9 @@ extension ConnectionStore {
   }
 
   /// Reloads the session list.
-  public func refreshSessions() {
-    core?.refreshSessions()
-  }
+  public func refreshSessions() { core?.refreshSessions() }
 
-  /// The app returned to the foreground or the Mac woke: streams reopen and reconcile, and the
-  /// offered pages are read again.
+  /// The app returned to the foreground or the Mac woke.
   public func foreground() {
     core?.foreground()
     reloadOfferedPages()
@@ -514,8 +466,7 @@ extension ConnectionStore {
 
   // MARK: - Accounts
 
-  /// Creates an accounts-mode account and signs in with it: the server's first administrator
-  /// when `invite` is `nil`, otherwise an invited user.
+  /// Creates an accounts-mode account and signs in with it.
   public func createAccount(invite: String?, username: String, password: String) async
     -> ConnectedServer?
   {
@@ -528,8 +479,6 @@ extension ConnectionStore {
     }
   }
 
-  /// Drops what belongs to the account that was signed in, so the next one never sees it. The
-  /// core keeps open sessions for its next connect, so each is closed there too.
   private func forgetAccount() {
     sessionList.clear()
     sharedConversationIDs.removeAll()
@@ -547,54 +496,34 @@ extension ConnectionStore {
     signedInUserID = nil
   }
 
-  /// Records who connected. A different user than the last one starts with nothing of theirs.
   func accountConnected(_ userID: String) {
     if let signedInUserID, signedInUserID != userID { forgetAccount() }
     signedInUserID = userID
   }
-}
 
-// MARK: - Drafts
+  // MARK: - Drafts
 
-/// Device preferences the core applies to its requests, under the web's local-storage keys.
-public enum SessionPreferences {
-  /// "Automatically name new sessions" (on by default): the server titles a new session in the
-  /// background after its first message.
-  public static let backgroundTitlesKey = "omnigent:background-session-titles"
-
-  /// The stored value of ``backgroundTitlesKey``.
-  public static func backgroundTitles(in defaults: UserDefaults = .standard) -> Bool {
-    defaults.object(forKey: backgroundTitlesKey) as? Bool ?? true
-  }
-}
-
-/// Drafts kept across launches, and the device preferences the core needs.
-extension ConnectionStore {
-  /// Keeps the original receipt handler when the user closes a tab during a send.
   private func preservePendingComposer(_ sessionID: String) {
-    if let composer = conversations[sessionID]?.composer, composer.needsSendReceipt {
-      pendingComposers[sessionID] = composer
-      composer.sendFinished = { [weak self, weak composer] in
-        guard let self, let composer, !composer.needsSendReceipt,
-          pendingComposers[sessionID] === composer
-        else { return }
-        pendingComposers.removeValue(forKey: sessionID)
-      }
+    guard let composer = conversations[sessionID]?.composer, composer.needsSendReceipt else {
+      return
+    }
+    pendingComposers[sessionID] = composer
+    composer.sendFinished = { [weak self, weak composer] in
+      guard let self, let composer, !composer.needsSendReceipt,
+        pendingComposers[sessionID] === composer
+      else { return }
+      pendingComposers.removeValue(forKey: sessionID)
     }
   }
 
-  /// Marks the sessions with a saved draft in the sidebar, for this account.
   func markSavedDrafts() {
     guard let archive = draftArchive, let account = connectedServer?.accountId else { return }
     if let failure = archive.lastError {
       record(scope: .connection, .InvalidState(message: failure))
     }
-    for sessionID in archive.sessions(account: account) {
-      sessionList.setDraft(sessionID, true)
-    }
+    for sessionID in archive.sessions(account: account) { sessionList.setDraft(sessionID, true) }
   }
 
-  /// Restores `store`'s saved draft into an empty composer and keeps its later changes.
   private func keepDraft(of store: ConversationStore) {
     let sessionID = store.sessionID
     store.composer.draftStored = { [weak self] draft in
@@ -608,25 +537,19 @@ extension ConnectionStore {
       let saved = draftArchive?.draft(account: account, session: sessionID)
     else { return }
     do {
-      // Other text the core already holds is newer than the file; the saved draft flattened
-      // (a session reopened in this launch) gets its quote blocks back.
       let current = try core.composerText(sessionId: sessionID)
-      if current.isEmpty || current == saved.message {
-        store.composer.restore(saved)
-      }
+      if current.isEmpty || current == saved.message { store.composer.restore(saved) }
     } catch {
       record(scope: .session(sessionId: sessionID), coreError(error))
     }
   }
 
-  /// Applies the automatic-titles preference to `core` now and whenever it changes.
   static func watchBackgroundTitles(_ core: ClientCore) -> Task<Void, Never> {
-    watchBackgroundTitles(in: .standard) { [weak core] enabled in
-      core?.setBackgroundSessionTitles(enabled: enabled)
+    watchBackgroundTitles(in: .standard) { [weak core] in
+      core?.setBackgroundSessionTitles(enabled: $0)
     }
   }
 
-  /// Hands `apply` the automatic-titles preference in `defaults` now and whenever it changes.
   static func watchBackgroundTitles(
     in defaults: UserDefaults, apply: @escaping @MainActor (Bool) -> Void
   ) -> Task<Void, Never> {
@@ -643,13 +566,9 @@ extension ConnectionStore {
       }
     }
   }
-}
 
-extension ConnectionStore {
   // MARK: - Status
 
-  // Where discovery and sign-in stand, read from ``ConnectionStore/state`` and
-  // ``ConnectionStore/phase``.
   /// Whether discovery is in flight.
   public var isLoading: Bool { if case .loading = state { true } else { false } }
 
@@ -657,36 +576,46 @@ extension ConnectionStore {
   public var isConnected: Bool { discovery != nil }
 
   /// Whether the core is connected and signed in.
-  public var isSignedIn: Bool {
-    if case .connected = phase { return true }
-    return false
-  }
+  public var isSignedIn: Bool { connectedServer != nil }
 
   /// The server the core is connected to.
   public var connectedServer: ConnectedServer? {
-    if case .connected(let server) = phase { return server }
-    return nil
+    if case .connected(let server) = phase { server } else { nil }
   }
 
   /// The discovered server, when connected.
   public var discovery: ServerDiscovery? {
-    if case .connected(let discovery) = state { return discovery }
-    return nil
+    if case .connected(let discovery) = state { discovery } else { nil }
   }
 
   /// The failure message, when discovery failed.
   public var errorMessage: String? {
-    if case .failed(_, let message) = state { return message }
-    return nil
+    if case .failed(_, let message) = state { message } else { nil }
+  }
+
+  /// Turns the admin view on or off for this server and connects again with it.
+  public func setAdminView(_ enabled: Bool) async {
+    guard let server = connectedServer else { return }
+    AdminViewPreference.set(enabled, for: server.baseUrl)
+    await connect(serverURL: server.baseUrl, expectedUserID: server.userId)
+  }
+}
+
+/// Device preferences the core applies to its requests, under the web's local-storage keys.
+public enum SessionPreferences {
+  /// "Automatically name new sessions".
+  public static let backgroundTitlesKey = "omnigent:background-session-titles"
+
+  /// The stored value of ``backgroundTitlesKey``.
+  public static func backgroundTitles(in defaults: UserDefaults = .standard) -> Bool {
+    defaults.object(forKey: backgroundTitlesKey) as? Bool ?? true
   }
 }
 
 // MARK: - AdminViewPreference
 
-/// Whether an admin uses the admin view on a server, as the web keeps it in the
-/// `omnigent_admin_view` cookie: per origin, on unless turned off.
+/// Whether an admin uses the admin view on a server.
 public enum AdminViewPreference {
-  /// The key for `serverURL`'s origin; `nil` for a URL without a host.
   static func key(for serverURL: String) -> String? {
     guard let components = URLComponents(string: serverURL), let host = components.host,
       !host.isEmpty
@@ -698,8 +627,7 @@ public enum AdminViewPreference {
 
   /// Whether the admin view is on for `serverURL`: on unless the admin turned it off there.
   public static func isOn(for serverURL: String, defaults: UserDefaults = .standard) -> Bool {
-    guard let key = key(for: serverURL) else { return true }
-    return !defaults.bool(forKey: key)
+    key(for: serverURL).map { !defaults.bool(forKey: $0) } ?? true
   }
 
   /// Keeps the admin view on or off for `serverURL`'s origin.
@@ -707,28 +635,13 @@ public enum AdminViewPreference {
     _ enabled: Bool, for serverURL: String, defaults: UserDefaults = .standard
   ) {
     guard let key = key(for: serverURL) else { return }
-    if enabled {
-      defaults.removeObject(forKey: key)
-    } else {
-      defaults.set(true, forKey: key)
-    }
-  }
-}
-
-extension ConnectionStore {
-  /// Turns the admin view on or off for this server and connects again with it, as the web
-  /// reloads after setting its cookie: every request, stream and socket then carries it.
-  public func setAdminView(_ enabled: Bool) async {
-    guard let server = connectedServer else { return }
-    AdminViewPreference.set(enabled, for: server.baseUrl)
-    await connect(serverURL: server.baseUrl, expectedUserID: server.userId)
+    if enabled { defaults.removeObject(forKey: key) } else { defaults.set(true, forKey: key) }
   }
 }
 
 // MARK: - PreviewData
 
-/// Previews and the offline sample use the core's demo server. It supplies sample sessions
-/// and streams replies on a timer without making network requests.
+/// Previews and the offline sample use the core's demo server.
 public enum PreviewData {
   /// The address the offline sample server answers on; the demo connects to it on launch.
   public static let demoServerURL = "http://127.0.0.1:6767"
@@ -744,16 +657,5 @@ public enum PreviewData {
     await store.connect(serverURL: demoServerURL)
     if let issue = store.issues.last { throw issue.error }
     return store
-  }
-}
-
-// MARK: - SleepUnlessCancelled
-
-/// Waits for `duration`, or returns early when the task is cancelled, the only way the sleep fails.
-func sleepUnlessCancelled(for duration: Duration) async {
-  do {
-    try await Task.sleep(for: duration)
-  } catch {
-    assert(error is CancellationError, "Task.sleep threw an unexpected error: \(error)")
   }
 }

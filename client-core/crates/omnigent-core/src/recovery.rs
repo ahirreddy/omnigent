@@ -49,8 +49,9 @@ mod tests {
     use super::*;
     use crate::reducer::DetailSection;
 
-    fn error(code: &str) -> Activity {
-        Activity {
+    #[test]
+    fn codes_map_to_continue_resume_or_nothing() {
+        let err = |code: &str| Activity {
             kind: ActivityKind::Error,
             title: "Response error".into(),
             summary: String::new(),
@@ -61,21 +62,17 @@ mod tests {
                 text: code.into(),
                 is_code: true,
             }],
-        }
-    }
-
-    #[test]
-    fn codes_map_to_continue_resume_or_nothing() {
+        };
         assert_eq!(
-            error("rate_limit_exceeded").recovery(),
+            err("rate_limit_exceeded").recovery(),
             Some(FailureRecovery::Continue)
         );
         assert_eq!(
-            error("runner_process_crash").recovery(),
+            err("runner_process_crash").recovery(),
             Some(FailureRecovery::Resume)
         );
-        assert_eq!(error("budget_exhausted").recovery(), None);
-        let mut tool = error("rate_limit_exceeded");
+        assert_eq!(err("budget_exhausted").recovery(), None);
+        let mut tool = err("rate_limit_exceeded");
         tool.kind = ActivityKind::ToolResult;
         assert_eq!(tool.recovery(), None);
     }

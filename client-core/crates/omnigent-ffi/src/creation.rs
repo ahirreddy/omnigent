@@ -1,8 +1,6 @@
-//! Session creation.
-//!
-//! The host and agent catalog, the workspace picker, the host's model preview, and
-//! `POST /v1/sessions` with an optional first message. The rules are `omnigent_core::creation`'s;
-//! the REST calls are the core client's.
+//! Session creation, nested agents, managed sandboxes, and session forking.
+
+use std::sync::Arc;
 
 use omnigent_core::create as core_create;
 use omnigent_core::creation as core;
@@ -10,201 +8,168 @@ pub use omnigent_core::creation::{
     AgentPickerSection, CreationGit, CreationSelection, CreationWorkspace, HostDirectoryListing,
     HostEntry, HostWorktree,
 };
+use omnigent_core::fork as fork_core;
+pub use omnigent_core::fork::{ForkHost, ForkStart};
+use omnigent_core::nested_creation as nested_core;
+pub use omnigent_core::nested_creation::{NestedHostChoices, NestedRequest};
+use omnigent_core::sandbox as sandbox_core;
+pub use omnigent_core::sandbox::{
+    GithubRepo, GithubRepoList, SandboxModelStatus, SandboxProfile, SandboxProfilePage,
+    SandboxRepo, SandboxRepoField, SandboxRepoProblem,
+};
+pub use omnigent_core::sandbox_state::{
+    LaunchStage as SandboxLaunchStage, SandboxLaunch, SandboxOperation, SandboxOperationOutcome,
+    SandboxOperationState, SandboxPhase, SandboxProfileName, SandboxSignals, SandboxState,
+};
+use omnigent_core::sessions::SessionSummary as CoreSummary;
 
 use crate::client::{ClientCore, MessageSent};
 use crate::configuration::{
-    ApprovalModeMenu, HarnessStatus, ModelChoice, harness_map, harness_statuses,
+    ApprovalModeMenu, HarnessReadiness, HarnessStatus, ModelChoice, SessionConfiguration,
+    harness_map, harness_statuses, launch_approval_mode_menu,
 };
 use crate::engine::Msg;
 use crate::errors::CoreError;
-use crate::macros::{bidi_struct_from, map_struct, map_vec, session_methods};
-use crate::sessions::SessionSummary;
+use crate::macros::{
+    bidi_struct_from, export_fns, ffi_records, map_struct, map_vec, session_methods, struct_from,
+};
+use crate::sessions::{SessionSummary, SiblingSessionDestinations};
 
-/// One `GET /v1/hosts` row.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct CreationHost {
-    /// Host id.
-    pub host_id: String,
-    /// Display name.
-    pub name: String,
-    /// `online`, `offline`, ...
-    pub status: String,
-    /// Set for managed sandbox hosts, which this client cannot create sessions on.
-    pub sandbox_provider: Option<String>,
-    /// Per-harness readiness, when reported.
-    pub configured_harnesses: Option<Vec<HarnessStatus>>,
-    /// Online and not a managed sandbox.
-    #[uniffi(default)]
-    pub is_available: bool,
+ffi_records! {
+    /// One `GET /v1/hosts` row.
+    pub struct CreationHost {
+        host_id: String, name: String, status: String, sandbox_provider: Option<String>,
+        configured_harnesses: Option<Vec<HarnessStatus>>,
+        #[uniffi(default)] is_available: bool,
+    }
+    /// One `GET /v1/agents` row.
+    pub struct CreationAgent {
+        id: String, name: String, harness: Option<String>, description: Option<String>,
+        #[uniffi(default)] harness_id: String,
+        #[uniffi(default)] harness_label: String,
+        #[uniffi(default)] supports_creation: bool,
+        #[uniffi(default)] supports_model_preview: bool,
+        #[uniffi(default)] builtin: Option<bool>,
+        #[uniffi(default)] mine: bool,
+        #[uniffi(default)] changed_at: Option<u64>,
+        picker_section: AgentPickerSection,
+        #[uniffi(default)] is_primary_harness: bool,
+        #[uniffi(default)] picker_rank: u32,
+    }
+    /// Hosts, agents, and capabilities available for session creation.
+    pub struct CreationCatalog {
+        hosts: Vec<CreationHost>, agents: Vec<CreationAgent>,
+        #[uniffi(default)] agent_install: bool,
+        #[uniffi(default)] managed_sandboxes: bool,
+        #[uniffi(default)] sandbox_providers: Vec<String>,
+        #[uniffi(default)] codex_plan_at_launch: bool,
+        #[uniffi(default)] default_sandbox_provider: Option<String>,
+        #[uniffi(default)] move_to_managed_sandbox: bool,
+        #[uniffi(default)] session_move_providers: Vec<String>,
+        #[uniffi(default)] multi_repo_providers: Vec<String>,
+        #[uniffi(default)] model_preview_providers: Vec<String>,
+        #[uniffi(default)] default_model_providers: Vec<String>,
+        #[uniffi(default)] sandbox_profiles: bool,
+        #[uniffi(default)] mints_sandbox_host_id: bool,
+        #[uniffi(default)] github_connection: bool,
+        #[uniffi(default)] fork_workspaces: bool,
+        #[uniffi(default)] custom_agents_settings: bool,
+        #[uniffi(default)] agent_detail: bool,
+        #[uniffi(default)] smart_routing: bool,
+        #[uniffi(default)] sibling_sessions: bool,
+        #[uniffi(default)] sibling_session_destinations: Option<SiblingSessionDestinations>,
+        #[uniffi(default)] mcp_registry: bool,
+        #[uniffi(default)] automation_sandbox_notice: Option<String>,
+        #[uniffi(default)] default_agent_name: Option<String>,
+        #[uniffi(default)] restrict_to_agent_names: Vec<String>,
+    }
+    /// Target configuration for a newly provisioned sandbox.
+    [Clone, Default, PartialEq, Eq, Hash]
+    pub struct SandboxTarget {
+        provider: Option<String>, profile: Option<SandboxProfile>, workspaces: Vec<String>,
+    }
+    /// Acknowledgement from `POST /v1/sessions`.
+    [Clone, PartialEq, Eq]
+    pub struct CreationReceipt { session_id: String, summary: Option<SessionSummary> }
+    /// A created session and its first message outcome.
+    [Clone, PartialEq, Eq]
+    pub struct CreatedSession { receipt: CreationReceipt, first_message: FirstMessage }
+    /// Host-reported readiness notice for a defaults picker row.
+    [Clone, PartialEq, Eq]
+    pub struct HarnessPickerNotice { label: String, blocks_selection: bool }
+    /// Previewed models for a new sandbox harness.
+    pub struct SandboxModelPreview {
+        models: Vec<ModelChoice>, configured: bool, status: SandboxModelStatus, error: Option<String>,
+    }
+    /// Note on a repository branch during sandbox fork preparation.
+    pub struct SandboxRepoNote { url: String, note: String }
+    /// Starting repositories and profile for a sandbox fork.
+    pub struct ForkSandboxDefaults {
+        repos: Vec<SandboxRepo>, notes: Vec<SandboxRepoNote>,
+        profile: Option<SandboxProfile>, branch_check_error: Option<String>,
+    }
+    /// A sandbox entry in the host picker menu.
+    pub struct SandboxProviderOption {
+        provider: Option<String>, label: String, max_repos: u32,
+    }
+    /// Sandbox parameters for forking onto a new managed sandbox.
+    pub struct ForkSandbox {
+        provider: Option<String>, workspaces: Option<Vec<String>>,
+        #[uniffi(default)] profile: Option<SandboxProfile>,
+    }
+    /// Parameters for forking a session.
+    pub struct ForkRequest {
+        source_id: String, up_to_response_id: Option<String>, agent_id: Option<String>,
+        title: Option<String>, start: Option<ForkStart>,
+        #[uniffi(default)] sandbox: Option<ForkSandbox>,
+        #[uniffi(default)] model: Option<String>,
+        #[uniffi(default)] reasoning_effort: Option<String>,
+        #[uniffi(default)] approval_mode: Option<String>,
+        #[uniffi(default)] agent: Option<CreationAgent>,
+    }
+    /// A created fork and its runner launch outcome.
+    [Clone, PartialEq, Eq]
+    pub struct ForkedSession { receipt: CreationReceipt, launch: RunnerLaunch }
+    /// Preselected choices for the fork sheet.
+    pub struct ForkPlan {
+        agents: Vec<CreationAgent>, agent_id: String, directory: String,
+        host_id: Option<String>, start_unavailable_reason: Option<String>,
+        #[uniffi(default)] hosts: Vec<ForkHost>,
+        #[uniffi(default)] offers_sandbox: bool,
+        #[uniffi(default)] is_coding: bool,
+        #[uniffi(default)] source_sandbox_provider: Option<String>,
+    }
+    /// Model and reasoning choices for a fork's destination.
+    [Clone, PartialEq, Eq]
+    pub struct ForkModelCatalog {
+        models: Vec<ModelChoice>, selected_model: Option<String>, selected_effort: Option<String>,
+        default_efforts: Vec<String>, notice: Option<String>, blocked_reason: Option<String>,
+    }
 }
 
-/// One `GET /v1/agents` row.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct CreationAgent {
-    /// Durable agent id.
-    pub id: String,
-    /// Display name.
-    pub name: String,
-    /// Harness as sent (aliases included).
-    pub harness: Option<String>,
-    /// Description.
-    pub description: Option<String>,
-    /// The canonical harness id.
-    #[uniffi(default)]
-    pub harness_id: String,
-    /// The harness display label.
-    #[uniffi(default)]
-    pub harness_label: String,
-    /// This app can create a session for the agent's harness.
-    #[uniffi(default)]
-    pub supports_creation: bool,
-    /// The host can preview models for the agent's harness.
-    #[uniffi(default)]
-    pub supports_model_preview: bool,
-    /// The server's `builtin` flag; `None` from servers that predate it.
-    #[uniffi(default)]
-    pub builtin: Option<bool>,
-    /// One of the caller's own agents.
-    #[uniffi(default)]
-    pub mine: bool,
-    /// Last change, in seconds since 1970.
-    #[uniffi(default)]
-    pub changed_at: Option<u64>,
-    /// Where the new-session picker lists it.
-    pub picker_section: AgentPickerSection,
-    /// A harness listed inline rather than under "Other…".
-    #[uniffi(default)]
-    pub is_primary_harness: bool,
-    /// The order within its section, lowest first.
-    #[uniffi(default)]
-    pub picker_rank: u32,
-}
-
-/// The hosts and agents a session can be created with.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct CreationCatalog {
-    /// Hosts, de-duplicated by id.
-    pub hosts: Vec<CreationHost>,
-    /// Agents, de-duplicated by id: the server's catalog, then the caller's own.
-    pub agents: Vec<CreationAgent>,
-    /// `/v1/info.agent_install`: the caller's own agents are listed.
-    #[uniffi(default)]
-    pub agent_install: bool,
-    /// `/v1/info.managed_sandboxes_enabled`: sessions can start on a new sandbox.
-    #[uniffi(default)]
-    pub managed_sandboxes: bool,
-    /// `/v1/info.sandbox_providers`, the default first.
-    #[uniffi(default)]
-    pub sandbox_providers: Vec<String>,
-    /// `/v1/info.features.codex_plan_at_launch`: a Codex session can start in Plan mode.
-    #[uniffi(default)]
-    pub codex_plan_at_launch: bool,
-    /// `/v1/info.sandbox_provider`: the default sandbox provider.
-    #[uniffi(default)]
-    pub default_sandbox_provider: Option<String>,
-    /// `/v1/info.move_to_managed_sandbox`: a session on a host can move into a new sandbox.
-    #[uniffi(default)]
-    pub move_to_managed_sandbox: bool,
-    /// Providers that take a session moved in (`accepts_session_move`).
-    #[uniffi(default)]
-    pub session_move_providers: Vec<String>,
-    /// Providers that clone several repositories.
-    #[uniffi(default)]
-    pub multi_repo_providers: Vec<String>,
-    /// Providers whose sandboxes preview a model catalog.
-    #[uniffi(default)]
-    pub model_preview_providers: Vec<String>,
-    /// Providers whose catalog is the gateway's default list: any harness takes a model there,
-    /// with the model's own efforts.
-    #[uniffi(default)]
-    pub default_model_providers: Vec<String>,
-    /// `features.sandbox_profiles`.
-    #[uniffi(default)]
-    pub sandbox_profiles: bool,
-    /// `request_managed_sandbox_host_id`.
-    #[uniffi(default)]
-    pub mints_sandbox_host_id: bool,
-    /// GitHub is an enabled connection: the repository picker lists the caller's repos.
-    #[uniffi(default)]
-    pub github_connection: bool,
-    /// `session_fork_workspaces`.
-    #[uniffi(default)]
-    pub fork_workspaces: bool,
-    /// Settings lists and edits custom agents (`agent_install`).
-    #[uniffi(default)]
-    pub custom_agents_settings: bool,
-    /// `agent_detail`: an agent's configuration can be read.
-    #[uniffi(default)]
-    pub agent_detail: bool,
-    /// `smart_routing_enabled` with a router for native Claude Code and Codex panes.
-    #[uniffi(default)]
-    pub smart_routing: bool,
-    /// `sibling_sessions`: the caller can add nested agents (anything but `true` is off).
-    #[uniffi(default)]
-    pub sibling_sessions: bool,
-    /// `sibling_session_destinations`: where a nested agent may start. The core always sets it;
-    /// `nil` (a record built without it) reads as `.anyHost`, as a server that omits it means.
-    #[uniffi(default)]
-    pub sibling_session_destinations: Option<crate::sessions::SiblingSessionDestinations>,
-    /// `enabled_connections` has `mcp`: a session can start with server-configured MCP
-    /// services.
-    #[uniffi(default)]
-    pub mcp_registry: bool,
-    /// What an automation running in the default provider's sandboxes should know.
-    #[uniffi(default)]
-    pub automation_sandbox_notice: Option<String>,
-    /// `picker.default_agent_name`: the agent a new session starts with when none was picked.
-    #[uniffi(default)]
-    pub default_agent_name: Option<String>,
-    /// `picker.restrict_to_agent_names`: the only agents offered; the core already left the
-    /// rest out of `agents`.
-    #[uniffi(default)]
-    pub restrict_to_agent_names: Vec<String>,
-}
-
-/// A new sandbox for a session.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct SandboxTarget {
-    /// The provider; `None` takes the server's default.
-    pub provider: Option<String>,
-    /// The profile to launch with.
-    pub profile: Option<crate::sandbox::SandboxProfile>,
-    /// `<url>[#<branch>]` repositories; empty for an empty sandbox.
-    pub workspaces: Vec<String>,
-}
-
-/// What a successful `POST /v1/sessions` returned.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct CreationReceipt {
-    /// The created session.
-    pub session_id: String,
-    /// Its summary, when the body is a snapshot this client can read.
-    pub summary: Option<SessionSummary>,
-}
-
-/// How the first message of a newly created session went.
+/// Outcome of the first message on a newly created session.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+#[allow(missing_docs, reason = "variants mirror core first-message outcomes")]
 pub enum FirstMessage {
-    /// Sent.
-    Sent {
-        /// The acknowledgement and the composer text.
-        sent: MessageSent,
-    },
-    /// Not sent, or its outcome is unknown (`delivery_uncertain`). The session exists: retry the
-    /// send to it, never the creation.
-    Failed {
-        /// Why.
-        error: CoreError,
-    },
+    Sent { sent: MessageSent },
+    Failed { error: CoreError },
 }
 
-/// A created session and its first message.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct CreatedSession {
-    /// The creation acknowledgement.
-    pub receipt: CreationReceipt,
-    /// The first message's outcome.
-    pub first_message: FirstMessage,
+/// Outcome of launching a forked or bundled session's runner.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+#[allow(missing_docs, reason = "variants mirror core runner-launch outcomes")]
+pub enum RunnerLaunch {
+    NotRequested,
+    Launched { runner_id: String },
+    Failed { error: CoreError },
+}
+
+/// Notified once a forked session has been created on the server.
+#[uniffi::export(with_foreign)]
+#[async_trait::async_trait]
+pub trait ForkListener: Send + Sync {
+    /// Called once after the server acknowledges the copy.
+    async fn created(&self, session_id: String);
 }
 
 impl SandboxTarget {
@@ -213,7 +178,6 @@ impl SandboxTarget {
             provider: self.provider,
             profile: self.profile.map(|profile| (profile.id, profile.revision)),
             workspaces: self.workspaces,
-            // Sent only to servers that ask clients to name a new sandbox's host.
             host_id: Some(host_id),
         }
     }
@@ -229,12 +193,10 @@ bidi_struct_from!(core::CreationHost, CreationHost {
 bidi_struct_from!(core::CreationAgent, CreationAgent {
     same: [id, name, harness, description, builtin, mine, changed_at],
     pre_b(agent): {
-        harness_id: agent.harness_id(),
-        harness_label: agent.harness_label(),
+        harness_id: agent.harness_id(), harness_label: agent.harness_label(),
         supports_creation: agent.supports_creation(),
         supports_model_preview: agent.supports_model_preview(),
-        picker_section: agent.picker_section(),
-        is_primary_harness: agent.is_primary_harness(),
+        picker_section: agent.picker_section(), is_primary_harness: agent.is_primary_harness(),
         picker_rank: u32::try_from(agent.picker_rank()).unwrap_or(u32::MAX),
     },
 });
@@ -291,11 +253,23 @@ impl From<CreationCatalog> for core::CreationCatalog {
     }
 }
 
-impl From<core::CreationReceipt> for CreationReceipt {
-    fn from(receipt: core::CreationReceipt) -> Self {
-        map_struct!(receipt => Self { same: [session_id], opt_into: [summary] })
-    }
-}
+struct_from!(core::CreationReceipt => CreationReceipt { same: [session_id], opt_into: [summary] });
+struct_from!(core_create::CreatedSession => CreatedSession { into: [receipt, first_message] });
+struct_from!(sandbox_core::SandboxModelPreview => SandboxModelPreview {
+    same: [configured, status, error], vec_into: [models],
+});
+struct_from!(fork_core::ForkedSession => ForkedSession { into: [receipt, launch] });
+struct_from!(fork_core::ForkPlan => ForkPlan {
+    same: [
+        agent_id, directory, host_id, start_unavailable_reason, hosts, offers_sandbox,
+        is_coding, source_sandbox_provider,
+    ],
+    vec_into: [agents],
+});
+struct_from!(fork_core::ForkModelCatalog => ForkModelCatalog {
+    same: [selected_model, selected_effort, default_efforts, notice, blocked_reason],
+    vec_into: [models],
+});
 
 impl From<omnigent_core::events::MessageSent> for MessageSent {
     fn from(sent: omnigent_core::events::MessageSent) -> Self {
@@ -319,154 +293,292 @@ impl From<core_create::FirstMessage> for FirstMessage {
     }
 }
 
-impl From<core_create::CreatedSession> for CreatedSession {
-    fn from(created: core_create::CreatedSession) -> Self {
-        map_struct!(created => Self { into: [receipt, first_message] })
+impl From<sandbox_core::ForkSandboxDefaults> for ForkSandboxDefaults {
+    fn from(defaults: sandbox_core::ForkSandboxDefaults) -> Self {
+        Self {
+            repos: defaults.repos.repos,
+            notes: defaults
+                .repos
+                .notes
+                .into_iter()
+                .map(|(url, note)| SandboxRepoNote { url, note })
+                .collect(),
+            profile: defaults.profile,
+            branch_check_error: defaults.branch_check_error,
+        }
     }
 }
 
-/// Why `agent_id` cannot be created on `host_id` in `catalog`, or `None` when it can.
-#[must_use]
-#[uniffi::export]
-pub fn creation_unavailable_reason(
-    catalog: CreationCatalog,
-    agent_id: String,
-    host_id: String,
-) -> Option<String> {
-    core::CreationCatalog::from(catalog).unavailable_reason(&agent_id, &host_id)
+impl From<ForkRequest> for fork_core::ForkRequest {
+    fn from(request: ForkRequest) -> Self {
+        let wrapper = request
+            .agent
+            .and_then(|agent| core::CreationAgent::from(agent).wrapper());
+        let mode = request.approval_mode.as_deref();
+        Self {
+            source_id: request.source_id,
+            up_to_response_id: request.up_to_response_id,
+            agent_id: request.agent_id,
+            title: request.title,
+            codex_bypass: omnigent_core::config::approval::is_codex_bypass(
+                wrapper.as_deref(),
+                mode,
+            ),
+            terminal_launch_args: mode.and_then(|mode| {
+                use omnigent_core::config::approval::{
+                    launch_approval_args, launch_approval_mode_menu,
+                };
+                if launch_approval_mode_menu(wrapper.as_deref())?
+                    .selected
+                    .as_deref()
+                    == Some(mode)
+                {
+                    Some(Vec::new())
+                } else {
+                    launch_approval_args(wrapper.as_deref(), mode)
+                }
+            }),
+            start: request.start.map(|mut start| {
+                start.branch = start.branch.filter(|branch| !branch.trim().is_empty());
+                start
+            }),
+            sandbox: request.sandbox.map(|sandbox| fork_core::ForkSandbox {
+                provider: sandbox.provider,
+                workspaces: sandbox.workspaces,
+                profile: sandbox
+                    .profile
+                    .map(|profile| (profile.id, profile.revision)),
+                host_id: None,
+            }),
+            model: request.model,
+            reasoning_effort: request.reasoning_effort,
+        }
+    }
 }
 
-/// The host's advisory warning about a selectable agent's CLI probe or credentials.
-#[must_use]
-#[uniffi::export]
-pub fn creation_readiness_warning(
-    catalog: CreationCatalog,
-    agent_id: String,
-    host_id: String,
-) -> Option<String> {
-    core::CreationCatalog::from(catalog).readiness_warning(&agent_id, &host_id)
+impl From<fork_core::RunnerLaunch> for RunnerLaunch {
+    fn from(launch: fork_core::RunnerLaunch) -> Self {
+        match launch {
+            fork_core::RunnerLaunch::NotRequested => Self::NotRequested,
+            fork_core::RunnerLaunch::Launched { runner_id } => Self::Launched { runner_id },
+            fork_core::RunnerLaunch::Failed(error) => Self::Failed {
+                error: error.into(),
+            },
+        }
+    }
 }
 
-/// A host-reported warning to show beside an agent in a defaults picker.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct HarnessPickerNotice {
-    /// Short text for the menu row.
-    pub label: String,
-    /// The host reports that this harness cannot run.
-    pub blocks_selection: bool,
+export_fns! {
+    /// Returns why `agent_id` cannot be created on `host_id` in `catalog`.
+    fn creation_unavailable_reason(
+        catalog: CreationCatalog,
+        agent_id: String,
+        host_id: String,
+    ) -> Option<String> => core::CreationCatalog::from(catalog).unavailable_reason(&agent_id, &host_id);
+    /// Returns the host's advisory readiness warning for `agent_id` on `host_id`.
+    fn creation_readiness_warning(
+        catalog: CreationCatalog,
+        agent_id: String,
+        host_id: String,
+    ) -> Option<String> => core::CreationCatalog::from(catalog).readiness_warning(&agent_id, &host_id);
+    /// Returns the host's picker readiness notice for `harness`.
+    fn harness_picker_notice(
+        readiness: HarnessReadiness,
+        harness: String,
+    ) -> Option<HarnessPickerNotice> => readiness.picker_notice(&harness).map(|(label, blocks_selection)| {
+        HarnessPickerNotice { label: label.to_owned(), blocks_selection }
+    });
+    /// Returns why `selection` cannot be created with `models`.
+    fn creation_validation_error(
+        catalog: CreationCatalog,
+        selection: CreationSelection,
+        models: Vec<ModelChoice>,
+    ) -> Option<String> => {
+        let models: Vec<omnigent_core::config::session::ModelChoice> = map_vec(models);
+        core::CreationCatalog::from(catalog).validate(&selection, &models).err().map(|e| e.to_string())
+    };
+    /// Returns the launch approval modes available for `agent`.
+    fn creation_approval_mode_menu(agent: CreationAgent) -> Option<ApprovalModeMenu>
+        => launch_approval_mode_menu(core::CreationAgent::from(agent).wrapper());
+    /// Returns whether `agent_id` can start in Plan mode via `plan_mode`.
+    fn creation_starts_in_plan_mode(catalog: CreationCatalog, agent_id: String) -> bool
+        => core::CreationCatalog::from(catalog).starts_in_plan_mode(&agent_id);
+    /// Returns whether `agent_id` offers Smart Routing at creation time.
+    fn creation_offers_smart_routing(catalog: CreationCatalog, agent_id: String) -> bool
+        => core::CreationCatalog::from(catalog).offers_smart_routing(&agent_id);
+    /// Returns the longest session title allowed, in characters.
+    fn max_session_title_chars() -> u32 => u32::try_from(core::MAX_TITLE_CHARS).unwrap_or(u32::MAX);
+    /// Returns the parent's equivalent permission mode for a nested child agent.
+    fn nested_inherited_approval_mode(
+        parent: SessionConfiguration,
+        child: CreationAgent,
+        same_host: bool,
+    ) -> Option<String> => nested_core::inherited_approval_mode(&parent.into(), &child.into(), same_host);
+    /// Returns the label key used to identify a nested creation token.
+    fn client_create_token_label() -> String => nested_core::CLIENT_CREATE_TOKEN_LABEL.to_owned();
+    /// Returns allowed host choices for adding a nested agent.
+    fn nested_host_choices(
+        catalog: CreationCatalog,
+        source_host_id: Option<String>,
+    ) -> NestedHostChoices => NestedHostChoices::new(&core::CreationCatalog::from(catalog), source_host_id.as_deref());
 }
 
-/// The selected host's reported readiness for one harness.
-#[must_use]
-#[uniffi::export]
-pub fn harness_picker_notice(
-    readiness: crate::configuration::HarnessReadiness,
-    harness: String,
-) -> Option<HarnessPickerNotice> {
-    readiness
-        .picker_notice(&harness)
-        .map(|(label, blocks_selection)| HarnessPickerNotice {
-            label: label.to_owned(),
-            blocks_selection,
-        })
-}
-
-/// Why `selection` cannot be created with the host's advertised `models`, or `None` when it can:
-/// readiness, an absolute workspace path, and an advertised, visible model.
-#[must_use]
-#[uniffi::export]
-pub fn creation_validation_error(
-    catalog: CreationCatalog,
-    selection: CreationSelection,
-    models: Vec<ModelChoice>,
-) -> Option<String> {
-    let models: Vec<omnigent_core::config::session::ModelChoice> =
-        models.into_iter().map(Into::into).collect();
-    core::CreationCatalog::from(catalog)
-        .validate(&selection, &models)
-        .err()
-        .map(|error| error.to_string())
-}
-
-/// The approval modes a new session of `agent` can launch in, its default selected; `None` when
-/// its harness takes no launch mode.
-#[must_use]
-#[uniffi::export]
-pub fn creation_approval_mode_menu(agent: CreationAgent) -> Option<ApprovalModeMenu> {
-    crate::configuration::launch_approval_mode_menu(core::CreationAgent::from(agent).wrapper())
-}
-
-/// Whether a session of `agent_id` can start in Plan mode through `plan_mode`: a native Codex
-/// agent on a server that supports it. Claude Code uses its `plan` approval mode instead.
-#[must_use]
-#[uniffi::export]
-pub fn creation_starts_in_plan_mode(catalog: CreationCatalog, agent_id: String) -> bool {
-    core::CreationCatalog::from(catalog).starts_in_plan_mode(&agent_id)
-}
-
-/// Whether a new session of `agent_id` can turn Smart Routing on: the server routes native
-/// panes and the agent runs Claude Code or Codex natively.
-#[must_use]
-#[uniffi::export]
-pub fn creation_offers_smart_routing(catalog: CreationCatalog, agent_id: String) -> bool {
-    core::CreationCatalog::from(catalog).offers_smart_routing(&agent_id)
-}
-
-/// The longest session title, in characters.
-#[must_use]
-#[uniffi::export]
-pub fn max_session_title_chars() -> u32 {
-    u32::try_from(core::MAX_TITLE_CHARS).unwrap_or(u32::MAX)
+export_fns! {
+    /// Returns why `agent_id` cannot start as a nested agent on `host_id`.
+    fn nested_unavailable_reason(
+        catalog: CreationCatalog,
+        agent_id: String,
+        host_id: String,
+        source_host_id: Option<String>,
+    ) -> Option<String> => core::CreationCatalog::from(catalog).nested_unavailable_reason(
+        &agent_id,
+        &host_id,
+        source_host_id.as_deref(),
+    );
+    /// Returns why a nested creation `selection` is invalid.
+    fn nested_creation_validation_error(
+        catalog: CreationCatalog,
+        selection: CreationSelection,
+        models: Vec<ModelChoice>,
+        source_host_id: Option<String>,
+    ) -> Option<String> => {
+        let models: Vec<omnigent_core::config::session::ModelChoice> = map_vec(models);
+        core::CreationCatalog::from(catalog)
+            .validate_nested(&selection, &models, source_host_id.as_deref())
+            .err()
+            .map(|e| e.to_string())
+    };
+    /// Returns managed sandbox rows offered in the host menu.
+    fn sandbox_provider_options(catalog: CreationCatalog) -> Vec<SandboxProviderOption> => {
+        let catalog = core::CreationCatalog::from(catalog);
+        catalog
+            .capabilities
+            .sandbox_provider_options()
+            .into_iter()
+            .map(|provider| SandboxProviderOption {
+                label: sandbox_core::sandbox_option_label(provider.as_deref()),
+                max_repos: u32::try_from(catalog.capabilities.max_sandbox_repos(provider.as_deref()))
+                    .unwrap_or(1),
+                provider,
+            })
+            .collect()
+    };
+    /// Returns why `repos` cannot start a sandbox with limit `max`.
+    fn sandbox_repos_problem(repos: Vec<SandboxRepo>, max: u32) -> Option<String>
+        => sandbox_core::sandbox_repos_problem(&repos, usize::try_from(max).unwrap_or(usize::MAX));
+    /// Returns the clone directory name for a repository URL.
+    fn sandbox_repo_name(url: String) -> String => sandbox_core::derive_repo_name(&url).unwrap_or(url);
+    /// Returns whether two repository URLs identify the same repository.
+    fn is_same_sandbox_repo(first: String, second: String) -> bool
+        => sandbox_core::repo_identity(&first) == sandbox_core::repo_identity(&second);
+    /// Returns why a sandbox of `provider` cannot launch with `selected`.
+    fn sandbox_profile_problem(
+        page: SandboxProfilePage,
+        provider: String,
+        selected: Option<SandboxProfile>,
+    ) -> Option<String> => sandbox_core::sandbox_profile_problem(&page, &provider, selected.as_ref());
+    /// Returns a human-readable label for a sandbox launch stage.
+    fn sandbox_launch_label(stage: SandboxLaunchStage) -> String => stage.label().to_owned();
+    /// Returns why `source` cannot be forked.
+    fn fork_unavailable_reason(source: SessionSummary) -> Option<String>
+        => fork_core::fork_unavailable_reason(&CoreSummary::from(&source));
+    /// Returns fork sheet choices for `source`.
+    fn fork_plan(source: SessionSummary, catalog: Option<CreationCatalog>) -> ForkPlan => {
+        let catalog = catalog.map(core::CreationCatalog::from);
+        fork_core::fork_plan(&CoreSummary::from(&source), catalog.as_ref()).into()
+    };
 }
 
 session_methods! {
-    /// The hosts and agents a session can be created with.
-    async fn creation_catalog() -> CreationCatalog => into |s| s.creation_catalog();
-    /// Directories on `host_id` to offer as workspaces.
-    async fn creation_workspaces(host_id: String) -> Vec<CreationWorkspace>
-        => |s| s.creation_workspaces(&host_id);
-    /// The directories in `path` on `host_id` (its home when `None`), for the folder browser.
-    async fn host_directory(host_id: String, path: Option<String>) -> HostDirectoryListing
-        => |s| s.host_directory(&host_id, path.as_deref());
-    /// Checks a directory with one listing entry, returning the home path when available.
-    async fn probe_host_directory(host_id: String, path: Option<String>) -> Option<String>
-        => |s| s.probe_host_directory(&host_id, path.as_deref());
-    /// The files and folders in the absolute `path` on `host_id`, for the new-session `@` menu.
-    async fn host_entries(host_id: String, path: String) -> Vec<HostEntry>
-        => |s| s.host_entries(&host_id, &path);
-    /// The git worktrees of the repository at `path` on `host_id`, main first.
-    async fn host_worktrees(host_id: String, path: String) -> Vec<HostWorktree>
-        => |s| s.host_worktrees(&host_id, &path);
-    /// The models `host_id` advertises for `agent_id`'s harness.
-    async fn creation_models(agent_id: String, host_id: String) -> Vec<ModelChoice>
-        => vec |s| s.creation_models(&agent_id, &host_id);
-    /// The models `agent_id` can run on a new sandbox of `provider`.
-    async fn sandbox_creation_models(agent_id: String, provider: String) -> Vec<ModelChoice>
-        => vec |s| s.sandbox_creation_models(&agent_id, &provider);
-    /// Creates a session for `selection` without a first message. Never retried.
-    async fn create_session(selection: CreationSelection, title: String) -> CreationReceipt
-        => into |s| s.create_session(&selection, &title);
-    /// Creates a session whose first message, `text`, the caller sends next.
-    async fn create_session_for_message(
-        selection: CreationSelection,
-        title: String,
-        text: String,
-    ) -> CreationReceipt
-        => into |s| s.create_session_for_message(&selection, &title, &text);
-    /// Sends the first message of a session just created with `create_session`. Never retried.
-    async fn send_first_message(session_id: String, text: String) -> MessageSent
-        => into |s| s.send_first_message(&session_id, &text);
+    /// Reads available hosts, agents, and creation capabilities.
+    fwd creation_catalog() -> CreationCatalog => into;
+    /// Lists offered workspace directories on `host_id`.
+    fwd creation_workspaces(host_id: String = r) -> Vec<CreationWorkspace>;
+    /// Lists directories in `path` on `host_id`.
+    fwd host_directory(host_id: String = r, path: Option<String> = d) -> HostDirectoryListing;
+    /// Probes a directory on `host_id` and returns its home path when available.
+    fwd probe_host_directory(host_id: String = r, path: Option<String> = d) -> Option<String>;
+    /// Lists files and folders in `path` on `host_id`.
+    fwd host_entries(host_id: String = r, path: String = r) -> Vec<HostEntry>;
+    /// Lists git worktrees at `path` on `host_id`.
+    fwd host_worktrees(host_id: String = r, path: String = r) -> Vec<HostWorktree>;
+    /// Lists advertised models for `agent_id` on `host_id`.
+    fwd creation_models(agent_id: String = r, host_id: String = r) -> Vec<ModelChoice> => vec;
+    /// Lists models available to `agent_id` on a sandbox of `provider`.
+    fwd sandbox_creation_models(agent_id: String = r, provider: String = r) -> Vec<ModelChoice> => vec;
+    /// Creates a session for `selection` without a first message.
+    fwd create_session(selection: CreationSelection = r, title: String = r) -> CreationReceipt => into;
+    /// Creates a session whose first message will be sent next.
+    fwd create_session_for_message(
+        selection: CreationSelection = r,
+        title: String = r,
+        text: String = r,
+    ) -> CreationReceipt => into;
+    /// Sends the first message of a newly created session.
+    fwd send_first_message(session_id: String = r, text: String = r) -> MessageSent => into;
+    /// Reads the source session fresh for nested creation.
+    fwd nested_source(session_id: String = r) -> SessionSummary => into;
+    /// Creates a nested agent on `selection`'s host.
+    fwd create_nested_session(
+        selection: CreationSelection = r,
+        request: NestedRequest = r,
+        title: String = r,
+        first_message: Option<String> = d,
+    ) -> CreationReceipt => into;
+    /// Creates a nested agent and sends `text` to it.
+    fwd create_nested_session_and_send(
+        selection: CreationSelection = r,
+        request: NestedRequest = r,
+        title: String = r,
+        text: String = r,
+    ) -> CreatedSession => into;
+    /// Lists profiles for `provider`.
+    fwd sandbox_profiles(
+        provider: String = r,
+        search: String = r,
+        profile_id: Option<String> = d,
+    ) -> SandboxProfilePage;
+    /// Previews models offered by a new sandbox of `provider`.
+    fwd sandbox_model_preview(
+        provider: String = r,
+        harness: String = r,
+        agent_id: String = r,
+    ) -> SandboxModelPreview => into;
+    /// Lists the caller's GitHub repositories.
+    fwd github_repos() -> GithubRepoList;
+    /// Lists branches of a GitHub repository.
+    fwd github_branches(full_name: String = r) -> Vec<String>;
+    /// Reads starting repositories and profile for forking onto a sandbox.
+    fwd fork_sandbox_defaults(source_id: String = r) -> ForkSandboxDefaults => into;
+    /// Revalidates an owned sandbox host before runtime changes.
+    fwd sandbox_runtime_host(
+        session_id: String = r,
+        account_id: String = r,
+        expected_host_id: String = r,
+        provider: String = r,
+    ) -> Option<String>;
+    /// Wakes or stops `session_id`'s sandbox.
+    fwd sandbox_operation(session_id: String = r, operation: SandboxOperation) -> SandboxOperationOutcome;
+    /// Lists models available for a fork at its destination.
+    async fn fork_models(
+        agent: CreationAgent,
+        source: Option<SessionConfiguration>,
+        host_id: Option<String>,
+        provider: Option<String>,
+    ) -> ForkModelCatalog => into |s| async move {
+        let agent = agent.into();
+        let source = source.map(Into::into).unwrap_or_default();
+        s.fork_models(&agent, &source, host_id.as_deref(), provider.as_deref()).await
+    };
 }
 
 #[uniffi::export]
 impl ClientCore {
-    /// Creates a session for `selection`'s agent and run configuration on a new sandbox the
-    /// server provisions, as `target` describes (provider, profile, repositories). Returns once
-    /// the session exists; its host binds when the sandbox registers. Never retried.
+    /// Creates a session on a newly provisioned sandbox.
     ///
     /// # Errors
     ///
-    /// As [`Self::create_session`].
+    /// Returns [`CoreError::Session`] or [`CoreError::Entropy`].
     pub async fn create_sandbox_session(
         &self,
         selection: CreationSelection,
@@ -481,13 +593,11 @@ impl ClientCore {
             .map_err(CoreError::from)
     }
 
-    /// Creates a session, then sends `text` to it. Once the session exists this returns `Ok`: a
-    /// failed first message is [`FirstMessage::Failed`], to be retried with `send_message` to the
-    /// new session, never by creating again.
+    /// Creates a session and sends `text` as its first message.
     ///
     /// # Errors
     ///
-    /// As [`Self::create_session`].
+    /// Returns [`CoreError::Session`] if session creation fails.
     pub async fn create_session_and_send(
         &self,
         selection: CreationSelection,
@@ -503,5 +613,59 @@ impl ClientCore {
             self.post(Msg::DemoKick);
         }
         Ok(created.into())
+    }
+
+    /// Creates a nested agent on a newly provisioned sandbox.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Session`] or [`CoreError::Entropy`].
+    pub async fn create_nested_sandbox_session(
+        &self,
+        selection: CreationSelection,
+        target: SandboxTarget,
+        request: NestedRequest,
+        title: String,
+    ) -> Result<CreationReceipt, CoreError> {
+        let target = target.into_core(self.random_host_id()?);
+        self.sessions()
+            .create_nested_sandbox_session(&selection, &target, &request, &title)
+            .await
+            .map(Into::into)
+            .map_err(CoreError::from)
+    }
+
+    /// Forks a session and optionally launches it on a host or sandbox.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Session`] or [`CoreError::Entropy`].
+    pub async fn fork_session(&self, request: ForkRequest) -> Result<ForkedSession, CoreError> {
+        self.fork_session_reporting(request, None).await
+    }
+
+    /// Forks a session, notifying `listener` as soon as the copy exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Session`] or [`CoreError::Entropy`].
+    pub async fn fork_session_reporting(
+        &self,
+        request: ForkRequest,
+        listener: Option<Arc<dyn ForkListener>>,
+    ) -> Result<ForkedSession, CoreError> {
+        let mut request = fork_core::ForkRequest::from(request);
+        if let Some(sandbox) = request.sandbox.as_mut() {
+            sandbox.host_id = Some(self.random_host_id()?);
+        }
+        self.sessions()
+            .fork_session_reporting(&request, |session_id| async move {
+                if let Some(listener) = listener {
+                    listener.created(session_id).await;
+                }
+            })
+            .await
+            .map(Into::into)
+            .map_err(CoreError::from)
     }
 }

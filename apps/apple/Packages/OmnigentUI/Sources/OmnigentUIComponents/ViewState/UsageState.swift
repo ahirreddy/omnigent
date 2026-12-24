@@ -3,21 +3,14 @@ public import OmnigentCoreFFI
 
 /// The Usage page's date range.
 nonisolated public enum UsageRange: String, Hashable, Sendable, CaseIterable, Identifiable {
-  /// The last 7 days.
   case week
-  /// The last 30 days.
   case month
-  /// The last 90 days.
   case quarter
-  /// Everything.
   case all
-  /// Chosen days.
   case custom
-
   /// The range itself.
   public var id: Self { self }
-
-  /// The label.
+  /// Display title.
   public var title: String {
     switch self {
     case .week: "7 days"
@@ -27,8 +20,7 @@ nonisolated public enum UsageRange: String, Hashable, Sendable, CaseIterable, Id
     case .custom: "Custom"
     }
   }
-
-  /// The preset's length in days; `nil` for all time and custom.
+  /// Preset length in days; `nil` for all time and custom.
   public var days: Int? {
     switch self {
     case .week: 7
@@ -38,13 +30,9 @@ nonisolated public enum UsageRange: String, Hashable, Sendable, CaseIterable, Id
     }
   }
 }
-
 nonisolated extension DailyCost {
   /// The day (`YYYY-MM-DD`).
   public var id: String { day }
-
-  /// The day as the start of that calendar day in `calendar`'s time zone, or `nil` if not a valid
-  /// `YYYY-MM-DD` Gregorian date.
   func day(in calendar: Calendar = .current) -> Date? {
     let parts = day.split(separator: "-", omittingEmptySubsequences: false)
     guard parts.map(\.utf8.count) == [4, 2, 2],
@@ -54,70 +42,44 @@ nonisolated extension DailyCost {
     gregorian.timeZone = calendar.timeZone
     let components = DateComponents(
       calendar: gregorian, year: Int(parts[0]), month: Int(parts[1]), day: Int(parts[2]))
-    guard components.isValidDate else { return nil }
-    return components.date
+    return components.isValidDate ? components.date : nil
   }
 }
-
 nonisolated extension CostShare {
   /// The harness or model name.
   public var id: String { name }
 }
-
-/// One session in the Usage table, backed directly by ``SessionUsage``.
+/// One session row in the Usage table, backed by ``SessionUsage``.
 nonisolated public struct UsageSessionRow: Hashable, Sendable, Identifiable {
   /// The core session usage record.
   public var usage: SessionUsage
-
   /// Session id.
   public var id: String {
     get { usage.id }
     set { usage.id = newValue }
   }
-
-  /// Title.
+  /// Display title.
   public var title: String {
     get { usage.title ?? "Untitled" }
     set { usage.title = newValue }
   }
-
-  /// The costliest model, and how many others.
+  /// Costliest model and overflow count.
   public var model: String {
-    var label = usage.models.first?.model ?? "\u{2014}"
-    if usage.models.count > 1 { label += " +\(usage.models.count - 1)" }
-    return label
+    let base = usage.models.first?.model ?? "\u{2014}"
+    return usage.models.count > 1 ? "\(base) +\(usage.models.count - 1)" : base
   }
-
-  /// Harness, or an em dash.
-  public var harness: String {
-    get { usage.harness ?? "\u{2014}" }
-    set { usage.harness = newValue }
-  }
-
-  /// Last activity.
-  public var updatedAt: Date {
-    get { Date(timeIntervalSince1970: TimeInterval(usage.updatedAt)) }
-    set { usage.updatedAt = Int64(newValue.timeIntervalSince1970) }
-  }
-
-  /// US dollars.
-  public var costUSD: Double {
-    get { usage.costUsd }
-    set { usage.costUsd = newValue }
-  }
-
-  /// Formatted cost (`$1.23`).
-  public var costText: String { formatCostUsd(costUsd: usage.costUsd) }
-
+  /// Harness name or em dash.
+  public var harness: String { usage.harness ?? "\u{2014}" }
+  /// Last activity timestamp.
+  public var updatedAt: Date { usage.updatedAt.unixDate }
+  var costUSD: Double { usage.costUsd }
+  var costText: String { formatCostUsd(costUsd: usage.costUsd) }
   /// Creates a row from a core record.
-  public init(_ usage: SessionUsage) {
-    self.usage = usage
-  }
+  public init(_ usage: SessionUsage) { self.usage = usage }
 }
-
-/// The Usage page.
+/// The Usage page state.
 nonisolated public struct UsageViewState: Hashable, Sendable {
-  /// The window's total, `$12.34`.
+  /// Formatted total spend.
   public var totalText: String
   /// Spend per day.
   public var daily: [DailyCost]
@@ -127,179 +89,134 @@ nonisolated public struct UsageViewState: Hashable, Sendable {
   public var byModel: [CostShare]
   /// Sessions in the window.
   public var sessions: [UsageSessionRow]
-  /// The first read is in flight.
+  /// Whether the first read is in flight.
   public var isLoading: Bool
   /// Why the report could not be read.
   public var loadError: String?
-
-  /// Creates the state from a narrowed core window.
+  /// Creates state from a narrowed core window.
   public init(window: UsageWindow) {
-    self.totalText = formatCostUsd(costUsd: window.totalCostUsd)
-    self.daily = window.dailyCosts
-    self.byHarness = window.byHarness
-    self.byModel = window.byModel
-    self.sessions = window.sessions.map(UsageSessionRow.init)
-    self.isLoading = false
-    self.loadError = nil
+    self.init(
+      totalText: formatCostUsd(costUsd: window.totalCostUsd), daily: window.dailyCosts,
+      byHarness: window.byHarness, byModel: window.byModel,
+      sessions: window.sessions.map(UsageSessionRow.init))
   }
-
-  /// Creates the state by narrowing `report` over the inclusive `YYYY-MM-DD` bounds.
+  /// Creates state by narrowing `report` over inclusive `YYYY-MM-DD` bounds.
   public init(report: UsageReport, since: String?, until: String?) {
     self.init(window: usageWindow(report: report, since: since, until: until))
   }
-
-  /// Creates the state.
+  /// Creates Usage view state.
   public init(
     totalText: String = "$0.00", daily: [DailyCost] = [], byHarness: [CostShare] = [],
     byModel: [CostShare] = [], sessions: [UsageSessionRow] = [], isLoading: Bool = false,
     loadError: String? = nil
   ) {
-    self.totalText = totalText
-    self.daily = daily
-    self.byHarness = byHarness
-    self.byModel = byModel
-    self.sessions = sessions
-    self.isLoading = isLoading
+    (self.totalText, self.daily, self.byHarness) = (totalText, daily, byHarness)
+    (self.byModel, self.sessions, self.isLoading) = (byModel, sessions, isLoading)
     self.loadError = loadError
   }
 }
-
-/// What the Usage page can do.
+/// Actions for the Usage page.
 public struct UsageActions {
-  /// Change the window: a preset, or the custom start and end days.
+  /// Change the date range window.
   public var setRange: (@MainActor (UsageRange, Date, Date) -> Void)?
-  /// Open a session.
+  /// Open a session by id.
   public var openSession: (@MainActor (String) -> Void)?
-  /// Read the report again.
+  /// Retry loading the report.
   public var retry: (@MainActor () -> Void)?
-  /// Format a cost, `$1.23`.
+  /// Format a USD cost value.
   public var formatCost: @MainActor (Double) -> String
-
-  /// Creates actions.
-  public init(formatCost: @escaping @MainActor (Double) -> String = { formatCostUsd(costUsd: $0) }) {
-    self.formatCost = formatCost
-  }
+  /// Creates Usage actions.
+  public init(
+    formatCost: @escaping @MainActor (Double) -> String = { formatCostUsd(costUsd: $0) }
+  ) { self.formatCost = formatCost }
 }
 
 // MARK: - McpServersPanelState
-
-/// The `/mcp` panel over a started session's composer (the web's `McpServerMenu`): the
-/// session's MCP servers with their account and live state, and what each row offers.
+/// The `/mcp` panel state over a started session's composer.
 nonisolated public struct McpServersPanelState: Hashable, Sendable {
-  /// A row's leading symbol.
+  /// Leading symbol for a server row.
   public enum Symbol: Hashable, Sendable {
-    /// Failed in the session.
     case failed
-    /// Connecting in the session.
     case connecting
-    /// Needs signing in.
     case needsSignIn
-    /// The account no longer sees the service.
     case unavailable
-    /// Connected.
     case connected
-    /// Nothing reported.
     case idle
   }
-
-  /// How a status line reads.
+  /// Visual tone for a status line.
   public enum Tone: Hashable, Sendable {
-    /// Plain.
     case secondary
-    /// Needs attention.
     case warning
-    /// Failed.
     case failure
   }
-
-  /// A row's button.
+  /// Button action offered on a server row.
   public enum Action: Hashable, Sendable {
-    /// "Sign in" on a web page: the host's sign-in page or the server's MCP settings.
     case signIn(URL)
-    /// "Sign in from Settings", where a token or workspace URL is typed.
     case signInFromSettings
-    /// "Reconnect" the session's live server, by the harness's name.
     case reconnect(name: String, isReconnecting: Bool, isEnabled: Bool)
   }
-
-  /// One server.
+  /// One MCP server row.
   public struct Row: Hashable, Sendable, Identifiable {
-    /// Unique among the rows.
+    /// Unique row identifier.
     public var id: String
-    /// The server's name.
+    /// Server name.
     public var name: String
-    /// Its plugin and URL host, or what it does.
+    /// Secondary detail line.
     public var detail: String?
-    /// The leading symbol.
+    /// Leading status symbol.
     public var symbol: Symbol
-    /// Its account state, as "Connected" or "Account: Sign-in required".
+    /// Account status text.
     public var account: String?
-    /// How ``account`` reads.
+    /// Account status tone.
     public var accountTone: Tone = .secondary
-    /// Its connection in the session, as "In this session: Failed: …".
+    /// Live session connection text.
     public var live: String?
-    /// How ``live`` reads.
+    /// Live session connection tone.
     public var liveTone: Tone = .secondary
-    /// Its button.
+    /// Row button action.
     public var action: Action?
-    /// A sign-in or reconnect that failed for it.
+    /// Sign-in or reconnect failure message.
     public var error: String?
-
-    /// Creates a row.
+    /// Creates a server row.
     public init(id: String, name: String, detail: String? = nil, symbol: Symbol = .idle) {
-      self.id = id
-      self.name = name
-      self.detail = detail
-      self.symbol = symbol
+      (self.id, self.name, self.detail, self.symbol) = (id, name, detail, symbol)
     }
   }
-
-  /// The session binding to read; absent while offline.
+  /// Session binding identifier; absent while offline.
   public var scopeID: UUID?
-  /// The servers.
+  /// Listed MCP servers.
   public var rows: [Row]
-  /// Why rows may be missing, or where live status comes from.
+  /// Panel status note.
   public var status: String?
-  /// A reconnect that failed for a server no row names.
+  /// Unattributed reconnect failure message.
   public var failure: String?
-  /// The panel has not been read yet.
+  /// Whether the panel is loading.
   public var isLoading: Bool
-
-  /// Creates the panel.
+  /// Creates MCP panel state.
   public init(
     rows: [Row] = [], status: String? = nil, failure: String? = nil, isLoading: Bool = false,
     scopeID: UUID? = nil
   ) {
-    self.scopeID = scopeID
-    self.rows = rows
-    self.status = status
-    self.failure = failure
+    (self.scopeID, self.rows, self.status, self.failure) = (scopeID, rows, status, failure)
     self.isLoading = isLoading
   }
-
-  /// Whether the panel stands for `draft`: exactly `/mcp`, as on the web.
+  /// Whether `draft` requests the `/mcp` panel.
   public static func isRequested(by draft: String) -> Bool {
     draft.trimmingCharacters(in: .whitespacesAndNewlines) == "/mcp"
   }
 }
-
-/// What the `/mcp` panel does. `nil` hides a control.
+/// Actions for the `/mcp` panel.
 public struct McpServersPanelActions {
-  /// Reads the panel while it shows, until the task is cancelled.
+  /// Watch panel updates while shown.
   public var watch: (@MainActor () async -> Void)?
-  /// A row's button.
+  /// Perform a row button action.
   public var perform: (@MainActor (McpServersPanelState.Action) -> Void)?
-  /// "Go to Settings": the harness settings, for configuring MCP servers.
+  /// Open harness MCP settings.
   public var openSettings: (@MainActor () -> Void)?
-
-  /// Creates actions.
+  /// Creates MCP panel actions.
   public init(
     watch: (@MainActor () async -> Void)? = nil,
     perform: (@MainActor (McpServersPanelState.Action) -> Void)? = nil,
     openSettings: (@MainActor () -> Void)? = nil
-  ) {
-    self.watch = watch
-    self.perform = perform
-    self.openSettings = openSettings
-  }
+  ) { (self.watch, self.perform, self.openSettings) = (watch, perform, openSettings) }
 }

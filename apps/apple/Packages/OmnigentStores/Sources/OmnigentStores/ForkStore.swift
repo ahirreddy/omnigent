@@ -3,20 +3,13 @@ public import OmnigentCoreFFI
 
 /// Where a fork request stands.
 public enum ForkPhase: Equatable, Sendable {
-  /// No request yet, or the last one was dismissed.
   case idle
-  /// The request is in flight.
   case forking
-  /// The server refused it, or the choice was unusable; nothing was created.
   case failed(CoreError)
-  /// The server may have created the fork, but confirmation was lost. Forking stays blocked
-  /// until ``ForkStore/acknowledgeUncertain()``: it is never retried automatically.
   case uncertain(CoreError)
-  /// Created. A failed start leaves the fork unbound and is reported here.
   case forked(sessionID: String, launchError: CoreError?)
 }
 
-/// Delivers the committed copy on the UI actor before the core starts its runner.
 private final class ForkReceipt: ForkListener {
   let open: @MainActor (String) -> Void
 
@@ -25,8 +18,7 @@ private final class ForkReceipt: ForkListener {
   func created(sessionId: String) async { await open(sessionId) }
 }
 
-/// The fork sheet: the creation catalog for its choices, and one fork at a time that is never
-/// repeated.
+/// The fork sheet.
 @Observable
 public final class ForkStore {
   /// Hosts and agents, for the sheet's agent list and the start host's state.
@@ -65,8 +57,7 @@ public final class ForkStore {
     }
   }
 
-  /// Loads the hosts and agents. A failure is kept in ``catalog`` and the plan says why a start
-  /// is unavailable.
+  /// Loads the hosts and agents.
   public func loadCatalog(for source: SessionSummary? = nil) async {
     catalog = .loading
     async let session = resolvedSource(source)
@@ -89,23 +80,19 @@ public final class ForkStore {
   public func loadModels(
     agentID: String, hostID: String?, newSandbox: Bool = false, provider: String? = nil
   ) async {
-    modelsGeneration += 1
-    let generation = modelsGeneration
     let agents = original.map { plan(for: $0).agents } ?? catalog.value?.agents
     guard newSandbox || hostID != nil, !agentID.isEmpty,
       let agent = agents?.first(where: { $0.id == agentID })
     else {
+      modelsGeneration += 1
       models = .idle
       return
     }
-    models = .loading
-    let result: CreationLoad<ForkModelCatalog> = await .fetch {
+    await loadSlot(on: self, \.models, generation: \.modelsGeneration) {
       try await core.forkModels(
         agent: agent, source: original?.configuration,
         hostId: newSandbox ? nil : hostID, provider: provider)
     }
-    guard generation == modelsGeneration else { return }
-    models = result
   }
 
   /// Verifies a path or resolves the host's home without listing a whole directory.
@@ -126,9 +113,7 @@ public final class ForkStore {
     return forkPlan(source: resolved, catalog: catalog.value)
   }
 
-  /// Forks, and starts the fork when `request.start` is set. Never retried: an unclear outcome
-  /// becomes ``ForkPhase/uncertain(_:)``.
-  /// Calls `created` before any runner launch. Returns the id after the launch outcome is known.
+  /// Forks, and starts the fork when `request.start` is set.
   @discardableResult
   public func fork(
     _ request: ForkRequest, created: @escaping @MainActor (String) -> Void = { _ in }
@@ -153,12 +138,9 @@ public final class ForkStore {
   }
 
   /// The user checked Sessions after an uncertain fork; another fork may start.
-  public func acknowledgeUncertain() {
-    if case .uncertain = phase { phase = .idle }
-  }
+  public func acknowledgeUncertain() { if case .uncertain = phase { phase = .idle } }
 
-  /// Returns to idle after a failure or a finished fork. An uncertain fork stays until it is
-  /// acknowledged.
+  /// Returns to idle after a failure or a finished fork.
   public func reset() {
     switch phase {
     case .idle, .forking, .uncertain: return
@@ -169,8 +151,5 @@ public final class ForkStore {
 
 extension ConnectionStore {
   /// A fork store for one sheet.
-  public func makeForkStore() -> ForkStore? {
-    guard let core else { return nil }
-    return ForkStore(core: core)
-  }
+  public func makeForkStore() -> ForkStore? { core.map(ForkStore.init) }
 }

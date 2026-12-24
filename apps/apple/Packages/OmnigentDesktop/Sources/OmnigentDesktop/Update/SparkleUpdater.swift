@@ -1,28 +1,18 @@
-// Sparkle-backed updates for the Developer ID edition (`OmnigentMac`) only. The Mac App Store
-// edition must never link Sparkle: the store updates it, and App Review rejects self-updaters.
-//
-// The `canImport` guard keeps this file inert in any target that does not depend on Sparkle, so
-// the shared `OmnigentDesktop` target and the App Store edition build without it. See
-// apps/apple/RELEASE.md ("Auto-update") for the package wiring and the Info.plist keys
-// (`SUFeedURL`, `SUPublicEDKey`) this reads.
+// Sparkle updates for the Developer ID edition only; `canImport` keeps App Store targets inert.
 #if canImport(Sparkle)
   public import AppKit
   public import Foundation
   import Sparkle
 
-  /// A problem the updater reported. Sparkle's standard UI has already shown it to the user when
-  /// it came from a user-visible check; the app should still log it.
+  /// A problem the updater reported.
   public enum SparkleUpdaterIssue: Error {
-    /// The updater could not start, usually a missing or invalid `SUFeedURL` or `SUPublicEDKey`.
     case startFailed(any Error)
-    /// An update cycle stopped with an error (download, signature, extraction or install).
     case updateAborted(any Error)
   }
 
   /// Receives `SparkleUpdaterIssue`s. The app binds this to its logger.
   public typealias SparkleUpdaterIssueReporter = @MainActor (SparkleUpdaterIssue) -> Void
 
-  /// What `SparkleUpdater` uses of Sparkle's `SPUUpdater`, so a test can stand in for it.
   protocol SparkleUpdaterDriver: AnyObject {
     var canCheckForUpdates: Bool { get }
     var automaticallyChecksForUpdates: Bool { get set }
@@ -36,12 +26,6 @@
   extension SPUUpdater: SparkleUpdaterDriver {}
 
   /// Owns Sparkle's updater for the app's lifetime and backs Omnigent > Check for Updates....
-  ///
-  /// ```swift
-  /// let updater = SparkleUpdater(reportIssue: log)
-  /// try updater.start()   // in applicationDidFinishLaunching
-  /// DesktopCommandActions(..., checkForUpdates: updater.checkForUpdates)
-  /// ```
   public final class SparkleUpdater {
     // Sparkle holds its delegate weakly, so this strong reference keeps it alive.
     let callbacks: Callbacks
@@ -52,12 +36,10 @@
       self.init(reportIssue: reportIssue) { callbacks in
         SPUUpdater(
           hostBundle: .main, applicationBundle: .main,
-          userDriver: SPUStandardUserDriver(hostBundle: .main, delegate: nil),
-          delegate: callbacks)
+          userDriver: SPUStandardUserDriver(hostBundle: .main, delegate: nil), delegate: callbacks)
       }
     }
 
-    /// Creates the updater over the driver `makeUpdater` builds around these callbacks.
     init(
       reportIssue: @escaping SparkleUpdaterIssueReporter,
       makeUpdater: (Callbacks) -> any SparkleUpdaterDriver
@@ -68,9 +50,7 @@
 
     /// Starts scheduled background checks, honoring the user's Sparkle preferences.
     public func start() throws(SparkleUpdaterIssue) {
-      do {
-        try updater.start()
-      } catch {
+      do { try updater.start() } catch {
         let issue = SparkleUpdaterIssue.startFailed(error)
         callbacks.reportIssue(issue)
         throw issue
@@ -78,15 +58,10 @@
     }
 
     /// Whether a user-initiated check can run now; use it to enable the menu item.
-    public var canCheckForUpdates: Bool {
-      updater.canCheckForUpdates
-    }
+    public var canCheckForUpdates: Bool { updater.canCheckForUpdates }
 
-    /// A user-initiated check with Sparkle's standard UI. Bind to
-    /// `DesktopCommandActions.checkForUpdates`.
-    public func checkForUpdates() {
-      updater.checkForUpdates()
-    }
+    /// A user-initiated check with Sparkle's standard UI.
+    public func checkForUpdates() { updater.checkForUpdates() }
 
     /// Scheduled background checks (Sparkle keeps the choice in the app's defaults).
     public var automaticallyChecksForUpdates: Bool {
@@ -101,25 +76,16 @@
     }
 
     /// The feed and signing allow silent installs (``automaticallyDownloadsUpdates``).
-    public var allowsAutomaticUpdates: Bool {
-      updater.allowsAutomaticUpdates
-    }
+    public var allowsAutomaticUpdates: Bool { updater.allowsAutomaticUpdates }
 
     /// When the last check ran, if one has.
-    public var lastUpdateCheckDate: Date? {
-      updater.lastUpdateCheckDate
-    }
+    public var lastUpdateCheckDate: Date? { updater.lastUpdateCheckDate }
 
-    /// The `SPUUpdaterDelegate`; not public, so `Sparkle` stays an internal import.
     final class Callbacks: NSObject, SPUUpdaterDelegate {
       let reportIssue: SparkleUpdaterIssueReporter
 
-      init(reportIssue: @escaping SparkleUpdaterIssueReporter) {
-        self.reportIssue = reportIssue
-      }
+      init(reportIssue: @escaping SparkleUpdaterIssueReporter) { self.reportIssue = reportIssue }
 
-      /// Forwards every abort except "no update available", which is the normal up-to-date
-      /// outcome of a check and not an error.
       func updater(_ updater: SPUUpdater, didAbortWithError error: any Error) {
         let nsError = error as NSError
         if nsError.domain == SUSparkleErrorDomain,
@@ -134,16 +100,17 @@
 
   /// Developer ID update preferences, stored directly by Sparkle.
   public final class UpdateSettingsSection: NSView {
-    private let updater: SparkleUpdater
-    private let checks = NSSwitch()
-    private let downloads = NSSwitch()
-    private let check = NSButton(title: "Check Now", target: nil, action: nil)
-    private let heading = NSTextField(labelWithString: "Updates")
     private struct Row {
       let title: NSTextField
       let detail: NSTextField
       let control: NSControl
     }
+
+    private let updater: SparkleUpdater
+    private let checks = NSSwitch()
+    private let downloads = NSSwitch()
+    private let check = NSButton(title: "Check Now", target: nil, action: nil)
+    private let heading = NSTextField(labelWithString: "Updates")
     private var rows: [Row] = []
     private var card = CGRect.zero
     private var separators: [CGRect] = []
@@ -173,8 +140,7 @@
       if let issue {
         let warning = NSImageView()
         warning.image = NSImage(
-          systemSymbolName: "exclamationmark.triangle",
-          accessibilityDescription: "Warning")
+          systemSymbolName: "exclamationmark.triangle", accessibilityDescription: "Warning")
         warning.contentTintColor = .secondaryLabelColor
         addRow(issue, detail: "", control: warning, id: "settings.updater-issue")
         rows.last?.title.textColor = .secondaryLabelColor
@@ -193,9 +159,7 @@
       let description = NSTextField(wrappingLabelWithString: detail)
       description.font = .preferredFont(forTextStyle: .callout)
       description.textColor = .secondaryLabelColor
-      addSubview(label)
-      addSubview(description)
-      addSubview(control)
+      for view in [label, description, control] as [NSView] { addSubview(view) }
       rows.append(Row(title: label, detail: description, control: control))
       control.setAccessibilityIdentifier(id)
       guard !(control is NSImageView) else { return }
@@ -214,19 +178,20 @@
     @objc private func changed(_ sender: NSControl) {
       guard sender.isEnabled else { return }
       if sender === checks {
-        let value = checks.state == .on
-        if updater.automaticallyChecksForUpdates != value {
-          updater.automaticallyChecksForUpdates = value
-        }
+        sync(checks, \.automaticallyChecksForUpdates)
       } else if sender === downloads {
-        let value = downloads.state == .on
-        if updater.automaticallyDownloadsUpdates != value {
-          updater.automaticallyDownloadsUpdates = value
-        }
+        sync(downloads, \.automaticallyDownloadsUpdates)
       } else if sender === check {
         updater.checkForUpdates()
       }
       refresh()
+    }
+
+    private func sync(
+      _ control: NSSwitch, _ keyPath: ReferenceWritableKeyPath<SparkleUpdater, Bool>
+    ) {
+      let value = control.state == .on
+      if updater[keyPath: keyPath] != value { updater[keyPath: keyPath] = value }
     }
 
     /// Measures the descriptions at their available column width.
@@ -245,10 +210,11 @@
         let control = row.control.fittingSize
         let available = max(1, width - control.width - 32)
         let bounds = CGRect(x: 0, y: 0, width: available, height: .greatestFiniteMagnitude)
-        let title = ceil(row.title.cell?.cellSize(forBounds: bounds).height ?? 0)
-        let detail =
-          row.detail.stringValue.isEmpty
-          ? 0 : ceil(row.detail.cell?.cellSize(forBounds: bounds).height ?? 0)
+        func measure(_ field: NSTextField) -> CGFloat {
+          ceil(field.cell?.cellSize(forBounds: bounds).height ?? 0)
+        }
+        let title = measure(row.title)
+        let detail = row.detail.stringValue.isEmpty ? 0 : measure(row.detail)
         let height = max(title + detail, control.height)
         if place {
           if index > 0 {

@@ -7,8 +7,7 @@ public import OmnigentPlatform
   public import UIKit
 #endif
 
-/// The whole browser: the document beside the panel, as an inspector would place it on a Mac.
-/// On a compact width the panel fills the screen and the document is pushed on top.
+/// Combines the workspace inspector panel and active document viewer.
 public struct WorkspaceBrowserView: WorkspaceScreen {
   let model: WorkspaceBrowserModel
   let actions: WorkspaceActions
@@ -20,16 +19,11 @@ public struct WorkspaceBrowserView: WorkspaceScreen {
   }
 
   /// Creates the native browser.
-  public func makeView() -> NativeView {
-    let pane = WorkspaceBrowserPane(frame: .zero)
-    update(pane)
-    return pane
-  }
+  public func makeView() -> NativeView { makeBoundView(WorkspaceBrowserPane(frame: .zero)) }
 
   /// Updates an existing browser in place.
   public func update(_ view: NativeView, context: NativeViewContext?) {
-    guard let pane = view as? WorkspaceBrowserPane else { return }
-    pane.bind(context) { [weak pane] in pane?.show(self) }
+    updateBoundView(view, as: WorkspaceBrowserPane.self, context: context) { $0.show(self) }
   }
 }
 
@@ -39,52 +33,18 @@ private final class WorkspaceBrowserPane: WorkspaceSurface {
   private let divider = WorkspaceRule()
   private var browser: WorkspaceBrowserModel?
   private var showsDocument = false
-  #if os(macOS)
-    private let back = WorkspaceButton(
-      "Back", symbol: "chevron.backward", id: "workspace.panel.back")
-  #else
-    private var navigation: UINavigationController?
-    private let panelController = UIViewController()
-    private let documentController = UIViewController()
-  #endif
 
   func show(_ next: WorkspaceBrowserView) {
     browser = next.model
     showsDocument = next.model.document != nil
     panel.show(WorkspacePanel(model: next.model, actions: next.actions), context: context)
     document.show(WorkspaceDocumentView(model: next.model, actions: next.actions), context: context)
-    #if os(macOS)
-      back.invoke = { [weak model = next.model] in model?.close() }
-      back.isEnabled = context.isEnabled
-    #endif
+    updateBackButton(for: next.model)
   }
 
   override func placeContents() {
     guard bounds.width > 0 else { return }
-    #if os(macOS)
-      let compact = bounds.width < 640
-      display(panel, when: !compact || !showsDocument)
-      display(document, when: !compact || showsDocument)
-      display(back, when: compact && showsDocument)
-      if compact {
-        divider.removeFromSuperview()
-        if showsDocument {
-          position(back, leading: 8, top: 4, width: 84, height: 24)
-          document.place(x: 0, y: 32, width: bounds.width, height: bounds.height - 32)
-        } else {
-          panel.place(in: bounds)
-        }
-        return
-      }
-    #else
-      if traitCollection.horizontalSizeClass == .compact {
-        showNavigation()
-        return
-      }
-      removeNavigation()
-      display(panel, when: true)
-      display(document, when: true)
-    #endif
+    if placeCompactIfNeeded() { return }
     display(divider, when: true)
     let width = max(0, bounds.width - 321)
     position(document, leading: 0, top: 0, width: width, height: bounds.height)
@@ -92,7 +52,48 @@ private final class WorkspaceBrowserPane: WorkspaceSurface {
     position(panel, leading: width + 1, top: 0, width: 320, height: bounds.height)
   }
 
-  #if os(iOS)
+  #if os(macOS)
+    private let back = WorkspaceButton(
+      "Back", symbol: "chevron.backward", id: "workspace.panel.back")
+
+    private func updateBackButton(for model: WorkspaceBrowserModel) {
+      back.invoke = { [weak model] in model?.close() }
+      back.isEnabled = context.isEnabled
+    }
+
+    private func placeCompactIfNeeded() -> Bool {
+      let compact = bounds.width < 640
+      display(panel, when: !compact || !showsDocument)
+      display(document, when: !compact || showsDocument)
+      display(back, when: compact && showsDocument)
+      guard compact else { return false }
+      divider.removeFromSuperview()
+      if showsDocument {
+        position(back, leading: 8, top: 4, width: 84, height: 24)
+        document.place(x: 0, y: 32, width: bounds.width, height: bounds.height - 32)
+      } else {
+        panel.place(in: bounds)
+      }
+      return true
+    }
+  #else
+    private var navigation: UINavigationController?
+    private let panelController = UIViewController()
+    private let documentController = UIViewController()
+
+    private func updateBackButton(for model: WorkspaceBrowserModel) {}
+
+    private func placeCompactIfNeeded() -> Bool {
+      if isCompactSizeClass {
+        showNavigation()
+        return true
+      }
+      removeNavigation()
+      display(panel, when: true)
+      display(document, when: true)
+      return false
+    }
+
     override func attached(_ visible: Bool) {
       if !visible { removeNavigation() } else { requestLayout() }
     }
@@ -157,11 +158,7 @@ private final class WorkspaceBrowserPane: WorkspaceSurface {
   }
 #endif
 
-// MARK: - Workspace Panel
-
-/// The inspector panel: Files, Search and Changes tabs in a column narrow enough for an
-/// inspector (about 280 to 360 points). Opening something sets the browser's document, which
-/// `WorkspaceDocumentView` shows.
+/// Inspector panel hosting the Files, Search, and Changes workspace tabs.
 public struct WorkspacePanel: WorkspaceScreen {
   fileprivate let model: WorkspaceBrowserModel
   fileprivate let actions: WorkspaceActions
@@ -173,16 +170,11 @@ public struct WorkspacePanel: WorkspaceScreen {
   }
 
   /// Creates the native panel.
-  public func makeView() -> NativeView {
-    let pane = WorkspacePanelPane(frame: .zero)
-    update(pane)
-    return pane
-  }
+  public func makeView() -> NativeView { makeBoundView(WorkspacePanelPane(frame: .zero)) }
 
   /// Updates an existing panel in place.
   public func update(_ view: NativeView, context: NativeViewContext?) {
-    guard let pane = view as? WorkspacePanelPane else { return }
-    pane.bind(context) { [weak pane] in pane?.show(self) }
+    updateBoundView(view, as: WorkspacePanelPane.self, context: context) { $0.show(self) }
   }
 }
 
@@ -200,9 +192,6 @@ private final class WorkspacePanelPane: WorkspaceSurface {
     tabs.choose = { [weak self] index in self?.choose(WorkspaceTab.allCases[index]) }
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
   private func choose(_ tab: WorkspaceTab) {
     guard context.isEnabled else { return }
     model?.tab = tab
@@ -215,13 +204,7 @@ private final class WorkspacePanelPane: WorkspaceSurface {
     let cases = WorkspaceTab.allCases
     tabs.show(cases.map(\.title), selected: cases.firstIndex(of: model.tab) ?? 0)
     tabs.isEnabled = context.isEnabled
-    #if os(macOS)
-      for (index, tab) in cases.enumerated() {
-        tabs.setImage(
-          NSImage(systemSymbolName: tab.symbol, accessibilityDescription: nil),
-          forSegment: index)
-      }
-    #endif
+    tabs.setSegmentSymbols(cases.map(\.symbol))
     let screen: any WorkspaceScreen
     switch model.tab {
     case .files:
@@ -297,9 +280,6 @@ private final class WorkspacePanelPane: WorkspaceSurface {
   #endif
 }
 
-// MARK: - Comparison Picker
-
-/// Revision choices shared by the docked rail and its popover.
 final class WorkspaceComparisonPicker: WorkspaceSurface {
   private let menuButton = WorkspaceMenuButton()
   private let reload = WorkspaceButton("Refresh Changes", symbol: "arrow.clockwise", iconOnly: true)
@@ -313,9 +293,6 @@ final class WorkspaceComparisonPicker: WorkspaceSurface {
     addSubview(menuButton)
     addSubview(reload)
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   func show(_ model: ChangesModel, context: NativeViewContext) {
     if self.model !== model { popover.close(animated: WorkspaceTheme.animates) }
@@ -364,11 +341,7 @@ final class WorkspaceComparisonPicker: WorkspaceSurface {
   }
 
   var height: CGFloat {
-    #if os(macOS)
-      max(32, menuButton.intrinsicContentSize.height + 10)
-    #else
-      max(44, menuButton.intrinsicContentSize.height + 10)
-    #endif
+    max(platformValue(mac: 32, touch: 44), menuButton.intrinsicContentSize.height + 10)
   }
 
   override func placeContents() {
@@ -420,8 +393,7 @@ final class RevisionForm: WorkspaceSurface {
     validate()
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+  @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
   private var trimmedBase: String { base.value.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -483,11 +455,7 @@ final class RevisionForm: WorkspaceSurface {
   }
 
   private var rowHeight: CGFloat {
-    #if os(macOS)
-      max(26, base.intrinsicContentSize.height)
-    #else
-      max(44, base.intrinsicContentSize.height)
-    #endif
+    max(platformValue(mac: 26, touch: 44), base.intrinsicContentSize.height)
   }
 
   var preferredSize: CGSize {
@@ -522,8 +490,6 @@ final class RevisionForm: WorkspaceSurface {
   }
 }
 
-// MARK: - List Sandbox
-
 /// Whether a managed sandbox can currently serve workspace lists.
 public enum WorkspaceListSandbox: Sendable {
   /// Reads can proceed.
@@ -538,7 +504,6 @@ public enum WorkspaceListSandbox: Sendable {
   }
 }
 
-/// Starts a single list read per appearance and supersedes reads from a previous runner.
 final class WorkspaceListLoader {
   private weak var model: AnyObject?
   private var sandbox: WorkspaceListSandbox?
@@ -589,9 +554,6 @@ extension WorkspaceStatus {
   }
 }
 
-// MARK: - Document Headers
-
-/// Name and selectable path with document controls alongside, or underneath at narrow widths.
 class WorkspaceDocumentHeader: WorkspaceSurface {
   private let symbol = WorkspaceSymbol()
   private let title = WorkspaceLabel(style: .heading, lines: 1)
@@ -602,20 +564,11 @@ class WorkspaceDocumentHeader: WorkspaceSurface {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    #if os(macOS)
-      title.font = .preferredFont(forTextStyle: .headline)
-      path.textField.maximumNumberOfLines = 1
-      path.textField.lineBreakMode = .byTruncatingHead
-    #else
-      path.textView.textContainer.maximumNumberOfLines = 1
-      path.textView.textContainer.lineBreakMode = .byTruncatingHead
-    #endif
+    title.font = .preferredFont(forTextStyle: .headline)
+    path.setLineLimit(1, lineBreakMode: .byTruncatingHead)
     controls.trailing = true
     for child in [symbol, title, path, controls] as [NativeView] { addSubview(child) }
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   func configure(
     symbol: String, name: String, path: String, subtitle: NativeView? = nil,
@@ -693,15 +646,9 @@ final class FileHeader: WorkspaceDocumentHeader {
     }
     menuButton.show("File actions", symbol: "ellipsis.circle", iconOnly: true)
     menuButton.commands = { [weak self] in self?.commands() ?? [] }
-    #if os(macOS)
-      comments.setButtonType(.toggle)
-      comments.isBordered = false
-      comments.font = .preferredFont(forTextStyle: .caption1)
-    #endif
+    comments.setBorderless(toggle: true)
+    comments.setMacCaptionFont()
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   func show(
     _ next: FileViewerView, mode: FileViewMode, commentsVisible: Bool,

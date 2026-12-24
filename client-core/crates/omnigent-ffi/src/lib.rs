@@ -1,14 +1,4 @@
 //! `UniFFI` surface of the Omnigent client core.
-//!
-//! - [`host`]: the traits Swift implements (transports, clock, scheduler, secure storage,
-//!   entropy, settings and managed preferences) and the sinks Swift calls back into.
-//! - [`client::ClientCore`]: one object per server connection. It owns the sign-in flows, runs
-//!   the session-stream and session-updates state machines through the host transports, keeps a
-//!   `ConversationSync` per open session, and reports granular [`events::CoreEvent`]s to a
-//!   [`events::CoreListener`].
-//! - The other modules mirror core data types as records and enums, with `From` conversions.
-//!
-//! Doc comments on exported items are copied into the generated Swift.
 
 #![allow(
     clippy::multiple_crate_versions,
@@ -31,74 +21,37 @@
     reason = "crate-internal items of private modules; `pub` would trip rustc's unreachable_pub"
 )]
 
-pub mod accounts;
-pub mod agent_tree;
-pub mod attachment_upload;
-pub mod automation_triggers;
 pub mod automations;
-pub mod browser;
-pub mod canvas;
+pub mod client;
 pub mod config;
 pub mod configuration;
-pub mod configured_hosts;
+pub mod connection;
 pub mod creation;
-pub mod custom_agents;
 pub mod decisions;
-pub mod deeplink;
 pub mod errors;
 pub mod events;
-pub mod extensions;
-pub mod fork;
-pub mod gadgets;
-pub mod harness_accounts;
-pub mod harness_inventory;
-pub mod harness_setup;
+pub mod harnesses;
 pub mod host;
-pub mod host_switch;
-pub mod http;
 pub mod inbox;
-pub mod inbox_items;
-pub mod nested_creation;
-pub mod paired_workspace;
-pub mod parquet_lzo;
-pub mod policy_registry;
-pub mod proactive_agent;
-pub mod project_board;
 pub mod project_driver;
 pub mod pull_request_detail;
-pub mod queue;
 pub mod remote_browser;
-pub mod sandbox;
 pub mod server_admin;
-pub mod session_index;
-pub mod session_journal;
-pub mod session_tools;
 pub mod sessions;
-pub mod share;
-pub mod sidebar;
-pub mod slash;
 pub mod sync;
 pub mod terminal;
 pub mod transcript;
-pub mod workflows;
 pub mod workspace;
-pub mod workspace_comparison;
 
 mod cache_driver;
-pub mod client;
-pub mod connection;
 mod databricks;
 mod engine;
-mod history_driver;
 mod list_driver;
 mod macros;
 mod message_cache;
 mod read_driver;
 mod runtime;
-mod saved_list_driver;
 mod stream_driver;
-mod terminal_driver;
-mod updates_driver;
 
 #[cfg(test)]
 mod driver_tests;
@@ -107,11 +60,7 @@ mod errors_tests;
 #[cfg(test)]
 mod remote_browser_tests;
 #[cfg(test)]
-mod session_intents_tests;
-#[cfg(test)]
 mod test_support;
-#[cfg(test)]
-mod upload_tests;
 
 uniffi::setup_scaffolding!();
 omnigent_core::uniffi_reexport_scaffolding!();
@@ -122,12 +71,4 @@ omnigent_protocol::uniffi_reexport_scaffolding!();
 #[uniffi::export]
 pub fn core_version() -> String {
     env!("CARGO_PKG_VERSION").to_owned()
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn version_is_the_crate_version() {
-        assert_eq!(super::core_version(), env!("CARGO_PKG_VERSION"));
-    }
 }

@@ -2,9 +2,7 @@ import Foundation
 public import Observation
 public import OmnigentCoreFFI
 
-/// Omni Advisor on one server, as the web's `useProactiveAgentSettings` and its admin controls:
-/// whether it runs for the caller (the Inbox's tab follows it), both switches, and the admin's
-/// prompt and Run now. Each write's failure stays with it until the next try.
+/// Omni Advisor on one server, as the web's `useProactiveAgentSettings` and its admin controls.
 @Observable
 public final class AdvisorStore {
   /// The caller's settings; a failed refresh keeps the ones read before.
@@ -27,19 +25,14 @@ public final class AdvisorStore {
   public private(set) var runError: CoreError?
 
   private let core: ClientCore
-  /// Reads the Inbox's items again, after a switch changes which ones show.
   @ObservationIgnored var refreshItems: @MainActor () async -> Void = {}
-  /// Reads started so far; only the latest one lands, so a reset drops one in flight.
   private var settingsReads = 0
 
-  init(core: ClientCore) {
-    self.core = core
-  }
+  init(core: ClientCore) { self.core = core }
 
   /// The advisor's items show in the Inbox: the settings say it runs for the caller.
   public var isOn: Bool { settings.value?.enabled == true }
 
-  /// Forgets another server's or account's advisor.
   func reset() {
     settingsReads += 1
     settings = .idle
@@ -53,36 +46,22 @@ public final class AdvisorStore {
     runError = nil
   }
 
-  /// Reads the caller's settings. A failed refresh keeps the settings read before, as the web's
-  /// query does.
+  /// Reads the caller's settings.
   public func loadSettings() async {
-    settingsReads += 1
-    let read = settingsReads
-    if settings.value == nil { settings = .loading }
-    do {
-      let loaded = try await core.advisorSettings()
-      guard read == settingsReads else { return }
-      settings = .loaded(loaded)
-    } catch {
-      guard read == settingsReads, settings.value == nil else { return }
-      settings = .failed(coreError(error))
-    }
+    await loadSlot(
+      on: self, \.settings, options: [.keepExisting, .keepOnError], generation: \.settingsReads
+    ) { try await core.advisorSettings() }
   }
 
   /// Turns the advisor on or off for the caller or, for an admin, the workspace.
   @discardableResult
   public func setEnabled(_ scope: AdvisorScopeRecord, _ enabled: Bool) async -> Bool {
-    isSavingSwitch = true
-    switchError = nil
-    defer { isSavingSwitch = false }
-    do {
-      let saved = try await core.setAdvisorEnabled(scope: scope, enabled: enabled)
-      settingsReads += 1
-      settings = .loaded(saved)
-    } catch {
-      switchError = coreError(error)
-      return false
+    let saved = await performSaving(on: self, busy: \.isSavingSwitch, error: \.switchError) {
+      try await core.setAdvisorEnabled(scope: scope, enabled: enabled)
     }
+    guard let saved else { return false }
+    settingsReads += 1
+    settings = .loaded(saved)
     await refreshItems()
     return true
   }
@@ -94,31 +73,20 @@ public final class AdvisorStore {
 
   /// Saves the prompt for every user; `nil` restores the built-in one.
   public func savePrompt(_ text: String?) async -> AdvisorPromptRecord? {
-    isSavingPrompt = true
-    promptError = nil
-    defer { isSavingPrompt = false }
-    do {
-      let saved = try await core.saveAdvisorPrompt(prompt: text)
-      prompt = .loaded(saved)
-      return saved
-    } catch {
-      promptError = coreError(error)
-      return nil
+    let saved = await performSaving(on: self, busy: \.isSavingPrompt, error: \.promptError) {
+      try await core.saveAdvisorPrompt(prompt: text)
     }
+    if let saved { prompt = .loaded(saved) }
+    return saved
   }
 
   /// Starts runs now for the users typed in `text` (commas or spaces; `*` is everyone).
   public func run(_ text: String) async {
     let users = advisorRunUsers(text: text)
     guard !users.isEmpty else { return }
-    isRunning = true
-    runError = nil
-    defer { isRunning = false }
-    do {
-      runs = try await core.runAdvisor(users: users)
-    } catch {
-      runs = nil
-      runError = coreError(error)
+    runs = nil
+    runs = await performSaving(on: self, busy: \.isRunning, error: \.runError) {
+      try await core.runAdvisor(users: users)
     }
   }
 }

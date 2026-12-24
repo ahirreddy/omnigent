@@ -446,30 +446,27 @@ mod tests {
         let up = target
             .response(&file, reply(201, &fix["response"]))
             .unwrap();
-        assert_eq!(
-            (up.id.as_str(), up.filename.as_str()),
-            ("file_exact", "server-name.png")
-        );
+        assert_eq!(up.id, "file_exact");
+        assert_eq!(up.filename, "server-name.png");
         assert!(up.is_image);
         let fb = fixture_json("LocalServerUpload--UploadFallbackFilenameMatchesWebContract.json");
         let src = UploadFile::new("actual.swift", None, Vec::new()).unwrap();
         let r1 = target.response(&src, reply(201, &fb["response"])).unwrap();
         let leg = json!({"id": "f", "name": "notes.txt", "session_id": "session_a"});
         let r2 = target.response(&src, reply(201, &leg)).unwrap();
-        assert_eq!(
-            (r1.filename.as_str(), r2.filename.as_str()),
-            ("actual.swift", "notes.txt")
-        );
+        assert_eq!(r1.filename, "actual.swift");
+        assert_eq!(r2.filename, "notes.txt");
     }
 
     #[test]
     fn upload_errors_and_pre_send_validation() {
         use UploadError as E;
+
         let file = UploadFile::new("notes.txt", None, Vec::new()).unwrap();
         let t = local();
         let err = |r| t.response(&file, r).unwrap_err();
-        let f1 = "LocalServerUpload--IndeterminateUploadFailuresDoNotRetryPOST.jsonl";
-        let lines = fixture_lines(f1);
+        let lines =
+            fixture_lines("LocalServerUpload--IndeterminateUploadFailuresDoNotRetryPOST.jsonl");
         assert_eq!(lines.len(), 6);
         for env in lines {
             assert!(err(env_reply(&env)).is_uncertain());
@@ -493,20 +490,16 @@ mod tests {
             .iter()
             .map(|e| err(env_reply(e)))
             .collect();
-        let want = [
-            E::Forbidden,
-            E::Rejected { status: 413 },
-            E::Rejected { status: 415 },
-            E::Unauthorized,
-        ];
-        assert_eq!(rej, want);
+        let r413 = E::Rejected { status: 413 };
+        let r415 = E::Rejected { status: 415 };
+        assert_eq!(rej, [E::Forbidden, r413, r415, E::Unauthorized]);
 
-        let bad = UploadTarget {
-            session_id: "../x".into(),
-            ..local()
-        };
-        let id_err = bad.request(&file, BOUNDARY).unwrap_err();
-        assert!(matches!(id_err, E::InvalidIdentifier { .. }));
+        let mut bad = local();
+        bad.session_id = "../x".into();
+        assert!(matches!(
+            bad.request(&file, BOUNDARY),
+            Err(E::InvalidIdentifier { .. })
+        ));
         let long_b = "b".repeat(MAX_BOUNDARY_LEN + 1);
         for b in ["", "has space", "crlf\r\n", &long_b] {
             let b_err = t.request(&file, b).unwrap_err();
@@ -514,11 +507,8 @@ mod tests {
         }
         let coll = UploadFile::new("n.txt", None, b"x\r\n--NativeLab-fixture--".to_vec()).unwrap();
         assert_eq!(t.request(&coll, BOUNDARY), Err(E::BoundaryInBody));
-        let url = Url::parse("https://h.example.com/api/2.0/omnigent/?o=1").unwrap();
-        let mounted = UploadTarget {
-            server_url: url,
-            ..local()
-        };
+        let mut mounted = local();
+        mounted.server_url = Url::parse("https://h.example.com/api/2.0/omnigent/?o=1").unwrap();
         let murl = mounted.request(&file, BOUNDARY).unwrap().url;
         assert!(murl.ends_with("/api/2.0/omnigent/v1/sessions/session_a/resources/files"));
     }
@@ -526,6 +516,7 @@ mod tests {
     #[test]
     fn attachment_scope_and_limits() {
         use UploadError as E;
+
         let f = "HostedServerAuthentication--AttachmentReferencesStayWithinMountAndIdentity.json";
         let fix = fixture_json(f);
         let root = with_port(s(&fix["server_root"]), "8443");
@@ -538,19 +529,17 @@ mod tests {
                 assert_eq!(got.as_deref(), want);
             }
         }
-        let mk = |u: &Url, usr: Option<String>, sid: &str, id: &str| UploadedAttachment {
+        let mk = |u: &Url, user_id: Option<String>, sid: &str, id: &str| UploadedAttachment {
             server_url: u.clone(),
-            user_id: usr,
+            user_id,
             session_id: sid.into(),
             id: id.into(),
             filename: "x.txt".into(),
             is_image: false,
         };
-        let hosted = UploadTarget {
-            server_url: base.clone(),
-            session_id: sid.into(),
-            user_id: Some("alice".into()),
-        };
+        let mut hosted = local();
+        (hosted.server_url, hosted.session_id) = (base.clone(), sid.into());
+        hosted.user_id = Some("alice".into());
         for c in fix["identity_cases"].as_array().unwrap() {
             let att = mk(&base, c["user_id"].as_str().map(str::to_owned), sid, exp);
             let res = hosted.validate_message_attachments(&[att], false);

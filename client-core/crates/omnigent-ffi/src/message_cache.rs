@@ -1,10 +1,6 @@
-//! The device's saved copy of sessions on disk; [`omnigent_core::message_cache`] names, encodes
-//! and evicts the files. Reads run on the caller's thread. Writes run in order on one background
-//! thread, each into a temporary file renamed into place, so a reader never sees half a file.
-//! Every failure goes to the engine as [`SavedMsg::Failed`]; a damaged file is discarded.
+//! On-disk message cache and device read-mark store with serialized atomic writes and LRU eviction.
 
-pub(crate) mod read_marks;
-
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -16,12 +12,17 @@ use futures::channel::mpsc::UnboundedSender;
 use omnigent_core::message_cache::{
     self as cache, CacheError, CacheScope, CachedFile, SavedConversation, SavedSessionList,
 };
+use omnigent_core::read_state::{DeviceReadMark, ReadMark};
 
 use crate::cache_driver::SavedMsg;
 use crate::engine::{Msg, lock};
+use crate::macros::debug_name;
 use crate::runtime::post;
 
-/// Where a failure shows: on its session, on the session list, or on the connection.
+const MARKS_ROLE: &str = "session read marks";
+
+type Marks = BTreeMap<String, DeviceReadMark>;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CacheFailureScope {
     Session(String),
@@ -29,11 +30,39 @@ pub(crate) enum CacheFailureScope {
     Connection,
 }
 
-/// Work for the writer thread.
+pub(crate) enum MarkEdit {
+    Set(String, DeviceReadMark),
+    Confirm { mark: ReadMark, observed: bool },
+    Remove(Vec<String>),
+}
+
+impl MarkEdit {
+    fn apply(self, marks: &mut Marks) -> bool {
+        match self {
+            Self::Set(id, mark) => marks.insert(id, mark) != Some(mark),
+            Self::Confirm { mark, observed } => marks
+                .get_mut(&mark.session_id)
+                .is_some_and(|saved| saved.confirm(&mark, observed)),
+            Self::Remove(ids) => {
+                let before = marks.len();
+                for id in ids {
+                    marks.remove(&id);
+                }
+                marks.len() != before
+            }
+        }
+    }
+}
+
+enum MarksJob {
+    Read(Sender<Result<Marks, CacheError>>),
+    Edit(MarkEdit, u64),
+}
+
 enum Job {
     Marks {
         scope: CacheScope,
-        job: read_marks::MarksJob,
+        job: MarksJob,
     },
     Conversation {
         scope: CacheScope,
@@ -74,7 +103,6 @@ enum Job {
 }
 
 impl Job {
-    /// The file a write job replaces whole, so an earlier write to it in the same batch can go.
     fn replaced_file(&self) -> Option<String> {
         match self {
             Self::Conversation {
@@ -86,20 +114,14 @@ impl Job {
     }
 }
 
-/// The saved copy under one cache root.
 pub(crate) struct MessageCache {
     root: PathBuf,
     report: UnboundedSender<Msg>,
-    /// The most the saved conversations may take on disk.
     cap: u64,
     writer: Mutex<Option<Sender<Job>>>,
 }
 
-impl std::fmt::Debug for MessageCache {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("MessageCache")
-    }
-}
+debug_name!(MessageCache);
 
 fn system_time(ms: u64) -> SystemTime {
     UNIX_EPOCH
@@ -122,13 +144,10 @@ fn write_error(what: &str, error: &io::Error) -> CacheError {
 }
 
 impl MessageCache {
-    /// The saved copy under `root`, reporting background failures to `report`. Nothing is
-    /// created until the first write.
     pub(crate) fn new(root: impl Into<PathBuf>, report: UnboundedSender<Msg>) -> Self {
         Self::with_cap(root, report, cache::MAX_CACHE_BYTES)
     }
 
-    /// [`Self::new`] with another cap on the saved conversations' bytes.
     pub(crate) fn with_cap(
         root: impl Into<PathBuf>,
         report: UnboundedSender<Msg>,
@@ -142,11 +161,6 @@ impl MessageCache {
         }
     }
 
-    /// `session_id`'s saved copy, `None` when nothing is saved. A damaged file is discarded.
-    ///
-    /// # Errors
-    ///
-    /// The file could not be read, or did not decode.
     pub(crate) fn read_conversation(
         &self,
         scope: &CacheScope,
@@ -167,11 +181,6 @@ impl MessageCache {
             })
     }
 
-    /// The saved session list, `None` when nothing is saved. A damaged file is discarded.
-    ///
-    /// # Errors
-    ///
-    /// The file could not be read, or did not decode.
     pub(crate) fn read_list(
         &self,
         scope: &CacheScope,
@@ -185,11 +194,6 @@ impl MessageCache {
         })
     }
 
-    /// The account that last connected to the server of `server_key`, `None` when none did.
-    ///
-    /// # Errors
-    ///
-    /// The file could not be read, or did not decode.
     pub(crate) fn read_last_account(&self, server_key: &str) -> Result<Option<String>, CacheError> {
         let path = cache::last_account_path(server_key);
         let Some(bytes) = self.read(&path, cache::ACCOUNT_ROLE)? else {
@@ -202,12 +206,6 @@ impl MessageCache {
             })
     }
 
-    /// The API root the manifest of the server of `server_key` named last, `None` when none
-    /// was saved.
-    ///
-    /// # Errors
-    ///
-    /// The file could not be read, or did not decode (it is then discarded).
     pub(crate) fn read_endpoint(&self, server_key: &str) -> Result<Option<String>, CacheError> {
         let path = cache::endpoint_path(server_key);
         let Some(bytes) = self.read(&path, cache::ENDPOINT_ROLE)? else {
@@ -218,12 +216,29 @@ impl MessageCache {
         })
     }
 
-    /// Records `base_url` as the API root the manifest of the server of `server_key` names.
     pub(crate) fn save_endpoint(&self, server_key: &str, base_url: &str, at_ms: u64) {
         self.send(Job::Endpoint {
             server_key: server_key.to_owned(),
             base_url: base_url.to_owned(),
             at_ms,
+        });
+    }
+
+    pub(crate) fn read_marks(&self, scope: &CacheScope) -> Result<Marks, CacheError> {
+        let (reply, result) = mpsc::channel();
+        self.send(Job::Marks {
+            scope: scope.clone(),
+            job: MarksJob::Read(reply),
+        });
+        result
+            .recv()
+            .map_err(|_| read_error(MARKS_ROLE, &io::Error::other("the cache writer stopped")))?
+    }
+
+    pub(crate) fn edit_marks(&self, scope: CacheScope, edit: MarkEdit, at_ms: u64) {
+        self.send(Job::Marks {
+            scope,
+            job: MarksJob::Edit(edit, at_ms),
         });
     }
 
@@ -235,7 +250,6 @@ impl MessageCache {
         }
     }
 
-    /// Saves `session_id`'s copy.
     pub(crate) fn save_conversation(
         &self,
         scope: &CacheScope,
@@ -249,7 +263,6 @@ impl MessageCache {
         });
     }
 
-    /// Saves the session list.
     pub(crate) fn save_list(&self, scope: &CacheScope, list: SavedSessionList) {
         self.send(Job::List {
             scope: scope.clone(),
@@ -257,7 +270,6 @@ impl MessageCache {
         });
     }
 
-    /// Records `scope`'s account as the one that last connected to its server.
     pub(crate) fn save_last_account(&self, scope: &CacheScope, at_ms: u64) {
         self.send(Job::LastAccount {
             scope: scope.clone(),
@@ -265,7 +277,6 @@ impl MessageCache {
         });
     }
 
-    /// Marks `session_id`'s copy used at `at_ms`, so eviction keeps it longer.
     pub(crate) fn touch_conversation(&self, scope: &CacheScope, session_id: &str, at_ms: u64) {
         self.send(Job::Touch {
             scope: scope.clone(),
@@ -274,7 +285,6 @@ impl MessageCache {
         });
     }
 
-    /// Deletes a file that could not be used.
     pub(crate) fn discard(&self, path: String, failure: CacheFailureScope, what: &'static str) {
         self.send(Job::Discard {
             path,
@@ -283,19 +293,16 @@ impl MessageCache {
         });
     }
 
-    /// Deletes `scope`'s account's saved copy (signing out).
     pub(crate) fn forget_account(&self, scope: &CacheScope) {
         self.send(Job::ForgetAccount {
             scope: scope.clone(),
         });
     }
 
-    /// Deletes every account's saved copy of one server (removing the server).
     pub(crate) fn forget_server(&self, server_key: String) {
         self.send(Job::ForgetServer { server_key });
     }
 
-    /// Waits until every job sent before this one is done.
     #[cfg(test)]
     pub(crate) fn flush(&self) {
         let (done, wait) = mpsc::channel();
@@ -311,7 +318,6 @@ impl MessageCache {
         );
     }
 
-    /// Hands `job` to the writer thread, starting it on first use and again after it ended.
     fn send(&self, job: Job) {
         let mut writer = lock(&self.writer);
         let job = match writer.as_ref() {
@@ -323,10 +329,10 @@ impl MessageCache {
         };
         let (sender, jobs) = mpsc::channel();
         let state = Writer::new(self.root.clone(), self.report.clone(), self.cap);
-        let started = std::thread::Builder::new()
+        match std::thread::Builder::new()
             .name("omnigent-message-cache".to_owned())
-            .spawn(move || state.run(&jobs));
-        match started {
+            .spawn(move || state.run(&jobs))
+        {
             Ok(_) => {
                 if let Err(mpsc::SendError(unsent)) = sender.send(job) {
                     drop(unsent);
@@ -353,17 +359,13 @@ impl MessageCache {
     }
 }
 
-// Each server window owns a core. Serialize their disk mutations and invalidate stale LRU totals.
 static DISK_GENERATION: Mutex<u64> = Mutex::new(0);
 
-/// The writer thread's state.
 struct Writer {
     root: PathBuf,
     report: UnboundedSender<Msg>,
     cap: u64,
-    /// The bytes every saved conversation takes, once scanned.
     total: Option<u64>,
-    /// The last failure reported; the same one again is not repeated until a write succeeds.
     last_failure: Option<CacheError>,
     temp_counter: u64,
     disk_generation: u64,
@@ -494,10 +496,50 @@ impl Writer {
                 self.outcome(CacheFailureScope::Connection, result);
             }
             #[cfg(test)]
-            Job::Flush(done) => {
-                // A test that stopped waiting has nothing to be told.
-                done.send(()).unwrap_or(());
+            Job::Flush(done) => done.send(()).unwrap_or(()),
+        }
+    }
+
+    fn handle_marks(&mut self, scope: &CacheScope, job: MarksJob) {
+        let path = format!("{}/read-marks-v1.json", scope.account_dir());
+        let marks = self.load_marks(&path);
+        match job {
+            MarksJob::Read(reply) => drop(reply.send(marks)),
+            MarksJob::Edit(edit, at_ms) => {
+                let marks = match marks {
+                    Err(error @ CacheError::Corrupt { .. }) => {
+                        self.report(CacheFailureScope::List, error);
+                        Ok(Marks::new())
+                    }
+                    other => other,
+                };
+                let result = marks.and_then(|mut marks| {
+                    if !edit.apply(&mut marks) {
+                        return Ok(());
+                    }
+                    let bytes = serde_json::to_vec(&marks).map_err(|error| CacheError::Encode {
+                        what: MARKS_ROLE.to_owned(),
+                        cause: error.to_string(),
+                    })?;
+                    self.write(&path, &bytes, at_ms, MARKS_ROLE).map(|_| ())
+                });
+                self.outcome(CacheFailureScope::List, result);
             }
+        }
+    }
+
+    fn load_marks(&self, path: &str) -> Result<Marks, CacheError> {
+        let path = self.root.join(path);
+        match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).or_else(|error| {
+                remove_file(&path).map_err(|error| write_error(MARKS_ROLE, &error))?;
+                Err(CacheError::Corrupt {
+                    what: MARKS_ROLE.to_owned(),
+                    cause: error.to_string(),
+                })
+            }),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Marks::new()),
+            Err(error) => Err(read_error(MARKS_ROLE, &error)),
         }
     }
 
@@ -518,7 +560,6 @@ impl Writer {
             match fs::read(self.root.join(&path)) {
                 Ok(bytes) => match cache::decode_conversation(&bytes, session_id) {
                     Ok(prior) => saved.retain_older_from(&prior),
-                    // Replace the damaged prior copy with this live snapshot.
                     Err(error) => {
                         self.report(CacheFailureScope::Session(session_id.to_owned()), error);
                     }
@@ -546,8 +587,6 @@ impl Writer {
         }
     }
 
-    /// Writes `bytes` to `relative` through a temporary file, stamped as used at `at_ms`.
-    /// Returns the sizes of the file it replaced (0 for none) and of the new one.
     fn write(
         &mut self,
         relative: &str,
@@ -604,11 +643,9 @@ impl Writer {
         }
     }
 
-    /// Removes the account's folder, and the server's last-account record when it names it.
     fn forget_account(&self, scope: &CacheScope) -> Result<(), CacheError> {
-        let what = "this account's sessions";
         remove_dir(&self.root.join(scope.account_dir()))
-            .map_err(|error| write_error(what, &error))?;
+            .map_err(|error| write_error("this account's sessions", &error))?;
         let record = self.root.join(cache::last_account_path(scope.server_key()));
         let names_it = match fs::read(&record) {
             Ok(bytes) => cache::decode_last_account(&bytes)
@@ -622,9 +659,7 @@ impl Writer {
         Ok(())
     }
 
-    /// Keeps the running total after a conversation write, evicting when it passes the cap.
     fn account_for(&mut self, written_path: &str, previous: u64, written: u64) {
-        // Not scanned yet: the first write scans, evicting if the cap is passed.
         let total = self.total.map_or(u64::MAX, |total| {
             total.saturating_sub(previous).saturating_add(written)
         });
@@ -635,8 +670,6 @@ impl Writer {
         self.evict(&self.root.join(written_path));
     }
 
-    /// Scans every saved conversation and deletes the least recently used past the cap,
-    /// never `keep`.
     fn evict(&mut self, keep: &Path) {
         let files = match self.conversation_files() {
             Ok(files) => files,
@@ -675,7 +708,6 @@ impl Writer {
         self.total = Some(total);
     }
 
-    /// Every saved conversation file: its path, size and last use.
     fn conversation_files(&self) -> io::Result<Vec<(PathBuf, u64, u64)>> {
         let mut files = Vec::new();
         for server in folders(&self.root)? {
@@ -729,7 +761,6 @@ impl Writer {
     }
 }
 
-/// The folders directly in `path`; none when it does not exist.
 fn folders(path: &Path) -> io::Result<Vec<PathBuf>> {
     let entries = match fs::read_dir(path) {
         Ok(entries) => entries,
@@ -759,7 +790,3 @@ fn remove_dir(path: &Path) -> io::Result<()> {
         result => result,
     }
 }
-
-#[cfg(test)]
-#[path = "message_cache_tests.rs"]
-mod tests;

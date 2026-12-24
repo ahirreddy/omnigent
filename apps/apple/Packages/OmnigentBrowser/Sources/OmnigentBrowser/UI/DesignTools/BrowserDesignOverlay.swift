@@ -20,6 +20,7 @@ public final class BrowserDesignOverlay: NativeLayoutView {
   public init(model: BrowserTabModel) {
     self.model = model
     super.init(frame: .zero)
+    hitTestBehavior = .ignoreAll
     let tools = model.designTools
     var url = model.url
     var loading = model.isLoading
@@ -38,8 +39,16 @@ public final class BrowserDesignOverlay: NativeLayoutView {
         Task { await tools.refreshViewport() }
       }
     }
-    mode.bind { tools.tool } update: { [weak self] in self?.show($0) }
-    notices.bind { tools.notice } update: { [weak self] in self?.showNotice($0) }
+    mode.bind {
+      tools.tool
+    } update: { [weak self] in
+      self?.show($0)
+    }
+    notices.bind {
+      tools.notice
+    } update: { [weak self] in
+      self?.showNotice($0)
+    }
   }
 
   private func show(_ tool: BrowserDesignTool?) {
@@ -54,6 +63,7 @@ public final class BrowserDesignOverlay: NativeLayoutView {
       active.identify("browser.design.\(tool.rawValue)Layer")
       addSubview(active)
     }
+    hitTestBehavior = active == nil ? .ignoreAll : .normal
     requestLayout()
   }
 
@@ -80,18 +90,6 @@ public final class BrowserDesignOverlay: NativeLayoutView {
         width: size.width, height: size.height)
     }
   }
-
-  #if os(macOS)
-    /// An idle overlay has no hit target.
-    public override func hitTest(_ point: NSPoint) -> NSView? {
-      active == nil ? nil : super.hitTest(point)
-    }
-  #else
-    /// An idle overlay has no hit target.
-    public override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-      active != nil && super.point(inside: point, with: event)
-    }
-  #endif
 }
 
 class BrowserToolLayer: NativeLayoutView {
@@ -106,7 +104,6 @@ class BrowserToolLayer: NativeLayoutView {
   }
 }
 
-/// Element coordinates are viewport fractions, independent of zoom or backing scale.
 final class BrowserAnnotateLayer: BrowserToolLayer {
   private let hint: BrowserDesignPickHint
   private let outline = BrowserDesignOutline(frame: .zero)
@@ -181,9 +178,7 @@ final class BrowserAnnotateRequestCard: NativeLayoutView {
 
   init(tools: BrowserDesignTools) {
     super.init(frame: .zero)
-    #if os(iOS)
-      backgroundColor = .systemBackground
-    #endif
+    applySystemBackground()
     let header = NativeStack(.horizontal, spacing: 6, alignment: .center)
     header.append(
       NativeIcon(symbol: BrowserDesignTool.annotate.systemImage, tintColor: .primaryLabel),
@@ -212,16 +207,9 @@ final class BrowserAnnotateRequestCard: NativeLayoutView {
     }
   }
 
-  override func arrange(in rect: CGRect) {
-    #if os(macOS)
-      stack.place(in: rect)
-    #else
-      stack.place(in: rect.inset(by: safeAreaInsets))
-    #endif
-  }
+  override func arrange(in rect: CGRect) { stack.place(in: safeContentRect(in: rect)) }
 }
 
-/// An outlined hit target with an accessible name. Input goes to the layer underneath.
 final class BrowserDesignOutline: NativeLayoutView {
   private let marker = NativeView()
   private let badge = NativeView()
@@ -231,15 +219,13 @@ final class BrowserDesignOutline: NativeLayoutView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
+    hitTestBehavior = .ignoreAll
     configureAccessibility(id: "browser.design.outline", role: .staticText, isElement: true)
     addSubview(marker)
     addSubview(badge)
     badge.addSubview(title)
     title.textColor = .white
     title.font = .systemFont(ofSize: 12, weight: .medium)
-    #if os(iOS)
-      isUserInteractionEnabled = false
-    #endif
   }
 
   func apply(hit: BrowserDesignHit?, picked: Bool) {
@@ -251,10 +237,6 @@ final class BrowserDesignOutline: NativeLayoutView {
     configureAccessibility(label: "\(picked ? "Picked" : "Pointing at") \(hit.element.shortName)")
     requestLayout()
   }
-
-  #if os(macOS)
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-  #endif
 
   override func arrange(in rect: CGRect) {
     guard let hit else { return }
@@ -309,13 +291,14 @@ final class BrowserDesignPickHint: BrowserDesignBar {
     row.append(
       NativeIcon(symbol: BrowserDesignTool.annotate.systemImage, tintColor: .primaryLabel),
       fixed: 18)
+    row.append(
+      NativeLabel.browser(
+        browserValue(mac: "Pick an element to change", touch: "Tap an element to change"),
+        style: .callout))
     #if os(macOS)
-      row.append(NativeLabel.browser("Pick an element to change", style: .callout))
       let escape = NativeLabel("esc", font: .monospaced(size: 12), secondary: true, lines: 1)
       escape.configureAccessibility(isElement: false)
       row.append(escape)
-    #else
-      row.append(NativeLabel.browser("Tap an element to change", style: .callout))
     #endif
     row.append(Self.closeButton(.annotate, close: close))
     super.init(content: row)
@@ -323,12 +306,9 @@ final class BrowserDesignPickHint: BrowserDesignBar {
 
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let size = super.preferredSize(in: limit)
-    #if os(macOS)
-      let height: CGFloat = 34
-    #else
-      let height: CGFloat = 52
-    #endif
-    return CGSize(width: min(limit.width ?? size.width, size.width), height: max(size.height, height))
+    let height: CGFloat = browserValue(mac: 34, touch: 52)
+    return CGSize(
+      width: min(limit.width ?? size.width, size.width), height: max(size.height, height))
   }
 }
 
@@ -345,14 +325,8 @@ final class BrowserDesignNoticeView: BrowserDesignBar {
     row.append(NativeLabel.browser(notice.message, lines: 3, style: .callout), share: 1)
     super.init(content: row)
     identify("browser.design.notice")
-    #if os(iOS)
-      isUserInteractionEnabled = false
-    #endif
+    hitTestBehavior = .ignoreAll
   }
-
-  #if os(macOS)
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-  #endif
 
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let width = min(limit.width ?? 600, 600)
@@ -361,15 +335,7 @@ final class BrowserDesignNoticeView: BrowserDesignBar {
   }
 }
 
-/// Popovers for the color palette and annotation editor. Only the latter adapts to a phone sheet.
 final class BrowserDesignPopover: NSObject {
-  #if os(macOS)
-    private var popover: NSPopover?
-    var isPresented: Bool { popover != nil }
-  #else
-    private var controller: UIViewController?
-    var isPresented: Bool { controller != nil }
-  #endif
   private var dismissed: (() -> Void)?
 
   func present(
@@ -382,20 +348,55 @@ final class BrowserDesignPopover: NSObject {
     content.frame = CGRect(origin: .zero, size: size)
     controller.view = content
     controller.preferredContentSize = size
-    #if os(macOS)
+    presentPlatform(controller, from: source, anchor: anchor, above: above, focus: focus)
+  }
+
+  private func completed() {
+    let action = dismissed
+    dismissed = nil
+    action?()
+  }
+
+  #if os(macOS)
+    private var popover: NSPopover?
+    var isPresented: Bool { popover != nil }
+
+    private func presentPlatform(
+      _ controller: NativeViewController, from source: NativeView, anchor: CGRect, above: Bool,
+      focus: NativeView?
+    ) {
       let popover = NSPopover()
       self.popover = popover
       popover.behavior = .transient
       popover.contentViewController = controller
       popover.delegate = self
       popover.show(relativeTo: anchor, of: source, preferredEdge: above ? .minY : .maxY)
-      if let focus { content.window?.makeFirstResponder(focus) }
-    #else
+      focus?.focusKeyboard()
+    }
+
+    func reposition(_ anchor: CGRect) {
+      if popover?.positioningRect != anchor { popover?.positioningRect = anchor }
+    }
+
+    func close() {
+      dismissed = nil
+      popover?.delegate = nil
+      popover?.close()
+      popover = nil
+    }
+  #else
+    private var controller: UIViewController?
+    var isPresented: Bool { controller != nil }
+
+    private func presentPlatform(
+      _ controller: NativeViewController, from source: NativeView, anchor: CGRect, above: Bool,
+      focus: NativeView?
+    ) {
       guard let presenter = source.containingController ?? source.window?.rootViewController else {
         return
       }
       self.controller = controller
-      if focus != nil && source.traitCollection.horizontalSizeClass == .compact {
+      if focus != nil && source.isCompactWidth {
         controller.modalPresentationStyle = .pageSheet
         controller.sheetPresentationController?.detents = [.medium()]
         controller.sheetPresentationController?.delegate = self
@@ -407,36 +408,20 @@ final class BrowserDesignPopover: NSObject {
         popover?.permittedArrowDirections = above ? .down : .up
         popover?.delegate = self
       }
-      presenter.present(controller, animated: true) { focus?.becomeFirstResponder() }
-    #endif
-  }
+      presenter.present(controller, animated: true) { focus?.focusKeyboard() }
+    }
 
-  func reposition(_ anchor: CGRect) {
-    #if os(macOS)
-      if popover?.positioningRect != anchor { popover?.positioningRect = anchor }
-    #else
+    func reposition(_ anchor: CGRect) {
       let popover = controller?.popoverPresentationController
       if popover?.sourceRect != anchor { popover?.sourceRect = anchor }
-    #endif
-  }
+    }
 
-  func close() {
-    dismissed = nil
-    #if os(macOS)
-      popover?.delegate = nil
-      popover?.close()
-      popover = nil
-    #else
+    func close() {
+      dismissed = nil
       controller?.dismiss(animated: true)
       controller = nil
-    #endif
-  }
-
-  private func completed() {
-    let action = dismissed
-    dismissed = nil
-    action?()
-  }
+    }
+  #endif
 }
 
 #if os(macOS)
@@ -473,9 +458,7 @@ final class BrowserDesignToolButtons: NativeLayoutView {
         tool.title, symbol: tool.systemImage, id: "browser.design.\(tool.rawValue)"
       ) { tools.toggle(tool) }
       button.setHelp(tool.help)
-      #if os(macOS)
-        button.setButtonType(.pushOnPushOff)
-      #endif
+      button.setToggleStyle()
       return button
     }
     super.init(frame: .zero)
@@ -495,7 +478,6 @@ final class BrowserDesignToolButtons: NativeLayoutView {
 }
 
 extension BrowserDesignTool {
-  /// The toolbar button's tooltip.
   var help: String {
     switch self {
     case .annotate: "Annotate: pick an element on the page and say what should change"

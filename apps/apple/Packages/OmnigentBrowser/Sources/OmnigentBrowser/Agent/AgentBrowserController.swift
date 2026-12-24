@@ -6,31 +6,15 @@ internal import os
   internal import AppKit
 #endif
 
-/// Runs agent browser actions. Stores call this when the core delivers a
-/// `browser.action_request` event this client claimed, then post the result with the claim
-/// token. See OmnigentWebLayer/DESIGN.md, "Agent browser actions".
+/// Runs agent browser actions.
 public protocol AgentBrowserActing: AnyObject {
-  /// Runs one action and returns the result to post. Never throws: failures are
-  /// `{ok: false, error}` results.
+  /// Runs one action and returns the result to post.
   func perform(_ request: AgentBrowserActionRequest) async -> AgentBrowserActionResult
   /// Closes the conversation's agent pages and discards their profile's tabs.
   func close(conversationID: String)
 }
 
-/// The agent browser: one agent tab per conversation, in an ephemeral or isolated profile,
-/// driven with the engine's agent input path (renderer-direct on Chromium).
-///
-/// - Agent pages are never in an app window. On macOS each sits in a private off-screen panel
-///   that ignores the mouse and never becomes key, so WebKit keeps rendering and no input from
-///   the agent can reach app chrome. Chromium additionally tags agent input in the web host.
-/// - The controller is each agent tab's delegate and answers every prompt itself without UI:
-///   alerts are accepted, other dialogs dismissed, permissions, file choosers, downloads,
-///   authentication, certificate errors and colors denied. Each is reported in the next
-///   result's `data.dialogs`.
-/// - The URL policy is set on the tab before its first load (engines enforce its rules for
-///   redirects and page-initiated navigations) and checked before every `navigate`.
-/// - Popups the agent page opens become extra pages in the same profile; the newest open page
-///   receives the following actions.
+/// Manages per-conversation isolated agent tabs driven via engine agent input.
 public final class AgentBrowserController: AgentBrowserActing {
   /// Where agent tabs come from.
   public let provider: any BrowserEngineProvider
@@ -48,7 +32,7 @@ public final class AgentBrowserController: AgentBrowserActing {
   private var tails: [String: Task<AgentBrowserActionResult, Never>] = [:]
   let logger = Logger(subsystem: "ai.omnigent.browser", category: "agent")
 
-  /// Creates a controller with public-host URL policy and per-conversation ephemeral profiles; nothing starts until the first action.
+  /// Creates a lazy controller with URL policy and per-conversation ephemeral profiles.
   public init(
     provider: any BrowserEngineProvider, engine: BrowserEngineKind,
     urlPolicy: any BrowserURLPolicy = BrowserURLRules(),
@@ -68,8 +52,7 @@ public final class AgentBrowserController: AgentBrowserActing {
     sessions[conversationID]?.activePage?.tab
   }
 
-  /// See `AgentBrowserActing.perform(_:)`. Actions for one conversation run one at a time, in
-  /// arrival order.
+  /// See `AgentBrowserActing.perform(_:)`.
   public func perform(_ request: AgentBrowserActionRequest) async -> AgentBrowserActionResult {
     let id = request.conversationID
     let previous = tails[id]
@@ -83,9 +66,7 @@ public final class AgentBrowserController: AgentBrowserActing {
     }
     tails[id] = task
     let result = await task.value
-    if tails[id] == task {
-      tails[id] = nil
-    }
+    if tails[id] == task { tails[id] = nil }
     return result
   }
 
@@ -120,8 +101,6 @@ public final class AgentBrowserController: AgentBrowserActing {
     sessions.removeAll()
   }
 
-  // MARK: Pages
-
   private func session(for conversationID: String) throws(BrowserError) -> AgentSession {
     let profile = sessions[conversationID]?.profile ?? profileForConversation(conversationID)
     // Agents never browse with a person's cookies.
@@ -139,7 +118,6 @@ public final class AgentBrowserController: AgentBrowserActing {
     return session
   }
 
-  /// Configures an agent tab before anything loads in it and hosts it off screen.
   func adopt(_ tab: any BrowserTab) -> AgentPage {
     tab.delegate = self
     tab.popupPolicy = .requireUserGesture
@@ -152,18 +130,13 @@ public final class AgentBrowserController: AgentBrowserActing {
   }
 }
 
-/// The pages of one conversation.
 final class AgentSession {
   let profile: BrowserProfile
   var pages: [AgentPage] = []
-  /// Prompts, popups and downloads the controller handled since the last result.
   var events: [AgentJSONValue] = []
 
-  init(profile: BrowserProfile) {
-    self.profile = profile
-  }
+  init(profile: BrowserProfile) { self.profile = profile }
 
-  /// The newest page that is still open.
   var activePage: AgentPage? {
     pages.last { !$0.tab.state.isClosed }
   }
@@ -188,26 +161,26 @@ final class AgentSession {
   }
 }
 
-/// One agent tab and, when its engine needs a window to render (WebKit on macOS), the
-/// off-screen panel that hosts its view. Chromium agent pages render in the web host with no
-/// window at all.
 final class AgentPage {
   let id = UUID().uuidString
   let tab: any BrowserTab
-  #if os(macOS)
-    private let panel: NSPanel?
-  #endif
 
   init(tab: any BrowserTab, viewport: CGSize) {
     self.tab = tab
     tab.agentInput.prepareForAgent(viewport: viewport)
-    #if os(macOS)
-      guard tab.agentInput.needsHostWindow else {
-        panel = nil
-        return
-      }
-      // An NSPanel, borderless and non-activating: it never becomes key or main, ignores the
-      // mouse, and sits far off every screen. Window lists that skip panels skip it too.
+    mountOffscreenHost(viewport: viewport)
+  }
+
+  func close() {
+    tab.close()
+    closeOffscreenHost()
+  }
+
+  #if os(macOS)
+    private var panel: NSPanel?
+
+    private func mountOffscreenHost(viewport: CGSize) {
+      guard tab.agentInput.needsHostWindow else { return }
       let panel = NSPanel(
         contentRect: NSRect(origin: CGPoint(x: -40_000, y: -40_000), size: viewport),
         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -222,16 +195,17 @@ final class AgentPage {
       panel.contentView = view
       panel.orderBack(nil)
       self.panel = panel
-    #endif
-  }
+    }
 
-  func close() {
-    tab.close()
-    #if os(macOS)
+    private func closeOffscreenHost() {
       panel?.contentView = nil
       panel?.close()
-    #endif
-  }
+      panel = nil
+    }
+  #else
+    private func mountOffscreenHost(viewport: CGSize) {}
+    private func closeOffscreenHost() {}
+  #endif
 }
 
 extension AgentBrowserController {
@@ -239,15 +213,12 @@ extension AgentBrowserController {
     async throws(BrowserError) -> AgentBrowserActionResult
   {
     switch action {
-    case .history(let command):
-      return try await history(command, tab)
-    case .tabs(let command):
-      return try await manageTabs(command, tab)
+    case .history(let command): return try await history(command, tab)
+    case .tabs(let command): return try await manageTabs(command, tab)
     case .click(let target, let button, let count):
       let point = try await locate(target, tab).center
       try await tab.agentInput.click(at: point, button: button, count: count)
-    case .hover(let target):
-      try await tab.agentInput.hover(at: locate(target, tab).center)
+    case .hover(let target): try await tab.agentInput.hover(at: locate(target, tab).center)
     case .drag(let from, let to):
       let points = try await evaluateJSON(
         AgentBrowserScripts.dragPoints(from: from, to: to), DragPoints.self, tab)
@@ -268,8 +239,7 @@ extension AgentBrowserController {
       let data = try await evaluateJSON(
         AgentBrowserScripts.select(target, values: values), [String: AgentJSONValue].self, tab)
       return .success(data)
-    case .check(let target, let checked):
-      return try await check(target, checked: checked, tab)
+    case .check(let target, let checked): return try await check(target, checked: checked, tab)
     case .scroll(let target, let direction, let amount):
       return try await scroll(target, direction: direction, amount: amount, tab)
     }
@@ -418,7 +388,6 @@ private struct DropPoint: Decodable {
   var center: CGPoint { CGPoint(x: centerX, y: centerY) }
 }
 
-/// The controller answers everything an agent page asks for, without UI, and reports it.
 extension AgentBrowserController: BrowserTabDelegate {
   /// Answers the prompt at once (see `autoAnswer(_:)`) and records it.
   public func tab(_ tab: any BrowserTab, didRequest prompt: BrowserPrompt) {
@@ -478,7 +447,6 @@ extension AgentBrowserController: BrowserTabDelegate {
     session.events.append(.object(event))
   }
 
-  /// Answers `prompt` and describes it. Alerts are acknowledged; everything else is declined.
   static func autoAnswer(_ prompt: BrowserPrompt) -> [String: AgentJSONValue] {
     switch prompt {
     case .dialog(let dialog):
@@ -516,9 +484,6 @@ extension AgentBrowserController: BrowserTabDelegate {
   }
 }
 
-/// A validated agent action. Validation follows `buildBrowserActionScript` in
-/// `web/electron/src/browserActionScript.mjs`: unknown keys are rejected, refs are positive
-/// integers, selectors at most 4096 characters, snapshot IDs 128, text 100 000.
 nonisolated enum AgentAction: Sendable, Hashable {
   case advanced(AdvancedBrowserAction)
   case navigate(URL)
@@ -535,7 +500,6 @@ nonisolated enum AgentAction: Sendable, Hashable {
 
   typealias Args = [String: AgentJSONValue]
 
-  /// Allowed argument keys and the parser, per action name.
   private static let grammar:
     [String: (keys: [String], parse: @Sendable (Args) throws(BrowserError) -> Self)] = [
       "navigate": (["url"], { args throws(BrowserError) in .navigate(try url(args)) }),
@@ -560,7 +524,6 @@ nonisolated enum AgentAction: Sendable, Hashable {
       ),
     ]
 
-  /// Parses `action` and `args`; the error text is what the agent sees.
   init(action: String, args: Args) throws(BrowserError) {
     if let expanded = try AdvancedBrowserAction.parse(action: action, args: args) {
       self = .advanced(expanded)
@@ -583,9 +546,7 @@ nonisolated enum AgentAction: Sendable, Hashable {
   static func url(_ args: [String: AgentJSONValue]) throws(BrowserError) -> URL {
     guard let text = try string(args, "url", maxLength: 8192, required: true), !text.isEmpty,
       let url = URL(string: text), url.scheme != nil
-    else {
-      throw .agentActionFailed("url is required and must be an absolute URL")
-    }
+    else { throw .agentActionFailed("url is required and must be an absolute URL") }
     return url
   }
 
@@ -612,15 +573,12 @@ nonisolated enum AgentAction: Sendable, Hashable {
     return number
   }
 
-  /// The target, when the args name one. A ref wins over a selector, as on the desktop app.
   static func target(_ args: [String: AgentJSONValue]) throws(BrowserError) -> AgentElementTarget? {
     let snapshotID = try string(args, "snapshot_id", maxLength: 128, required: false)
     if let ref = args["ref"] {
       guard case .number(let number) = ref, number.rounded() == number, number > 0,
         number <= 9_007_199_254_740_991
-      else {
-        throw .agentActionFailed("ref must be a positive integer")
-      }
+      else { throw .agentActionFailed("ref must be a positive integer") }
       return .ref(Int(number), snapshotID: snapshotID)
     }
     if let selector = try string(args, "selector", maxLength: 4096, required: false) {
@@ -678,7 +636,6 @@ nonisolated enum AgentAction: Sendable, Hashable {
   }
 }
 
-/// Where an element is, from `AgentBrowserScripts.locate`.
 struct ElementLocation: Decodable {
   let centerX: Double
   let centerY: Double
@@ -724,7 +681,6 @@ private struct ViewportPoint: Decodable {
   }
 }
 
-/// `{href, readyState, title}` of a page.
 struct AgentDocumentState: Decodable {
   let href: String
   let readyState: String
@@ -745,16 +701,13 @@ private struct SnapshotResult: Decodable {
   }
 }
 
-/// Running the actions.
 extension AgentBrowserController {
   func run(_ action: AgentAction, on tab: any BrowserTab) async throws(BrowserError)
     -> AgentBrowserActionResult
   {
     switch action {
-    case .advanced(let action):
-      return try await runAdvanced(action, on: tab)
-    case .navigate(let url):
-      return try await navigate(url, tab)
+    case .advanced(let action): return try await runAdvanced(action, on: tab)
+    case .navigate(let url): return try await navigate(url, tab)
     case .snapshot:
       let snapshot = try await evaluateJSON(AgentBrowserScripts.snapshot, SnapshotResult.self, tab)
       return .success([
@@ -780,8 +733,7 @@ extension AgentBrowserController {
     case .click(let target):
       let location = try await locate(target, tab)
       try await tab.agentInput.click(at: location.center, clickCount: 1)
-    case .type(let target, let text):
-      try await type(text, into: target, tab)
+    case .type(let target, let text): try await type(text, into: target, tab)
     case .press(let key, let modifiers, let target):
       if let target {
         let focus = try await evaluateJSON(AgentBrowserScripts.focus(target), FocusResult.self, tab)
@@ -804,15 +756,14 @@ extension AgentBrowserController {
     try await settleAfterInput(tab)
   }
 
-  /// Renderer-direct input reaches the page asynchronously, on another channel than script
-  /// evaluation; give it a moment, then wait out any navigation it started, so the next action
-  /// sees its effect.
-  func settleAfterInput(_ tab: any BrowserTab) async throws(BrowserError) {
-    do {
-      try await Task.sleep(for: .milliseconds(tab.agentInput.isRendererDirect ? 150 : 30))
-    } catch {
+  private func sleep(_ duration: Duration) async throws(BrowserError) {
+    do { try await Task.sleep(for: duration) } catch {
       throw .agentActionFailed("The action was cancelled.")
     }
+  }
+
+  func settleAfterInput(_ tab: any BrowserTab) async throws(BrowserError) {
+    try await sleep(.milliseconds(tab.agentInput.isRendererDirect ? 150 : 30))
     if tab.state.isLoading {
       _ = try await waitForLoad(tab, expecting: nil, timeout: actionTimeout)
     }
@@ -859,11 +810,7 @@ extension AgentBrowserController {
     var value = try await evaluateJSON(AgentBrowserScripts.value(target), ValueResult.self, tab)
     for _ in 0..<20 where value.hasValue && !value.value.contains(text) {
       // Inserted text lands asynchronously in the renderer; poll briefly before failing.
-      do {
-        try await Task.sleep(for: .milliseconds(25))
-      } catch {
-        throw .agentActionFailed("The action was cancelled.")
-      }
+      try await sleep(.milliseconds(25))
       value = try await evaluateJSON(AgentBrowserScripts.value(target), ValueResult.self, tab)
     }
     if value.hasValue, !value.value.contains(text) {
@@ -882,7 +829,6 @@ extension AgentBrowserController {
     return location
   }
 
-  /// Runs a script that returns a JSON string, failing with its `{"error"}` when it has one.
   func evaluateJSON<T: Decodable>(_ script: String, _ type: T.Type, _ tab: any BrowserTab)
     async throws(BrowserError) -> T
   {
@@ -903,7 +849,6 @@ extension AgentBrowserController {
     }
   }
 
-  /// Waits until the document is complete and, after a navigation, until it is the new one.
   func waitForLoad(_ tab: any BrowserTab, expecting url: URL?, timeout: Duration)
     async throws(BrowserError) -> AgentDocumentState
   {
@@ -921,17 +866,12 @@ extension AgentBrowserController {
       {
         return document
       }
-      do {
-        try await Task.sleep(for: .milliseconds(50))
-      } catch {
-        throw .agentActionFailed("The action was cancelled.")
-      }
+      try await sleep(.milliseconds(50))
     } while ContinuousClock.now - start <= timeout
     throw .agentActionFailed(
       "The page did not finish loading within \(timeout.components.seconds) seconds.")
   }
 
-  /// The document state, or nil while the engine is still creating the page.
   private func documentState(_ tab: any BrowserTab) async throws(BrowserError)
     -> AgentDocumentState?
   {

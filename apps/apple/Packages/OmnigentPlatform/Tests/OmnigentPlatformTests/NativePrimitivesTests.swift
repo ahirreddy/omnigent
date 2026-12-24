@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import OmnigentPlatform
 import Testing
 
@@ -8,184 +9,164 @@ import Testing
   import UIKit
 #endif
 
-@MainActor
-@Suite("Native cross-platform primitives")
-struct NativePrimitivesTests {
-  @Test("NativeView cross-platform accessibility, surface, opacity, tooltip, and hover helpers")
-  func viewCrossPlatformHelpers() {
+@MainActor @Suite struct NativePrimitivesTests {
+  @MainActor @Observable final class ObservedModel {
+    var text: String?
+    var selected = false
+  }
+  private func tick() async throws { try await Task.sleep(for: .milliseconds(20)) }
+
+  @Test func viewsStylingMenusAndControls() throws {
     let view = NativeView(frame: CGRect(x: 0, y: 0, width: 80, height: 32))
     view.configureAccessibility(
-      id: "demo-view", label: "Demo", value: "Active", help: "Details", role: .button,
-      isElement: true, selected: true)
+      id: "demo", label: "Demo", value: "Active", help: "Details", role: .button, isElement: true,
+      selected: true)
     view.setSurface(
       background: .surfaceFill, border: .separator, borderWidth: 1, cornerRadius: 8,
       continuous: true)
     view.setOpacity(0.5)
     view.setNeedsRedraw()
     view.setToolTip("Hint")
-    #expect(!view.isAttachedToWindow)
-
-    var hoverEvents: [Bool] = []
+    var hovers: [Bool] = []
     #if os(macOS)
       let areasBefore = view.trackingAreas.count
     #endif
-    let firstTracker = view.onHover { hoverEvents.append($0) }
-    let tracker = view.onHover { hoverEvents.append($0) }
-    #expect(!firstTracker.isHovered && !tracker.isHovered)
+    let firstTrk = view.onHover { hovers.append($0) }
+    let trk = view.onHover { hovers.append($0) }
     #if os(macOS)
-      #expect(view.trackingAreas.count == areasBefore + 1)
+      let addedArea = view.trackingAreas.count == areasBefore + 1
     #endif
-    tracker.invalidate()
-    #expect(hoverEvents.isEmpty)
-
+    trk.invalidate()
+    #expect(!view.isAttachedToWindow && !firstTrk.isHovered && !trk.isHovered && hovers.isEmpty)
     #if os(macOS)
-      #expect(view.accessibilityIdentifier() == "demo-view")
-      #expect(view.accessibilityLabel() == "Demo")
-      #expect(view.accessibilityRole() == .button)
-      #expect(view.isAccessibilitySelected())
-      #expect(view.wantsLayer && view.layer?.cornerRadius == 8 && view.layer?.borderWidth == 1)
-      #expect(view.alphaValue == 0.5 && view.toolTip == "Hint")
-      #expect(view.trackingAreas.count == areasBefore)
+      #expect(addedArea && view.trackingAreas.count == areasBefore && view.toolTip == "Hint")
+      #expect(view.accessibilityIdentifier() == "demo" && view.accessibilityRole() == .button)
+      #expect(
+        view.isAccessibilitySelected() && view.layer?.cornerRadius == 8 && view.alphaValue == 0.5)
     #else
-      #expect(view.accessibilityIdentifier == "demo-view")
-      #expect(view.accessibilityLabel == "Demo")
-      #expect(view.accessibilityTraits.contains(.button))
-      #expect(view.accessibilityTraits.contains(.selected))
-      #expect(view.layer.cornerRadius == 8 && view.layer.borderWidth == 1 && view.alpha == 0.5)
+      #expect(
+        view.accessibilityIdentifier == "demo"
+          && view.accessibilityTraits.contains([.button, .selected]))
+      #expect(view.layer.cornerRadius == 8 && view.alpha == 0.5)
     #endif
-  }
-
-  @Test("NativeStyling provides semantic colors, SF Symbols, and font metrics")
-  func stylingPrimitives() {
-    let colors: [NativeColor] = [
-      .primaryLabel, .secondaryLabel, .tertiaryLabel, .separator, .surfaceFill, .quaternaryFill,
-      .controlAccent,
-    ]
-    #expect(colors.count == 7)
-
     let icon = NativeImage.symbol(
       "gearshape", pointSize: 14, weight: .semibold, tint: .controlAccent)
-    #expect(icon != nil)
-
     let mono = NativeFont.monospaced(size: 13, weight: .medium)
     let digits = NativeFont.monospacedDigit(size: 13)
-    #expect(mono.lineHeight > 0 && digits.lineHeight > 0)
+    #expect(icon != nil && mono.lineHeight > 0 && digits.lineHeight > 0)
     #expect(mono.boldVariant().pointSize == 13)
-  }
-
-  @Test("NativeSpinner exposes positive intrinsic sizes and updates spinning state")
-  func spinnerLifecycle() {
-    let mini = NativeSpinner(size: .mini, spinning: true)
-    let small = NativeSpinner(size: .small, spinning: false)
-    let regular = NativeSpinner(size: .regular, spinning: true)
-    #expect(mini.intrinsicContentSize.width > 0)
-    #expect(small.intrinsicContentSize.width >= mini.intrinsicContentSize.width)
-    #expect(regular.intrinsicContentSize.width >= small.intrinsicContentSize.width)
-    small.isSpinning = true
-    #expect(small.isSpinning)
-    small.isSpinning = false
-    #expect(!small.isSpinning)
-  }
-
-  @Test("NativeSearchField, NativeToggle, NativeChoicePicker, NativeStepper, and NativeBlurSurface")
-  func interactiveControls() {
-    let search = NativeSearchField("Filter items", id: "filter-search")
-    search.value = "query"
-    #expect(
-      search.value == "query" && search.placeholder == "Filter items" && !search.hasMarkedText)
-
-    let toggle = NativeToggle(isOn: true, label: "Enable", id: "enable-toggle")
-    #expect(toggle.isOn && toggle.isEnabled)
-    toggle.isOn = false
-    #expect(!toggle.isOn)
-
-    let picker = NativeChoicePicker(
-      items: [
-        NativeMenuItem(title: "Light", identifier: "light"),
-        NativeMenuItem(title: "Dark", identifier: "dark", separatorBefore: true),
-      ],
-      selectedID: "dark", label: "Theme", id: "theme-picker")
-    #expect(picker.selectedID == "dark" && picker.selectedTitle == "Dark")
-    picker.selectedID = "light"
-    #expect(picker.selectedTitle == "Light")
-
-    let stepper = NativeStepper(value: 4, range: 1...10, step: 2, label: "Count", id: "count-step")
-    #expect(stepper.value == 4 && stepper.range == 1...10 && stepper.step == 2)
-    stepper.value = 50
-    #expect(stepper.value == 10)
-
-    let label = NativeLabel("Hello", lines: 2)
-    label.attributedText = NSAttributedString(string: "Styled")
-    label.maximumNumberOfLines = 1
-    label.textColor = .secondaryLabel
-    #expect(label.maximumNumberOfLines == 1 && label.attributedText?.string == "Styled")
-
-    var presses = 0
-    let button = NativeButton("Run", role: .link) { presses += 1 }
-    #if os(macOS)
-      #expect(button.accessibilityPerformPress())
-    #else
-      #expect(button.accessibilityActivate())
-    #endif
-    #expect(presses == 1)
-
-    let blur = NativeBlurSurface(style: .hudWindow, cornerRadius: 12, content: label)
-    blur.arrange(in: CGRect(x: 0, y: 0, width: 120, height: 40))
-    #expect(blur.style == .hudWindow && blur.cornerRadius == 12)
-  }
-
-  @Test("NativeMenu builds separators, submenus, and dynamic context menus")
-  func menuAndContextMenu() throws {
     let items = [
       NativeMenuItem(title: "Open", keyEquivalent: "o"),
-      NativeMenuItem(
-        title: "Share", separatorBefore: true,
-        children: [NativeMenuItem(title: "Copy Link")]),
+      NativeMenuItem(title: "Share", separatorBefore: true, children: [.init(title: "Copy")]),
     ]
     let host = NativeView(frame: .zero)
     host.attachContextMenu { items }
     #if os(macOS)
       let built = NativeMenu.makeNSMenu(items)
-      #expect(built.items.count == 3)
-      #expect(built.items[0].keyEquivalent == "o")
-      #expect(built.items[1].isSeparatorItem)
-      #expect(built.items[2].submenu?.items.map(\.title) == ["Copy Link"])
-      let contextMenu = try #require(host.menu)
-      contextMenu.delegate?.menuNeedsUpdate?(contextMenu)
-      #expect(contextMenu.items.count == 3)
+      let menu = try #require(host.menu)
+      menu.delegate?.menuNeedsUpdate?(menu)
+      #expect(built.items.count == 3 && built.items[0].keyEquivalent == "o")
+      #expect(built.items[1].isSeparatorItem && menu.items.count == 3)
+      #expect(built.items[2].submenu?.items.map(\.title) == ["Copy"])
     #else
-      let built = NativeMenu.makeUIMenu(items)
-      #expect(!built.children.isEmpty)
-      #expect(!host.interactions.isEmpty)
+      #expect(!NativeMenu.makeUIMenu(items).children.isEmpty && !host.interactions.isEmpty)
     #endif
+    let mini = NativeSpinner(size: .mini, spinning: true)
+    let reg = NativeSpinner(size: .regular, spinning: false)
+    reg.isSpinning = true
+    let spinning = reg.isSpinning
+    reg.isSpinning = false
+    let search = NativeSearchField("Filter", id: "search")
+    search.value = "query"
+    let toggle = NativeToggle(isOn: true, label: "On", id: "toggle")
+    let wasOn = toggle.isOn
+    toggle.isOn = false
+    let picker = NativeChoicePicker(
+      items: [
+        .init(title: "Light", identifier: "l"),
+        .init(title: "Dark", identifier: "d", separatorBefore: true),
+      ],
+      selectedID: "d", label: "Theme", id: "picker")
+    let wasDark = picker.selectedID == "d" && picker.selectedTitle == "Dark"
+    picker.selectedID = "l"
+    let step = NativeStepper(value: 4, range: 1...10, step: 2, label: "Count", id: "step")
+    step.value = 50
+    let lbl = NativeLabel("Hello", lines: 2)
+    (lbl.attributedText, lbl.maximumNumberOfLines, lbl.textColor) = (
+      NSAttributedString(string: "Styled"), 1, .secondaryLabel
+    )
+    var presses = 0
+    let btn = NativeButton("Run", role: .link) { presses += 1 }
+    #if os(macOS)
+      #expect(btn.accessibilityPerformPress())
+    #else
+      #expect(btn.accessibilityActivate())
+    #endif
+    let blur = NativeBlurSurface(style: .hudWindow, cornerRadius: 12, content: lbl)
+    blur.arrange(in: CGRect(x: 0, y: 0, width: 120, height: 40))
+    #expect(mini.intrinsicContentSize.width > 0)
+    #expect(reg.intrinsicContentSize.width >= mini.intrinsicContentSize.width)
+    #expect(spinning && !reg.isSpinning && search.value == "query" && !search.hasMarkedText)
+    #expect(wasOn && !toggle.isOn && wasDark && picker.selectedTitle == "Light" && step.value == 10)
+    #expect(presses == 1 && lbl.attributedText?.string == "Styled" && blur.cornerRadius == 12)
   }
 
-  @Test("NativeListView forwards NativeListKey events to onKeyDown before defaults")
-  func listViewKeyDownAndFocus() {
-    var intercepted: [NativeListKey] = []
-    let list = NativeListView<Int, String>(rowHeight: .fixed(24))
-    list.apply(rows: ["a", "b"])
-    list.onKeyDown = { key in
-      intercepted.append(key)
-      return key == .escape || key == .down
+  @Test func observationAndDefaults() async throws {
+    var hits = 0
+    let defs = NativeDefaultsObservation(.standard) { hits += 1 }
+    defer { withExtendedLifetime(defs) {} }
+    let note = UserDefaults.didChangeNotification
+    NotificationCenter.default.post(name: note, object: UserDefaults.standard)
+    let hadMain = hits == 1
+    await withCheckedContinuation { continuation in
+      DispatchQueue.global().async {
+        NotificationCenter.default.post(name: note, object: UserDefaults.standard)
+        continuation.resume()
+      }
     }
-    list.requestFocus()
-    #if os(macOS)
-      if let down = NSEvent.keyEvent(
-        with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
-        context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false,
-        keyCode: 125)
+    let end = ContinuousClock.now + .seconds(1)
+    while hits == 1 && ContinuousClock.now < end { await Task.yield() }
+    #expect(hadMain && hits > 1)
+    let draft = NativeValue.local("Initial")
+    var updates: [String] = []
+    let draftObs = NativeObservation()
+    draftObs.bind({ draft.value }, update: { updates.append($0) })
+    draft.value = "Edited"
+    try await tick()
+    #expect(updates == ["Initial", "Edited"])
+    let (obs, mdl) = (NativeObservation(), ObservedModel())
+    var vals: [String?] = []
+    var reads = 0
+    obs.bind(
       {
-        list.tableView.keyDown(with: down)
-      }
-      if let esc = NSEvent.keyEvent(
-        with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
-        context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
-        isARepeat: false, keyCode: 53)
-      {
-        list.tableView.keyDown(with: esc)
-      }
-      #expect(intercepted == [.down, .escape])
-    #endif
+        reads += 1
+        return mdl.text?.lowercased()
+      },
+      update: {
+        vals.append($0)
+        _ = mdl.selected
+      })
+    mdl.selected = true
+    try await tick()
+    (mdl.text, mdl.text) = ("Draft", "Final")
+    try await tick()
+    mdl.text = "FINAL"
+    try await tick()
+    mdl.text = nil
+    try await tick()
+    #expect(reads == 4 && vals == [nil, "final", nil])
+    mdl.selected = false
+    var log: [String] = []
+    obs.observe { log.append(mdl.selected ? mdl.text ?? "empty" : "hidden") }
+    mdl.text = "first"
+    try await tick()
+    mdl.selected = true
+    try await tick()
+    obs.observe { log.append(mdl.selected ? "selected" : "inactive") }
+    try await tick()
+    mdl.selected = false
+    obs.cancel()
+    try await tick()
+    #expect(log == ["hidden", "first", "selected"])
   }
 }

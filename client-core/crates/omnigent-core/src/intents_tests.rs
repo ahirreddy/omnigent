@@ -20,54 +20,42 @@ fn waker() -> (Arc<Wakes>, Waker) {
     (Arc::clone(&wakes), Waker::from(wakes))
 }
 
-fn woken(wakes: &Wakes) -> usize {
-    wakes.0.load(Ordering::SeqCst)
-}
-
 fn row(id: &str) -> SessionSummary {
     SessionSummary::new(id, "Old", "")
 }
 
-fn title(text: &str) -> SessionPatch {
-    SessionPatch::Title(text.to_owned())
-}
-
-fn pin(stamp: &str) -> SessionPatch {
-    SessionPatch::Pin(Some(stamp.to_owned()))
-}
-
 fn agreed(patch: &SessionPatch) -> SessionSummary {
-    let mut answered = row("a");
-    patch.apply(&mut answered);
-    answered
+    let mut r = row("a");
+    patch.apply(&mut r);
+    r
 }
 
-fn recorded(ledger: &mut IntentLedger, patch: SessionPatch) -> IntentId {
-    match ledger.begin(SCOPE, "a", patch, Some(&row("a"))) {
-        Begun::Recorded(id) => id,
-        Begun::Unneeded(row) => panic!("unneeded: {row:?}"),
-    }
-}
-
-fn in_flight(ledger: &mut IntentLedger, patch: SessionPatch) -> IntentId {
-    let id = recorded(ledger, patch);
-    assert_eq!(ledger.turn(SCOPE, "a", id, Waker::noop()), Turn::Go);
+fn rec(l: &mut IntentLedger, patch: SessionPatch) -> IntentId {
+    let Begun::Recorded(id) = l.begin(SCOPE, "a", patch, Some(&row("a"))) else {
+        panic!("expected recorded")
+    };
     id
+}
+
+fn go(l: &mut IntentLedger, patch: SessionPatch) -> IntentId {
+    let id = rec(l, patch);
+    assert_eq!(l.turn(SCOPE, "a", id, Waker::noop()), Turn::Go);
+    id
+}
+
+fn is_empty(l: &IntentLedger) -> bool {
+    l.is_empty()
 }
 
 #[test]
 fn patches_apply_project_serialize_and_supersede() {
-    let base = row("a");
+    let (base, p7) = (row("a"), SessionPatch::Pin(Some("7".into())));
     let mut pinned = base.clone();
-    pin("7").apply(&mut pinned);
-    assert!(pinned.is_pinned && pin("7").agrees_with(&pinned) && !pin("7").agrees_with(&base));
-    let mut archived = pinned.clone();
-    SessionPatch::Archived(true).apply(&mut archived);
-    assert!(
-        archived.is_archived
-            && !archived.is_pinned
-            && SessionPatch::Archived(true).agrees_with(&archived)
-    );
+    p7.apply(&mut pinned);
+    assert!(pinned.is_pinned && p7.agrees_with(&pinned) && !p7.agrees_with(&base));
+    let mut arch = pinned.clone();
+    SessionPatch::Archived(true).apply(&mut arch);
+    assert!(arch.is_archived && !arch.is_pinned && SessionPatch::Archived(true).agrees_with(&arch));
     pinned.is_archived = true;
     assert!(!SessionPatch::Archived(true).agrees_with(&pinned));
     let mut moved = SessionSummary {
@@ -78,127 +66,113 @@ fn patches_apply_project_serialize_and_supersede() {
     assert!(moved.project_id.as_deref() == Some("p1") && moved.project_label.is_none());
     assert!(!SessionPatch::Removed.agrees_with(&base));
 
-    let mut ledger = IntentLedger::new();
-    let first = recorded(&mut ledger, title("New"));
-    let second = recorded(&mut ledger, pin("7"));
-    let (counter, waker) = waker();
-    let shown = ledger.project(SCOPE, &base).unwrap();
+    let (mut l, (wakes, w)) = (IntentLedger::new(), waker());
+    let first = rec(&mut l, SessionPatch::Title("New".into()));
+    let second = rec(&mut l, p7);
+    let shown = l.project(SCOPE, &base).unwrap();
     assert_eq!(
         (shown.title.as_str(), shown.pin_stamp.as_deref()),
         ("New", Some("7"))
     );
-    assert_eq!(ledger.project("other", &base), Some(base));
+    assert_eq!(l.project("other", &base), Some(base));
+    assert_eq!(l.turn(SCOPE, "a", second, &w), Turn::Wait);
+    assert_eq!(l.turn(SCOPE, "a", first, Waker::noop()), Turn::Go);
+    assert_eq!(l.state(SCOPE, "a", first), Some(IntentState::InFlight));
 
-    assert_eq!(ledger.turn(SCOPE, "a", second, &waker), Turn::Wait);
-    assert_eq!(ledger.turn(SCOPE, "a", first, Waker::noop()), Turn::Go);
-    assert_eq!(ledger.state(SCOPE, "a", first), Some(IntentState::InFlight));
-
-    // Later queued patch supersedes earlier one; undoing queued archive drops both.
-    let newer_pin = recorded(&mut ledger, pin("9"));
-    assert_eq!(woken(&counter), 1);
+    let newer = rec(&mut l, SessionPatch::Pin(Some("9".into())));
+    assert_eq!(wakes.0.load(Ordering::SeqCst), 1);
     assert!(matches!(
-        ledger.turn(SCOPE, "a", second, &waker),
+        l.turn(SCOPE, "a", second, &w),
         Turn::Left(Departure::Superseded(_))
     ));
-    assert_eq!(
-        ledger.turn(SCOPE, "a", second, &waker),
-        Turn::Left(Departure::Gone)
-    );
-    let archive = recorded(&mut ledger, SessionPatch::Archived(true));
+    assert_eq!(l.turn(SCOPE, "a", second, &w), Turn::Left(Departure::Gone));
+
+    let ar = rec(&mut l, SessionPatch::Archived(true));
+    let undo = l.begin(SCOPE, "a", SessionPatch::Archived(false), Some(&row("a")));
+    assert!(matches!(undo, Begun::Unneeded(_)));
     assert!(matches!(
-        ledger.begin(SCOPE, "a", SessionPatch::Archived(false), Some(&row("a"))),
-        Begun::Unneeded(_)
-    ));
-    assert!(matches!(
-        ledger.turn(SCOPE, "a", archive, Waker::noop()),
+        l.turn(SCOPE, "a", ar, Waker::noop()),
         Turn::Left(Departure::Superseded(_))
     ));
 
-    assert!(ledger.confirm(SCOPE, "a", first, &agreed(&title("New"))));
-    assert_eq!(ledger.turn(SCOPE, "a", newer_pin, &waker), Turn::Go);
-    let Begun::Recorded(other) = ledger.begin(SCOPE, "b", title("B"), Some(&row("b"))) else {
+    assert!(l.confirm(
+        SCOPE,
+        "a",
+        first,
+        &agreed(&SessionPatch::Title("New".into()))
+    ));
+    assert_eq!(l.turn(SCOPE, "a", newer, &w), Turn::Go);
+    let Begun::Recorded(other) =
+        l.begin(SCOPE, "b", SessionPatch::Title("B".into()), Some(&row("b")))
+    else {
         panic!("recorded")
     };
-    assert_eq!(ledger.turn(SCOPE, "b", other, Waker::noop()), Turn::Go);
-    recorded(&mut ledger, SessionPatch::Removed);
-    assert_eq!(ledger.project(SCOPE, &row("a")), None);
-    assert_eq!(ledger.overlay(SCOPE, &row("a")).title, "New");
+    assert_eq!(l.turn(SCOPE, "b", other, Waker::noop()), Turn::Go);
+    rec(&mut l, SessionPatch::Removed);
+    assert_eq!(l.project(SCOPE, &row("a")), None);
+    assert_eq!(l.overlay(SCOPE, &row("a")).title, "New");
 }
 
 #[test]
 fn unclear_holds_reindex_timers_and_disagreement_control_lane() {
-    let mut ledger = IntentLedger::new();
-    let queued = recorded(&mut ledger, title("New"));
-    assert!(!ledger.mark_unclear(SCOPE, "a", queued));
-    assert_eq!(ledger.turn(SCOPE, "a", queued, Waker::noop()), Turn::Go);
-    assert!(ledger.mark_unclear(SCOPE, "a", queued));
-    let (counter, waker) = waker();
-    assert_eq!(ledger.turn(SCOPE, "a", queued, &waker), Turn::Wait);
-    ledger.link_returned();
+    let (mut l, (wakes, w)) = (IntentLedger::new(), waker());
+    let title = |t: &str| SessionPatch::Title(t.into());
+    let q = rec(&mut l, title("New"));
+    assert!(!l.mark_unclear(SCOPE, "a", q));
+    assert_eq!(l.turn(SCOPE, "a", q, Waker::noop()), Turn::Go);
+    assert!(l.mark_unclear(SCOPE, "a", q) && l.turn(SCOPE, "a", q, &w) == Turn::Wait);
+    l.link_returned();
     assert_eq!(
-        (woken(&counter), ledger.turn(SCOPE, "a", queued, &waker)),
+        (wakes.0.load(Ordering::SeqCst), l.turn(SCOPE, "a", q, &w)),
         (1, Turn::Go)
     );
 
-    assert!(ledger.mark_unclear(SCOPE, "a", queued));
-    assert_eq!(ledger.turn(SCOPE, "a", queued, &waker), Turn::Wait);
-    let unclear = IntentTimer {
-        intent: queued,
+    assert!(l.mark_unclear(SCOPE, "a", q) && l.turn(SCOPE, "a", q, &w) == Turn::Wait);
+    let unc = IntentTimer {
+        intent: q,
         kind: IntentTimerKind::Unclear,
     };
-    assert_eq!(unclear.delay_ms(), UNCLEAR_INTENT_LIMIT_MS);
-    assert_eq!(
-        ledger.timer_elapsed(unclear),
-        Some((SCOPE.to_owned(), "a".to_owned()))
-    );
-    assert_eq!(
-        ledger.turn(SCOPE, "a", queued, &waker),
-        Turn::Left(Departure::GaveUp)
-    );
+    assert_eq!(unc.delay_ms(), UNCLEAR_INTENT_LIMIT_MS);
+    assert_eq!(l.timer_elapsed(unc), Some((SCOPE.into(), "a".into())));
+    assert_eq!(l.turn(SCOPE, "a", q, &w), Turn::Left(Departure::GaveUp));
 
-    // Normal hold settles on agreeing row; Mute uses ReindexHold and waits for its timer.
-    let renamed = in_flight(&mut ledger, title("New"));
-    assert!(ledger.confirm(SCOPE, "a", renamed, &agreed(&title("New"))));
-    ledger.settle(SCOPE, &row("a"));
-    assert_eq!(ledger.project(SCOPE, &row("a")).unwrap().title, "New");
-    ledger.settle(SCOPE, &agreed(&title("New")));
-    assert_eq!(ledger.state(SCOPE, "a", renamed), None);
+    let ren = go(&mut l, title("New"));
+    assert!(l.confirm(SCOPE, "a", ren, &agreed(&title("New"))));
+    l.settle(SCOPE, &row("a"));
+    assert_eq!(l.project(SCOPE, &row("a")).unwrap().title, "New");
+    l.settle(SCOPE, &agreed(&title("New")));
+    assert_eq!(l.state(SCOPE, "a", ren), None);
 
     let mute = SessionPatch::Muted(true);
-    let mid = in_flight(&mut ledger, mute.clone());
-    assert!(ledger.confirm(SCOPE, "a", mid, &agreed(&mute)));
-    ledger.settle(SCOPE, &agreed(&mute));
-    assert!(ledger.project(SCOPE, &row("a")).unwrap().is_muted);
-    let reindex = IntentTimer {
+    let mid = go(&mut l, mute.clone());
+    assert!(l.confirm(SCOPE, "a", mid, &agreed(&mute)));
+    l.settle(SCOPE, &agreed(&mute));
+    assert!(l.project(SCOPE, &row("a")).unwrap().is_muted);
+    let re = IntentTimer {
         intent: mid,
         kind: IntentTimerKind::ReindexHold,
     };
-    assert_eq!(reindex.delay_ms(), REINDEX_HOLD_MS);
-    assert_eq!(
-        ledger.timer_elapsed(reindex),
-        Some((SCOPE.to_owned(), "a".to_owned()))
-    );
-    assert!(ledger.is_empty());
+    assert_eq!(re.delay_ms(), REINDEX_HOLD_MS);
+    assert_eq!(l.timer_elapsed(re), Some((SCOPE.into(), "a".into())));
+    assert!(is_empty(&l));
 
-    // Disagreement clears older holds; abandon and drop_session wake waiters and clear lane.
-    let older = in_flight(&mut ledger, title("One"));
-    assert!(ledger.confirm(SCOPE, "a", older, &agreed(&title("One"))));
-    let second = in_flight(&mut ledger, title("Two"));
-    let behind = recorded(&mut ledger, pin("7"));
-    assert_eq!(ledger.turn(SCOPE, "a", behind, &waker), Turn::Wait);
-    assert!(!ledger.confirm(SCOPE, "a", second, &row("a")));
-    assert_eq!(ledger.state(SCOPE, "a", older), None);
-    assert_eq!(ledger.turn(SCOPE, "a", behind, &waker), Turn::Go);
-    let next = recorded(&mut ledger, SessionPatch::Archived(true));
-    assert_eq!(ledger.turn(SCOPE, "a", next, &waker), Turn::Wait);
-    assert!(ledger.abandon(SCOPE, "a", behind));
-    assert_eq!(ledger.turn(SCOPE, "a", next, &waker), Turn::Go);
-    let trailing = recorded(&mut ledger, title("Last"));
-    assert_eq!(ledger.turn(SCOPE, "a", trailing, &waker), Turn::Wait);
-    ledger.drop_session(SCOPE, "a");
-    assert!(ledger.is_empty());
-    assert_eq!(
-        ledger.turn(SCOPE, "a", trailing, &waker),
-        Turn::Left(Departure::Gone)
+    let older = go(&mut l, title("One"));
+    assert!(l.confirm(SCOPE, "a", older, &agreed(&title("One"))));
+    let (second, behind) = (
+        go(&mut l, title("Two")),
+        rec(&mut l, SessionPatch::Pin(Some("7".into()))),
     );
+    assert_eq!(l.turn(SCOPE, "a", behind, &w), Turn::Wait);
+    assert!(!l.confirm(SCOPE, "a", second, &row("a")));
+    assert_eq!(
+        (l.state(SCOPE, "a", older), l.turn(SCOPE, "a", behind, &w)),
+        (None, Turn::Go)
+    );
+    let next = rec(&mut l, SessionPatch::Archived(true));
+    assert_eq!(l.turn(SCOPE, "a", next, &w), Turn::Wait);
+    assert!(l.abandon(SCOPE, "a", behind) && l.turn(SCOPE, "a", next, &w) == Turn::Go);
+    let tail = rec(&mut l, title("Last"));
+    assert_eq!(l.turn(SCOPE, "a", tail, &w), Turn::Wait);
+    l.drop_session(SCOPE, "a");
+    assert!(is_empty(&l) && l.turn(SCOPE, "a", tail, &w) == Turn::Left(Departure::Gone));
 }

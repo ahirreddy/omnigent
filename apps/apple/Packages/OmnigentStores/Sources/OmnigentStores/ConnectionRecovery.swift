@@ -3,44 +3,27 @@ public import OmnigentCoreFFI
 
 /// Whether the server can be reached: the one state every connection warning shows.
 public enum ConnectionReachability: Equatable, Sendable {
-  /// Live, or nothing to report (signed out, or the first connect still in flight).
   case online
-  /// The live connection dropped and at least one attempt to restore it failed; the core keeps
-  /// trying.
   case reconnecting(reason: CoreError, failures: UInt32)
-  /// The server could not be reached when connecting; this device's saved copy shows.
   case offline
-  /// The live connection stopped retrying for a reason other than sign-in; the next network
-  /// change, wake or Retry tries again.
   case unreachable(CoreError)
 
   /// Whether a warning is on screen.
   public var isDisrupted: Bool { self != .online }
 }
 
-/// What one observation of the connection says, before history is taken into account.
 enum ReachabilitySignal: Equatable {
-  /// Live: whatever went wrong is over.
   case reachable
-  /// Neither live nor known to be down: connecting, or a healthy socket recycling.
   case unsettled
-  /// Down, as the warning should say.
   case disrupted(ConnectionReachability)
 }
 
-/// Follows one server's connection so its warnings clear once it is back, and says when that
-/// return is one the user could have noticed. A first connect, a healthy socket recycle and a
-/// switch to another server are never recoveries.
 struct ConnectionRecovery: Equatable {
-  /// The server observed, normalized; a different one starts over.
   private(set) var server: String?
-  /// The disruption on screen, `nil` while there is none.
   private(set) var disruption: ConnectionReachability?
 
-  /// What the warnings show.
   var reachability: ConnectionReachability { disruption ?? .online }
 
-  /// Applies one observation.
   mutating func observe(server: String?, signal: ReachabilitySignal) -> Bool {
     let normalized = server.map(Self.normalized)
     if normalized != self.server {
@@ -61,8 +44,6 @@ struct ConnectionRecovery: Equatable {
     }
   }
 
-  /// A server URL compared without case, scheme or trailing slash: the address typed and the
-  /// canonical one the connect confirms name the same server.
   static func normalized(_ server: String) -> String {
     var trimmed = server.lowercased()
     for scheme in ["https://", "http://"] where trimmed.hasPrefix(scheme) {
@@ -73,8 +54,7 @@ struct ConnectionRecovery: Equatable {
   }
 }
 
-/// The connection's reachability, as every warning shows it, and the brief "Reconnected" once it
-/// is back. Its own object, so only the views that show it follow it.
+/// The connection's reachability, as every warning shows it.
 @Observable
 public final class ConnectionHealth {
   /// How long "Reconnected" shows.
@@ -102,7 +82,6 @@ public final class ConnectionHealth {
     noticeTask?.cancel()
   }
 
-  /// Applies one observation of the connection.
   func observe(server: String?, signal: ReachabilitySignal) -> Bool {
     let before = recovery
     let recovered = recovery.observe(server: server, signal: signal)
@@ -129,12 +108,9 @@ public final class ConnectionHealth {
     if visibleDisruption != nil || warningDelay == .zero || reachability == .offline {
       visibleDisruption = reachability
     } else if warningTask == nil {
-      let delay = warningDelay
-      warningTask = Task { [weak self] in
-        await sleepUnlessCancelled(for: delay)
-        guard !Task.isCancelled, let self, reachability.isDisrupted else { return }
-        visibleDisruption = reachability
-        warningTask = nil
+      warningTask = scheduleAfter(warningDelay) { store in
+        if store.reachability.isDisrupted { store.visibleDisruption = store.reachability }
+        store.warningTask = nil
       }
     }
   }
@@ -142,11 +118,15 @@ public final class ConnectionHealth {
   private func showReconnected() {
     showsReconnected = true
     noticeTask?.cancel()
-    let duration = noticeDuration
-    noticeTask = Task { [weak self] in
-      await sleepUnlessCancelled(for: duration)
-      guard !Task.isCancelled, let self else { return }
-      showsReconnected = false
+    noticeTask = scheduleAfter(noticeDuration) { $0.showsReconnected = false }
+  }
+
+  private func scheduleAfter(
+    _ delay: Duration, _ action: @escaping @MainActor (ConnectionHealth) -> Void
+  ) -> Task<Void, Never> {
+    Task { [weak self] in
+      guard await sleepIfNotCancelled(for: delay), let self else { return }
+      action(self)
     }
   }
 

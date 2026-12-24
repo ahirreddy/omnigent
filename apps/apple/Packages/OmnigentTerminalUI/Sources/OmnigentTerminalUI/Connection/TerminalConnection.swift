@@ -20,18 +20,13 @@ public struct TerminalGridSize: Hashable, Sendable, CustomStringConvertible {
 
 /// Why an attach closed without an error. Mirrors the core's `ClosedReason`.
 public enum TerminalCloseReason: Hashable, Sendable {
-  /// The terminal's process exited or the terminal was deleted (close code 4404).
   case terminalEnded(reason: String)
-  /// This attach was detached; the terminal still runs (4405).
   case detached(reason: String)
-  /// The server closed the attach on purpose with another code.
   case serverClosed(code: Int, reason: String)
-  /// The user detached.
   case stopped
 }
 
-/// A failure that stops the attach until it is started again. Mirrors the core's
-/// `AttachFailure` with its user-facing message.
+/// A failure that stops the attach until it is started again.
 public struct TerminalFailure: Hashable, Sendable, Error, CustomStringConvertible {
   /// What went wrong, for the user.
   public let message: String
@@ -53,17 +48,11 @@ public struct TerminalFailure: Hashable, Sendable, Error, CustomStringConvertibl
 
 /// The attach state the terminal view shows. Mirrors the core's `AttachState`.
 public enum TerminalConnectionState: Hashable, Sendable {
-  /// Not started.
   case idle
-  /// The first attempt is in flight.
   case connecting
-  /// Streaming.
   case attached(readOnly: Bool)
-  /// The connection dropped; another attempt is pending or in flight.
   case reconnecting(failures: Int, retryInMilliseconds: Int, reason: String)
-  /// The attach ended without an error.
   case closed(TerminalCloseReason)
-  /// The attach failed.
   case failed(TerminalFailure)
 
   /// Whether keystrokes reach the terminal in this state.
@@ -75,19 +64,12 @@ public enum TerminalConnectionState: Hashable, Sendable {
 
 /// One item for the renderer, in order.
 public enum TerminalOutput: Hashable, Sendable {
-  /// Pane output bytes, exactly as received.
   case bytes([UInt8])
-  /// A reattach is starting: clear the screen and scrollback before the next bytes, which are
-  /// the server's seed of the current screen.
   case resetScreen
-  /// The remote program copied text (tmux copy mode). Offer it to the local clipboard; never
-  /// write it without the user's consent.
   case clipboardWrite(String)
 
   static let deliveryLimit = 512 * 1024
 
-  /// Give input and display callbacks a turn during large replays. Keep one consumer
-  /// for the entire stream so later output and resets cannot overtake a split frame.
   @MainActor static func deliver(
     _ output: AsyncStream<Self>, pause: () async -> Void, render: (Self) -> Void
   ) async {
@@ -115,51 +97,21 @@ public enum TerminalOutput: Hashable, Sendable {
 }
 
 /// The I/O surface of one attached terminal: either a session shell or the session's harness TUI.
-///
-/// The app implements this with the core's `TerminalAttach` state machine driving the URLSession
-/// WebSocket transport. Previews and tests use ``EchoTerminalConnection`` and
-/// ``ReplayTerminalConnection``.
-///
-/// Contract:
-/// - ``output`` and ``states`` are each iterated by exactly one consumer, the
-///   ``TerminalSurfaceController`` that renders this connection, for the connection's lifetime.
-///   A connection is attached to at most one controller.
-/// - ``send(_:)`` takes bytes already encoded by the renderer (keys, IME commits, paste, mouse
-///   reports). The connection forwards them as one binary frame each, or reports them dropped
-///   through its state (never buffering them for a later attach).
-/// - ``resize(_:)`` reports the renderer's grid. The connection sends it when it changes and
-///   again on every new attach, before any input.
-/// - ``start()`` attaches (or reattaches after a close or failure); ``stop()`` detaches.
-///   ``foreground()`` is called when the app or window becomes visible, so a pending
-///   reconnect can run at once.
 @MainActor
 public protocol TerminalConnection: AnyObject {
-  /// Renderer input, in order.
   var output: AsyncStream<TerminalOutput> { get }
-  /// State changes, starting with the current state.
   var states: AsyncStream<TerminalConnectionState> { get }
-  /// The current state.
   var state: TerminalConnectionState { get }
-  /// Sends encoded input bytes.
   func send(_ bytes: [UInt8])
-  /// Reports the renderer's grid size.
   func resize(_ size: TerminalGridSize)
-  /// Attaches.
   func start()
-  /// Detaches.
   func stop()
-  /// The app or window became visible.
   func foreground()
 }
 
 // MARK: - EchoTerminalConnection
 
 /// A fake remote shell for previews, the gallery and tests.
-///
-/// It behaves like a tiny line-editing shell on the far side of a socket: it echoes printable
-/// input, handles backspace, Ctrl-C and Enter, and answers a few commands (`echo`, `clear`,
-/// `colors`, `tui`, `help`). Escape sequences (arrows, function keys, mouse reports) are recorded
-/// but not echoed, as a real shell's line editor would consume them.
 public final class EchoTerminalConnection: TerminalConnection {
   /// Renderer input, in order.
   public let output: AsyncStream<TerminalOutput>
@@ -294,8 +246,6 @@ public final class EchoTerminalConnection: TerminalConnection {
     }
   }
 
-  /// Swallows the rest of an escape sequence, as a line editor consumes arrows and mouse
-  /// reports. Returns whether `byte` belonged to one.
   private func consumeEscape(_ byte: UInt8) -> Bool {
     switch escape {
     case .none:
@@ -337,13 +287,11 @@ public final class EchoTerminalConnection: TerminalConnection {
 // MARK: - ReplayTerminalConnection
 
 /// Plays back a recorded attach (the `client-core/fixtures/terminal/*.jsonl` format) as if the
-/// server were sending it. Input is recorded and otherwise ignored.
+/// server were sending it.
 public final class ReplayTerminalConnection: TerminalConnection {
   /// Why a recording could not be read.
   public enum RecordingError: Error, Equatable, CustomStringConvertible {
-    /// The bundled recording is missing from the package resources.
     case missingResource(String)
-    /// A line is not a recorded frame.
     case malformedLine(number: Int, detail: String)
 
     /// A readable description.
@@ -371,8 +319,6 @@ public final class ReplayTerminalConnection: TerminalConnection {
   private let stateContinuation: AsyncStream<TerminalConnectionState>.Continuation
 
   /// A replay of the server → client frames in `jsonl`.
-  ///
-  /// - Throws: ``RecordingError/malformedLine(number:detail:)``.
   public init(jsonl: String) throws {
     var frames: [TerminalOutput] = []
     for (index, line) in jsonl.split(separator: "\n").enumerated() {
@@ -404,8 +350,6 @@ public final class ReplayTerminalConnection: TerminalConnection {
   }
 
   /// The recorded embedded Omnigent REPL TUI (`recorded-attach-repl-tui.jsonl`).
-  ///
-  /// - Throws: ``RecordingError``.
   public static func recordedReplTUI() throws -> ReplayTerminalConnection {
     try recordedReplTUI(resources: .module)
   }
@@ -453,9 +397,7 @@ public final class ReplayTerminalConnection: TerminalConnection {
 
 // MARK: - TerminalDemoContent
 
-/// Synthesized terminal byte streams for previews, the gallery and tests. Each exercises the
-/// features harness TUIs (Claude Code, Codex, Pi) rely on. None of it is a recording; recorded
-/// streams come from ``ReplayTerminalConnection``.
+/// Synthesized terminal byte streams for previews, the gallery and tests.
 public enum TerminalDemoContent {
   private static let esc = "\u{1b}"
 
@@ -485,10 +427,7 @@ public enum TerminalDemoContent {
     return text
   }
 
-  /// A full-screen harness-style TUI: alternate screen, mouse reporting (SGR), bracketed paste,
-  /// the kitty keyboard protocol, truecolor, box drawing and an absolutely positioned prompt.
-  /// The caller's renderer must leave the alternate screen to return to the shell; this demo
-  /// leaves it on the next `q` the echo shell receives as a regular line.
+  /// A full-screen harness-style TUI.
   public static func harnessTUI(columns: Int = 80, rows: Int = 24) -> String {
     let width = max(40, min(columns, 120))
     let inner = width - 2

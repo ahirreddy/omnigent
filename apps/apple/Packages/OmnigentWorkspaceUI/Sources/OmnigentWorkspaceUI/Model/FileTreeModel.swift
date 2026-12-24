@@ -2,8 +2,7 @@ import Foundation
 public import Observation
 public import OmnigentCoreFFI
 
-/// How the Files tab orders entries, as the web's sort menu: folders first, then by the chosen
-/// key, with the path breaking ties.
+/// File tree sort order: folders first, then the chosen key, breaking ties by path.
 nonisolated public enum FileTreeSort: String, CaseIterable, Identifiable, Sendable {
   /// By name.
   case name
@@ -38,7 +37,6 @@ nonisolated public enum FileTreeSort: String, CaseIterable, Identifiable, Sendab
   }
 
   /// `entries` in this order.
-  /// - Parameter entries: Siblings, or search matches.
   public func sorted(_ entries: [WorkspaceEntry]) -> [WorkspaceEntry] {
     entries.sorted { left, right in
       let leftIsFolder = left.kind.isDirectory
@@ -50,12 +48,9 @@ nonisolated public enum FileTreeSort: String, CaseIterable, Identifiable, Sendab
   private func ascends(_ left: WorkspaceEntry, _ right: WorkspaceEntry) -> Bool {
     let byPath = left.path.localizedStandardCompare(right.path) == .orderedAscending
     switch self {
-    case .name:
-      return byPath
-    case .lastEdited:
-      return Self.descending(left.modifiedAt, right.modifiedAt, otherwise: byPath)
-    case .size:
-      return Self.descending(left.size, right.size, otherwise: byPath)
+    case .name: return byPath
+    case .lastEdited: return Self.descending(left.modifiedAt, right.modifiedAt, otherwise: byPath)
+    case .size: return Self.descending(left.size, right.size, otherwise: byPath)
     case .type:
       let leftType = Self.fileExtension(left.name)
       let rightType = Self.fileExtension(right.name)
@@ -63,7 +58,6 @@ nonisolated public enum FileTreeSort: String, CaseIterable, Identifiable, Sendab
     }
   }
 
-  /// Larger first and missing values last; `tie` when the values do not decide.
   private static func descending<Value: Comparable>(
     _ left: Value?, _ right: Value?, otherwise tie: Bool
   ) -> Bool {
@@ -81,14 +75,7 @@ nonisolated public enum FileTreeSort: String, CaseIterable, Identifiable, Sendab
   }
 }
 
-/// The file tree: directories load lazily, one page at a time, when first expanded. A name
-/// filter searches the whole workspace on the server (with optional include and exclude globs)
-/// and lists the matches flat, as the web's Files panel does.
-///
-/// `rows` is the flattened visible tree (entries plus loading, "load more", empty and error
-/// placeholders), recomputed after every change so a long tree scrolls without re-walking it.
-/// Keyboard navigation works on `rows`: up and down move the selection, right expands or steps
-/// into a directory, left collapses or steps out to the parent, return opens.
+/// The file tree: directories load lazily, one page at a time, when first expanded.
 @Observable
 public final class FileTreeModel {
   /// What a visible row shows.
@@ -212,7 +199,6 @@ public final class FileTreeModel {
   }
 
   /// Expands or collapses `path`.
-  /// - Parameter path: A directory.
   public func toggle(_ path: String) async {
     if expanded.contains(path) {
       collapse(path)
@@ -222,27 +208,20 @@ public final class FileTreeModel {
   }
 
   /// Expands `path`, reading its first page when it has none.
-  /// - Parameter path: A directory.
   public func expand(_ path: String) async {
     expanded.insert(path)
     rebuild()
-    if listings[path] == nil {
-      await load(path, after: nil)
-    }
+    if listings[path] == nil { await load(path, after: nil) }
   }
 
-  /// Collapses `path`. Its loaded entries are kept.
-  /// - Parameter path: A directory.
+  /// Collapses `path`.
   public func collapse(_ path: String) {
     expanded.remove(path)
-    if let selection, selection.hasPrefix(path + "/") {
-      self.selection = path
-    }
+    if let selection, selection.hasPrefix(path + "/") { self.selection = path }
     rebuild()
   }
 
   /// Reads the next page of `directory`.
-  /// - Parameter directory: A directory with a next cursor.
   public func loadMore(_ directory: String) async {
     guard let cursor = cursors[directory], !loadingMore.contains(directory) else { return }
     loadingMore.insert(directory)
@@ -251,15 +230,12 @@ public final class FileTreeModel {
   }
 
   /// Retries a directory that failed.
-  /// - Parameter directory: The directory.
   public func retry(_ directory: String) async {
     listings[directory] = nil
     await load(directory, after: nil)
   }
 
-  /// Re-reads the root and every expanded directory from their first page, for example after
-  /// `session.changed_files.invalidated`, and runs a search again. Collapsed directories are
-  /// forgotten and reload when expanded again.
+  /// Reloads the root, expanded folders, and active search after workspace invalidation.
   public func refresh() async {
     let directories =
       [root] + expanded.filter { $0 != root && (root.isEmpty || $0.hasPrefix(root + "/")) }.sorted()
@@ -274,10 +250,7 @@ public final class FileTreeModel {
     if isSearching { await searchNow() }
   }
 
-  // MARK: Keyboard
-
   /// Moves the selection `offset` entry rows, clamped to the ends.
-  /// - Parameter offset: Positive moves down.
   public func moveSelection(by offset: Int) {
     let entries = rows.compactMap(\.entry)
     guard !entries.isEmpty else { return }
@@ -313,14 +286,11 @@ public final class FileTreeModel {
     if parent != root && !parent.isEmpty { self.selection = parent }
   }
 
-  /// Return: opens a file or toggles a directory; a folder found by a search is shown in the
-  /// tree.
+  /// Return: opens a file or toggles a directory; a folder found by a search is shown in the tree.
   public func activateSelection(openFile: ((WorkspaceEntry) -> Void)? = nil) async {
     guard let entry = selectedEntry else { return }
     await activate(entry, openFile: openFile)
   }
-
-  // MARK: Loading
 
   private func load(_ directory: String, after cursor: String?) async {
     let request = UUID()
@@ -380,8 +350,7 @@ public final class FileTreeModel {
           id: directory + "#failure", directory: directory, depth: depth,
           content: .failure(failure)))
       return
-    case .loaded:
-      break
+    case .loaded: break
     }
     let entries = sort.sorted((children[directory] ?? []).filter(isShown))
     if entries.isEmpty, !directory.isEmpty {
@@ -394,9 +363,7 @@ public final class FileTreeModel {
         Row(
           id: entry.path, directory: directory, depth: depth,
           content: .entry(entry, isExpanded: isExpanded)))
-      if isExpanded {
-        append(directory: entry.path, depth: depth + 1, into: &result)
-      }
+      if isExpanded { append(directory: entry.path, depth: depth + 1, into: &result) }
     }
     if cursors[directory] != nil {
       result.append(
@@ -405,10 +372,7 @@ public final class FileTreeModel {
   }
 }
 
-// MARK: - Folder Navigation & Locations
-
 extension FileTreeModel {
-  /// The containing folder, including an owner's route above the working folder.
   var parentFolder: String? {
     if root == "/" { return nil }
     if !root.isEmpty { return WorkspacePaths.directory(of: root) }
@@ -441,7 +405,6 @@ extension FileTreeModel {
   }
 
   /// Expands every ancestor of `path` and selects it.
-  /// A folder citation also opens the selected folder in the current tree scope.
   public func reveal(_ path: String, expandingFolder: Bool = false) async {
     if isSearching {
       filter = ""
@@ -499,7 +462,6 @@ extension FileTreeModel {
     return path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : path
   }
 
-  /// Translate the active file into the tree's base before expanding its ancestors.
   private func revealLocation(for path: String) async -> String? {
     var target = location(for: path)
     if target.hasPrefix("/") && !source.canBrowseHost { return nil }
@@ -517,8 +479,6 @@ extension FileTreeModel {
     return target
   }
 }
-
-// MARK: - Path Search
 
 extension FileTreeModel {
   /// Whether the filter has text, so the rows are search matches.
@@ -575,8 +535,7 @@ extension FileTreeModel {
     case .failed(let failure):
       result.append(Row(id: "#search-failure", directory: "", depth: 0, content: .failure(failure)))
       return
-    case .loaded:
-      break
+    case .loaded: break
     }
     let matches = sort.sorted((search.value?.entries ?? []).filter(isShown))
     for entry in matches {

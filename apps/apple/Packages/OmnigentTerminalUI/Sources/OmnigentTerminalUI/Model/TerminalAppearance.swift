@@ -2,19 +2,14 @@ import Foundation
 
 /// The terminal's light or dark palette.
 public enum TerminalColorScheme: String, Hashable, Sendable, CaseIterable {
-  /// Light background.
   case light
-  /// Dark background.
   case dark
 }
 
 /// How much history each terminal keeps. Ghostty limits scrollback by memory, not lines.
 public enum TerminalScrollback: Int, Hashable, Sendable, CaseIterable, Identifiable {
-  /// About 2 MB (a few thousand lines of typical output).
   case small = 2_000_000
-  /// About 10 MB.
   case standard = 10_000_000
-  /// About 50 MB, Ghostty's default.
   case large = 50_000_000
 
   /// The stable identity.
@@ -30,8 +25,7 @@ public enum TerminalScrollback: Int, Hashable, Sendable, CaseIterable, Identifia
   }
 }
 
-/// Font, colors and behavior for every terminal surface. Built from the system appearance by
-/// default; the settings screen edits it.
+/// Font, colors and behavior for every terminal surface.
 public struct TerminalAppearance: Hashable, Sendable {
   /// A font family name, or `nil` for the system monospaced font.
   public var fontFamily: String?
@@ -45,8 +39,7 @@ public struct TerminalAppearance: Hashable, Sendable {
   public var customConfig: String
   /// History kept per terminal.
   public var scrollback: TerminalScrollback
-  /// macOS: the Option key sends Alt (Meta) instead of composing characters. TUIs and readline
-  /// word motions want this; it costs typing characters such as `ø` with Option.
+  /// macOS: the Option key sends Alt (Meta) instead of composing characters.
   public var optionAsAlt: Bool
   /// A blinking cursor.
   public var cursorBlink: Bool
@@ -126,7 +119,6 @@ public struct TerminalPalette: Hashable, Sendable {
   public let cursorText: String
   /// Text highlighted by the selection.
   public let selectionText: String
-  /// The default bold foreground, or Ghostty's bright ANSI mapping.
   let bold: String?
 
   init(
@@ -168,13 +160,8 @@ public struct TerminalPalette: Hashable, Sendable {
 }
 
 /// Builds the Ghostty configuration text for an appearance.
-///
-/// Remote terminals never touch a local shell, so shell integration, close confirmation and
-/// OSC 52 clipboard access are off: remote clipboard writes arrive as tmux `clipboard-write`
-/// frames and need the user's consent (``TerminalOutput/clipboardWrite(_:)``).
 public enum GhosttyConfigText {
-  /// The configuration for `appearance`. `systemFontFamily` is the platform's monospaced
-  /// family, used when the appearance names none.
+  /// The configuration for `appearance`.
   public static func make(_ appearance: TerminalAppearance, systemFontFamily: String?) -> String {
     base(appearance, systemFontFamily: systemFontFamily) + appearance.customConfig
   }
@@ -232,7 +219,6 @@ public enum GhosttyConfigText {
     return lines.joined(separator: "\n") + "\n"
   }
 
-  /// Remote output and session properties never become configuration or start a local process.
   static func validateOverrides(_ text: String) throws(GhosttyError) {
     guard !text.isEmpty else { return }
     let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
@@ -257,8 +243,6 @@ public enum GhosttyConfigText {
     }
   }
 
-  /// Only chords the terminal itself acts on. Ghostty's defaults also bind quit, new tab, close,
-  /// splits and more, for an app of its own, which would take them from the app's menus.
   private static let keybindings = [
     "clear",
     "performable:super+c=copy_to_clipboard:mixed",
@@ -308,19 +292,12 @@ public enum GhosttyConfigText {
 
 /// A color editable in Settings. Ghostty also accepts extended ANSI slots in the text editor.
 public enum TerminalColorSlot: Hashable, Sendable, CaseIterable {
-  /// Default text.
   case foreground
-  /// Default background.
   case background
-  /// Cursor fill.
   case cursor
-  /// Text beneath the cursor.
   case cursorText
-  /// Selection fill.
   case selection
-  /// Selected text.
   case selectionText
-  /// One of the sixteen basic and bright ANSI colors.
   case ansi(Int)
 
   /// Color wells in display order.
@@ -377,7 +354,6 @@ public enum TerminalColorSlot: Hashable, Sendable, CaseIterable {
   }
 }
 
-/// Reads one Ghostty assignment for editing. libghostty still parses and validates its value.
 struct GhosttySetting {
   let key: String
   let value: String
@@ -445,25 +421,15 @@ extension TerminalAppearance {
 
 /// Color schemes for the embedded terminal. Only the Ghostty profile changes the typeface.
 public enum TerminalPreset: String, Hashable, Sendable, CaseIterable {
-  /// The upstream iTerm2 Regular palette.
   case iTerm2
-  /// The original web terminal colors.
   case omnigent
-  /// Omnigent Nord, matching the dark Ghostty reference.
   case nord
-  /// Ghostty's stock Nord and Nord Light themes.
   case nordClassic
-  /// The complete Ghostty reference, including Monaco at 12 points.
   case ghostty
-  /// Dracula.
   case dracula
-  /// GitHub.
   case github
-  /// Catppuccin.
   case catppuccin
-  /// Gruvbox.
   case gruvbox
-  /// Solarized.
   case solarized
 
   /// Display name in Settings.

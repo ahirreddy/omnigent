@@ -1,24 +1,14 @@
 import Compression
 import libzstd
 
-// MARK: - Decompression
-
-/// Why a deflate stream wasn't inflated.
 nonisolated enum DecompressionFailure: Error {
-  /// It inflates past the limit it was given.
   case tooLarge
-  /// Its gzip or zlib header is missing or broken.
   case malformed
 }
 
-/// The decompressors the spreadsheet readers use: raw deflate (zip parts), gzip, Snappy, LZ4 and
-/// Brotli, and Zstandard (Parquet pages).
 nonisolated enum Decompression {
-  /// A block format whose page declares its decoded size, decoded by the Compression framework.
   enum Block {
-    /// A raw LZ4 block (Parquet's `LZ4_RAW`).
     case lz4
-    /// A Brotli stream (Parquet's `BROTLI`).
     case brotli
 
     fileprivate var algorithm: compression_algorithm {
@@ -29,7 +19,6 @@ nonisolated enum Decompression {
     }
   }
 
-  /// The bytes of `input`, which must decode to exactly `size` bytes.
   static func decode(_ input: ArraySlice<UInt8>, size: Int, format: Block)
     throws(DecompressionFailure) -> [UInt8]
   {
@@ -50,7 +39,6 @@ nonisolated enum Decompression {
     return output
   }
 
-  /// Decodes a Zstandard frame into the page's bounded, prevalidated output size.
   static func zstandard(_ input: ArraySlice<UInt8>, size: Int) throws(DecompressionFailure)
     -> [UInt8]
   {
@@ -66,8 +54,6 @@ nonisolated enum Decompression {
     return output
   }
 
-  /// Parquet's older `LZ4` pages: Hadoop's frames (each block after its decoded and encoded
-  /// sizes, big-endian), else one raw block, as Arrow reads them.
   static func hadoopLZ4(_ input: ArraySlice<UInt8>, size: Int) throws(DecompressionFailure)
     -> [UInt8]
   {
@@ -102,7 +88,6 @@ nonisolated enum Decompression {
     return output
   }
 
-  /// The output of the raw deflate stream `input`, at most `limit` bytes.
   static func inflate(_ input: ArraySlice<UInt8>, limit: Int, expected: Int = 0)
     throws(DecompressionFailure) -> [UInt8]
   {
@@ -122,7 +107,6 @@ nonisolated enum Decompression {
     }
   }
 
-  /// A gzip member's (or zlib stream's) inflated bytes, at most `limit`.
   static func gunzip(_ input: ArraySlice<UInt8>, limit: Int) throws(DecompressionFailure)
     -> [UInt8]
   {
@@ -130,7 +114,6 @@ nonisolated enum Decompression {
     return try inflate(input[start...], limit: limit, expected: limit)
   }
 
-  /// Where the deflate stream starts after a gzip or zlib header.
   private static func deflateStart(_ input: ArraySlice<UInt8>) -> Int? {
     let base = input.startIndex
     let byte = { (offset: Int) -> Int? in
@@ -157,8 +140,6 @@ nonisolated enum Decompression {
     return base + offset <= input.endIndex ? base + offset : nil
   }
 
-  /// Inflates `input` into `output`, returning the bytes written (all of `output` when the
-  /// stream holds more).
   private static func decode(_ input: ArraySlice<UInt8>, into output: inout [UInt8]) -> Int {
     output.withUnsafeMutableBufferPointer { destination in
       input.withUnsafeBufferPointer { source in
@@ -172,12 +153,9 @@ nonisolated enum Decompression {
   }
 }
 
-/// A Snappy block's bytes (the raw format Parquet pages use).
 nonisolated enum Snappy {
-  /// A malformed block.
   struct Malformed: Error {}
 
-  /// The block `input` decompressed.
   static func decompress(_ input: ArraySlice<UInt8>, limit: Int) throws(Malformed) -> [UInt8] {
     var reader = SnappyCursor(input: input)
     let length = try reader.varint()
@@ -204,7 +182,6 @@ nonisolated enum Snappy {
   }
 }
 
-/// Reads a Snappy block's elements.
 nonisolated private struct SnappyCursor {
   let input: ArraySlice<UInt8>
   var position: Int
@@ -232,7 +209,6 @@ nonisolated private struct SnappyCursor {
     throw Snappy.Malformed()
   }
 
-  /// A little-endian number of `count` bytes.
   mutating func number(bytes count: Int) throws(Snappy.Malformed) -> Int {
     var value = 0
     for index in 0..<count { value |= Int(try byte()) << (8 * index) }
@@ -248,26 +224,20 @@ nonisolated private struct SnappyCursor {
     position += length
   }
 
-  /// A copy's length and how far back it starts.
   mutating func copy(tag: Int) throws(Snappy.Malformed) -> (Int, Int) {
     switch tag & 3 {
     case 1:
       let length = 4 + ((tag >> 2) & 7)
       return (length, (tag >> 5) << 8 | Int(try byte()))
-    case 2:
-      return ((tag >> 2) + 1, try number(bytes: 2))
+    case 2: return ((tag >> 2) + 1, try number(bytes: 2))
     default:
       return ((tag >> 2) + 1, try number(bytes: 4))
     }
   }
 }
 
-// MARK: - Thrift Compact Protocol
-
-/// Malformed or unsupported Thrift data.
 nonisolated struct ThriftMalformed: Error {}
 
-/// A value read with Thrift's compact protocol, which Parquet's footer and page headers use.
 nonisolated enum ThriftValue {
   case bool(Bool)
   case int(Int64)
@@ -275,11 +245,9 @@ nonisolated enum ThriftValue {
   case binary(ArraySlice<UInt8>)
   case list([Self])
   case structure(ThriftStruct)
-  /// A map's entries; Parquet's structures read here hold none, so only their count is kept.
   case map(Int)
 }
 
-/// A Thrift struct's fields by id.
 nonisolated struct ThriftStruct {
   var fields: [Int16: ThriftValue] = [:]
 
@@ -287,7 +255,6 @@ nonisolated struct ThriftStruct {
     if case .int(let value) = fields[id] { value } else { nil }
   }
 
-  /// A boolean field, or `fallback` when it isn't set.
   func flag(_ id: Int16, default fallback: Bool) -> Bool {
     if case .bool(let value) = fields[id] { value } else { fallback }
   }
@@ -308,14 +275,11 @@ nonisolated struct ThriftStruct {
     list(id).compactMap { if case .structure(let value) = $0 { value } else { nil } }
   }
 
-  /// The id of a union's set field, for example a logical type's.
   var unionField: Int16? { fields.keys.min() }
 }
 
-/// Reads Thrift compact-protocol structs from bytes.
 nonisolated struct ThriftReader {
   private let bytes: [UInt8]
-  /// Where the next value starts.
   private(set) var position: Int
 
   init(bytes: [UInt8], position: Int) {
@@ -323,10 +287,7 @@ nonisolated struct ThriftReader {
     self.position = position
   }
 
-  /// The struct at ``position``, which moves past it.
-  mutating func readStruct() throws(ThriftMalformed) -> ThriftStruct {
-    try structure(depth: 0)
-  }
+  mutating func readStruct() throws(ThriftMalformed) -> ThriftStruct { try structure(depth: 0) }
 
   private mutating func structure(depth: Int) throws(ThriftMalformed) -> ThriftStruct {
     guard depth < 32 else { throw ThriftMalformed() }

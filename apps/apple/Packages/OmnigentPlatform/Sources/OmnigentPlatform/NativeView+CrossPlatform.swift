@@ -25,7 +25,7 @@ public nonisolated enum NativeAccessibilityRole: Equatable, Sendable {
   }
 #endif
 
-/// Tracks pointer hover transitions over a view via `NSTrackingArea` (macOS) or `UIHoverGestureRecognizer` (iOS).
+/// Tracks pointer hover transitions over a view via `NSTrackingArea` or `UIHoverGestureRecognizer`.
 @MainActor
 public final class NativeHoverTracker: NSObject {
   #if os(macOS)
@@ -159,7 +159,7 @@ extension NativeView {
     #endif
   }
 
-  /// Styles layer background, border, and corner radius, resolving dynamic colors in current appearance.
+  /// Styles layer background, border, and corner radius.
   public func setSurface(
     background: NativeColor? = nil, border: NativeColor? = nil, borderWidth: CGFloat = 0,
     cornerRadius: CGFloat = 0, continuous: Bool = true
@@ -219,6 +219,114 @@ extension NativeView {
       unsafe window != nil
     #else
       window != nil
+    #endif
+  }
+
+  /// Immediate superview without exposing `unsafe` at cross-platform call sites.
+  public var parentView: NativeView? {
+    #if os(macOS)
+      unsafe superview
+    #else
+      superview
+    #endif
+  }
+
+  /// Display scale factor of the containing window or screen.
+  public var displayScale: CGFloat {
+    #if os(macOS)
+      unsafe window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1
+    #else
+      traitCollection.displayScale
+    #endif
+  }
+
+  /// Forces an immediate layout pass on this view subtree.
+  public func layoutNow() {
+    #if os(macOS)
+      layoutSubtreeIfNeeded()
+    #else
+      layoutIfNeeded()
+    #endif
+  }
+
+  /// Inserts `child` behind all existing subviews.
+  public func insertAtBack(_ child: NativeView) {
+    #if os(macOS)
+      addSubview(child, positioned: .below, relativeTo: nil)
+    #else
+      insertSubview(child, at: 0)
+    #endif
+  }
+
+  /// Inserts `child` below `sibling`, or on top when `sibling` is nil.
+  public func insert(_ child: NativeView, below sibling: NativeView?) {
+    #if os(macOS)
+      addSubview(child, positioned: sibling == nil ? .above : .below, relativeTo: sibling)
+    #else
+      if let sibling { insertSubview(child, belowSubview: sibling) } else { addSubview(child) }
+    #endif
+  }
+
+  /// Returns `rect` inset by platform safe areas (no-op on macOS).
+  public func safeContentRect(in rect: CGRect) -> CGRect {
+    #if os(macOS)
+      rect
+    #else
+      rect.inset(by: safeAreaInsets)
+    #endif
+  }
+
+  /// Requests keyboard focus for this view in its window.
+  public func focusKeyboard() {
+    #if os(macOS)
+      unsafe window?.makeFirstResponder(self)
+    #else
+      _ = becomeFirstResponder()
+    #endif
+  }
+
+  /// Applies an explicit layout direction on macOS (no-op on iOS).
+  public func applyLayoutDirection(_ direction: InterfaceDirection) {
+    #if os(macOS)
+      if userInterfaceLayoutDirection != direction {
+        userInterfaceLayoutDirection = direction
+        requestLayout()
+      }
+    #endif
+  }
+
+  /// Toggles user interaction on iOS (no-op on macOS).
+  public func setInteractionEnabled(_ enabled: Bool) {
+    #if os(iOS)
+      isUserInteractionEnabled = enabled
+    #endif
+  }
+
+  /// Configures this view as an accessible semantic group across AppKit and UIKit.
+  public func configureSemanticGroup() {
+    #if os(macOS)
+      configureAccessibility(role: .group, isElement: true)
+    #else
+      accessibilityContainerType = .semanticGroup
+    #endif
+  }
+
+  /// Sets the ordered accessible child elements exposed to assistive technologies.
+  public func setAccessibleElements(_ children: [NativeView]) {
+    #if os(macOS)
+      setAccessibilityChildren(children)
+      setAccessibilityChildrenInNavigationOrder(children)
+    #else
+      accessibilityElements = children
+    #endif
+  }
+
+  /// Exposes a boolean selection state to accessibility on both platforms.
+  public func setAccessibilitySelectedValue(_ selected: Bool) {
+    #if os(macOS)
+      setAccessibilityValue(selected)
+    #else
+      configureAccessibility(selected: selected)
     #endif
   }
 

@@ -3,9 +3,7 @@ import Foundation
 public import OmnigentCoreFFI
 
 /// Where the remote viewport sits in a view (the core's `remoteViewportPlacement`: letterboxed,
-/// scaled to fit, centered), and the mapping between view points (top-left origin) and the
-/// viewport's CSS pixels. The device pixel ratio changes the video's pixel size, never CSS
-/// coordinates.
+/// scaled to fit, centered), and the mapping between view points and the viewport's CSS pixels.
 nonisolated public struct RemoteViewportGeometry: Hashable, Sendable {
   /// The viewport.
   public var viewport: RemoteViewport
@@ -34,7 +32,6 @@ nonisolated public struct RemoteViewportGeometry: Hashable, Sendable {
       dpr: ratio)
   }
 
-  /// `length` as whole pixels, zero when it is not a number.
   private static func wholePixels(_ length: Double) -> UInt32 {
     guard !length.isNaN else { return 0 }
     return UInt32(min(max(length.rounded(), 0), Double(UInt32.max)))
@@ -67,18 +64,14 @@ nonisolated public struct RemoteViewportGeometry: Hashable, Sendable {
   }
 }
 
-/// Client-side zoom and pan of the remote video (design doc section 16.3). The zoomed page is the
-/// fit rectangle scaled by `scale` and moved by `offset`; input maps through the same transform
-/// (`apply(to:)`), so a tap lands on the pixel under the finger at any zoom. The stream itself
-/// never changes.
+/// Client-side zoom and pan of the remote video (design doc section 16.3).
 nonisolated public struct RemoteZoomState: Hashable, Sendable {
   /// The largest zoom.
   public static let maxScale = 5.0
   /// The zoom a double tap goes to.
   public static let doubleTapScale = 2.5
 
-  /// Zoom relative to the fit; 1 is the whole page. Briefly outside 1…`maxScale` while a pinch
-  /// rubber-bands.
+  /// Zoom relative to the fit; 1 is the whole page.
   public private(set) var scale = 1.0
   /// The zoomed page's origin minus the fit rectangle's origin, in view points.
   public private(set) var offset = CGPoint.zero
@@ -157,7 +150,6 @@ nonisolated public struct RemoteZoomState: Hashable, Sendable {
     offset = CGPoint(x: left - fit.minX, y: top - fit.minY)
   }
 
-  /// Scale beyond the limits with resistance, as `UIScrollView` bounces a pinch.
   private static func resisted(_ scale: Double) -> Double {
     if scale < 1 { return max(0.5, 1 - (1 - scale) * 0.3) }
     if scale > maxScale { return min(maxScale + (scale - maxScale) * 0.3, maxScale * 2) }
@@ -185,9 +177,7 @@ nonisolated public enum RemoteTouchRegions {
   }
 }
 
-/// Scrolling a remote page from touch with `UIScrollView`'s feel (design doc section 16.4):
-/// momentum computed here and sent as wheel deltas, rubber-banding at the page's edges, and the
-/// scroll indicator. Pure values with time passed in, so they are unit-testable.
+/// Scrolling a remote page from touch with `UIScrollView`'s feel.
 nonisolated public enum RemoteScrollPhysics {
   /// `UIScrollView.DecelerationRate.normal`: velocity kept per millisecond.
   public static let decelerationRate = 0.998
@@ -256,8 +246,7 @@ nonisolated public struct RemoteMomentum: Hashable, Sendable {
   }
 }
 
-/// The vertical scroll indicator drawn over a mobile page (whose own scroll bars are hidden
-/// overlay bars), and scrubbing by dragging it.
+/// The vertical scroll indicator drawn over a mobile page, and scrubbing by dragging it.
 nonisolated public struct RemoteScrollIndicator: Hashable, Sendable {
   /// The indicator's width, points.
   public static let width = 5.0

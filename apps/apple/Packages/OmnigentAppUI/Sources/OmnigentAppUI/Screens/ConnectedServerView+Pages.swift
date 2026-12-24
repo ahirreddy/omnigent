@@ -15,7 +15,6 @@ import OmnigentUIComponents
 // MARK: - Tab Pages
 
 extension ConnectedServerView {
-  /// Actions here answer the same request as the transcript and only for its own tab.
   func browserHandoffBanner(
     sessionID: String, tabID: String, remote: Bool, in context: NativeViewContext,
     handBack: @escaping @MainActor () -> Void
@@ -27,30 +26,26 @@ extension ConnectedServerView {
     body.backdrop = ThemeBackdrop(.bar, in: context)
     body.append(
       contentLabel(card.message ?? card.title, font: context.font(.callout), selectable: true))
-    let actions = NativeStack(.horizontal, spacing: 8)
-    actions.append(
-      ContentAction("Done", in: context) {
+    func resolveButton(_ title: String, _ response: OmnigentUIComponents.DecisionResponse)
+      -> NativeView
+    {
+      ContentAction(title, in: context) {
         Task {
           handBack()
-          await decisions.resolve(card, with: .approve)
+          await decisions.resolve(card, with: response)
         }
-      })
-    actions.append(
-      ContentAction("I can’t", in: context) {
-        Task {
-          handBack()
-          await decisions.resolve(card, with: .decline)
-        }
-      })
-    body.append(actions)
+      }
+    }
+    body.append(
+      NativeStack(
+        .horizontal, spacing: 8,
+        views: [resolveButton("Done", .approve), resolveButton("I can’t", .decline)]))
     if let error = decisions.errors[card.id] {
       body.append(context.formDetail(error.localizedDescription, color: .systemRed))
     }
     return body.named("browser.agent.handoff")
   }
 
-  /// The new-session page, or beside a source session its Add nested agent composer, which opens
-  /// a created session whose setup didn't finish under `notify`'s notice.
   func newSessionPage(
     nestedBeside destination: SidebarDestination?, notify: @escaping @MainActor (String) -> Void
   ) -> NewSessionContainer {
@@ -61,32 +56,26 @@ extension ConnectedServerView {
       return NewSessionContainer(
         connection: connection, form: session.nestedComposerDrafts.form(for: sourceID),
         nestedSourceID: sourceID, open: open,
-        openWithNotice: { sessionID, notice in
-          open(sessionID)
-          notify(notice)
+        openWithNotice: {
+          open($0)
+          notify($1)
         },
         continueInNewSession: { selection.wrappedValue = .newSession },
-        nestedDrafts: session.nestedComposerDrafts
-      )
-    } else {
-      return NewSessionContainer(
-        connection: connection, open: open,
-        openWorkflow: { [connection] id in
-          connection.workflows?.requestedWorkflowID = id
-          selection.wrappedValue = .workflows
-        })
+        nestedDrafts: session.nestedComposerDrafts)
     }
+    return NewSessionContainer(
+      connection: connection, open: open,
+      openWorkflow: { [connection] id in
+        connection.workflows?.requestedWorkflowID = id
+        selection.wrappedValue = .workflows
+      })
   }
 
-  /// Opens the Add nested agent composer beside `sourceID`, with its family, folder and section
-  /// open in the sidebar so its provisional row shows.
   func addNestedAgent(beside sourceID: String) {
     collapsedFamilies = SidebarNavigationOrder.reveal(sourceID, in: sidebarState)
     selectionBinding.wrappedValue = .nestedSession(sourceID: sourceID)
   }
 
-  /// Deletes an Add nested agent composer's draft: its row, text, choices and files. An open
-  /// composer for it gives way to its source session.
   func deleteNestedDraft(rowID: String) {
     guard let creation = connection.creationStore,
       let draft = creation.nestedDrafts.first(where: { $0.id == rowID }),
@@ -101,9 +90,6 @@ extension ConnectedServerView {
     session.nestedComposerDrafts.discard(sourceID)
   }
 
-  /// The strip's tabs, read when the titlebar asks for them; a session-less page has no strip.
-  /// They are the last shown session's, which a page leaves as they were: going to a page then
-  /// takes the strip away without rendering it first.
   func strip(of tabs: WindowTabs) -> ShellTabs {
     ShellTabs(
       isShown: { tabs.groups.currentSessionID != nil && tabs.groups.currentGrid == nil },
@@ -113,14 +99,12 @@ extension ConnectedServerView {
       })
   }
 
-  /// A chat tab's menu renames its session, as the session menu and Option-Command-R do.
   func renamable(_ actions: TabActions) -> TabActions {
     var actions = actions
     actions.renameSession = renameSessionOfTab
     return actions
   }
 
-  /// Asks for a new title for the session of a chat tab, by the tab's id.
   var renameSessionOfTab: @MainActor (String) -> Void {
     let (model, tabs, list) = (sidebarModel, session.tabs, connection.sessionList)
     return { model.askToRename(tabID: $0, tabs: tabs, list: list) }
@@ -193,17 +177,12 @@ extension ConnectedServerView {
     }
   }
 
-  /// The tab-count button for a page that hides the navigation bar (iPhone).
   func tabsButton(_ routes: WindowTabs) -> TabSwitcherButton {
     let strip = routes.strip
     return TabSwitcherButton(
       state: strip?.state ?? TabsState(), actions: strip?.actions ?? TabActions())
   }
 
-  /// The tabs built in the detail: the shown tab (both panes' tabs of a split) with the
-  /// recently shown chats of the live sessions, and a session-less page over them. Compact
-  /// keeps only what shows, in the same container, so a size-class change (rotating a large
-  /// iPhone) does not rebuild it.
   func keptAlive(page: AppTab?, isCompact: Bool) -> [AppTab] {
     let tabs = session.tabs
     // A board's quick view builds its session's chat itself.
@@ -214,14 +193,11 @@ extension ConnectedServerView {
     return (tabs.selected ?? page).map { [$0] } ?? []
   }
 
-  /// A session-less page as a tab of the kept-alive stack, under one stable id.
   static func pageTab(_ destination: SidebarDestination) -> AppTab {
     AppTab(id: "page", content: AppTabContent(destination))
   }
 }
 
-/// Reads the shown session's remote browser profiles for the New Tab page and the + menu each
-/// time a session shows; its declared terminals load when it opens (``ServerSession/open(_:)``).
 final class NewTabOptionsLoading {
   private let watch = NativeObservation()
   private var task: Task<Void, Never>?
@@ -280,9 +256,7 @@ extension ConnectedServerView {
     actions.openInGrid = tabs.gridSplit
   }
 
-  func sessionTitle(_ id: String) -> String? {
-    connection.sessionList.sessionWithoutActivity(id)?.title
-  }
+  func sessionTitle(_ id: String) -> String? { connection.sessionList.title(of: id) }
 
   func sessionChat(_ chat: ConversationContainer, ownerID: String, sideChatOf source: String?)
     -> any PageContent
@@ -358,10 +332,10 @@ private struct SessionGridPage: PageContent {
 }
 
 private final class SessionGridSurface: NativeSlot {
-  private let title = NativeSlot()
-  private let arranger = NativeSlot()
-  private let panel = NativeSlot()
-  private let panes = NativeSlot()
+  private let title = NativeSlot(frame: .zero)
+  private let arranger = NativeSlot(frame: .zero)
+  private let panel = NativeSlot(frame: .zero)
+  private let panes = NativeSlot(frame: .zero)
   private var page: SessionGridPage?
   private var keyboardFocusRequests: [String: Int] = [:]
 
@@ -377,9 +351,6 @@ private final class SessionGridSurface: NativeSlot {
     column.append(panes, share: 1)
     content = column
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   func show(_ page: SessionGridPage, in context: NativeViewContext) {
     if self.page?.grid.id != page.grid.id { keyboardFocusRequests.removeAll() }
@@ -449,24 +420,15 @@ extension SessionGridPage {
 
   fileprivate func rename(in context: NativeViewContext) {
     let value = NativeValue.local(grid.name ?? title)
-    let size = CGSize(width: 340, height: 118)
-    context.presentSheet("Rename Grid", size: size, showsDone: false) { sheet in
-      let form = NativeStack(spacing: 12, insets: .init(16))
-      let field = ContentField("Grid name", text: value, in: sheet)
-      field.field.identify("session-grid-rename")
-      let save = ContentAction("Save", in: sheet) {
-        tabs.renameGrid(grid.id, to: value.value)
-        sheet.dismiss()
-      }
-      field.onSubmit = save.invoke
-      let cancel = ContentAction("Cancel", in: sheet, action: sheet.dismiss)
-      form.append(field)
-      form.appendSpace()
-      form.append(NativeStack.dialogButtonBar(cancel: cancel, save: save, spacing: 10))
-      form.attachmentDidChange = { [weak field] attached in
-        if attached { Task { @MainActor [weak field] in field?.focus() } }
-      }
-      return form
+    context.presentSheet("Rename Grid", size: CGSize(width: 340, height: 118), showsDone: false) {
+      sheet in
+      NamePromptForm(
+        placeholder: "Grid name", text: value, fieldID: "session-grid-rename", buttonSpacing: 10,
+        cancel: sheet.dismiss,
+        save: {
+          tabs.renameGrid(grid.id, to: value.value)
+          sheet.dismiss()
+        }, in: sheet)
     }
   }
 }
@@ -510,8 +472,8 @@ private struct GridCellPage: PageContent {
   }
 
   private final class GridCellSurface: NativeSlot {
-    let bar = NativeSlot()
-    let main = NativeSlot()
+    let bar = NativeSlot(frame: .zero)
+    let main = NativeSlot(frame: .zero)
     weak var conversation: ConversationStore?
 
     override init(frame: CGRect) {
@@ -520,20 +482,15 @@ private struct GridCellPage: PageContent {
       column.append(main, share: 1)
       content = column
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
   }
 }
 
 // MARK: - Projects
 
-/// The sidebar's project actions: create, rename and icon, delete, order and sort, New session
-/// in a project, and Project settings.
 extension ConnectedServerView {
   func withProjectActions(_ actions: SidebarActions) -> SidebarActions {
     var actions = actions
-    let list = connection.sessionList
+    let (list, model) = (connection.sessionList, sidebarModel)
     actions.repositoryProjects = repositoryProjectActions()
     actions.createProject = { name, icon, moving in
       Task {
@@ -551,7 +508,6 @@ extension ConnectedServerView {
         Task { await list.setProjectMuted(ProjectSummary(project), muted) }
       }
     }
-    let model = sidebarModel
     actions.deleteProject = { project in
       // As the web, a project whose agents are working asks again before it is deleted.
       Task {
@@ -574,12 +530,11 @@ extension ConnectedServerView {
           sort == .manual ? .manual : .alphabetical, projects: list.projects)
       }
     }
-    actions.newSessionInProject = { project in newSession(in: project) }
-    actions.openProjectSettings = { project in openProjectSettings(project) }
+    actions.newSessionInProject = newSession(in:)
+    actions.openProjectSettings = openProjectSettings
     return actions
   }
 
-  /// Opens New session filed into `project`: the form reads ``CreationStore/pendingProject``.
   func newSession(in project: SessionProject) {
     connection.creation()?.pendingProject = ProjectSummary(project)
     selectionBinding.wrappedValue = .newSession
@@ -592,55 +547,27 @@ extension ConnectedServerView {
       alwaysUseWorktree: UserDefaults.standard.bool(forKey: GitPreferences.alwaysUseWorktreeKey))
   }
 
-  /// The open Project settings sheet; saving re-reads the projects (a label-only one gains an
-  /// id) and closes it.
   func projectSettingsSheet(_ flow: ProjectSettingsFlow) -> ProjectSettingsPage {
-    ProjectSettingsPage(flow: flow, makeSheet: { projectSettings(flow) })
+    let (model, list) = (sidebarModel, connection.sessionList)
+    return ProjectSettingsPage(flow: flow) {
+      ProjectSettingsSheet(
+        state: flow.state, draft: flow.draftBinding,
+        actions: ProjectSettingsActions(
+          save: {
+            Task {
+              guard await flow.save() else { return }
+              await list.loadProjects()
+              model.projectSettings = nil
+            }
+          },
+          cancel: { model.projectSettings = nil }, browse: browseProjectFolders))
+    }
   }
 
-  private func projectSettings(_ flow: ProjectSettingsFlow) -> ProjectSettingsSheet {
-    let model = sidebarModel
-    let list = connection.sessionList
-    return ProjectSettingsSheet(
-      state: flow.state, draft: flow.draftBinding,
-      actions: ProjectSettingsActions(
-        save: {
-          Task {
-            guard await flow.save() else { return }
-            await list.loadProjects()
-            model.projectSettings = nil
-          }
-        },
-        cancel: { model.projectSettings = nil }, browse: browseProjectFolders)
-    )
-  }
-}
+  // MARK: New Project
 
-extension ProjectSettingsSheet: PageContent {}
-
-/// Reads once per presentation and keeps the editor alive as host or model choices arrive.
-struct ProjectSettingsPage: PageAdapter {
-  let flow: ProjectSettingsFlow
-  let makeSheet: () -> ProjectSettingsSheet
-  var local: Void = ()
-  var identity: AnyHashable { flow.id }
-
-  func render(in page: PageAdapterContent<Self>) {
-    page.load("settings", key: flow.id) { await flow.load() }
-    page.show(makeSheet())
-  }
-}
-
-// MARK: - New Project
-
-/// New project from a repository or a folder on a host (`project_repository_creation`): where it
-/// can run, and making it, as the web's New project dialog.
-extension ConnectedServerView {
-  /// The id prefix of a sandbox choice; the provider follows it.
   static let sandboxChoicePrefix = "__sandbox__:"
 
-  /// The online hosts, then the sandboxes the server provisions; empty where the server offers
-  /// no repository projects.
   var newProjectRunChoices: [ProjectRunChoice] {
     guard let pages = connection.pages?.offered, pages.projectRepositoryCreation,
       let catalog = connection.creationStore?.catalog.value
@@ -656,18 +583,16 @@ extension ConnectedServerView {
     return choices
   }
 
-  /// The project's run target for a choice id.
   static func runTarget(_ choiceID: String) -> ProjectRunTarget {
     guard choiceID.hasPrefix(sandboxChoicePrefix) else { return .host(hostId: choiceID) }
     let provider = String(choiceID.dropFirst(sandboxChoicePrefix.count))
     return .sandbox(provider: provider.isEmpty ? nil : provider)
   }
 
-  /// Making a project from a repository, where the server offers it.
   func repositoryProjectActions() -> ProjectCreationActions {
     var actions = ProjectCreationActions()
     guard connection.pages?.offered?.projectRepositoryCreation == true else { return actions }
-    let connection = connection
+    let (connection, sandboxes) = (connection, connection.sandboxes())
     actions.create = { name, icon, draft in
       guard let target = draft.targetID else { return "Choose where to run the repository." }
       let made = await connection.sessionList.createRepositoryProject(
@@ -676,10 +601,28 @@ extension ConnectedServerView {
           branch: draft.branch, destination: draft.destination))
       return if case .failure(let error) = made { error.message } else { nil }
     }
-    addFolderActions(to: &actions)
-    actions.problem = { url, branch in projectRepositoryProblem(url: url, branch: branch) }
-    let sandboxes = connection.sandboxes()
-    addRepositoryPicker(to: &actions, sandboxes: sandboxes)
+    actions.createFolderProject = { name, icon, draft in
+      let made = await connection.sessionList.createFolderProject(
+        FolderProjectRequest(
+          name: name, icon: icon, hostId: draft.namesHost ? draft.targetID : nil,
+          workspace: draft.workspace.isEmpty ? nil : draft.workspace))
+      return if case .failure(let error) = made { error.message } else { nil }
+    }
+    actions.createFolder = { hostID, name in
+      await connection.sessionList.createProjectFolder(hostID: hostID, name: name)
+        .mapError(FolderBrowseError.init)
+    }
+    actions.browse = browseProjectFolders
+    actions.problem = { projectRepositoryProblem(url: $0, branch: $1) }
+    actions.repositoryPicker = { repos in
+      var choices = SandboxChoices()
+      choices.repos = repos
+      var state = choices.repositoriesState(
+        connection.creationStore?.catalog.value, sandboxes: sandboxes)
+      state.maxRepos = 1
+      return state
+    }
+    actions.repositoryPickerActions = { SandboxChoices.repositoryActions(sandboxes, set: $0) }
     actions.cloneDestination = { defaultCloneDestination(url: $0) }
     actions.loadChoices = {
       Task {
@@ -694,50 +637,26 @@ extension ConnectedServerView {
     return actions
   }
 
-  /// A Folder project: made on the chosen host, in a folder picked or created there.
-  private func addFolderActions(to actions: inout ProjectCreationActions) {
-    let connection = connection
-    actions.createFolderProject = { name, icon, draft in
-      let hostID = draft.namesHost ? draft.targetID : nil
-      let made = await connection.sessionList.createFolderProject(
-        FolderProjectRequest(
-          name: name, icon: icon, hostId: hostID,
-          workspace: draft.workspace.isEmpty ? nil : draft.workspace))
-      return if case .failure(let error) = made { error.message } else { nil }
-    }
-    actions.createFolder = { hostID, name in
-      await connection.sessionList.createProjectFolder(hostID: hostID, name: name)
-        .mapError { FolderBrowseError(message: $0.message) }
-    }
-    actions.browse = browseProjectFolders
-  }
-
-  /// Lists a directory on the chosen project host.
   func browseProjectFolders(hostID: String, path: String?) async
     -> Result<FolderListing, FolderBrowseError>
   {
     guard let creation = connection.creation() else {
       return .failure(FolderBrowseError(message: "Connect to a server first."))
     }
-    return await creation.directory(hostID: hostID, path: path)
-      .mapError { FolderBrowseError(message: $0.message) }
+    return await creation.directory(hostID: hostID, path: path).mapError(FolderBrowseError.init)
   }
+}
 
-  /// The web's repository picker: the caller's GitHub repositories, or a URL; one repository.
-  private func addRepositoryPicker(
-    to actions: inout ProjectCreationActions, sandboxes: SandboxStore?
-  ) {
-    let connection = connection
-    actions.repositoryPicker = { repos in
-      var choices = SandboxChoices()
-      choices.repos = repos
-      var state = choices.repositoriesState(
-        connection.creationStore?.catalog.value, sandboxes: sandboxes)
-      state.maxRepos = 1
-      return state
-    }
-    actions.repositoryPickerActions = { set in
-      SandboxChoices.repositoryActions(sandboxes, set: set)
-    }
+extension ProjectSettingsSheet: PageContent {}
+
+struct ProjectSettingsPage: PageAdapter {
+  let flow: ProjectSettingsFlow
+  let makeSheet: () -> ProjectSettingsSheet
+  var local: Void = ()
+  var identity: AnyHashable { flow.id }
+
+  func render(in page: PageAdapterContent<Self>) {
+    page.load("settings", key: flow.id) { await flow.load() }
+    page.show(makeSheet())
   }
 }

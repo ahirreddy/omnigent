@@ -12,14 +12,8 @@
 
   /// Debug builds launched with `-OmnigentFrameMonitor YES` log the main thread's frame pacing
   /// (``FrameStats``) once a second, and over an interval that `ai.omnigent.perf.begin` and
-  /// `ai.omnigent.perf.end` Darwin notifications mark (`notifyutil -p`, or
-  /// `xcrun simctl spawn <udid> notifyutil -p` for a simulator). Read the lines with
-  /// `log stream --predicate 'subsystem == "ai.omnigent.perf"'`.
-  ///
-  /// A display link measures when the main thread delivered each frame, so it sees main-thread
-  /// hitches, not the render server's; simulator numbers are not a device's. Each line also has
-  /// the main run loop's pass times (``RunLoopPassStats``), which show the work a faster display
-  /// would miss.
+  /// `ai.omnigent.perf.end` Darwin notifications mark (`notifyutil -p`, or `xcrun simctl spawn
+  /// <udid> notifyutil -p` for a simulator).
   @MainActor
   public final class FrameMonitor: NSObject {
     /// The launch argument (a `UserDefaults` key) that starts the monitor.
@@ -40,7 +34,6 @@
       var stats = FrameStats()
       var passes = RunLoopPassStats()
       var counts: [String: Int] = [:]
-      /// The main thread's CPU time when the interval began.
       let startCPU: TimeInterval
 
       init(name: String) {
@@ -52,14 +45,12 @@
     private var interval: Interval?
     private var observers: [Int32] = []
     private var runLoopObservers: [CFRunLoopObserver] = []
-    /// When the main run loop woke for the pass under way.
     private var passStart: CFTimeInterval?
     private var activation: (any NSObjectProtocol)?
     private let metrics = MetricKitLog()
     private let commands = PerfCommandFile()
 
     /// Starts the monitor when the launch argument asks for it.
-    /// - Parameter defaults: Where launch arguments land; `standard` by default.
     public static func startIfRequested(defaults: UserDefaults = .standard) {
       guard shared == nil, defaults.bool(forKey: launchArgument) else { return }
       let monitor = FrameMonitor()
@@ -69,7 +60,6 @@
     }
 
     /// Counts one render of `name` (a view body), reported beside the frames.
-    /// - Parameter name: What rendered.
     public static func count(_ name: String) {
       guard let shared else { return }
       shared.secondCounts[name, default: 0] += 1
@@ -77,7 +67,6 @@
     }
 
     /// Starts a named interval, replacing one already open.
-    /// - Parameter name: The interval's name, logged with its stats.
     public static func begin(_ name: String) {
       shared?.interval = Interval(name: name)
       logger.notice("begin \(name, privacy: .public)")
@@ -93,7 +82,6 @@
       )
     }
 
-    /// The CPU time the calling (main) thread has used, in seconds.
     nonisolated private static func mainThreadCPU() -> TimeInterval {
       var info = thread_basic_info()
       var count = mach_msg_type_number_t(
@@ -122,7 +110,6 @@
       #endif
     }
 
-    /// Starts measuring on `link`; a Mac with no screen has none, so nothing starts.
     func start(with link: CADisplayLink?) {
       guard let link else {
         Self.logger.error("No screen to measure frames on")
@@ -137,13 +124,8 @@
       commands.start()
       observeRunLoopPasses()
       // Frames stop while the app is in the background; that pause is not a hang.
-      #if os(iOS)
-        let activated = UIApplication.didBecomeActiveNotification
-      #elseif os(macOS)
-        let activated = NSApplication.didBecomeActiveNotification
-      #endif
       activation = NotificationCenter.default.addObserver(
-        forName: activated, object: nil, queue: .main
+        forName: NativeApplication.didBecomeActiveNotification, object: nil, queue: .main
       ) { [weak self] _ in
         MainActor.assumeIsolated { self?.previous = nil }
       }
@@ -154,7 +136,6 @@
       recordFrame(timestamp: link.timestamp, expected: link.targetTimestamp - link.timestamp)
     }
 
-    /// Adds one delivered frame to the open second and interval, and logs a finished second.
     func recordFrame(timestamp: CFTimeInterval, expected: CFTimeInterval) {
       defer { previous = (timestamp, expected) }
       guard let previous else { return }
@@ -170,8 +151,6 @@
       secondCounts = [:]
     }
 
-    /// Times each pass of the main run loop: first after it wakes, last before it waits again,
-    /// after Core Animation's commit.
     private func observeRunLoopPasses() {
       let woke = CFRunLoopObserverCreateWithHandler(
         nil, CFRunLoopActivity.afterWaiting.rawValue, true, CFIndex.min
@@ -190,7 +169,6 @@
       }
     }
 
-    /// The main run loop is about to wait: the pass since it woke is done.
     func passEnded(at now: CFTimeInterval) {
       guard let start = passStart else { return }
       passStart = nil

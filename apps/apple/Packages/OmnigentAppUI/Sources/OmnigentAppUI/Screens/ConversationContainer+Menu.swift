@@ -15,40 +15,17 @@ import UniformTypeIdentifiers
   import UIKit
 #endif
 
-/// What the conversation's alert reports. An object, so closures made in an earlier render add
-/// to the same list.
 @Observable
 final class ConversationFailures {
   var messages: [String] = []
 }
 
-extension ConversationContainer {
-  /// What the alert reports.
-  var failures: [String] {
-    get { failureList.messages }
-    nonmutating set { failureList.messages = newValue }
-  }
-}
-
-/// A transcript in the web's `.jsonl` export format, for the save panel.
 struct TranscriptExport: Sendable {
-  static let contentType = contentType(forExtension: "jsonl")
+  static let contentType = UTType(filenameExtension: "jsonl") ?? .json
 
   let text: String
-
-  /// The file's bytes.
   var fileContents: Data { Data(text.utf8) }
 
-  init(text: String) {
-    self.text = text
-  }
-
-  /// The system's type for an extension, or JSON where it has none.
-  static func contentType(forExtension fileExtension: String) -> UTType {
-    UTType(filenameExtension: fileExtension) ?? .json
-  }
-
-  /// Reads `conversation`'s whole transcript and hands it to `take`, for the save panel.
   @MainActor
   static func read(
     _ conversation: ConversationStore, into take: @escaping @MainActor (Self) -> Void,
@@ -63,7 +40,6 @@ struct TranscriptExport: Sendable {
     }
   }
 
-  /// The save panel closed: a file that couldn't be written is reported.
   @MainActor
   static func finished(_ result: Result<URL, any Error>, report: @MainActor (String) -> Void) {
     if case .failure(let error) = result {
@@ -89,12 +65,14 @@ struct TranscriptExport: Sendable {
       }
     #endif
   }
-
 }
 
 extension ConversationContainer {
-  /// The `@` menu over the session's workspace: the browsed folder's files and folders, then
-  /// deeper paths that contain the typed filter (`src/ma` browses `src` for `ma`).
+  var failures: [String] {
+    get { failureList.messages }
+    nonmutating set { failureList.messages = newValue }
+  }
+
   static func mentionSearch(_ workspace: WorkspaceBrowserModel)
     -> @MainActor (String) async throws -> [String]
   {
@@ -118,8 +96,6 @@ extension ConversationContainer {
     MentionEntry(path: entry.path, name: entry.name, isDirectory: entry.kind == .directory)
   }
 
-  /// The web's link to one message (`?message=<id>`): a user message by its item id, an answer
-  /// by its turn. Live previews have no stable id yet.
   static func messageURL(_ row: OmnigentUIComponents.Row, in session: URL?) -> URL? {
     guard let session, !row.isEphemeral,
       var components = URLComponents(url: session, resolvingAgainstBaseURL: false)
@@ -131,44 +107,32 @@ extension ConversationContainer {
     return components.url
   }
 
-  /// The session menu's context from the session list: the viewer's projects, the one the
-  /// session is in, whether someone else shared it, and the session that created it. A side
-  /// chat, which the list leaves out, links to the session it was forked from.
   static func menuContext(
     _ list: SessionListStore, session: OmnigentCoreFFI.SessionSummary?,
     sideChatOf source: String? = nil
   ) -> SessionMenuContext {
-    if let source {
-      let title = list.sessionWithoutActivity(source)?.title
-      return SessionMenuContext(parent: CreatingSession(id: source, title: title))
+    func ref(_ id: String?) -> CreatingSession? {
+      id.map { CreatingSession(id: $0, title: list.sessionWithoutActivity($0)?.title) }
     }
+    if let source { return SessionMenuContext(parent: ref(source)) }
     guard let session else { return SessionMenuContext() }
     let groups = list.members(of: [session])
-    let projects = list.projects.map { project in
+    let projects = list.projects.map {
       SessionProject(
-        id: project.id ?? "label:\(project.name)", name: project.name, sessionIds: [],
-        projectID: project.id, icon: project.icon, isMuted: project.muted)
+        id: $0.id ?? "label:\($0.name)", name: $0.name, sessionIds: [],
+        projectID: $0.id, icon: $0.icon, isMuted: $0.muted)
     }
     let current = zip(projects, groups).first { $0.1.contains(session.id) }?.0
-    let creator = session.createdBySessionId.map {
-      CreatingSession(id: $0, title: list.sessionWithoutActivity($0)?.title)
-    }
-    let parent = list.parent(of: session.id).map {
-      CreatingSession(id: $0, title: list.sessionWithoutActivity($0)?.title)
-    }
     return SessionMenuContext(
       projects: projects, projectID: current?.id, isShared: !list.isOwned(session),
-      createdBy: creator, parent: parent, branch: session.configuration?.gitBranch)
+      createdBy: ref(session.createdBySessionId), parent: ref(list.parent(of: session.id)),
+      branch: session.configuration?.gitBranch)
   }
-}
 
-extension ConversationContainer {
-  /// The conversation's state around the transcript, with what its header and toolbar show.
   var state: ConversationViewState {
     adorned(ConversationAdapter.screenState(conversation, summary: summary))
   }
 
-  /// `state` with Share's reason, the agent's terminal and its tools and policies.
   func adorned(_ state: ConversationViewState) -> ConversationViewState {
     var state = state
     nameRequesters?(&state.decisions)
@@ -189,7 +153,6 @@ extension ConversationContainer {
     return state
   }
 
-  /// The Share sheet over the session's grants, once its store exists.
   func share(over shareStore: ShareStore?) -> (state: ShareViewState, actions: ShareActions)? {
     guard offersShare, let shareStore else { return nil }
     let link = SidebarAdapter.webURL(server: server, sessionID: conversation.sessionID)
@@ -205,13 +168,10 @@ extension ConversationContainer {
     return (ShareAdapter.state(shareStore, link: link), actions)
   }
 
-  /// Reads the whole transcript, then asks where to save it.
   func exportTranscript() {
     TranscriptExport.read(conversation, into: { export = $0 }, report: { failures.append($0) })
   }
 
-  /// The right panel's tabs, open files and "Open new" menu; none where the window shows the
-  /// session's panel beside every tab.
   var workspaceSlots: WorkspaceSlots {
     guard tabRoutes?.windowPanel != nil else { return workspaceSlots(routes: toolRoutes) }
     var slots = WorkspaceSlots()
@@ -219,28 +179,23 @@ extension ConversationContainer {
     return slots
   }
 
-  /// The right panel's content, with a side chat started and failures reported through `routes`.
   func workspaceSlots(routes: SessionToolsAdapter.Routes) -> WorkspaceSlots {
     let adapter = AgentTreePanelHost(conversation: conversation, open: routes.openSession)
-    let agents: NativeView
-    if let view = workspaceViews.agents {
-      adapter.update(view, in: context)
-      agents = view
-    } else {
-      agents = adapter.makeView(in: context)
-      workspaceViews.agents = agents
-    }
+    let agents =
+      workspaceViews.agents.map {
+        adapter.update($0, in: context)
+        return $0
+      } ?? adapter.makeView(in: context)
+    workspaceViews.agents = agents
     return WorkspacePanelSlots(
       workspace: workspace,
       sessionURL: SidebarAdapter.webURL(server: server, sessionID: conversation.sessionID),
       panel: panel, terminals: terminals, tabRoutes: tabRoutes,
       terminalNames: terminalNames, permissionLevel: conversation.header?.permissionLevel,
       showsWorkspaceFiles: showsWorkspaceFiles, canEdit: !(conversation.header?.readOnly ?? false),
-      pullRequestSandbox: .of(conversation.header),
-      fileSandbox: fileSandbox,
+      pullRequestSandbox: .of(conversation.header), fileSandbox: fileSandbox,
       newSideChat: SessionToolsAdapter.sideChat(conversation, routes: routes),
-      agents: agents,
-      tasks: tasksSlot(report: routes.report),
+      agents: agents, tasks: tasksSlot(report: routes.report),
       composer: conversation.composer, report: routes.report, context: context,
       views: workspaceViews
     ).slots
@@ -250,14 +205,13 @@ extension ConversationContainer {
     if let launch = SandboxAdapter.launchNote(conversation.header?.sandboxLaunch) {
       return launch.standing == .progress ? .starting : .available
     }
-    switch PullRequestSandbox.of(conversation.header) {
-    case .awake: return .available
-    case .asleep: return .asleep
-    case .starting: return .starting
+    return switch PullRequestSandbox.of(conversation.header) {
+    case .awake: .available
+    case .asleep: .asleep
+    case .starting: .starting
     }
   }
 
-  /// The Tasks tab, read when the panel draws, so the tasks do not redraw the chat.
   func tasksSlot(report: @escaping @MainActor (String) -> Void) -> TasksSlot {
     let (tasks, conversation, summary, workflows) = (tasks, conversation, summary, workflows)
     let (focus, sessionID) = (transcriptFocus, conversation.sessionID)
@@ -274,35 +228,44 @@ extension ConversationContainer {
       })
   }
 
-  /// The chat's task marker links, pointed at this session; its markers read the tasks.
   var taskMarkerLinks: TaskMarkerLinks {
     TasksAdapter.point(markerLinks, tasks: tasks, conversation: conversation, showTasks: showTasks)
   }
 
-  /// The window loads what its panel shows of this chat's session, so the chat does not.
   var windowLoadsPanel: Bool { tabRoutes?.windowPanel?.isSessionChat == true }
 
-  /// The title menu, the right panel's content, Share and navigation.
-  func extras(sharing shareStore: ShareStore?) -> ConversationExtras {
+  func makeBaseExtras(
+    sessionActions: SessionListActions, slots: WorkspaceSlots, shareStore: ShareStore?,
+    forkActions: @escaping @MainActor () -> ForkActions,
+    navigation: SessionCommandActions = .init(),
+    exportTranscript: @escaping @MainActor () -> Void, isRegularWidth: Bool,
+    report: @escaping @MainActor (String) -> Void
+  ) -> ConversationExtras {
     var extras = ConversationExtras(
-      sessionActions: forkable(sessionActions), slots: workspaceSlots, sandbox: sandboxActions,
-      share: share(over: shareStore), forkActions: { self.forkActions }, navigation: navigation,
+      sessionActions: sessionActions, slots: slots, sandbox: sandboxActions,
+      share: share(over: shareStore), forkActions: forkActions, navigation: navigation,
       menuContext: menuContext, exportTranscript: exportTranscript,
       shareOpened: { Task { await shareStore?.load() } })
+    extras.agentCosts = AgentTreeAdapter.costSource(conversation)
+    extras.overviewChanges = slots.showsWorkspaceFiles ? workspace?.changes : nil
+    extras.chooseBrowserTarget = BrowserTargetAdapter.chooser(panel, report: report)
+    extras.terminalSplit = terminalSplitControls(isRegularWidth: isRegularWidth, report: report)
+    return extras
+  }
+
+  func extras(sharing shareStore: ShareStore?) -> ConversationExtras {
+    var extras = makeBaseExtras(
+      sessionActions: forkable(sessionActions), slots: workspaceSlots, shareStore: shareStore,
+      forkActions: { self.forkActions }, navigation: navigation, exportTranscript: exportTranscript,
+      isRegularWidth: isRegularWidth, report: { failures.append($0) })
     var liveness = SessionLivenessActions()
     addHostMoves(to: &liveness, sheets: livenessSheets)
     extras.switchHost = liveness.switchHost
     extras.executionLogs = ExecutionLogsAdapter.source(conversation)
-    extras.agentCosts = AgentTreeAdapter.costSource(conversation)
-    extras.overviewChanges = showsWorkspaceFiles ? workspace?.changes : nil
     extras.tasksPreview = { [tasks, conversation, summary] in
       TasksAdapter.preview(tasks: tasks, conversation: conversation, summary: summary)
     }
     extras.showTasks = showTasks
-    extras.chooseBrowserTarget = BrowserTargetAdapter.chooser(panel) { failures.append($0) }
-    extras.terminalSplit = terminalSplitControls(isRegularWidth: isRegularWidth) {
-      failures.append($0)
-    }
     if let panel = tabRoutes?.windowPanel {
       extras.showPanelTab = panel.show
       extras.togglePanel = { [route = panel.chrome.panel] in route.isShown.toggle() }
@@ -310,16 +273,11 @@ extension ConversationContainer {
     return extras
   }
 
-  /// The fork opens as a chat tab next to this one, focused.
   var forkActions: ForkActions {
     forkFlow.actions(open: tabRoutes?.openSession ?? openSession) { failures.append($0) }
   }
-}
 
-extension ConversationContainer {
-  func beginFork(_ context: ForkContext) {
-    Task { await openFork(context) }
-  }
+  func beginFork(_ context: ForkContext) { Task { await openFork(context) } }
 
   func openFork(_ context: ForkContext) async {
     guard let makeForkStore else { return }
@@ -330,7 +288,6 @@ extension ConversationContainer {
       makeStore: makeForkStore)
   }
 
-  /// The session's forkable summary, when this app can fork it.
   var forkSource: OmnigentCoreFFI.SessionSummary? {
     guard makeForkStore != nil, let summary, forkUnavailableReason(source: summary) == nil else {
       return nil
@@ -338,8 +295,6 @@ extension ConversationContainer {
     return summary
   }
 
-  /// "Fork from here" on settled assistant messages; when the session can't be forked it stays,
-  /// disabled with the reason, as on the web.
   func forkable(_ actions: ConversationActions) -> ConversationActions {
     var actions = actions
     addRecoveryFork(to: &actions)
@@ -349,14 +304,15 @@ extension ConversationContainer {
       return actions
     }
     actions.forkFrom = { row in
-      guard let responseID = ForkAdapter.forkPoint(row) else { return }
-      beginFork(
-        ForkContext(source: source, upToResponseID: responseID, kind: .fromMessage(rowID: row.id)))
+      if let responseID = ForkAdapter.forkPoint(row) {
+        beginFork(
+          ForkContext(source: source, upToResponseID: responseID, kind: .fromMessage(rowID: row.id))
+        )
+      }
     }
     return actions
   }
 
-  /// Changes the session's agent, or says why that one isn't available.
   func switchHarness(to agentID: String) {
     let composer = conversation.composer
     if let reason = composer.harnessOptions.first(where: { $0.id == agentID })?.unavailableReason {
@@ -366,33 +322,32 @@ extension ConversationContainer {
     Task { await composer.switchHarness(to: agentID) }
   }
 
-  /// Forks the whole session (the session menu's Fork, the reconnect sheet's way out); `nil`
-  /// when this app cannot fork it.
   var forkSession: (@MainActor () -> Void)? {
     guard let source = forkSource else { return nil }
-    let context = ForkContext(source: source, upToResponseID: nil, kind: .session)
-    return { beginFork(context) }
+    return { beginFork(ForkContext(source: source, upToResponseID: nil, kind: .session)) }
   }
-}
 
-extension ConversationContainer {
   func open(_ url: URL, with opener: ExternalURLOpener) {
-    Task {
-      if !(await opener.open(url)) { failures.append("Could not open \(url.absoluteString).") }
+    openURLAction(with: opener, report: { failures.append($0) })(url)
+  }
+
+  func openURLAction(
+    with opener: ExternalURLOpener? = nil, report: @escaping @MainActor (String) -> Void
+  ) -> @MainActor (URL) -> Void {
+    let opener = opener ?? self.opener
+    return { url in
+      Task { if !(await opener.open(url)) { report("Could not open \(url.absoluteString).") } }
     }
   }
 }
 
 // MARK: - Mode & Panel Routes
 
-/// A chat with tabs remembers its Chat/Terminal choice in the window.
 @Observable
 final class ConversationModeRoute {
   private var stored: SessionViewMode = .chat
-  /// The window's memory of the choice; `nil` without tabs.
   @ObservationIgnored var remembered: SessionViewChoice?
 
-  /// The mode the screen shows.
   var mode: SessionViewMode {
     get { remembered.map { $0.mode ?? .chat } ?? stored }
     set {
@@ -404,7 +359,6 @@ final class ConversationModeRoute {
     }
   }
 
-  /// The screen's binding.
   func mode(
     _ remembered: SessionViewChoice?, _ source: NativeValue<ConversationModeRoute>
   ) -> NativeValue<SessionViewMode> {
@@ -413,37 +367,25 @@ final class ConversationModeRoute {
   }
 }
 
-/// Whether a conversation's right panel shows, for a key-path binding (`$route.isShown`) that
-/// compares equal across updates, so the screen re-renders only when the panel changes.
 @Observable
 final class ConversationPanelRoute {
-  /// The chat's own choice; `nil` until it shows or hides the panel.
   var choice: WorkspacePanelDefault? {
-    didSet {
-      if choice != oldValue { savePanel() }
-    }
+    didSet { if choice != oldValue { savePanel() } }
   }
   @ObservationIgnored private var storage: (defaults: UserDefaults, key: String)?
   @ObservationIgnored var preferredWidth: CGFloat? {
-    didSet {
-      if preferredWidth != oldValue { savePanel() }
-    }
+    didSet { if preferredWidth != oldValue { savePanel() } }
   }
 
-  /// A visited session keeps its panel even if another chat changes the new-chat default.
   func remember(
     sessionID: String, account: TabRestorationBinding.Scope, defaults: UserDefaults
   ) {
     guard storage == nil else { return }
-    let scope = TabPersistence.key(account.server, viewerID: account.viewerID)
-    let key = "omnigent:workspace-panel:\(scope):\(sessionID)"
+    let key =
+      "omnigent:workspace-panel:\(TabPersistence.key(account.server, viewerID: account.viewerID)):\(sessionID)"
     let saved = defaults.dictionary(forKey: key)
-    if let width = saved?["width"] as? Double, width.isFinite, width > 0 {
-      preferredWidth = width
-    }
-    if choice == nil, let shown = saved?["shown"] as? Bool {
-      choice = shown ? .open : .collapsed
-    }
+    if let width = saved?["width"] as? Double, width.isFinite, width > 0 { preferredWidth = width }
+    if choice == nil, let shown = saved?["shown"] as? Bool { choice = shown ? .open : .collapsed }
     storage = (defaults, key)
     if (saved?["shown"] as? Bool) != isShown { savePanel() }
   }
@@ -455,21 +397,13 @@ final class ConversationPanelRoute {
     storage.defaults.set(record, forKey: storage.key)
   }
 
-  /// Whether the panel shows before the chat chooses.
   private(set) var showsByDefault = false
 
-  /// Whether the panel shows; showing or hiding it records the chat's choice. A write that
-  /// changes nothing (a panel presentation syncing its binding) records none.
   var isShown: Bool {
     get { choice.map { $0 == .open } ?? showsByDefault }
-    set {
-      guard newValue != isShown else { return }
-      choice = newValue ? .open : .collapsed
-    }
+    set { if newValue != isShown { choice = newValue ? .open : .collapsed } }
   }
 
-  /// The screen's binding, after updating what shows before the chat chooses (only a change is
-  /// written, so the first render already has the right default).
   func isShown(
     default preference: WorkspacePanelDefault, isSheet: Bool,
     _ source: NativeValue<ConversationPanelRoute>
@@ -478,7 +412,6 @@ final class ConversationPanelRoute {
     return source.isShown
   }
 
-  /// Sets whether the panel shows before the chat chooses; only a change is written.
   func startsShown(_ shows: Bool) {
     if storage == nil, showsByDefault != shows { showsByDefault = shows }
   }
@@ -486,7 +419,6 @@ final class ConversationPanelRoute {
 
 // MARK: - Panel Effects
 
-/// The shell owns these reads on Mac, the conversation on iOS.
 final class ConversationPanelEffects {
   private let reader = WorkspacePanelReader()
   private let defaults = WorkspacePanelDefaults()
@@ -544,16 +476,12 @@ final class ConversationPanelEffects {
   }
 }
 
-// MARK: - Composer Preferences Reader
+// MARK: - Composer Preferences & Text Source
 
-/// The composer's stored preferences, as the screen that builds a composer holds them.
 nonisolated struct StoredComposerPreferences: Equatable {
-  /// Return inserts a newline and Command-Return sends.
   var submitWithCommandReturn: Bool
-  /// A message sent mid-turn goes into the running turn.
   var alwaysSteer: Bool
 
-  /// The stored values, for a screen's first render.
   @MainActor
   static func stored(in defaults: UserDefaults = .standard) -> Self {
     Self(
@@ -563,7 +491,6 @@ nonisolated struct StoredComposerPreferences: Equatable {
   }
 }
 
-/// Only the two relevant settings can invalidate a mounted composer.
 @MainActor
 final class ComposerPreferencesReader {
   private let monitor = SettingsDefaultsMonitor()
@@ -578,22 +505,15 @@ final class ComposerPreferencesReader {
   }
 }
 
-// MARK: - Composer Text Source
-
-/// Only the editor observes draft text. Streaming changes don't replace its input.
 @Observable
 final class ComposerTextSource {
   @ObservationIgnored private var composer: ComposerStore?
 
-  /// The draft.
   var text: String {
     get { composer?.text ?? "" }
-    set {
-      if composer?.text != newValue { composer?.text = newValue }
-    }
+    set { if composer?.text != newValue { composer?.text = newValue } }
   }
 
-  /// The draft for the screen, without reading the text here.
   func draft(_ composer: ComposerStore, _ source: NativeValue<ComposerTextSource>) -> ComposerDraft
   {
     self.composer = composer
@@ -603,7 +523,6 @@ final class ComposerTextSource {
 
 // MARK: - Changed Files Follower
 
-/// File revisions refresh the workspace independently of the transcript.
 final class ChangedFilesFollower {
   private let changes = NativeObservation()
   private let refresh = ConversationRead<Int>()
@@ -634,17 +553,11 @@ final class ChangedFilesFollower {
 // MARK: - Perf Conversation Hooks
 
 #if DEBUG
-  /// The shown conversation's measurement hooks (docs/performance.md): the right panel's tabs
-  /// (`ai.omnigent.perf.panel.<tab>`, `panel.close`), a browser tab (`browser`), and a new side
-  /// chat, empty (`sidechat.open`) or asking a question at once (`sidechat.ask`).
   struct PerfConversationHooks {
-    /// Shows the right panel on a tab, or hides it (`nil`). A closure, not bindings: a binding
-    /// reads its value as it is made, so the chat would render as the window's panel changes.
     let showPanel: @MainActor (InspectorTab?) -> Void
     let openBrowser: (@MainActor () -> Void)?
     var openSideChat: (@MainActor (String, Bool) -> Void)?
 
-    /// The hooks a shown conversation answers.
     static var names: [String] {
       ["panel.close", "browser", "sidechat.open", "sidechat.ask"]
         + InspectorTab.allCases.map { "panel.\($0.rawValue)" }
@@ -664,7 +577,6 @@ final class ChangedFilesFollower {
       }
     }
 
-    /// Does what `hook` measures.
     func perform(_ hook: String) {
       switch hook {
       case "panel.close": showPanel(nil)
@@ -672,10 +584,9 @@ final class ChangedFilesFollower {
       case "sidechat.open": openSideChat?("", false)
       case "sidechat.ask": openSideChat?("What does a side chat see?", true)
       default:
-        guard let tab = InspectorTab(rawValue: String(hook.dropFirst("panel.".count))) else {
-          return
+        if let tab = InspectorTab(rawValue: String(hook.dropFirst("panel.".count))) {
+          showPanel(tab)
         }
-        showPanel(tab)
       }
     }
   }
@@ -683,7 +594,6 @@ final class ChangedFilesFollower {
 
 // MARK: - Chat Pull Request Info Reader
 
-/// Observes transcript changes independently of the rest of the screen until a PR reference appears.
 struct ChatPullRequestInfoReader {
   let conversation: ConversationStore
   let panel: SessionPanelStore?
@@ -695,7 +605,6 @@ struct ChatPullRequestInfoReader {
       ($0.role == .assistant || $0.role == .user) && $0.text.contains("#")
     }
   }
-
 }
 
 extension PullRequestAdapter {

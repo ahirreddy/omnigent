@@ -9,13 +9,7 @@ nonisolated public enum RepositoryFileLink: Hashable, Sendable {
   case unavailable(String)
 }
 
-/// Where the workspace views read from. The app implements it over the Rust core
-/// (`ClientCore::list_workspace_directory`, `read_workspace_file`, `search_workspace_paths`,
-/// `search_workspace_content`, `workspace_changes` and `workspace_file_diff`, with the preview,
-/// tree order, grouping and diff computed by the core) and maps `WorkspaceError` to
-/// `WorkspaceFailure`. Tests use `SampleWorkspaceDataSource`.
-///
-/// Every method throws a `WorkspaceFailure` the views show as is; nothing is retried here.
+/// Where the workspace views read from.
 public protocol WorkspaceDataSource: AnyObject {
   /// Whether the session owner may browse the host within the environment's reach.
   var canBrowseHost: Bool { get }
@@ -29,7 +23,6 @@ public protocol WorkspaceDataSource: AnyObject {
     -> DirectoryPage
 
   /// A file and its preview.
-  /// - Parameter path: The file.
   func readFile(_ path: String) async throws(WorkspaceFailure) -> WorkspaceFile
 
   /// Files whose name or path contains `query`, anywhere in the workspace.
@@ -37,7 +30,6 @@ public protocol WorkspaceDataSource: AnyObject {
     async throws(WorkspaceFailure) -> PathSearchResult
 
   /// Lines whose text matches `query`.
-  /// - Parameter query: The search.
   func searchContent(_ query: ContentSearchQuery) async throws(WorkspaceFailure)
     -> ContentSearchResult
 
@@ -55,23 +47,18 @@ public protocol WorkspaceDataSource: AnyObject {
   func changes() async throws(WorkspaceFailure) -> ChangesList
 
   /// The diff of a changed file.
-  /// - Parameter path: The file.
   func diff(_ path: String) async throws(WorkspaceFailure) -> FileDiff
 
   /// The file's location on GitHub, if its workspace has a recognized repository.
   func repositoryLink(for path: String) async -> RepositoryFileLink?
 
-  /// The absolute location of `path` on the machine running the environment, when known
-  /// (the core's `absolute_location` over the environment's reported root).
-  /// - Parameter path: An environment-relative path.
+  /// Absolute host path of `path` when known from the core or environment root.
   func absoluteLocation(of path: String) -> String?
 
   /// The file's whole content, for sharing it or previewing it in another app.
-  /// - Parameter path: The file.
   func fileContents(_ path: String) async throws(WorkspaceFailure) -> WorkspaceFileContents
 
   /// The whole file with no size cap, as the web's Download reads it.
-  /// - Parameter path: The file.
   func download(_ path: String) async throws(WorkspaceFailure) -> WorkspaceFileContents
 
   /// `length` bytes of a video from `offset`, for the player to stream it.
@@ -79,14 +66,12 @@ public protocol WorkspaceDataSource: AnyObject {
     -> WorkspaceVideoChunk
 
   /// The chapters of a recording, from its `<path>.chapters.vtt` file; none when it has none.
-  /// - Parameter path: The recording.
   func videoChapters(_ path: String) async -> VideoChapters
 
   /// The table of a data file's edited text, as the core parses it.
   func dataTable(_ text: String, path: String) -> DataTablePreview?
 
-  /// Saves an edit of a text file. With `base` (the text the edit started from) a change by
-  /// someone else since is a conflict and nothing is written; without it the file is overwritten.
+  /// Saves an edit of a text file.
   func save(_ path: String, text: String, base: String?) async throws(WorkspaceFailure)
     -> FileSaveResult
 
@@ -94,8 +79,7 @@ public protocol WorkspaceDataSource: AnyObject {
   func comments(on path: String, text: String) async throws(WorkspaceFailure)
     -> [FileCommentLine]
 
-  /// Where text selected in an HTML file's rendered preview is in its source, as the core
-  /// matches it: the `occurrence` (0-based, counting only rendered text), whitespace-tolerant.
+  /// Locates the 0-based `occurrence` of rendered HTML preview selection text in source.
   func htmlSourceRange(of selected: String, occurrence: Int, in html: String) -> Range<UInt64>?
 
   /// Leaves a review comment on a span of a file.
@@ -108,13 +92,9 @@ public protocol WorkspaceDataSource: AnyObject {
   // swiftlint:enable discouraged_optional_boolean
 
   /// Deletes a comment.
-  /// - Parameter id: The comment.
-  /// - Throws: The failure to show.
   func deleteComment(_ id: String) async throws(WorkspaceFailure)
 
   /// Sends comments to the agent as one message and marks them sent (the web's "Address All").
-  /// - Parameter ids: The comments.
-  /// - Throws: The failure to show; the comments stay open.
   func sendCommentsToAgent(_ ids: [String]) async throws(WorkspaceFailure)
 }
 
@@ -153,9 +133,7 @@ extension WorkspaceDataSource {
     try await searchPaths(query, under: "", include: include, exclude: exclude)
   }
 
-  /// The content from the viewer's preview: complete text or a complete image. A source that
-  /// can read raw bytes (the core's) overrides this, so binary files share too.
-  /// - Parameter path: The file.
+  /// The content from the viewer's preview: complete text or a complete image.
   public func fileContents(_ path: String) async throws(WorkspaceFailure)
     -> WorkspaceFileContents
   {
@@ -163,8 +141,7 @@ extension WorkspaceDataSource {
     switch file.preview {
     case .text(let text) where !text.clipped && !text.serverTruncated:
       return WorkspaceFileContents(path: file.path, data: Data(text.text.utf8))
-    case .image(_, let data):
-      return WorkspaceFileContents(path: file.path, data: data)
+    case .image(_, let data): return WorkspaceFileContents(path: file.path, data: data)
     case .text, .binary, .pdf, .model, .spreadsheet, .video:
       throw WorkspaceFailure(
         .unavailable, message: "\(WorkspacePaths.name(of: path)) cannot be exported from here.")
@@ -172,7 +149,6 @@ extension WorkspaceDataSource {
   }
 
   /// The previewed content; a source that downloads raw bytes (the core's) overrides this.
-  /// - Parameter path: The file.
   public func download(_ path: String) async throws(WorkspaceFailure) -> WorkspaceFileContents {
     try await fileContents(path)
   }
@@ -187,22 +163,18 @@ extension WorkspaceDataSource {
       .unavailable, message: "\(WorkspacePaths.name(of: path)) cannot be played from here.")
   }
 
-  /// Not found; a source that matches HTML (the core's) overrides this. The comment then keeps
-  /// its text without offsets, as the web's does when its match fails.
+  /// Not found; a source that matches HTML (the core's) overrides this.
   public func htmlSourceRange(of selected: String, occurrence: Int, in html: String)
     -> Range<UInt64>?
   { nil }
 
   /// No chapters; a source that reads the chapters file (the core's) overrides this.
-  /// - Parameter path: The recording.
   public func videoChapters(_ path: String) async -> VideoChapters { .none }
   // swiftlint:enable async_without_await
 
   /// No parsing; a source with the core's parser overrides this, so edits show in the table.
   public func dataTable(_ text: String, path: String) -> DataTablePreview? { nil }
 }
-
-// MARK: - Comparison Types
 
 /// Comparison actions advertised by this session's host.
 nonisolated public struct WorkspaceComparisonFeatures: Hashable, Sendable {
@@ -287,8 +259,6 @@ public struct WorkspaceComparisonResult {
   }
 }
 
-// MARK: - Media, Export & Actions
-
 /// One chapter of a recording.
 nonisolated public struct VideoChapter: Hashable, Sendable {
   /// Start, in seconds.
@@ -331,8 +301,7 @@ nonisolated public struct WorkspaceVideoChunk: Hashable, Sendable {
   public var offset: UInt64
   /// The file's size, when the server said.
   public var totalLength: UInt64?
-  /// The video type the player plays it as (the core's `allowed_video_type`); `nil` when the
-  /// server's type is not one it accepts.
+  /// Allowed playback MIME type for this video, or `nil` when unsupported.
   public var videoType: String?
 
   /// A chunk.
@@ -375,8 +344,7 @@ public struct WorkspaceActions {
   public var quickLook: ((String) -> Void)?
   /// Save an environment-relative file where the person picks (macOS: a save panel).
   public var download: ((String) -> Void)?
-  /// Insert a path reference into the composer, for example `@src/main.rs`; also attaches a
-  /// line range as `src/main.rs:3-7`.
+  /// Inserts a path reference (e.g. `@src/main.rs`) or line range into the composer.
   public var mention: ((String) -> Void)?
   /// Quote a span of a file into the composer to ask the agent about it.
   public var ask: ((FileTextSpan) -> Void)?

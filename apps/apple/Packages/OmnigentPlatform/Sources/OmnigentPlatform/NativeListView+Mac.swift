@@ -187,56 +187,46 @@
       guard entries.indices.contains(row) else { return nil }
       switch entries[row] {
       case .header(_, .title(let title)):
-        let id = NSUserInterfaceItemIdentifier("native-list-title-header")
-        let label =
-          tableView.makeView(withIdentifier: id, owner: nil) as? NSTextField
-          ?? {
-            let field = NSTextField(labelWithString: "")
-            field.font = .preferredFont(forTextStyle: .caption1)
-            field.textColor = .secondaryLabelColor
-            field.setAccessibilityRole(.init(rawValue: "AXHeading"))
-            field.identifier = id
-            return field
-          }()
-        label.stringValue = title
-        return label
+        return reusableCaption(id: "native-list-title-header", text: title, heading: true)
       case .header(let sectionID, .custom(let customReuseID, _)):
-        let id = NSUserInterfaceItemIdentifier("native-list-header-\(customReuseID)")
-        let view =
-          tableView.makeView(withIdentifier: id, owner: nil)
-          ?? {
-            let created = makeHeader?(customReuseID) ?? NativeView(frame: .zero)
-            created.identifier = id
-            return created
-          }()
+        let view = reusableView(id: "native-list-header-\(customReuseID)") {
+          makeHeader?(customReuseID) ?? NativeView(frame: .zero)
+        }
         configureHeader?(view, sectionID)
         return view
       case .footer(_, let text):
-        let id = NSUserInterfaceItemIdentifier("native-list-footer")
-        let label =
-          tableView.makeView(withIdentifier: id, owner: nil) as? NSTextField
-          ?? {
-            let field = NSTextField(wrappingLabelWithString: "")
-            field.font = .preferredFont(forTextStyle: .caption1)
-            field.textColor = .secondaryLabelColor
-            field.identifier = id
-            return field
-          }()
-        label.stringValue = text
-        return label
+        return reusableCaption(id: "native-list-footer", text: text, heading: false)
       case .row(_, let rowID):
         let key = reuseID?(rowID) ?? "row"
-        let id = NSUserInterfaceItemIdentifier(key)
-        let view =
-          tableView.makeView(withIdentifier: id, owner: nil)
-          ?? {
-            let created = makeRow(key)
-            created.identifier = id
-            return created
-          }()
+        let view = reusableView(id: key) { makeRow(key) }
         configureRow(view, rowID, rowState(for: rowID, width: currentColumnWidth))
         return view
       }
+    }
+
+    private func reusableView(id raw: String, make: () -> NSView) -> NSView {
+      let id = NSUserInterfaceItemIdentifier(raw)
+      if let existing = tableView.makeView(withIdentifier: id, owner: nil) { return existing }
+      let created = make()
+      created.identifier = id
+      return created
+    }
+
+    private func reusableCaption(id raw: String, text: String, heading: Bool) -> NSTextField {
+      let id = NSUserInterfaceItemIdentifier(raw)
+      let label =
+        tableView.makeView(withIdentifier: id, owner: nil) as? NSTextField
+        ?? {
+          let field =
+            heading ? NSTextField(labelWithString: "") : NSTextField(wrappingLabelWithString: "")
+          field.font = .preferredFont(forTextStyle: .caption1)
+          field.textColor = .secondaryLabelColor
+          if heading { field.setAccessibilityRole(.init(rawValue: "AXHeading")) }
+          field.identifier = id
+          return field
+        }()
+      label.stringValue = text
+      return label
     }
 
     func didAddRow(at row: Int) {
@@ -281,24 +271,19 @@
       if case .measured = rowHeight { invalidateRowHeights() }
     }
 
-    func handleSingleClick() {
-      guard isEnabled, activationPolicy == .singleClick else { return }
-      let clicked = tableView.clickedRow
-      guard entries.indices.contains(clicked), case .row(_, let id) = entries[clicked] else {
-        return
-      }
-      let command = NSApp.currentEvent?.modifierFlags.contains(.command) == true
-      onActivate?(id, NativeListActivation(trigger: .click, commandModifier: command))
-    }
+    func handleSingleClick() { handleClick(policy: .singleClick, trigger: .click) }
+    func handleDoubleClick() { handleClick(policy: .doubleClick, trigger: .doubleClick) }
 
-    func handleDoubleClick() {
-      guard isEnabled, activationPolicy == .doubleClick else { return }
+    private func handleClick(
+      policy: NativeListActivationPolicy, trigger: NativeListActivationTrigger
+    ) {
+      guard isEnabled, activationPolicy == policy else { return }
       let clicked = tableView.clickedRow
       guard entries.indices.contains(clicked), case .row(_, let id) = entries[clicked] else {
         return
       }
       let command = NSApp.currentEvent?.modifierFlags.contains(.command) == true
-      onActivate?(id, NativeListActivation(trigger: .doubleClick, commandModifier: command))
+      onActivate?(id, NativeListActivation(trigger: trigger, commandModifier: command))
     }
 
     func handleKeyDown(_ key: NativeListKey) -> Bool {
@@ -350,17 +335,7 @@
       case .footer: return nil
       }
       guard !actions.isEmpty else { return nil }
-      let menu = NSMenu()
-      menu.autoenablesItems = false
-      for action in actions {
-        if action.separatorBefore && !menu.items.isEmpty { menu.addItem(.separator()) }
-        let item = NSMenuItem.action(
-          title: action.title, symbol: action.symbol, identifier: action.identifier,
-          perform: action.perform)
-        item.isEnabled = action.isEnabled
-        menu.addItem(item)
-      }
-      return menu
+      return NativeMenu.makeNSMenu(actions.map(\.menuItem))
     }
   }
 
@@ -412,7 +387,6 @@
     @objc func handleDoubleClick() { owner?.handleDoubleClick() }
   }
 
-  /// AppKit disables automatic row heights whenever a delegate implements `heightOfRow`.
   @MainActor
   final class MacExplicitHeightTableBridge: MacTableBridge {
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {

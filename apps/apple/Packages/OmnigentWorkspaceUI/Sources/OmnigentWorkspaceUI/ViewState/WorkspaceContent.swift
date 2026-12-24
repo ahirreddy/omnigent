@@ -8,10 +8,7 @@ public import OmnigentPlatform
   public import UIKit
 #endif
 
-// MARK: - Text, Preview & Search Content
-
-/// A syntax-highlighting hint (`workspace::SyntaxLanguage`), detected by the core from the file
-/// name.
+/// Syntax-highlighting hint (`workspace::SyntaxLanguage`) detected from the filename.
 public typealias SyntaxLanguage = OmnigentCoreFFI.SyntaxLanguage
 
 nonisolated extension SyntaxLanguage {
@@ -328,9 +325,7 @@ public typealias ContentSearchQuery = OmnigentCoreFFI.ContentSearchQuery
 
 nonisolated extension ContentSearchQuery {
   /// An empty query.
-  public init() {
-    self.init(query: "")
-  }
+  public init() { self.init(query: "") }
 
   /// Whether there is something to search for.
   public var isSubmittable: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
@@ -338,8 +333,6 @@ nonisolated extension ContentSearchQuery {
   /// Whether a file filter is set.
   public var hasFilters: Bool { !include.isEmpty || !exclude.isEmpty }
 }
-
-// MARK: - Directory Entries & Changes
 
 // View-state aliases of `omnigent_core::workspace` records. The Rust core decodes, validates
 // and orders everything; extensions here add UI convenience properties and sample constructors.
@@ -361,7 +354,7 @@ nonisolated extension WorkspaceEntry: @retroactive Identifiable {
 }
 
 nonisolated extension WorkspaceEntry {
-  /// An entry deriving its base name from `path` when omitted and storing `modifiedAt` as Unix seconds.
+  /// Creates an entry deriving `name` from `path` when omitted and storing Unix time.
   public init(
     path: String, name: String? = nil, kind: WorkspaceEntryKind, size: UInt64? = nil,
     modifiedAt: Date? = nil
@@ -494,30 +487,18 @@ nonisolated public enum WorkspacePaths {
   }
 }
 
-// MARK: - Markdown Outline & Preview Renderer
-
-/// A Markdown file cut at its headings, for the preview's table of contents (the web's
-/// `MarkdownTableOfContents`): each section renders on its own, so a heading can be scrolled to.
 nonisolated struct MarkdownOutline: Equatable {
-  /// One heading and the text it starts.
   struct Section: Equatable, Identifiable {
-    /// Its place in the file.
     let id: Int
-    /// The heading as it reads, without its marks; `nil` for the text before the first one.
     let title: String?
-    /// 1 for `#`, up to 6.
     let level: Int
-    /// The heading line and what follows it, up to the next heading.
     let text: String
   }
 
   let sections: [Section]
 
-  /// The headings, for the contents list.
   var headings: [Section] { sections.filter { $0.title != nil } }
 
-  /// `markdown` cut before each ATX heading outside code fences. Link reference definitions
-  /// go with every section, so links that use them still resolve.
   init(_ markdown: String) {
     let lines = markdown.components(separatedBy: "\n")
     var fence: Substring?
@@ -560,13 +541,11 @@ nonisolated struct MarkdownOutline: Equatable {
     self.sections = sections
   }
 
-  /// A heading's text and level.
   struct Heading: Equatable {
     let title: String
     let level: Int
   }
 
-  /// A heading line's text and level: `## Title ##` reads "Title" at 2.
   static func heading(_ line: Substring) -> Heading? {
     let marks = line.prefix { $0 == "#" }.count
     guard (1...6).contains(marks) else { return nil }
@@ -583,7 +562,6 @@ nonisolated struct MarkdownOutline: Equatable {
     return plain.isEmpty ? nil : Heading(title: plain, level: marks)
   }
 
-  /// Inline Markdown as it reads: links by their text, without emphasis or code marks.
   static func plainText(_ text: String) -> String {
     var plain = text.replacingOccurrences(
       of: #"!?\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
@@ -634,8 +612,7 @@ nonisolated public struct WorkspaceMarkdownPreview: Sendable {
   }
 }
 
-/// Renders Markdown for the file viewer's preview with the host's Markdown view. Renderers with
-/// the same `id` are equal, so the environment does not invalidate on every update.
+/// Renders Markdown for the file viewer's preview with the host's Markdown view.
 public struct WorkspaceMarkdownRenderer: Equatable {
   let id: String
   let preparePreview: (@Sendable (String) async -> WorkspaceMarkdownPreview?)?

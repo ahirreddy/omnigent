@@ -604,35 +604,31 @@ pub(super) fn session_files(
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
-    fn file(path: &str, name: &str, kind: EntryKind) -> WorkspaceEntry {
-        WorkspaceEntry {
-            path: WorkspacePath::parse(path).unwrap(),
-            name: name.to_owned(),
+    #[test]
+    fn tree_sort_totals_and_rooting() {
+        let mk = |p: &str, kind| WorkspaceEntry {
+            path: WorkspacePath::parse(p).unwrap(),
+            name: p.into(),
             kind,
             size: None,
             modified_at: None,
-        }
-    }
-
-    #[test]
-    fn tree_order_puts_directories_first_then_names_case_insensitively() {
+        };
         let mut entries = vec![
-            file("b.rs", "b.rs", EntryKind::File),
-            file("Zeta", "Zeta", EntryKind::Directory),
-            file("A.md", "A.md", EntryKind::File),
-            file("alpha", "alpha", EntryKind::Directory),
-            file("a.md", "a.md", EntryKind::File),
+            mk("b.rs", EntryKind::File),
+            mk("Zeta", EntryKind::Directory),
+            mk("A.md", EntryKind::File),
+            mk("alpha", EntryKind::Directory),
+            mk("a.md", EntryKind::File),
         ];
         sort_for_tree(&mut entries);
-        let names: Vec<_> = entries.iter().map(|entry| entry.name.as_str()).collect();
+        let names: Vec<_> = entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["alpha", "Zeta", "A.md", "a.md", "b.rs"]);
-    }
 
-    #[test]
-    fn change_totals_saturate_at_the_integer_limit() {
-        let changed = |lines_added, lines_removed| ChangedFileEntry {
+        let ch = |lines_added, lines_removed| ChangedFileEntry {
             path: WorkspacePath::parse("a.rs").unwrap(),
             status: ChangeStatus::Modified,
             size: None,
@@ -640,140 +636,85 @@ mod tests {
             lines_added,
             lines_removed,
         };
-        let list = ChangesList {
-            entries: vec![
-                changed(Some(u64::MAX), Some(u64::MAX)),
-                changed(Some(1), Some(1)),
-                changed(None, None),
-            ],
+        let entries = vec![
+            ch(Some(u64::MAX), Some(u64::MAX)),
+            ch(Some(1), Some(1)),
+            ch(None, None),
+        ];
+        let tot = ChangesList {
+            entries,
             has_more: false,
-        };
-        let totals = list.totals();
-        assert_eq!(totals.modified, 3);
-        assert_eq!(totals.lines_added, u64::MAX);
-        assert_eq!(totals.lines_removed, u64::MAX);
-    }
+        }
+        .totals();
+        assert_eq!(
+            (tot.modified, tot.lines_added, tot.lines_removed),
+            (3, u64::MAX, u64::MAX)
+        );
 
-    #[test]
-    fn decoders_refuse_the_root_a_file_and_the_wrong_shape() {
+        let (src, root) = (WorkspacePath::parse("src").unwrap(), WorkspacePath::root());
+        let echoed = json!({"path": "src/lib.rs", "type": "file"});
+        let bare = json!({"path": "lib.rs", "type": "file"});
+        for (v, r, want) in [
+            (&echoed, Rooting::Listing, "src/lib.rs"),
+            (&bare, Rooting::Listing, "src/lib.rs"),
+            (&bare, Rooting::Search, "src/lib.rs"),
+            (&echoed, Rooting::Search, "src/src/lib.rs"),
+        ] {
+            assert_eq!(entry(v, &src, r).unwrap().path.as_str(), want);
+        }
+        let ent = |v: Value, base: &WorkspacePath| entry(&v, base, Rooting::Listing);
+        assert!(ent(json!({"path": "../etc/passwd", "type": "file"}), &src).is_err());
+        assert!(ent(json!({"path": "/etc/passwd", "type": "file"}), &root).is_err());
         assert_eq!(
-            entry(
-                &serde_json::json!({"path": "", "type": "dir"}),
-                &WorkspacePath::root(),
-                Rooting::Listing
-            ),
-            Err("an entry names the environment root".to_owned())
+            ent(json!({"path": "", "type": "dir"}), &root),
+            Err("an entry names the environment root".into())
         );
-        assert!(matches!(
-            changes(&serde_json::json!({"data": [{"path": ""}]})),
-            Err(WorkspaceError::MalformedResponse { detail }) if detail.contains("environment root")
-        ));
-        assert!(matches!(
-            changes(&serde_json::json!(5)),
-            Err(WorkspaceError::MalformedResponse { detail }) if detail.contains("not an object")
-        ));
-        let listed = changes(&serde_json::json!([
-            {"path": "a.rs"},
-            {"path": "b.rs", "status": "conflicted"},
-        ]))
-        .unwrap();
+        let unk = ent(json!({"path": "x", "type": "fifo", "name": ""}), &root).unwrap();
         assert_eq!(
-            listed.entries[0].status,
-            ChangeStatus::Unknown {
-                value: String::new()
-            }
-        );
-        assert_eq!(
-            listed.entries[1].status,
-            ChangeStatus::Unknown {
-                value: "conflicted".to_owned()
-            }
-        );
-    }
-
-    #[test]
-    fn a_diff_must_be_for_the_file_asked_about_and_may_omit_the_path() {
-        let asked = WorkspacePath::parse("a.rs").unwrap();
-        let reply = serde_json::json!({"diff": "patch"});
-        assert_eq!(file_diff(&reply, &asked).unwrap().path, asked);
-        let other = serde_json::json!({"path": "b.rs", "diff": "patch"});
-        assert!(matches!(
-            file_diff(&other, &asked),
-            Err(WorkspaceError::MalformedResponse { detail }) if detail == "file diff: asked for a.rs, got b.rs"
-        ));
-    }
-
-    #[test]
-    fn a_file_falls_back_to_its_top_level_name() {
-        let file = session_file(&serde_json::json!({"id": "f", "name": "n.txt"})).unwrap();
-        assert_eq!(file.filename, "n.txt");
-        assert_eq!(
-            session_file(&serde_json::json!({"id": "f"})).unwrap_err(),
-            "`metadata.filename` is missing"
-        );
-    }
-
-    #[test]
-    fn a_listing_that_is_really_a_file_says_so() {
-        let path = WorkspacePath::parse("a.rs").unwrap();
-        let object = serde_json::json!({"object": "session.file_content"});
-        assert_eq!(
-            require_list(object.as_object().unwrap(), &path),
-            Err(WorkspaceError::UnexpectedKind {
-                path: "a.rs".to_owned(),
-                expected: "directory",
-                actual: "file",
-            })
-        );
-    }
-
-    #[test]
-    fn listing_and_search_rooting() {
-        let src = WorkspacePath::parse("src").unwrap();
-        let echoed = serde_json::json!({"path": "src/lib.rs", "type": "file"});
-        let bare = serde_json::json!({"path": "lib.rs", "type": "file"});
-        assert_eq!(
-            entry(&echoed, &src, Rooting::Listing)
-                .unwrap()
-                .path
-                .as_str(),
-            "src/lib.rs"
-        );
-        assert_eq!(
-            entry(&bare, &src, Rooting::Listing).unwrap().path.as_str(),
-            "src/lib.rs"
-        );
-        assert_eq!(
-            entry(&bare, &src, Rooting::Search).unwrap().path.as_str(),
-            "src/lib.rs"
-        );
-        assert_eq!(
-            entry(&echoed, &src, Rooting::Search).unwrap().path.as_str(),
-            "src/src/lib.rs",
-            "search paths are always relative to the searched directory"
-        );
-        let unsafe_entry = serde_json::json!({"path": "../etc/passwd", "type": "file"});
-        assert!(entry(&unsafe_entry, &src, Rooting::Listing).is_err());
-        let absolute = serde_json::json!({"path": "/etc/passwd", "type": "file"});
-        assert!(entry(&absolute, &WorkspacePath::root(), Rooting::Listing).is_err());
-        let unknown = serde_json::json!({"path": "x", "type": "fifo", "name": ""});
-        let decoded = entry(&unknown, &WorkspacePath::root(), Rooting::Listing).unwrap();
-        assert_eq!(
-            decoded.kind,
+            unk.kind,
             EntryKind::Unknown {
                 value: "fifo".into()
             }
         );
-        assert_eq!(decoded.name, "x");
+        assert_eq!(unk.name, "x");
     }
 
     #[test]
-    fn has_more_needs_a_fresh_cursor() {
+    fn decoders_diffs_files_and_pages() {
+        let asked = WorkspacePath::parse("a.rs").unwrap();
+        assert_eq!(
+            file_diff(&json!({"diff": "patch"}), &asked).unwrap().path,
+            asked
+        );
+        let other = file_diff(&json!({"path": "b.rs", "diff": "patch"}), &asked);
+        assert!(
+            matches!(other, Err(WorkspaceError::MalformedResponse { detail }) if detail == "file diff: asked for a.rs, got b.rs")
+        );
+        assert_eq!(
+            session_file(&json!({"id": "f", "name": "n.txt"}))
+                .unwrap()
+                .filename,
+            "n.txt"
+        );
+        assert_eq!(
+            session_file(&json!({"id": "f"})).unwrap_err(),
+            "`metadata.filename` is missing"
+        );
+        let obj = json!({"object": "session.file_content"});
+        let kind_err = WorkspaceError::UnexpectedKind {
+            path: "a.rs".into(),
+            expected: "directory",
+            actual: "file",
+        };
+        assert_eq!(
+            require_list(obj.as_object().unwrap(), &asked),
+            Err(kind_err)
+        );
+
         let root = WorkspacePath::root();
-        let page = serde_json::json!({"object": "list", "data": [], "has_more": true});
-        assert!(directory_page(&page, &root, None).is_err());
-        let stuck =
-            serde_json::json!({"object": "list", "data": [], "has_more": true, "last_id": "a"});
+        let no_cur = json!({"object": "list", "data": [], "has_more": true});
+        let stuck = json!({"object": "list", "data": [], "has_more": true, "last_id": "a"});
+        assert!(directory_page(&no_cur, &root, None).is_err());
         assert!(directory_page(&stuck, &root, Some("a")).is_err());
         assert_eq!(
             directory_page(&stuck, &root, None)
@@ -785,18 +726,40 @@ mod tests {
     }
 
     #[test]
-    fn changes_accept_the_native_lab_shapes() {
-        let entries =
-            serde_json::json!({"entries": [{"path": "Sources/App.swift", "status": "modified"}]});
-        let bare = serde_json::json!([{"path": "Sources/App.swift", "status": "modified"}]);
-        for value in [entries, bare] {
-            let list = changes(&value).unwrap();
-            assert_eq!(list.entries.len(), 1);
-            assert_eq!(list.entries[0].status, ChangeStatus::Modified);
+    fn decoders_changes_and_errors() {
+        for v in [
+            json!({"entries": [{"path": "Sources/App.swift", "status": "modified"}]}),
+            json!([{"path": "Sources/App.swift", "status": "modified"}]),
+        ] {
+            let l = changes(&v).unwrap();
+            assert_eq!(
+                (l.entries.len(), &l.entries[0].status),
+                (1, &ChangeStatus::Modified)
+            );
         }
-        assert!(changes(&serde_json::json!({"object": "list"})).is_err());
-        assert!(
-            changes(&serde_json::json!({"data": [{"path": "../x", "status": "created"}]})).is_err()
+        let unk =
+            changes(&json!([{"path": "a.rs"}, {"path": "b.rs", "status": "conflicted"}])).unwrap();
+        assert_eq!(
+            unk.entries[0].status,
+            ChangeStatus::Unknown {
+                value: String::new()
+            }
         );
+        assert_eq!(
+            unk.entries[1].status,
+            ChangeStatus::Unknown {
+                value: "conflicted".into()
+            }
+        );
+        let e1 = changes(&json!({"data": [{"path": ""}]}));
+        assert!(
+            matches!(e1, Err(WorkspaceError::MalformedResponse { detail }) if detail.contains("environment root"))
+        );
+        let e2 = changes(&json!(5));
+        assert!(
+            matches!(e2, Err(WorkspaceError::MalformedResponse { detail }) if detail.contains("not an object"))
+        );
+        assert!(changes(&json!({"object": "list"})).is_err());
+        assert!(changes(&json!({"data": [{"path": "../x", "status": "created"}]})).is_err());
     }
 }

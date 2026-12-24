@@ -140,72 +140,55 @@ impl<T: HttpTransport> ClientCore<T> {
 #[cfg(test)]
 mod tests {
     use futures::executor::block_on;
+    use serde_json::json;
 
     use super::super::test_support::{RouteTransport, connected};
     use super::*;
 
     #[test]
-    fn only_output_text_counts_as_the_reply() {
-        let item: ConversationItem = serde_json::from_value(serde_json::json!({
+    fn previews_last_reply_and_latest_output() {
+        assert_eq!(preview_text("\n a \n\n b \n c \n d", 100, 3), "a\nb\nc");
+        assert_eq!(
+            (preview_text("abcdef", 4, 3), preview_text("abc", 3, 3)),
+            ("abc\u{2026}".into(), "abc".into())
+        );
+
+        let item: ConversationItem = serde_json::from_value(json!({
             "id": "a", "type": "message", "role": "assistant",
-            "content": [
-                {"type": "input_text", "text": "typed"},
-                {"type": "output_text", "text": "said"},
-            ],
+            "content": [{"type": "input_text", "text": "typed"}, {"type": "output_text", "text": "said"}]
         }))
         .unwrap();
         assert_eq!(latest_output(&[item]).unwrap().preview, "said");
-    }
 
-    #[test]
-    fn the_last_reply_skips_errors_and_tool_calls() {
-        let items: Vec<ConversationItem> = serde_json::from_value(serde_json::json!([
-            {"id": "a", "type": "message", "role": "assistant",
-             "content": [{"type": "output_text", "text": " Fixed it. "}]},
+        let items: Vec<ConversationItem> = serde_json::from_value(json!([
+            {"id": "a", "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": " Fixed it. "}]},
             {"id": "b", "type": "error", "code": "x", "message": "Runner exited", "level": "error"},
-            {"id": "c", "type": "function_call", "name": "ls", "call_id": "c1", "arguments": "{}"},
+            {"id": "c", "type": "function_call", "name": "ls", "call_id": "c1", "arguments": "{}"}
         ]))
         .unwrap();
-        assert_eq!(last_reply(&items).as_deref(), Some("Fixed it."));
-        assert_eq!(last_reply(&items[1..]), None);
-    }
+        assert_eq!(
+            (last_reply(&items).as_deref(), last_reply(&items[1..])),
+            (Some("Fixed it."), None)
+        );
 
-    #[test]
-    fn previews_cut_lines_and_characters() {
-        assert_eq!(preview_text("\n a \n\n b \n c \n d", 100, 3), "a\nb\nc");
-        assert_eq!(preview_text("abcdef", 4, 3), "abc\u{2026}");
-        assert_eq!(preview_text("abc", 3, 3), "abc");
-    }
-
-    #[test]
-    fn the_newest_reply_or_error_wins_over_tool_calls() {
-        let transport = RouteTransport::local();
-        transport.ok(
-            "/v1/sessions/s1/items",
-            r#"{"data":[
-              {"id":"i4","type":"function_call","name":"ls","call_id":"c","arguments":"{}"},
-              {"id":"i3","type":"message","role":"assistant","content":[{"type":"output_text","text":"Done.\nAll 24 tests pass."}]},
-              {"id":"i2","type":"message","role":"user","content":[{"type":"input_text","text":"go"}]}
-            ],"has_more":false}"#,
-        );
-        transport.ok(
-            "/v1/sessions/s2/items",
-            r#"{"data":[
-              {"id":"e1","type":"error","code":"x","message":"Runner exited","level":"error"},
-              {"id":"e0","type":"error","code":"y","message":"FYI","level":"info"}
-            ],"has_more":false}"#,
-        );
-        transport.ok(
-            "/v1/sessions/s3/items",
-            r#"{"data":[{"id":"u1","type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}],"has_more":false}"#,
-        );
-        let core = connected(transport);
+        let t = RouteTransport::local();
+        t.ok("/v1/sessions/s1/items", r#"{"data":[{"id":"i4","type":"function_call","name":"ls","call_id":"c","arguments":"{}"},{"id":"i3","type":"message","role":"assistant","content":[{"type":"output_text","text":"Done.\nAll 24 tests pass."}]},{"id":"i2","type":"message","role":"user","content":[{"type":"input_text","text":"go"}]}],"has_more":false}"#);
+        t.ok("/v1/sessions/s2/items", r#"{"data":[{"id":"e1","type":"error","code":"x","message":"Runner exited","level":"error"},{"id":"e0","type":"error","code":"y","message":"FYI","level":"info"}],"has_more":false}"#);
+        t.ok("/v1/sessions/s3/items", r#"{"data":[{"id":"u1","type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}],"has_more":false}"#);
+        let core = connected(t);
         let reply = block_on(core.latest_output("s1")).unwrap().unwrap();
-        assert_eq!(reply.item_id, "i3");
-        assert_eq!(reply.preview, "Done.\nAll 24 tests pass.");
-        assert_eq!(reply.full_text, None);
-        let error = block_on(core.latest_output("s2")).unwrap().unwrap();
-        assert_eq!(error.preview, "Runner exited");
+        assert_eq!(
+            (
+                reply.item_id.as_str(),
+                reply.preview.as_str(),
+                reply.full_text
+            ),
+            ("i3", "Done.\nAll 24 tests pass.", None)
+        );
+        assert_eq!(
+            block_on(core.latest_output("s2")).unwrap().unwrap().preview,
+            "Runner exited"
+        );
         assert_eq!(block_on(core.latest_output("s3")), Ok(None));
     }
 }

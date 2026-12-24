@@ -313,7 +313,6 @@ mod tests {
         fn read(&self) -> impl Future<Output = Result<Option<Vec<u8>>, WorkspaceError>> {
             ready(Ok(self.bytes.borrow().clone()))
         }
-
         fn write(&self, bytes: Vec<u8>) -> impl Future<Output = Result<(), WorkspaceError>> {
             *self.bytes.borrow_mut() = Some(bytes);
             *self.writes.borrow_mut() += 1;
@@ -337,59 +336,46 @@ mod tests {
     }
 
     fn text_of(session: &WorkspaceSession) -> String {
-        match &session.snapshot.items[0].data {
-            ItemData::Message(message) => message.visible_text(),
-            other => panic!("not a message: {other:?}"),
-        }
+        let ItemData::Message(msg) = &session.snapshot.items[0].data else {
+            panic!("not message")
+        };
+        msg.visible_text()
     }
 
     #[test]
-    fn a_note_is_only_appended_to_messages() {
-        let mut item: omnigent_protocol::ConversationItem = serde_json::from_value(json!({
-            "id": "i1", "type": "reasoning", "summary": [],
-        }))
-        .unwrap();
+    fn recovery_interrupted_replies_and_non_messages() {
+        let raw = json!({"id": "i1", "type": "reasoning", "summary": []});
+        let mut item: omnigent_protocol::ConversationItem = serde_json::from_value(raw).unwrap();
         let before = item.clone();
         append_text(&mut item, "stopped");
         assert_eq!(item, before);
-    }
 
-    #[test]
-    fn recovery_preserves_partial_text_and_ends_streaming() {
-        let drafts = BTreeMap::from([("running".to_owned(), "Next question".to_owned())]);
-        let recovered =
-            Workspace::new(vec![running_session()], drafts).recovering_interrupted_replies();
-        let session = &recovered.sessions[0];
-        assert_eq!(session.revision, 9);
-        assert_eq!(session.snapshot.status, SessionStatus::Idle);
+        let drafts = BTreeMap::from([("running".into(), "Next question".into())]);
+        let rec = Workspace::new(vec![running_session()], drafts).recovering_interrupted_replies();
+        let s = &rec.sessions[0];
+        assert_eq!((s.revision, &s.snapshot.status), (9, &SessionStatus::Idle));
         assert_eq!(
-            text_of(session),
+            text_of(s),
             "Partial\n\nSample reply interrupted when the app closed."
         );
-        assert!(!is_streaming(&session.snapshot.items[0]));
-        assert_eq!(recovered.drafts["running"], "Next question");
-        assert_eq!(
-            recovered.clone().recovering_interrupted_replies(),
-            recovered
-        );
-    }
+        assert!(!is_streaming(&s.snapshot.items[0]) && rec.drafts["running"] == "Next question");
+        assert_eq!(rec.clone().recovering_interrupted_replies(), rec);
 
-    #[test]
-    fn empty_streaming_reply_becomes_the_note() {
-        let mut session = running_session();
-        if let ItemData::Message(message) = &mut session.snapshot.items[0].data {
-            message.content.clear();
+        let mut empty = running_session();
+        if let ItemData::Message(m) = &mut empty.snapshot.items[0].data {
+            m.content.clear();
         }
-        let recovered =
-            Workspace::new(vec![session], BTreeMap::new()).recovering_interrupted_replies();
-        assert_eq!(text_of(&recovered.sessions[0]), INTERRUPTED_REPLY_NOTE);
+        let rec_empty =
+            Workspace::new(vec![empty], BTreeMap::new()).recovering_interrupted_replies();
+        assert_eq!(text_of(&rec_empty.sessions[0]), INTERRUPTED_REPLY_NOTE);
     }
 
     #[test]
-    fn corrupt_or_future_store_throws_and_leaves_file_untouched() {
-        let file = MemoryFile::default();
-        *file.bytes.borrow_mut() = Some(b"not-json".to_vec());
-        let store = WorkspaceStore::new(file);
+    fn store_missing_corrupt_future_duplicate_and_encode() {
+        let store = WorkspaceStore::new(MemoryFile::default());
+        assert_eq!(block_on(store.load()), Ok(None));
+
+        *store.storage().bytes.borrow_mut() = Some(b"not-json".to_vec());
         assert!(matches!(
             block_on(store.load()),
             Err(WorkspaceError::Corrupt { .. })
@@ -399,6 +385,7 @@ mod tests {
             Some(&b"not-json"[..])
         );
         assert_eq!(*store.storage().writes.borrow(), 0);
+
         let mut future = Workspace::new(Vec::new(), BTreeMap::new());
         future.version = 999;
         block_on(store.save(&future)).unwrap();
@@ -408,35 +395,20 @@ mod tests {
             Err(WorkspaceError::UnsupportedVersion { version: 999 })
         );
         assert_eq!(*store.storage().bytes.borrow(), saved);
-    }
 
-    #[test]
-    fn duplicate_session_i_ds_are_rejected_by_store() {
-        let store = WorkspaceStore::new(MemoryFile::default());
-        let session = crate::demo::sample_workspace().unwrap().sessions[0].clone();
-        block_on(store.save(&Workspace::new(
-            vec![session.clone(), session],
-            BTreeMap::new(),
-        )))
-        .unwrap();
+        let demo = crate::demo::sample_workspace().unwrap().sessions[0].clone();
+        block_on(store.save(&Workspace::new(vec![demo.clone(), demo], BTreeMap::new()))).unwrap();
+        let dup = WorkspaceError::DuplicateSession {
+            id: "demo-design".into(),
+        };
+        assert_eq!(block_on(store.load()), Err(dup));
+
+        let err = serde_json::from_str::<Value>("{").unwrap_err();
         assert_eq!(
-            block_on(store.load()),
-            Err(WorkspaceError::DuplicateSession {
-                id: "demo-design".into()
-            })
+            encode_error(&err),
+            WorkspaceError::Encode {
+                message: err.to_string()
+            }
         );
-    }
-
-    #[test]
-    fn missing_store_loads_nothing() {
-        let store = WorkspaceStore::new(MemoryFile::default());
-        assert_eq!(block_on(store.load()), Ok(None));
-    }
-
-    #[test]
-    fn an_encoder_failure_reads_as_an_encode_error() {
-        let failure = serde_json::from_str::<Value>("{").unwrap_err();
-        let message = failure.to_string();
-        assert_eq!(encode_error(&failure), WorkspaceError::Encode { message });
     }
 }

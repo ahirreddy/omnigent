@@ -195,55 +195,44 @@ mod tests {
 
     #[test]
     fn errors_silence_cancellation_sanitize_host_details_and_map_dns_guidance() {
-        assert!(
-            DatabricksError::Cancelled.is_cancelled()
-                && DatabricksError::Cancelled.user_message().is_none()
-        );
+        use DatabricksError as E;
+        use WorkspaceFailure as F;
+
+        assert!(E::Cancelled.is_cancelled() && E::Cancelled.user_message().is_none());
         assert_eq!(
-            DatabricksError::from_transport(TransportError::Cancelled).user_message(),
+            E::from_transport(TransportError::Cancelled).user_message(),
             None
         );
-        assert!(
-            !DatabricksError::Storage(SecureStoreError::Unavailable {
-                message: "-25308".into()
-            })
-            .to_string()
-            .contains("-25308")
-        );
-        assert!(
-            !DatabricksError::from_transport(TransportError::Other {
-                message: "secret".into()
-            })
-            .to_string()
-            .contains("secret")
-        );
+        let st = E::Storage(SecureStoreError::Unavailable {
+            message: "-25308".into(),
+        });
+        assert!(!st.to_string().contains("-25308"));
+        let tr = E::from_transport(TransportError::Other {
+            message: "secret".into(),
+        });
+        assert!(!tr.to_string().contains("secret"));
 
-        let unreachable = PlatformError {
+        let dns = PlatformError {
             domain: NS_URL_ERROR_DOMAIN.into(),
             code: NS_URL_ERROR_CANNOT_FIND_HOST,
             localized_description: "not found".into(),
         };
         assert_eq!(
-            workspace_error_message(WorkspaceFailure::Platform(&unreachable), true).as_deref(),
+            workspace_error_message(F::Platform(&dns), true).as_deref(),
             Some(JAMF_COMPLIANCE_MESSAGE)
         );
         assert_eq!(
-            workspace_error_message(WorkspaceFailure::Platform(&unreachable), false).as_deref(),
+            workspace_error_message(F::Platform(&dns), false).as_deref(),
             Some("not found")
         );
         assert_eq!(
-            workspace_error_message(
-                WorkspaceFailure::Databricks(&DatabricksError::Cancelled),
-                true
-            ),
+            workspace_error_message(F::Databricks(&E::Cancelled), true),
             None
         );
+        let r403 = E::Rejected { status: 403 };
+        let msg = workspace_error_message(F::Databricks(&r403), true);
         assert_eq!(
-            workspace_error_message(
-                WorkspaceFailure::Databricks(&DatabricksError::Rejected { status: 403 }),
-                true
-            )
-            .as_deref(),
+            msg.as_deref(),
             Some("Databricks rejected session creation (HTTP 403).")
         );
     }

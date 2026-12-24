@@ -89,44 +89,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_sent_message_gives_back_its_tagged_paths_and_text() {
-        let paths = ["src/main.rs".to_owned(), "docs/".to_owned()];
-        for harness in ["claude-native", "codex-native"] {
-            let sent = format!(
-                "{}Explain [Attached: x] here\nand there",
-                mention_preamble(Some(harness), &paths)
-            );
-            assert_eq!(
-                recall_sent_message(&sent),
-                RecalledMessage {
-                    mentions: paths.to_vec(),
-                    text: "Explain [Attached: x] here\nand there".to_owned(),
-                },
-                "{harness}"
-            );
-        }
-        assert_eq!(
-            recall_sent_message("Just text\n[Attached: a.rs]"),
-            RecalledMessage {
-                mentions: Vec::new(),
-                text: "Just text\n[Attached: a.rs]".to_owned(),
-            }
-        );
-        assert_eq!(
-            recall_sent_message("[Attached: a.rs]"),
-            RecalledMessage {
-                mentions: vec!["a.rs".to_owned()],
-                text: String::new(),
-            }
-        );
-        assert_eq!(
-            recall_sent_message("[Attached: ]\nhi").mentions,
-            Vec::<String>::new()
-        );
-    }
-
-    #[test]
-    fn markers_follow_the_harness_and_end_in_a_blank_line() {
+    fn mention_preamble_and_recall_round_trip() {
         let paths = ["src/main.rs".to_owned(), "docs/".to_owned()];
         assert_eq!(
             mention_preamble(Some("claude-native"), &paths),
@@ -137,5 +100,36 @@ mod tests {
             "[Attached file: src/main.rs]\n\n"
         );
         assert_eq!(mention_preamble(None, &[]), "");
+
+        let body = "Explain [Attached: x] here\nand there";
+        for h in ["claude-native", "codex-native"] {
+            let sent = format!("{}{body}", mention_preamble(Some(h), &paths));
+            assert_eq!(
+                recall_sent_message(&sent),
+                RecalledMessage {
+                    mentions: paths.to_vec(),
+                    text: body.into()
+                },
+                "{h}"
+            );
+        }
+        assert_eq!(
+            recall_sent_message("Just text\n[Attached: a.rs]"),
+            RecalledMessage {
+                mentions: Vec::new(),
+                text: "Just text\n[Attached: a.rs]".into()
+            }
+        );
+        assert_eq!(
+            recall_sent_message("[Attached: a.rs]"),
+            RecalledMessage {
+                mentions: vec!["a.rs".into()],
+                text: String::new()
+            }
+        );
+        assert_eq!(
+            recall_sent_message("[Attached: ]\nhi").mentions,
+            Vec::<String>::new()
+        );
     }
 }

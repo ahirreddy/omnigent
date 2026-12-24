@@ -1,5 +1,4 @@
-//! The one error type Swift sees. Every core error converts into it without losing its kind;
-//! messages are the core's user-facing text and never carry credentials.
+//! The one error type Swift sees; every core error converts into it without losing its kind.
 
 use omnigent_core as core;
 use omnigent_core::SessionError;
@@ -8,28 +7,19 @@ pub use omnigent_core::auth::errors::AuthFailure;
 use omnigent_core::auth::errors::{HostedAuthError, OidcError};
 use omnigent_core::realtime::{HydrationFailure, LinkError};
 
-/// Longest server body kept in [`CoreError::HttpStatus`].
 const MAX_BODY_CHARS: usize = 1_000;
 
-/// Defines a `UniFFI` error-kind enum and a `const fn` mapping a core error onto it.
 macro_rules! error_kind_map {
     (
         $(#[$meta:meta])*
         pub enum $Kind:ident => $fn_name:ident(&$Core:path) {
-            $(
-                $(#[$vmeta:meta])*
-                $Variant:ident $( ($($t:tt)*) )? $( { $($s:tt)* } )? $( = $extra:tt )?,
-            )*
+            $( $(#[$vmeta:meta])* $Variant:ident $( ($($t:tt)*) )? $( { $($s:tt)* } )? $( = $extra:tt )?, )*
         }
         $( leading { $( $pre_pat:pat => $PreVar:ident, )* } )?
     ) => {
         $(#[$meta])*
-        pub enum $Kind {
-            $(
-                $(#[$vmeta])*
-                $Variant,
-            )*
-        }
+        #[allow(missing_docs, reason = "each variant mirrors the core error variant of the same name")]
+        pub enum $Kind { $( $(#[$vmeta])* $Variant, )* }
 
         const fn $fn_name(error: &$Core) -> $Kind {
             use $Core as Core;
@@ -39,11 +29,7 @@ macro_rules! error_kind_map {
             )
         }
     };
-    (@match $error:ident, $Kind:ident, [ $($arms:tt)* ]) => {
-        match $error {
-            $($arms)*
-        }
-    };
+    (@match $error:ident, $Kind:ident, [ $($arms:tt)* ]) => { match $error { $($arms)* } };
     (@match $error:ident, $Kind:ident, [ $($arms:tt)* ] $Variant:ident = _, $($rest:tt)*) => {
         error_kind_map!(@match $error, $Kind, [ $($arms)* ] $($rest)*)
     };
@@ -63,143 +49,54 @@ error_kind_map! {
     /// The kind of a transport failure.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
     pub enum TransportErrorKind => transport_kind(&core::http::TransportError) {
-        /// No network path.
-        Offline { .. },
-        /// Timed out.
-        Timeout { .. },
-        /// Cancelled.
-        Cancelled,
-        /// TLS failed.
-        Tls { .. },
-        /// Anything else.
-        Other { .. },
+        Offline { .. }, Timeout { .. }, Cancelled, Tls { .. }, Other { .. },
     }
 }
 
 error_kind_map! {
-    /// [`SessionError`]'s variants.
+    /// `SessionError` variants.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-    #[allow(
-        missing_docs,
-        reason = "each variant mirrors the SessionError variant of the same name"
-    )]
     pub enum SessionErrorKind => session_kind(&SessionError) {
-        NotConnected,
-        InvalidIdentifier { .. },
-        InvalidPageLimit { .. },
-        InvalidPagination,
-        MalformedResponse { .. },
-        RedirectNotAllowed { .. },
-        Unauthorized { .. },
-        Forbidden,
-        SessionNotFound { .. },
-        HttpStatus { .. },
-        Rejected { .. },
-        Transport(_),
-        Cancelled,
-        DeliveryUncertain { .. },
-        HostOffline { .. },
-        StreamNotReady,
-        ExecutionUnavailable { .. },
-        MessageDenied { .. },
-        ReadOnly,
-        Offline,
-        EmptyMessage,
-        Busy,
-        Archived,
-        InvalidInput { .. },
-        InvalidTitle,
-        Decision(_),
-        Configuration(_),
-        Creation(_),
-        Ledger(_),
-        Draft(_),
-        Upload(_),
-        Auth(_),
-        Sync(_),
-        BrowserAction(_),
-        Preview(_),
+        NotConnected, InvalidIdentifier { .. }, InvalidPageLimit { .. }, InvalidPagination,
+        MalformedResponse { .. }, RedirectNotAllowed { .. }, Unauthorized { .. }, Forbidden,
+        SessionNotFound { .. }, HttpStatus { .. }, Rejected { .. }, Transport(_), Cancelled,
+        DeliveryUncertain { .. }, HostOffline { .. }, StreamNotReady, ExecutionUnavailable { .. },
+        MessageDenied { .. }, ReadOnly, Offline, EmptyMessage, Busy, Archived, InvalidInput { .. },
+        InvalidTitle, Decision(_), Configuration(_), Creation(_), Ledger(_), Draft(_), Upload(_),
+        Auth(_), Sync(_), BrowserAction(_), Preview(_),
     }
 }
 
 error_kind_map! {
-    /// [`HostedAuthError`]'s variants.
+    /// `HostedAuthError` variants.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-    #[allow(
-        missing_docs,
-        reason = "each variant mirrors the HostedAuthError variant of the same name"
-    )]
     pub enum AuthErrorKind => auth_kind(&HostedAuthError) {
-        InvalidBaseUrl,
-        NotConnected,
-        UnsupportedAuthentication,
-        IdentityUnavailable,
-        IdentityMismatch,
-        BrowserLoginExpired { .. },
-        BrowserLoginRejected { .. },
-        LoginUpgradeRequired { .. },
-        MalformedResponse { .. },
-        RedirectNotAllowed,
-        Unauthorized { .. },
-        Forbidden,
-        AccountRefused { .. },
-        HttpStatus { .. },
-        Transport(_),
-        CredentialExpired,
-        InvalidCredentialRecord,
-        Store(_),
-        Entropy(_),
+        InvalidBaseUrl, NotConnected, UnsupportedAuthentication, IdentityUnavailable,
+        IdentityMismatch, BrowserLoginExpired { .. }, BrowserLoginRejected { .. },
+        LoginUpgradeRequired { .. }, MalformedResponse { .. }, RedirectNotAllowed,
+        Unauthorized { .. }, Forbidden, AccountRefused { .. }, HttpStatus { .. }, Transport(_),
+        CredentialExpired, InvalidCredentialRecord, Store(_), Entropy(_),
     }
 }
 
 error_kind_map! {
-    /// [`OidcError`]'s variants.
+    /// `OidcError` variants.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-    #[allow(
-        missing_docs,
-        reason = "each variant mirrors the OidcError variant of the same name"
-    )]
     pub enum OidcErrorKind => oidc_kind(&OidcError) {
-        InvalidServerUrl,
-        RedirectNotAccepted { .. },
-        BrowserUnavailable { .. },
-        InvalidCallback { .. },
-        SignInRefused { .. },
-        ExchangeFailed { .. },
-        GrantExpired { .. },
-        GrantRejected { .. },
-        NoStoredGrant { .. },
-        Network { .. },
-        SessionRejected { .. },
-        Store { .. },
-        GrantNotSaved { .. },
-        InvalidGrantRecord { .. },
-        Cancelled,
+        InvalidServerUrl, RedirectNotAccepted { .. }, BrowserUnavailable { .. },
+        InvalidCallback { .. }, SignInRefused { .. }, ExchangeFailed { .. }, GrantExpired { .. },
+        GrantRejected { .. }, NoStoredGrant { .. }, Network { .. }, SessionRejected { .. },
+        Store { .. }, GrantNotSaved { .. }, InvalidGrantRecord { .. }, Cancelled,
     }
 }
 
 error_kind_map! {
-    /// [`LinkError`]'s variants: why a realtime connection ended.
+    /// `LinkError` variants describing why a realtime connection ended.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-    #[allow(
-        missing_docs,
-        reason = "each variant mirrors the LinkError variant of the same name"
-    )]
     pub enum LinkErrorKind => link_kind(&LinkError) {
-        HttpStatus { .. },
-        UnexpectedContentType { .. },
-        Connection(_),
-        EndOfStream,
-        Stalled { .. },
-        Sse(_),
-        MalformedEvent { .. },
-        SocketClosed { .. },
-        MalformedFrame { .. },
-        SendFailed(_),
-        Hydration(_),
-        HostContract { .. },
-        /// The stream or its snapshot answered 404: the session may no longer exist.
-        NotFound = _,
+        HttpStatus { .. }, UnexpectedContentType { .. }, Connection(_), EndOfStream, Stalled { .. },
+        Sse(_), MalformedEvent { .. }, SocketClosed { .. }, MalformedFrame { .. }, SendFailed(_),
+        Hydration(_), HostContract { .. }, NotFound = _,
     }
     leading {
         LinkError::HttpStatus { status: 404 }
@@ -208,252 +105,120 @@ error_kind_map! {
 }
 
 error_kind_map! {
-    /// `omnigent_core::auth::databricks::DatabricksError`'s variants.
+    /// `DatabricksError` variants.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-    #[allow(
-        missing_docs,
-        reason = "each variant mirrors the DatabricksError variant of the same name"
-    )]
     pub enum DatabricksErrorKind => databricks_kind(&DatabricksError) {
-        NotConfigured = _,
-        InvalidClientId,
-        InvalidRedirectUrl,
-        InvalidWorkspace,
-        RandomGenerationFailed(_),
-        InvalidCallback,
-        InvalidIssuer,
-        InvalidDiscovery,
-        AuthorizationDenied,
-        AuthorizationFailed,
-        LoginInProgress,
-        BrowserUnavailable,
-        AuthenticationFailed,
-        NetworkUnavailable(_),
-        TokenExchangeFailed { .. },
-        InvalidRefreshGrant,
-        InvalidTokenResponse,
-        Storage(_),
-        InvalidCredentialData,
-        CredentialsChanged,
-        InvalidSessionResponse,
-        UnsafeRedirect,
-        WorkspaceChanged,
-        UnsafeCookie,
-        MissingCookie,
-        UnexpectedLanding,
-        Rejected { .. },
-        PresentationUnavailable,
-        WorkspaceRequired,
-        ReauthenticationRequired,
-        RecoveryExhausted,
-        SignOutIncomplete { .. },
+        NotConfigured = _, InvalidClientId, InvalidRedirectUrl, InvalidWorkspace,
+        RandomGenerationFailed(_), InvalidCallback, InvalidIssuer, InvalidDiscovery,
+        AuthorizationDenied, AuthorizationFailed, LoginInProgress, BrowserUnavailable,
+        AuthenticationFailed, NetworkUnavailable(_), TokenExchangeFailed { .. },
+        InvalidRefreshGrant, InvalidTokenResponse, Storage(_), InvalidCredentialData,
+        CredentialsChanged, InvalidSessionResponse, UnsafeRedirect, WorkspaceChanged,
+        UnsafeCookie, MissingCookie, UnexpectedLanding, Rejected { .. }, PresentationUnavailable,
+        WorkspaceRequired, ReauthenticationRequired, RecoveryExhausted, SignOutIncomplete { .. },
         Cancelled,
     }
 }
 
-/// Every failure the core reports to the host, thrown by calls and carried by listener events.
+/// Every failure the core reports to the host.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+#[allow(
+    missing_docs,
+    reason = "variants and fields mirror the core error types"
+)]
 pub enum CoreError {
-    /// The server URL was rejected before any request.
     #[error("{message}")]
-    InvalidUrl {
-        /// Why, for display.
-        message: String,
-    },
-    /// The host transport failed.
+    InvalidUrl { message: String },
     #[error("{message}")]
     Transport {
-        /// The failure kind.
         kind: TransportErrorKind,
-        /// Kind and host detail.
         message: String,
     },
-    /// The server answered with an unexpected status.
     #[error("server answered HTTP {status}")]
-    HttpStatus {
-        /// HTTP status code.
-        status: u16,
-        /// The start of the response body, decoded lossily.
-        body: String,
-    },
-    /// A response could not be decoded.
+    HttpStatus { status: u16, body: String },
     #[error("{message}")]
-    Decode {
-        /// Decoder detail.
-        message: String,
-    },
-    /// A session operation failed.
+    Decode { message: String },
     #[error("{message}")]
     Session {
-        /// The failure kind.
         kind: SessionErrorKind,
-        /// For display.
         message: String,
-        /// For logs; never a credential.
         detail: Option<String>,
-        /// The connection ended; sign in again.
         requires_sign_in: bool,
-        /// A write may have landed, and nothing sends it again once this is reported.
         delivery_uncertain: bool,
     },
-    /// Hosted sign-in or identity confirmation failed.
     #[error("{message}")]
     Auth {
-        /// The failure kind.
         kind: AuthErrorKind,
-        /// What it means for the user.
         failure: AuthFailure,
-        /// For display.
         message: String,
-        /// For logs; never a credential.
         detail: Option<String>,
     },
-    /// Native OIDC sign-in, refresh or sign-out failed.
     #[error("{message}")]
     Oidc {
-        /// The failure kind.
         kind: OidcErrorKind,
-        /// What it means for the user.
         failure: AuthFailure,
-        /// For display.
         message: String,
     },
-    /// A realtime connection failed for good.
     #[error("{message}")]
     Link {
-        /// The failure kind.
         kind: LinkErrorKind,
-        /// For display.
         message: String,
-        /// The credentials were rejected; sign in again.
         requires_sign_in: bool,
     },
-    /// The session-updates watch set was refused.
     #[error("{message}")]
-    Watch {
-        /// For display.
-        message: String,
-    },
-    /// The conversation sync could not apply an event or history read.
+    Watch { message: String },
     #[error("{message}")]
-    Sync {
-        /// For display.
-        message: String,
-    },
-    /// A configuration read was not accepted.
+    Sync { message: String },
     #[error("{message}")]
-    ConfigurationRead {
-        /// For display.
-        message: String,
-    },
-    /// Row operations did not fit the rows they were applied to.
+    ConfigurationRead { message: String },
     #[error("{message}")]
-    RowOps {
-        /// For display.
-        message: String,
-    },
-    /// Saved settings could not be read or written.
+    RowOps { message: String },
     #[error("{message}")]
-    Settings {
-        /// For display.
-        message: String,
-    },
-    /// Managed (MDM) preferences are invalid.
+    Settings { message: String },
     #[error("{message}")]
     ManagedConfig {
-        /// For display.
         message: String,
-        /// The iOS managed-app-configuration feedback code.
         ios_code: u16,
-        /// The preference domain, when known.
         domain: Option<String>,
     },
-    /// An `omnigent://` link was rejected.
     #[error("{message}")]
-    DeepLink {
-        /// For display.
-        message: String,
-    },
-    /// A notification payload or scope was rejected.
+    DeepLink { message: String },
     #[error("{message}")]
-    Notification {
-        /// For display.
-        message: String,
-    },
-    /// The host's secure store failed.
+    Notification { message: String },
     #[error("{message}")]
-    SecureStore {
-        /// For display.
-        message: String,
-        /// The device is locked.
-        unavailable: bool,
-    },
-    /// The host could not supply random bytes.
+    SecureStore { message: String, unavailable: bool },
     #[error("{message}")]
-    Entropy {
-        /// For display.
-        message: String,
-    },
-    /// A file cannot be attached.
+    Entropy { message: String },
     #[error("{message}")]
-    Attachment {
-        /// For display.
-        message: String,
-    },
-    /// A workspace file operation failed.
+    Attachment { message: String },
     #[error("{message}")]
     Workspace {
-        /// The failure kind.
         kind: crate::workspace::WorkspaceErrorKind,
-        /// The core's text, with the server's reason when it gave one.
         message: String,
-        /// The connection ended; sign in again.
         requires_sign_in: bool,
     },
-    /// A terminal REST call failed.
     #[error("{message}")]
     Terminal {
-        /// The failure kind.
         kind: crate::terminal::TerminalErrorKind,
-        /// For display.
         message: String,
-        /// The connection ended; sign in again.
         requires_sign_in: bool,
     },
-    /// A remote browser REST call or input failed.
     #[error("{message}")]
     RemoteBrowser {
-        /// The failure kind.
         kind: crate::remote_browser::RemoteBrowserErrorKind,
-        /// For display.
         message: String,
-        /// The connection ended; sign in again.
         requires_sign_in: bool,
     },
-    /// A Databricks workspace sign-in, token or refresh failed.
     #[error("{message}")]
     Databricks {
-        /// The failure kind.
         kind: DatabricksErrorKind,
-        /// For display. Empty for a cancellation, which shows no message.
         message: String,
-        /// The saved grant is gone or changed; sign in again.
         requires_sign_in: bool,
     },
-    /// A call the core cannot honour in its current state, for example an unknown sign-in
-    /// attempt.
     #[error("{message}")]
-    InvalidState {
-        /// For display.
-        message: String,
-    },
-    /// This device's saved copy of sessions could not be read or written, or was damaged and
-    /// discarded. The message names the file's role and the cause, never what it holds.
+    InvalidState { message: String },
     #[error("{message}")]
-    MessageCache {
-        /// For display and logs.
-        message: String,
-    },
+    MessageCache { message: String },
 }
 
 impl CoreError {
@@ -463,8 +228,6 @@ impl CoreError {
         }
     }
 
-    /// Whether the server could not be reached: no network path, a timeout, or a gateway that
-    /// answered for a server that is down. Never a reason to sign in again.
     pub(crate) const fn is_unreachable(&self) -> bool {
         match self {
             Self::Transport { kind, .. } => !matches!(kind, TransportErrorKind::Cancelled),
@@ -477,7 +240,6 @@ impl CoreError {
         }
     }
 
-    /// Whether the user must sign in again.
     pub(crate) const fn requires_sign_in(&self) -> bool {
         match self {
             Self::Session {
@@ -498,12 +260,10 @@ impl CoreError {
             | Self::Databricks {
                 requires_sign_in, ..
             } => *requires_sign_in,
-            Self::Auth { failure, .. } | Self::Oidc { failure, .. } => {
-                matches!(
-                    failure,
-                    AuthFailure::SignInRequired | AuthFailure::Expired | AuthFailure::EndedByServer
-                )
-            }
+            Self::Auth { failure, .. } | Self::Oidc { failure, .. } => matches!(
+                failure,
+                AuthFailure::SignInRequired | AuthFailure::Expired | AuthFailure::EndedByServer
+            ),
             _ => false,
         }
     }
@@ -581,10 +341,9 @@ fn session_detail(error: &SessionError) -> Option<String> {
         SessionError::MalformedResponse { detail } | SessionError::DeliveryUncertain { detail } => {
             Some(detail.clone())
         }
-        SessionError::RedirectNotAllowed { status } | SessionError::HttpStatus { status } => {
-            Some(format!("HTTP {status}"))
-        }
-        SessionError::Rejected { status, .. } => Some(format!("HTTP {status}")),
+        SessionError::RedirectNotAllowed { status }
+        | SessionError::HttpStatus { status }
+        | SessionError::Rejected { status, .. } => Some(format!("HTTP {status}")),
         SessionError::Unauthorized { reason } | SessionError::MessageDenied { reason } => {
             reason.clone()
         }
@@ -612,50 +371,50 @@ impl From<SessionError> for CoreError {
 
 impl From<core::CoreError> for CoreError {
     fn from(error: core::CoreError) -> Self {
+        use core::CoreError as C;
         match error {
-            core::CoreError::InvalidUrl { message } => Self::InvalidUrl { message },
-            core::CoreError::Transport(error) => error.into(),
-            core::CoreError::HttpStatus { status, body } => Self::HttpStatus {
+            C::InvalidUrl { message } => Self::InvalidUrl { message },
+            C::Transport(error) => error.into(),
+            C::HttpStatus { status, body } => Self::HttpStatus {
                 status,
                 body: truncated(&body),
             },
-            error @ core::CoreError::Decode { .. } => Self::Decode {
+            error @ C::Decode { .. } => Self::Decode {
                 message: error.to_string(),
             },
-            core::CoreError::Auth(error) => error.into(),
-            core::CoreError::Oidc(error) => error.into(),
-            core::CoreError::Link(error) => error.into(),
-            core::CoreError::Watch(error) => Self::Watch {
+            C::Auth(error) => error.into(),
+            C::Oidc(error) => error.into(),
+            C::Link(error) => error.into(),
+            C::Watch(error) => Self::Watch {
                 message: error.to_string(),
             },
-            core::CoreError::Sync(error) => Self::Sync {
+            C::Sync(error) => Self::Sync {
                 message: error.to_string(),
             },
-            core::CoreError::ConfigurationRead(error) => Self::ConfigurationRead {
+            C::ConfigurationRead(error) => Self::ConfigurationRead {
                 message: error.to_string(),
             },
-            core::CoreError::RowOps(error) => Self::RowOps {
+            C::RowOps(error) => Self::RowOps {
                 message: error.to_string(),
             },
-            core::CoreError::Settings(error) => Self::Settings {
+            C::Settings(error) => Self::Settings {
                 message: error.to_string(),
             },
-            core::CoreError::ManagedConfig(error) => Self::ManagedConfig {
+            C::ManagedConfig(error) => Self::ManagedConfig {
                 message: error.to_string(),
                 ios_code: error.ios_code(),
                 domain: error.domain().map(str::to_owned),
             },
-            core::CoreError::DeepLink(error) => Self::DeepLink {
+            C::DeepLink(error) => Self::DeepLink {
                 message: error.to_string(),
             },
-            core::CoreError::Notification(error) => Self::Notification {
+            C::Notification(error) => Self::Notification {
                 message: error.to_string(),
             },
         }
     }
 }
 
-/// Converts any core error that `core::CoreError` absorbs.
 pub(crate) fn core_error(error: impl Into<core::CoreError>) -> CoreError {
     error.into().into()
 }
@@ -674,9 +433,7 @@ macro_rules! message_from {
         $(
             impl From<$Src> for CoreError {
                 fn from(error: $Src) -> Self {
-                    Self::$Variant {
-                        message: error.to_string(),
-                    }
+                    Self::$Variant { message: error.to_string() }
                 }
             }
         )+
@@ -702,110 +459,5 @@ impl From<DatabricksError> for CoreError {
             ),
             message: error.user_message().unwrap_or_default(),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn session_errors_keep_kind_and_flags() {
-        let error: CoreError = SessionError::DeliveryUncertain {
-            detail: "lost".into(),
-        }
-        .into();
-        let CoreError::Session {
-            kind,
-            delivery_uncertain,
-            requires_sign_in,
-            detail,
-            ..
-        } = error
-        else {
-            panic!("expected a session error");
-        };
-        assert_eq!(kind, SessionErrorKind::DeliveryUncertain);
-        assert!(delivery_uncertain);
-        assert!(!requires_sign_in);
-        assert_eq!(detail.as_deref(), Some("lost"));
-
-        let unauthorized: CoreError = SessionError::Unauthorized { reason: None }.into();
-        assert!(unauthorized.requires_sign_in());
-    }
-
-    #[test]
-    fn a_missing_session_reads_as_not_found_from_the_stream_or_its_snapshot() {
-        for error in [
-            LinkError::HttpStatus { status: 404 },
-            LinkError::Hydration(HydrationFailure::HttpStatus { status: 404 }),
-        ] {
-            let error: CoreError = error.into();
-            assert!(matches!(
-                error,
-                CoreError::Link {
-                    kind: LinkErrorKind::NotFound,
-                    ..
-                }
-            ));
-        }
-        let other: CoreError = LinkError::HttpStatus { status: 500 }.into();
-        assert!(matches!(
-            other,
-            CoreError::Link {
-                kind: LinkErrorKind::HttpStatus,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn link_errors_classify_sign_in() {
-        let error: CoreError = LinkError::HttpStatus { status: 401 }.into();
-        assert!(error.requires_sign_in());
-        assert!(matches!(
-            error,
-            CoreError::Link {
-                kind: LinkErrorKind::HttpStatus,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn auth_errors_keep_store_detail_out_of_the_message() {
-        let error: CoreError = HostedAuthError::Store(core::auth::SecureStoreError::Unavailable {
-            message: "errSecInteractionNotAllowed".into(),
-        })
-        .into();
-        let CoreError::Auth {
-            kind,
-            message,
-            detail,
-            ..
-        } = error
-        else {
-            panic!("expected an auth error");
-        };
-        assert_eq!(kind, AuthErrorKind::Store);
-        assert!(message.contains("Keychain"), "{message}");
-        assert!(
-            detail
-                .as_deref()
-                .is_some_and(|detail| detail.contains("errSecInteractionNotAllowed"))
-        );
-    }
-
-    #[test]
-    fn http_status_bodies_are_bounded() {
-        let error: CoreError = core::CoreError::HttpStatus {
-            status: 500,
-            body: "x".repeat(5_000),
-        }
-        .into();
-        let CoreError::HttpStatus { body, .. } = error else {
-            panic!("expected an HTTP status error");
-        };
-        assert_eq!(body.chars().count(), MAX_BODY_CHARS);
     }
 }

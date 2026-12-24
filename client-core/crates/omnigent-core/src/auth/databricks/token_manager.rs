@@ -690,214 +690,157 @@ mod tests {
 
     const NOW: u64 = 1_000_000;
 
-    fn issuer(raw: &str) -> OAuthIssuer {
-        OAuthIssuer::parse(raw).unwrap()
-    }
-
     fn default_scope() -> CredentialScope {
         scope(&format!("https://dbc-123.cloud.{WORKSPACE_DOMAIN}"))
     }
 
     #[test]
-    fn missing_usable_and_margin_boundary_refresh_and_persist() {
-        let mut harness = TokenHarness::new(NOW);
-        let scope = default_scope();
-        assert_eq!(harness.tokens(&scope), Ok(None));
+    fn lookup_margin_waiters_and_scope_isolation() {
+        let mut h = TokenHarness::new(NOW);
+        let sc = default_scope();
+        assert_eq!(h.tokens(&sc), Ok(None));
         let valid = tokens("test-access", "test-refresh", 3_000_000, None);
-        harness.save(&scope, &valid).unwrap();
-        let mut restored = harness.with_new_manager();
-        assert_eq!(restored.tokens(&scope), Ok(Some(valid)));
+        h.save(&sc, &valid).unwrap();
+        let mut restored = h.with_new_manager();
+        assert_eq!(restored.tokens(&sc), Ok(Some(valid)));
         assert_eq!(restored.refreshes, []);
 
-        // Exactly at 60s safety margin triggers refresh; 60_001ms stays usable.
-        let mut harness = TokenHarness::new(NOW);
-        harness.put(&scope, &tokens("a", "test-refresh", NOW + 60_000, None));
-        let rotated = tokens("next", "next-refresh", 3_000_000, None);
-        harness.auto_refresh = Some(Ok(rotated.clone()));
-        assert_eq!(harness.tokens(&scope), Ok(Some(rotated.clone())));
-        assert_eq!(harness.stored(&scope), Some(rotated));
-
+        let mut hm = TokenHarness::new(NOW);
+        hm.put(&sc, &tokens("a", "r", NOW + 60_000, None));
+        let rot = tokens("next", "nr", 3_000_000, None);
+        hm.auto_refresh = Some(Ok(rot.clone()));
+        assert_eq!(hm.tokens(&sc), Ok(Some(rot.clone())));
+        assert_eq!(hm.stored(&sc), Some(rot));
         let fresh = tokens("a", "r", NOW + 60_001, None);
-        assert_eq!(refresh_due_in_ms(&fresh, NOW), 1);
-        assert_eq!(refresh_due_in_ms(&fresh, NOW + 5), 0);
-    }
-
-    #[test]
-    fn concurrent_waiters_share_refresh_survive_cancel_and_isolate_scopes() {
-        let mut harness = TokenHarness::new(NOW);
-        let scope_a = default_scope();
-        let scope_b = scope(&format!("https://adb-123.{AZURE_WORKSPACE_DOMAIN}"));
-        harness.put(&scope_a, &tokens("a", "r-a", 900_000, None));
-        harness.put(&scope_b, &tokens("a", "r-b", 900_000, None));
-        let first = harness.begin(&scope_a);
-        let second = harness.begin(&scope_a);
-        let other = harness.begin(&scope_b);
-        assert_eq!(harness.refreshes.len(), 2);
-
-        // Cancelling one waiter does not abort the refresh for the other.
         assert_eq!(
-            harness.manager.cancel_waiter(first).map(|c| c.result),
-            Some(Err(DatabricksError::Cancelled))
+            (
+                refresh_due_in_ms(&fresh, NOW),
+                refresh_due_in_ms(&fresh, NOW + 5)
+            ),
+            (1, 0)
         );
-        let rot_a = tokens("next-a", "rot-a", NOW + 3_600_000, None);
-        let rot_b = tokens("next-b", "rot-b", NOW + 3_600_000, None);
-        harness.finish_refresh(0, Ok(rot_a.clone()));
-        harness.finish_refresh(1, Ok(rot_b.clone()));
-        assert_eq!(harness.result(second), Some(Ok(Some(rot_a.clone()))));
-        assert_eq!(harness.result(other), Some(Ok(Some(rot_b))));
-        assert_eq!(harness.stored(&scope_a), Some(rot_a));
 
-        // Even if all waiters cancel, the rotated token is still persisted.
-        let mut all_cancelled = TokenHarness::new(NOW);
-        all_cancelled.put(&scope_a, &tokens("a", "r", 900_000, None));
-        let w = all_cancelled.begin(&scope_a);
-        assert!(all_cancelled.manager.cancel_waiter(w).is_some());
-        let persisted = tokens("p", "p-r", 3_000_000, None);
-        all_cancelled.finish_refresh(0, Ok(persisted.clone()));
-        assert_eq!(all_cancelled.stored(&scope_a), Some(persisted));
+        let mut cw = TokenHarness::new(NOW);
+        let sb = scope(&format!("https://adb-123.{AZURE_WORKSPACE_DOMAIN}"));
+        cw.put(&sc, &tokens("a", "r-a", 900_000, None));
+        cw.put(&sb, &tokens("a", "r-b", 900_000, None));
+        let (w1, w2, wo) = (cw.begin(&sc), cw.begin(&sc), cw.begin(&sb));
+        assert_eq!(cw.refreshes.len(), 2);
+        let c1 = cw.manager.cancel_waiter(w1).map(|c| c.result);
+        assert_eq!(c1, Some(Err(DatabricksError::Cancelled)));
+        let ra = tokens("na", "ra", NOW + 3_600_000, None);
+        let rb = tokens("nb", "rb", NOW + 3_600_000, None);
+        cw.finish_refresh(0, Ok(ra.clone()));
+        cw.finish_refresh(1, Ok(rb.clone()));
+        assert_eq!(cw.result(w2), Some(Ok(Some(ra.clone()))));
+        assert_eq!(cw.result(wo), Some(Ok(Some(rb))));
+        assert_eq!(cw.stored(&sc), Some(ra));
+
+        let mut ac = TokenHarness::new(NOW);
+        ac.put(&sc, &tokens("a", "r", 900_000, None));
+        let w = ac.begin(&sc);
+        assert!(ac.manager.cancel_waiter(w).is_some());
+        let p = tokens("p", "pr", 3_000_000, None);
+        ac.finish_refresh(0, Ok(p.clone()));
+        assert_eq!(ac.stored(&sc), Some(p));
     }
 
     #[test]
-    fn invalid_grant_transient_store_and_dropped_issuer_errors_behave_safely() {
-        let mut harness = TokenHarness::new(NOW);
+    fn errors_write_retries_and_clear_semantics() {
+        use DatabricksError as E;
+
+        let mut h = TokenHarness::new(NOW);
         let sc = default_scope();
-        let other = scope_for_client(
-            &format!("https://dbc-123.cloud.{WORKSPACE_DOMAIN}"),
-            "other-client",
-        );
-        let saved = tokens("a", "r", 900_000, Some(issuer(ACCOUNT_ISSUER)));
-        harness.put(&sc, &saved);
-        harness.put(&other, &saved);
+        let u = format!("https://dbc-123.cloud.{WORKSPACE_DOMAIN}");
+        let other = scope_for_client(&u, "other-client");
+        let iss = OAuthIssuer::parse(ACCOUNT_ISSUER).unwrap();
+        let saved = tokens("a", "r", 900_000, Some(iss));
+        h.put(&sc, &saved);
+        h.put(&other, &saved);
 
-        // Transient error and dropped issuer keep existing tokens intact.
-        harness.auto_refresh = Some(Err(DatabricksError::TokenExchangeFailed { status: 503 }));
-        assert_eq!(
-            harness.tokens(&sc),
-            Err(DatabricksError::TokenExchangeFailed { status: 503 })
-        );
-        harness.auto_refresh = Some(Ok(tokens("a", "r", 3_000_000, None)));
-        assert_eq!(
-            harness.tokens(&sc),
-            Err(DatabricksError::InvalidTokenResponse)
-        );
-        assert_eq!(harness.stored(&sc), Some(saved.clone()));
+        h.auto_refresh = Some(Err(E::TokenExchangeFailed { status: 503 }));
+        assert_eq!(h.tokens(&sc), Err(E::TokenExchangeFailed { status: 503 }));
+        h.auto_refresh = Some(Ok(tokens("a", "r", 3_000_000, None)));
+        assert_eq!(h.tokens(&sc), Err(E::InvalidTokenResponse));
+        assert_eq!(h.stored(&sc), Some(saved.clone()));
 
-        // InvalidRefreshGrant clears only the matching scope.
-        harness.auto_refresh = Some(Err(DatabricksError::InvalidRefreshGrant));
-        assert_eq!(harness.tokens(&sc), Ok(None));
-        assert_eq!(
-            (harness.stored(&sc), harness.stored(&other)),
-            (None, Some(saved))
-        );
+        h.auto_refresh = Some(Err(E::InvalidRefreshGrant));
+        assert_eq!(h.tokens(&sc), Ok(None));
+        assert_eq!(h.stored(&sc), None);
+        assert_eq!(h.stored(&other), Some(saved.clone()));
+        h.store.fail_get.set(true);
+        assert!(matches!(h.tokens(&sc), Err(E::Storage(_))));
+        h.store.fail_get.set(false);
+        h.store.insert(&sc.store_key(), b"not-json");
+        assert_eq!(h.tokens(&sc), Err(E::InvalidCredentialData));
 
-        // Locked keychain or corrupt record is an error, not missing credentials.
-        harness.store.fail_get.set(true);
-        assert!(matches!(
-            harness.tokens(&sc),
-            Err(DatabricksError::Storage(_))
-        ));
-        harness.store.fail_get.set(false);
-        harness.store.insert(&sc.store_key(), b"not-json");
-        assert_eq!(
-            harness.tokens(&sc),
-            Err(DatabricksError::InvalidCredentialData)
-        );
+        let mut wr = TokenHarness::new(NOW);
+        let rot = tokens("rot-a", "rot-r", 3_000_000, saved.issuer.clone());
+        wr.put(&sc, &saved);
+        wr.store.fail_set.set(true);
+        wr.auto_refresh = Some(Ok(rot.clone()));
+        assert!(matches!(wr.tokens(&sc), Err(E::Storage(_))));
+        wr.store.fail_set.set(false);
+        assert_eq!(wr.tokens(&sc), Ok(Some(rot.clone())));
+        assert_eq!(wr.refreshes.len(), 1);
+        assert_eq!(wr.stored(&sc), Some(rot));
+
+        wr.store.fail_delete.set(true);
+        assert!(matches!(wr.clear(&sc), Err(E::Storage(_))));
+        wr.store.fail_delete.set(false);
+        assert_eq!((wr.tokens(&sc), wr.stored(&sc)), (Ok(None), None));
     }
 
     #[test]
-    fn failed_rotation_write_retries_without_reuse_and_failed_clear_does_not_resurrect() {
-        let mut harness = TokenHarness::new(NOW);
+    fn races_stale_rejected_tokens_pending_write_and_faults() {
+        use DatabricksError as E;
+
         let sc = default_scope();
-        let saved = tokens("a", "r", 900_000, Some(issuer(ACCOUNT_ISSUER)));
-        let rotated = tokens("rot-a", "rot-r", 3_000_000, Some(issuer(ACCOUNT_ISSUER)));
-        harness.put(&sc, &saved);
-        harness.store.fail_set.set(true);
-        harness.auto_refresh = Some(Ok(rotated.clone()));
-        assert!(matches!(
-            harness.tokens(&sc),
-            Err(DatabricksError::Storage(_))
-        ));
-        harness.store.fail_set.set(false);
-        assert_eq!(harness.tokens(&sc), Ok(Some(rotated.clone())));
-        assert_eq!(
-            harness.refreshes.len(),
-            1,
-            "consumed refresh grant is never reused"
-        );
-        assert_eq!(harness.stored(&sc), Some(rotated));
-
-        // Failed clear keeps deletion pending so old credentials never reappear.
-        harness.store.fail_delete.set(true);
-        assert!(matches!(
-            harness.clear(&sc),
-            Err(DatabricksError::Storage(_))
-        ));
-        harness.store.fail_delete.set(false);
-        assert_eq!(harness.tokens(&sc), Ok(None));
-        assert_eq!(harness.stored(&sc), None);
-    }
-
-    #[test]
-    fn late_refresh_and_stale_rejected_tokens_cannot_override_clear_or_newer_login() {
-        for replace_with_login in [false, true] {
-            let mut harness = TokenHarness::new(NOW);
-            let sc = default_scope();
-            harness.put(&sc, &tokens("a", "r", 900_000, None));
-            let waiter = harness.begin(&sc);
-            let newer = tokens("new-login", "new-r", 3_000_000, None);
-            if replace_with_login {
-                let sign_in = harness.manager.begin_sign_in(&sc);
-                harness.save_signed_in(&sign_in, &newer).unwrap();
+        for replace in [false, true] {
+            let mut h = TokenHarness::new(NOW);
+            h.put(&sc, &tokens("a", "r", 900_000, None));
+            let w = h.begin(&sc);
+            let newer = tokens("new", "nr", 3_000_000, None);
+            if replace {
+                let si = h.manager.begin_sign_in(&sc);
+                h.save_signed_in(&si, &newer).unwrap();
             } else {
-                harness.clear(&sc).unwrap();
+                h.clear(&sc).unwrap();
             }
-            assert_eq!(
-                harness.result(waiter),
-                Some(Err(DatabricksError::Cancelled))
-            );
-            harness.finish_refresh(0, Ok(tokens("stale", "stale-r", 3_000_000, None)));
-            assert_eq!(harness.stored(&sc), replace_with_login.then_some(newer));
+            assert_eq!(h.result(w), Some(Err(E::Cancelled)));
+            h.finish_refresh(0, Ok(tokens("stale", "sr", 3_000_000, None)));
+            assert_eq!(h.stored(&sc), replace.then_some(newer));
         }
 
-        // Rejected unexpired token refreshes when current, fails CredentialsChanged when stale.
-        let mut harness = TokenHarness::new(NOW);
-        let sc = default_scope();
-        let current = tokens("current", "r", 3_000_000, None);
-        let rotated = tokens("rotated", "r2", 3_000_000, None);
-        harness.put(&sc, &current);
-        assert_eq!(
-            harness.refresh_rejected(&sc, &tokens("older", "r", 3_000_000, None)),
-            Err(DatabricksError::CredentialsChanged)
-        );
-        harness.auto_refresh = Some(Ok(rotated.clone()));
-        assert_eq!(harness.refresh_rejected(&sc, &current), Ok(Some(rotated)));
-    }
+        let mut h = TokenHarness::new(NOW);
+        let cur = tokens("cur", "r", 3_000_000, None);
+        let rot = tokens("rot", "r2", 3_000_000, None);
+        h.put(&sc, &cur);
+        let old = tokens("old", "r", 3_000_000, None);
+        assert_eq!(h.refresh_rejected(&sc, &old), Err(E::CredentialsChanged));
+        h.auto_refresh = Some(Ok(rot.clone()));
+        assert_eq!(h.refresh_rejected(&sc, &cur), Ok(Some(rot)));
 
-    #[test]
-    fn load_race_pending_write_and_debug_faults() {
-        let mut manager = TokenManager::new();
-        let sc = default_scope();
-        let LookupStep::Load(ticket) = manager.lookup(&sc, LookupMode::Cached) else {
-            panic!("expected load");
+        let mut mgr = TokenManager::new();
+        let LookupStep::Load(ticket) = mgr.lookup(&sc, LookupMode::Cached) else {
+            panic!("load")
         };
         let newer = tokens("newer", "r", 3_000_000, None);
-        let mutation = manager.save(&sc, &newer).unwrap();
+        let muta = mgr.save(&sc, &newer).unwrap();
         assert_eq!(
-            manager.loaded(ticket, Ok(None), NOW).unwrap(),
-            LookupStep::Write(mutation.write.clone())
+            mgr.loaded(ticket, Ok(None), NOW).unwrap(),
+            LookupStep::Write(muta.write.clone())
         );
-        assert!(!format!("{:?}", mutation.write).contains("newer"));
-        assert_eq!(
-            manager.is_current(&sc, Ok(Some(encode_record(&newer).unwrap())), &newer),
-            Ok(false)
-        );
+        assert!(!format!("{:?}", muta.write).contains("newer"));
+        let enc = encode_record(&newer).unwrap();
+        assert_eq!(mgr.is_current(&sc, Ok(Some(enc)), &newer), Ok(false));
 
-        let cleared = CredentialFault::ClearedAccessToken.apply(&newer, NOW);
-        assert!(!is_usable(&cleared, NOW) && cleared.refresh_token == newer.refresh_token);
-        let refresh = CredentialFault::ClearedRefreshToken.apply(&newer, NOW);
+        let clr = CredentialFault::ClearedAccessToken.apply(&newer, NOW);
+        assert!(!is_usable(&clr, NOW) && clr.refresh_token == newer.refresh_token);
+        let r_fault = CredentialFault::ClearedRefreshToken.apply(&newer, NOW);
         assert_eq!(
-            decode_record(&encode_record(&refresh).unwrap()).unwrap(),
-            refresh
+            decode_record(&encode_record(&r_fault).unwrap()).unwrap(),
+            r_fault
         );
     }
 }

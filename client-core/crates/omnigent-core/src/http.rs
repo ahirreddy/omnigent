@@ -228,59 +228,51 @@ mod tests {
     use super::{HttpHeader, HttpRequest, HttpResponse, TransportError};
 
     #[test]
-    fn every_transport_failure_reads_as_text() {
-        assert_eq!(
-            TransportError::Tls {
-                message: "bad cert".to_owned()
-            }
-            .to_string(),
-            "TLS error: bad cert"
-        );
-        assert_eq!(
-            TransportError::Other {
-                message: "odd".to_owned()
-            }
-            .to_string(),
-            "odd"
-        );
-    }
+    fn transport_errors_unsent_and_debug_redaction() {
+        use TransportError as E;
 
-    #[test]
-    fn only_a_connection_never_made_is_known_unsent() {
-        let message = || "detail".to_owned();
-        assert!(TransportError::Offline { message: message() }.is_unsent());
+        let tls = E::Tls {
+            message: "bad cert".into(),
+        };
+        let other = E::Other {
+            message: "odd".into(),
+        };
+        assert_eq!(tls.to_string(), "TLS error: bad cert");
+        assert_eq!(other.to_string(), "odd");
+        assert!(
+            E::Offline {
+                message: "d".into()
+            }
+            .is_unsent()
+        );
         for sent in [
-            TransportError::Timeout { message: message() },
-            TransportError::Cancelled,
-            TransportError::Tls { message: message() },
-            TransportError::Other { message: message() },
+            E::Timeout {
+                message: "d".into(),
+            },
+            E::Cancelled,
+            tls,
+            other,
         ] {
             assert!(!sent.is_unsent(), "{sent}");
         }
-    }
 
-    #[test]
-    fn debug_redacts_credentials_query_and_body() {
-        let request = HttpRequest {
-            method: "POST".to_owned(),
-            url: "https://example.test/oauth/token?code=secret-code".to_owned(),
+        let req = HttpRequest {
+            method: "POST".into(),
+            url: "https://example.test/oauth/token?code=secret-code".into(),
             headers: vec![
                 HttpHeader::new("Authorization", "Bearer secret-token"),
                 HttpHeader::new("Accept", "application/json"),
             ],
             body: Some(b"refresh_token=secret-refresh".to_vec()),
         };
-        let rendered = format!("{request:?}");
-        assert!(!rendered.contains("secret"), "{rendered}");
-        assert!(rendered.contains("application/json"), "{rendered}");
-        assert!(rendered.contains("<28 bytes>"), "{rendered}");
-
-        let response = HttpResponse {
+        let dbg = format!("{req:?}");
+        assert!(!dbg.contains("secret") && dbg.contains("application/json"));
+        assert!(dbg.contains("<28 bytes>"));
+        let resp = HttpResponse {
             status: 200,
             headers: vec![HttpHeader::new("Set-Cookie", "session=secret-cookie")],
             body: b"{\"access_token\":\"secret-access\"}".to_vec(),
         };
-        let rendered = format!("{response:?}");
-        assert!(!rendered.contains("secret"), "{rendered}");
+        assert!(!format!("{resp:?}").contains("secret"));
     }
 }

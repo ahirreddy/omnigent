@@ -15,14 +15,15 @@ fn row(id: &str, created_at: i64) -> SessionSummary {
 }
 
 fn in_family(id: &str, created_at: i64) -> SessionSummary {
+    let f = SessionFamily {
+        id: "family".into(),
+        representative_id: Some("parent".into()),
+        representative_title: None,
+        pinned: false,
+        pinned_at: None,
+    };
     SessionSummary {
-        family: Some(SessionFamily {
-            id: "family".into(),
-            representative_id: Some("parent".into()),
-            representative_title: None,
-            pinned: false,
-            pinned_at: None,
-        }),
+        family: Some(f),
         ..row(id, created_at)
     }
 }
@@ -36,7 +37,9 @@ fn member_ids(columns: &[BoardColumn], lane: BoardLane) -> Vec<Vec<String>> {
 }
 
 #[test]
-fn family_cards_group_by_urgency_with_representative_first() {
+#[allow(clippy::too_many_lines, reason = "consolidated table-driven test")]
+fn family_cards_lanes_drop_actions_and_read_marks() {
+    use BoardLane::{Done, Draft, NeedsAttention, Unread, Working};
     let rows = [
         row("done_a", 1),
         in_family("parent", 2),
@@ -46,31 +49,22 @@ fn family_cards_group_by_urgency_with_representative_first() {
     ];
     let refs: Vec<&SessionSummary> = rows.iter().collect();
     let lanes = BTreeMap::from([
-        ("done_a", BoardLane::Done),
-        ("parent", BoardLane::Done),
-        ("unread", BoardLane::Unread),
-        ("nested", BoardLane::NeedsAttention),
-        ("done_b", BoardLane::Done),
+        ("done_a", Done),
+        ("parent", Done),
+        ("unread", Unread),
+        ("nested", NeedsAttention),
+        ("done_b", Done),
     ]);
-    let columns = board_columns(&refs, |s| lanes[s.id.as_str()]);
+    let cols = board_columns(&refs, |s| lanes[s.id.as_str()]);
     assert_eq!(
-        columns.iter().map(|c| c.lane).collect::<Vec<_>>(),
+        cols.iter().map(|c| c.lane).collect::<Vec<_>>(),
         BoardLane::ALL
     );
-    assert_eq!(
-        member_ids(&columns, BoardLane::NeedsAttention),
-        [["parent", "nested"]]
-    );
-    assert_eq!(member_ids(&columns, BoardLane::Unread), [["unread"]]);
-    assert_eq!(
-        member_ids(&columns, BoardLane::Done),
-        [["done_a"], ["done_b"]]
-    );
-    assert_eq!(opening_lane(&columns), BoardLane::NeedsAttention);
-    assert_eq!(
-        opening_lane(&board_columns(&[], |_| BoardLane::Done)),
-        BoardLane::Draft
-    );
+    assert_eq!(member_ids(&cols, NeedsAttention), [["parent", "nested"]]);
+    assert_eq!(member_ids(&cols, Unread), [["unread"]]);
+    assert_eq!(member_ids(&cols, Done), [["done_a"], ["done_b"]]);
+    assert_eq!(opening_lane(&cols), NeedsAttention);
+    assert_eq!(opening_lane(&board_columns(&[], |_| Done)), Draft);
 
     let fam = [
         in_family("old", 1),
@@ -78,88 +72,48 @@ fn family_cards_group_by_urgency_with_representative_first() {
         in_family("parent", 5),
     ];
     let fam_refs: Vec<&SessionSummary> = fam.iter().collect();
-    assert_eq!(
-        member_ids(
-            &board_columns(&fam_refs, |_| BoardLane::Done),
-            BoardLane::Done
-        ),
-        [["parent", "new", "old"]]
-    );
-}
+    let fam_cols = board_columns(&fam_refs, |_| Done);
+    assert_eq!(member_ids(&fam_cols, Done), [["parent", "new", "old"]]);
 
-#[test]
-fn lane_classification_drop_actions_and_read_marks() {
-    use BoardLane::{Done, Draft, NeedsAttention, Unread, Working};
-    let idle = row("a", 1);
-    assert_eq!(lane_of(&idle, false, false), Done);
-    assert_eq!(lane_of(&idle, false, true), Draft);
-    assert_eq!(lane_of(&idle, true, true), Unread);
-    assert_eq!(
-        lane_of(
-            &SessionSummary {
-                status: SummaryStatus::Running,
-                ..row("b", 1)
-            },
-            true,
-            true
-        ),
-        Working
-    );
-    assert_eq!(
-        lane_of(
-            &SessionSummary {
-                background_work_running: true,
-                ..row("c", 1)
-            },
-            false,
-            false
-        ),
-        Working
-    );
-    assert_eq!(
-        lane_of(
-            &SessionSummary {
-                status: SummaryStatus::NeedsResponse,
-                pending_requests: 1,
-                ..row("d", 1)
-            },
-            true,
-            false
-        ),
-        NeedsAttention
-    );
-    assert_eq!(
-        lane_of(
-            &SessionSummary {
-                failure_message: Some("boom".into()),
-                ..row("e", 1)
-            },
-            false,
-            false
-        ),
-        NeedsAttention
-    );
-    assert_eq!(
-        lane_of(
-            &SessionSummary {
-                status: SummaryStatus::NeedsResponse,
-                blocked_on: Some("prompt".into()),
-                ..row("f", 1)
-            },
-            false,
-            false
-        ),
-        NeedsAttention
-    );
-
-    assert_eq!(drop_action(Unread, Done), Some(BoardDropAction::MarkRead));
-    assert_eq!(drop_action(Done, Unread), Some(BoardDropAction::MarkUnread));
-    assert_eq!(drop_action(Unread, Working), None);
-    assert_eq!(drop_action(NeedsAttention, Done), None);
-
+    for (tag, unread, draft, want) in [
+        ("idle", false, false, Done),
+        ("idle", false, true, Draft),
+        ("idle", true, true, Unread),
+        ("run", true, true, Working),
+        ("bg", false, false, Working),
+        ("req", true, false, NeedsAttention),
+        ("fail", false, false, NeedsAttention),
+        ("block", false, false, NeedsAttention),
+    ] {
+        let mut s = row(tag, 1);
+        match tag {
+            "run" => s.status = SummaryStatus::Running,
+            "bg" => s.background_work_running = true,
+            "req" => {
+                s.status = SummaryStatus::NeedsResponse;
+                s.pending_requests = 1;
+            }
+            "fail" => s.failure_message = Some("boom".into()),
+            "block" => {
+                s.status = SummaryStatus::NeedsResponse;
+                s.blocked_on = Some("prompt".into());
+            }
+            _ => {}
+        }
+        assert_eq!(lane_of(&s, unread, draft), want, "{tag}");
+    }
+    for (from, to, want) in [
+        (Unread, Done, Some(BoardDropAction::MarkRead)),
+        (Done, Unread, Some(BoardDropAction::MarkUnread)),
+        (Unread, Working, None),
+        (NeedsAttention, Done, None),
+    ] {
+        assert_eq!(drop_action(from, to), want);
+    }
+    let members = ["parent", "nested", "other"].map(str::to_owned).to_vec();
     let card = BoardCard {
         session_id: "parent".into(),
-        member_ids: vec!["parent".into(), "nested".into(), "other".into()],
+        member_ids: members,
         lane: Unread,
     };
     assert_eq!(
@@ -173,49 +127,42 @@ fn lane_classification_drop_actions_and_read_marks() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines, reason = "consolidated scenario test")]
-fn board_selection_filtering_arrivals_and_markdown_previews() {
-    let filed = |id: &str, updated_at: i64| SessionSummary {
-        project_id: Some("p1".into()),
-        owner: Some("viewer".into()),
-        updated_at,
-        ..SessionSummary::new(id, id, "")
+#[allow(clippy::too_many_lines, reason = "consolidated table-driven test")]
+fn board_selection_filtering_arrivals_and_previews() {
+    let filed = |id: &str, updated_at: i64| {
+        let mut s = SessionSummary::new(id, id, "");
+        (s.project_id, s.owner, s.updated_at) =
+            (Some("p1".into()), Some("viewer".into()), updated_at);
+        s
     };
+    let mut labelled = filed("labelled", 5);
+    (labelled.project_label, labelled.project_id) = (Some("Docs".into()), None);
+    let mut archived = filed("archived", 9);
+    archived.is_archived = true;
+    let mut team = filed("teammates", 8);
+    team.owner = Some("teammate".into());
+    let mut other = filed("elsewhere", 7);
+    other.project_id = Some("p2".into());
     let sessions = [
         filed("older", 1),
-        SessionSummary {
-            project_label: Some("Docs".into()),
-            project_id: None,
-            ..filed("labelled", 5)
-        },
-        SessionSummary {
-            is_archived: true,
-            ..filed("archived", 9)
-        },
-        SessionSummary {
-            owner: Some("teammate".into()),
-            ..filed("teammates", 8)
-        },
-        SessionSummary {
-            project_id: Some("p2".into()),
-            ..filed("elsewhere", 7)
-        },
+        labelled,
+        archived,
+        team,
+        other,
         filed("newer", 3),
         filed("older", 1),
     ];
-    let project = ProjectSummary {
+    let proj = ProjectSummary {
         id: Some("p1".into()),
         name: "Docs".into(),
         icon: None,
         muted: false,
     };
-    assert_eq!(
-        board_sessions(&project, &sessions, Some("viewer"))
-            .into_iter()
-            .map(|r| r.id.clone())
-            .collect::<Vec<_>>(),
-        ["labelled", "newer", "older"]
-    );
+    let picked: Vec<_> = board_sessions(&proj, &sessions, Some("viewer"))
+        .into_iter()
+        .map(|r| r.id.clone())
+        .collect();
+    assert_eq!(picked, ["labelled", "newer", "older"]);
 
     let map = BTreeMap::from([
         ("a", SessionSummary::new("a", "Fix login bug", "")),
@@ -224,32 +171,24 @@ fn board_selection_filtering_arrivals_and_markdown_previews() {
         ("conv_9", SessionSummary::new("conv_9", "Untitled", "")),
     ]);
     let card = |ids: &[&str]| BoardCard {
-        session_id: ids[0].to_owned(),
-        member_ids: ids.iter().map(|s| (*s).to_owned()).collect(),
+        session_id: ids[0].into(),
+        member_ids: ids.iter().map(|s| (*s).into()).collect(),
         lane: BoardLane::Done,
     };
-    let cols = || {
-        vec![BoardColumn {
+    let heads = |q: &str| {
+        let col = BoardColumn {
             lane: BoardLane::Done,
             cards: vec![card(&["a"]), card(&["b", "c"]), card(&["conv_9"])],
-        }]
-    };
-    let heads = |c: Vec<BoardColumn>| {
-        c[0].cards
+        };
+        let out = filter_columns(vec![col], q, |id| map.get(id).cloned());
+        out[0]
+            .cards
             .iter()
-            .map(|card| card.session_id.clone())
+            .map(|c| c.session_id.clone())
             .collect::<Vec<_>>()
     };
-    assert_eq!(
-        heads(filter_columns(cols(), "  login ", |id| map
-            .get(id)
-            .cloned())),
-        ["a", "b"]
-    );
-    assert_eq!(
-        heads(filter_columns(cols(), "CONV_", |id| map.get(id).cloned())),
-        ["conv_9"]
-    );
+    assert_eq!(heads("  login "), ["a", "b"]);
+    assert_eq!(heads("CONV_"), ["conv_9"]);
 
     let known = BTreeSet::from(["seen".to_owned()]);
     assert_eq!(
@@ -261,9 +200,9 @@ fn board_selection_filtering_arrivals_and_markdown_previews() {
         ["new"]
     );
 
-    let text = "## Summary\nI reviewed **three** items. Renews on `May 2`! Unused.\n```ts\nconst x = 1.\n```";
+    let md = "## Summary\nI reviewed **three** items. Renews on `May 2`! Unused.\n```ts\nconst x = 1.\n```";
     assert_eq!(
-        leading_sentences(text, 2),
+        leading_sentences(md, 2),
         "I reviewed three items. Renews on May 2!"
     );
     assert_eq!(

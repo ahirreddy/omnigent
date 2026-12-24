@@ -1,3 +1,5 @@
+import CoreGraphics
+import Foundation
 import OmnigentCoreFFI
 import OmnigentPlatform
 
@@ -7,8 +9,7 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-/// The files the viewer can render as well as show as source, as the web's file viewer: Markdown,
-/// HTML and SVG (in WebKit), Jupyter notebooks, and CSV and TSV files as a table.
+/// Supported rendered preview formats for workspace files.
 nonisolated public enum FilePreviewKind: Hashable, Sendable {
   case markdown
   case html
@@ -29,8 +30,7 @@ nonisolated public enum FilePreviewKind: Hashable, Sendable {
   }
 }
 
-/// Whether a file opens rendered, as its source, or in the editor; kept across files, as the
-/// web.
+/// Display mode for a workspace file: preview, source, or edit.
 public enum FileViewMode: String, CaseIterable, Identifiable, Sendable {
   case preview
   case source
@@ -48,29 +48,18 @@ public enum FileViewMode: String, CaseIterable, Identifiable, Sendable {
   }
 }
 
-/// A previewable file rendered.
 struct FilePreviewView: WorkspaceScreen {
   let kind: FilePreviewKind
   let text: String
-  /// A data file's table, which the core parsed.
   var table: DataTablePreview?
-  /// Comments on an HTML file's rendered text.
   var htmlReview: HTMLPreviewReview?
 
-  func makeView() -> NativeView { makeView(in: NativeViewContext()) }
-
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let pane = FilePreviewPane(frame: .zero)
-    update(pane, context: context)
-    return pane
-  }
+  func makeView() -> NativeView { makeBoundView(FilePreviewPane(frame: .zero)) }
 
   func update(_ view: NativeView, context: NativeViewContext?) {
-    guard let pane = view as? FilePreviewPane else { return }
-    pane.bind(context) { [weak pane] in pane?.show(self) }
+    updateBoundView(view, as: FilePreviewPane.self, context: context) { $0.show(self) }
   }
 
-  /// `text` with its inline Markdown applied; text that doesn't parse still reads as plain text.
   static func inlineMarkdown(
     _ text: String,
     parse: (String) throws -> AttributedString = {
@@ -207,7 +196,6 @@ extension NotebookCell {
   }
 }
 
-/// One notebook cell: its kind, joined source and text outputs.
 nonisolated struct NotebookCell: Identifiable, Hashable {
   enum Kind: Hashable { case markdown, code, raw }
   let id: Int
@@ -216,10 +204,7 @@ nonisolated struct NotebookCell: Identifiable, Hashable {
   let outputs: [String]
 }
 
-/// A notebook's cells, read from its `.ipynb` JSON: sources joined, and the text of stream,
-/// result and error outputs.
 nonisolated enum NotebookCells {
-  /// Why a notebook has no preview.
   struct Failure: Error, Hashable {
     let message: String
   }
@@ -258,16 +243,12 @@ nonisolated enum NotebookCells {
     return nil
   }
 
-  /// A notebook string is either one string or a list of lines.
   private static func joined(_ value: Any?) -> String {
     if let lines = value as? [String] { return lines.joined() }
     return value as? String ?? ""
   }
 }
 
-// MARK: - Preview Sections
-
-/// Independently measured groups keep large Markdown and notebook previews lazy.
 final class PreviewSections: WorkspaceSurface {
   private let column = PreviewColumn(frame: .zero)
   private lazy var pane = NativeScrollPane(content: column)
@@ -279,9 +260,6 @@ final class PreviewSections: WorkspaceSurface {
       column?.prepare(width: width, viewport: viewport) ?? viewport.minY
     }
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   func show(
     count: Int, spacing: CGFloat, padding: CGFloat = 20,
@@ -350,9 +328,7 @@ private final class PreviewColumn: WorkspaceSurface {
 
   func rowHeight(_ index: Int) -> CGFloat { heights[index] }
 
-  func offset(_ index: Int) -> CGFloat? {
-    heights.indices.contains(index) ? edges[index] : nil
-  }
+  func offset(_ index: Int) -> CGFloat? { heights.indices.contains(index) ? edges[index] : nil }
 
   private func recalculate() {
     edges.removeAll(keepingCapacity: true)
@@ -391,7 +367,6 @@ private final class PreviewColumn: WorkspaceSurface {
     return true
   }
 
-  /// Resolve the group under the top edge first so a late measurement above it never moves it.
   func prepare(width available: CGFloat, viewport: CGRect) -> CGFloat {
     guard !heights.isEmpty else { return viewport.minY }
     let index = min(row(at: viewport.minY), heights.count - 1)
@@ -444,9 +419,6 @@ private final class PreviewColumn: WorkspaceSurface {
   }
 }
 
-// MARK: - Markdown Preview Pane
-
-/// Desktop contents sit next to the document. A narrow panel opens the same contents in a sheet.
 private final class MarkdownPreviewPane: WorkspaceSurface {
   private let sections = PreviewSections(frame: .zero)
   private let contents = MarkdownContents(frame: .zero)
@@ -472,9 +444,6 @@ private final class MarkdownPreviewPane: WorkspaceSurface {
       sections.reveal(index)
     }
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   isolated deinit { pending?.cancel() }
 
@@ -600,9 +569,6 @@ private final class MarkdownContents: WorkspaceSurface {
     field.changed = { [weak self] _ in self?.filter() }
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
   func show(_ groups: [WorkspaceMarkdownPreview.Group], context: NativeViewContext) {
     use(context)
     headings = groups.enumerated().compactMap { index, group in
@@ -632,14 +598,7 @@ private final class MarkdownContents: WorkspaceSurface {
       }
       button.tag = item.index
       button.isEnabled = self?.context.isEnabled == true
-      #if os(macOS)
-        button.isBordered = false
-        button.alignment = self?.rtl == true ? .right : .left
-        button.cell?.wraps = true
-      #else
-        button.contentHorizontalAlignment = .leading
-        button.configuration?.titleLineBreakMode = .byWordWrapping
-      #endif
+      button.styleLeadingText(rtl: self?.rtl == true, wraps: true)
       button.toggle(self?.chosen == item.index)
       let indent = CGFloat(item.group.level - base) * 12
       return NativeStack(
@@ -669,22 +628,15 @@ private final class MarkdownContents: WorkspaceSurface {
   }
 }
 
-// MARK: - Image Preview
-
 struct ImagePreview: WorkspaceScreen {
   let format: ImageFormat
   let data: Data
   let byteCount: UInt64
 
-  func makeView() -> NativeView {
-    let pane = ImagePreviewPane(frame: .zero)
-    update(pane)
-    return pane
-  }
+  func makeView() -> NativeView { makeBoundView(ImagePreviewPane(frame: .zero)) }
 
   func update(_ view: NativeView, context: NativeViewContext?) {
-    guard let pane = view as? ImagePreviewPane else { return }
-    pane.bind(context) { [weak pane] in pane?.show(self) }
+    updateBoundView(view, as: ImagePreviewPane.self, context: context) { $0.show(self) }
   }
 }
 
@@ -700,9 +652,6 @@ private final class ImagePreviewPane: WorkspaceSurface {
     canvas.identify(nil, label: "Image preview")
     size.align(.center)
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   func show(_ preview: ImagePreview) {
     if bytes != preview.data {
@@ -749,21 +698,13 @@ private final class Checkerboard: NativeView {
   override init(frame: CGRect) {
     super.init(frame: frame)
     configureAccessibility(role: .image, isElement: true)
-    #if os(iOS)
-      isOpaque = false
-      contentMode = .redraw
-    #endif
+    configureRedrawLayer()
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+  @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
   override func draw(_ rect: CGRect) {
-    #if os(macOS)
-      guard let context = NSGraphicsContext.current?.cgContext else { return }
-    #else
-      guard let context = UIGraphicsGetCurrentContext() else { return }
-    #endif
+    guard let context = currentCGContext() else { return }
     context.setFillColor(NativeColor.gray.withAlphaComponent(0.18).cgColor)
     let tile: CGFloat = 8
     for row in 0...Int(bounds.height / tile) {
@@ -773,7 +714,7 @@ private final class Checkerboard: NativeView {
       }
     }
     context.interpolationQuality = .none
-    image?.draw(in: bounds)
+    image?.drawImage(in: bounds)
     context.setStrokeColor(NativeColor.separator.cgColor)
     context.stroke(bounds.insetBy(dx: 0.5, dy: 0.5))
   }

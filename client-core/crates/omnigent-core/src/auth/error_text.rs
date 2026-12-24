@@ -130,65 +130,39 @@ impl RecoveryIntent {
 mod tests {
     use super::*;
 
-    fn url_error(code: i64, description: &str) -> PlatformError {
-        PlatformError {
-            domain: NS_URL_ERROR_DOMAIN.into(),
-            code,
-            localized_description: description.into(),
-        }
-    }
-
     #[test]
-    fn dns_and_navigation_errors_map_jamf_hint_only_on_matching_origin_and_domain() {
-        let dns = url_error(NS_URL_ERROR_CANNOT_FIND_HOST, "Serveur introuvable");
+    fn error_messages_and_recovery_matching() {
+        let err = |domain: &str, code, desc: &str| PlatformError {
+            domain: domain.into(),
+            code,
+            localized_description: desc.into(),
+        };
+        let dns = err(
+            NS_URL_ERROR_DOMAIN,
+            NS_URL_ERROR_CANNOT_FIND_HOST,
+            "Serveur introuvable",
+        );
+        let timeout = err(NS_URL_ERROR_DOMAIN, -1001, "timeout");
+        let other = err("Other", NS_URL_ERROR_DNS_LOOKUP_FAILED, "x");
         assert_eq!(
             connection_error_message(&dns, true),
             JAMF_COMPLIANCE_MESSAGE
         );
         assert_eq!(connection_error_message(&dns, false), "Serveur introuvable");
-        assert_eq!(
-            connection_error_message(&url_error(-1001, "timeout"), true),
-            "timeout"
-        );
-        assert_eq!(
-            connection_error_message(
-                &PlatformError {
-                    domain: "Other".into(),
-                    code: NS_URL_ERROR_DNS_LOOKUP_FAILED,
-                    localized_description: "x".into()
-                },
-                true,
-            ),
-            "x"
-        );
+        assert_eq!(connection_error_message(&timeout, true), "timeout");
+        assert_eq!(connection_error_message(&other, true), "x");
 
-        let failed = Url::parse("https://server.invalid").unwrap();
+        let nav = |e, u| {
+            navigation_failure_message(e, &Url::parse(u).unwrap(), "https://server.invalid", true)
+        };
+        let cancel = err(NS_URL_ERROR_DOMAIN, NS_URL_ERROR_CANCELLED, "c");
         assert_eq!(
-            navigation_failure_message(&dns, &failed, "https://server.invalid", true).as_deref(),
+            nav(&dns, "https://server.invalid").as_deref(),
             Some(JAMF_COMPLIANCE_MESSAGE)
         );
-        assert_eq!(
-            navigation_failure_message(
-                &url_error(NS_URL_ERROR_CANCELLED, "c"),
-                &failed,
-                "https://server.invalid",
-                true
-            ),
-            None
-        );
-        assert_eq!(
-            navigation_failure_message(
-                &dns,
-                &Url::parse("https://other.invalid").unwrap(),
-                "https://server.invalid",
-                true
-            ),
-            None
-        );
-    }
+        assert_eq!(nav(&cancel, "https://server.invalid"), None);
+        assert_eq!(nav(&dns, "https://other.invalid"), None);
 
-    #[test]
-    fn recovery_page_and_intent_match_only_recorded_destination() {
         let page = RecoveryPage {
             url: "https://omnigent.example.com/c/old".into(),
             initial_url: "https://omnigent.example.com".into(),

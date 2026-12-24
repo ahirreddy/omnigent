@@ -8,9 +8,7 @@ public struct LocalServerSettingsView {
   private let desktop: DesktopController
 
   /// Creates the view with this desktop's services.
-  public init(desktop: DesktopController) {
-    self.desktop = desktop
-  }
+  public init(desktop: DesktopController) { self.desktop = desktop }
 
   /// Builds the scrolling, native settings form.
   public func makeView(in context: NativeViewContext = .init()) -> NSView {
@@ -43,8 +41,8 @@ public struct LocalServerSettingsView {
     return MacGeneralSettingsForm(in: context) { [self] context in
       if case .unavailable(let reason) = manager.capability {
         return [
-          DesktopSettingsSection(rows: [LocalServerNotice.content(reason.explanation, locked: true)]
-          ),
+          DesktopSettingsSection(
+            rows: [LocalServerNotice.content(reason.explanation, locked: true)]),
           menuBarSection,
         ]
       }
@@ -58,14 +56,13 @@ public struct LocalServerSettingsView {
   private var fields: NativeValue<LocalServerPreferences> { .constant(preferences) }
 
   private func statusSection(_ locale: Locale) -> DesktopSettingsSection {
-    var rows: [NativeSettingsContent] = []
-    rows.append(
-      LocalServiceSettings(
+    var rows: [NativeSettingsContent] = [
+      ServiceRow.content(
         title: "Server", tone: manager.server.tone, summary: manager.server.summary,
         startTitle: "Start", canStart: manager.server.canStart, canStop: manager.server.canStop,
         start: { [manager] in LocalServerActions.startServer(manager) },
-        stop: { [manager] in LocalServerActions.stopServer(manager) }
-      ).content)
+        stop: { [manager] in LocalServerActions.stopServer(manager) })
+    ]
     if let ownership = manager.server.ownership {
       rows.append(
         SettingsValueRow.content(
@@ -77,12 +74,11 @@ public struct LocalServerSettingsView {
           String(localized: "Server version", locale: locale), value: version))
     }
     rows.append(
-      LocalServiceSettings(
+      ServiceRow.content(
         title: "Host", tone: manager.host.tone, summary: manager.host.summary,
         startTitle: "Start…", canStart: manager.host.canStart, canStop: manager.host.canStop,
         start: { [manager] in LocalServerActions.startHost(manager, fallback: nil) },
-        stop: { [manager] in LocalServerActions.stopHost(manager) }
-      ).content)
+        stop: { [manager] in LocalServerActions.stopHost(manager) }))
     return DesktopSettingsSection(
       "This Mac",
       footer:
@@ -91,11 +87,11 @@ public struct LocalServerSettingsView {
   }
 
   private func cliSection(_ locale: Locale) -> DesktopSettingsSection {
-    var rows: [NativeSettingsContent] = []
-    rows.append(
+    var rows: [NativeSettingsContent] = [
       SettingsValueRow.content(
         String(localized: "Command", locale: locale), value: cliDescription,
-        error: manager.cli.resolution == nil, selectable: true))
+        error: manager.cli.resolution == nil, selectable: true)
+    ]
     if case .missing(let error) = manager.cli {
       rows.append(LocalServerNotice.content(error.message))
     }
@@ -126,13 +122,10 @@ public struct LocalServerSettingsView {
   private func startupSection(_ locale: Locale) -> DesktopSettingsSection {
     var rows: [NativeSettingsContent] = [
       LocalPreferenceRow.toggle("Start the server when Omnigent opens", fields.startOnLaunch),
-      LocalPreferenceRow.toggle(
-        "Restart the server or host after a crash", fields.restartOnCrash),
+      LocalPreferenceRow.toggle("Restart the server or host after a crash", fields.restartOnCrash),
       LocalPreferenceRow.toggle("Choose port automatically", automaticPort),
     ]
-    if preferences.port != nil {
-      rows.append(LocalPreferenceRow.port(preferences))
-    }
+    if preferences.port != nil { rows.append(LocalPreferenceRow.port(preferences)) }
     rows.append(
       SettingsValueRow.content(
         String(localized: "Data directory", locale: locale), value: manager.dataDirectory.path,
@@ -165,7 +158,9 @@ public struct LocalServerSettingsView {
     var rows: [NativeSettingsContent] = [
       LocalSettingsActions.content([
         .init("Show Server Logs") { [showLogs] in showLogs() },
-        .init("Open Log Folder") { [self] in message = LocalServerActions.revealLogFolder(manager) },
+        .init("Open Log Folder") { [self] in
+          message = LocalServerActions.revealLogFolder(manager)
+        },
       ])
     ]
     if let message { rows.append(LocalServerNotice.content(message)) }
@@ -178,117 +173,112 @@ public struct LocalServerSettingsView {
       set: { [preferences] in preferences.port = $0 ? nil : 6767 })
   }
 
-  private func chooseCLI() {
+  private func choosePath(message: String, directory: Bool) -> String? {
     let panel = NSOpenPanel()
-    panel.message = "Choose the omnigent command-line tool."
-    panel.canChooseDirectories = false
+    panel.message = message
     panel.allowsMultipleSelection = false
-    panel.treatsFilePackagesAsDirectories = true
-    panel.allowedContentTypes = [.unixExecutable, .item]
-    guard panel.runModal() == .OK, let url = panel.url else { return }
-    preferences.cliPath = url.path
+    panel.canChooseFiles = !directory
+    panel.canChooseDirectories = directory
+    if directory {
+      panel.canCreateDirectories = true
+    } else {
+      panel.treatsFilePackagesAsDirectories = true
+      panel.allowedContentTypes = [.unixExecutable, .item]
+    }
+    return panel.runModal() == .OK ? panel.url?.path : nil
+  }
+
+  private func chooseCLI() {
+    guard let path = choosePath(message: "Choose the omnigent command-line tool.", directory: false)
+    else { return }
+    preferences.cliPath = path
     Task { await manager.refreshCLI() }
   }
 
   private func chooseDataDirectory() {
-    let panel = NSOpenPanel()
-    panel.message = "Choose the directory for the server's database, artifacts and logs."
-    panel.canChooseFiles = false
-    panel.canChooseDirectories = true
-    panel.canCreateDirectories = true
-    guard panel.runModal() == .OK, let url = panel.url else { return }
-    preferences.dataDirectory = url.path
+    let message = "Choose the directory for the server's database, artifacts and logs."
+    guard let path = choosePath(message: message, directory: true) else { return }
+    preferences.dataDirectory = path
   }
 }
 
-/// Local server/host status row shared with Settings.
-struct LocalServiceSettings {
-  let title: String.LocalizationValue
-  let tone: LocalServiceTone
-  let summary: String
-  let startTitle: String.LocalizationValue
-  let canStart: Bool
-  let canStop: Bool
-  let start: @MainActor () -> Void
-  let stop: @MainActor () -> Void
-
-  var content: NativeSettingsContent {
-    NativeSettingsContent(
-      reuseID: String(localized: title), makeView: { ServiceRow(title: title) },
-      update: { row, environment in
-        row.apply(
-          tone: tone, summary: summary, startTitle: startTitle, canStart: canStart, canStop: canStop
-        )
-        row.button.isEnabled = environment.isEnabled && (canStart || canStop)
-        row.button.onPress = canStop ? stop : start
-        row.button.configureAccessibility(help: String(localized: title, locale: environment.locale))
-      },
-      height: { row, width in row.height(at: width) }
-    )
-  }
-}
-
-/// Editable port or toggle preference row preserving focus across updates.
 final class LocalPreferenceRow: NativeLayoutView {
+  private let stack = NativeStack(.horizontal, spacing: 12, alignment: .center)
   private let label = NativeLabel("", font: .preferredFont(forTextStyle: .body))
-  private let editorView: NativeView
   private let targetControl: NSControl
   private var toggle: NativeToggle?
   private var portField: NativeTextField?
+  private var picker: NativeChoicePicker?
   private var preferences: LocalServerPreferences?
   private var search: AppKitSettingsRow?
-  private var rtl = false
   private var locale = Locale.current
 
   static func toggle(
     _ title: String.LocalizationValue, _ value: NativeValue<Bool>, anchor: String? = nil
   ) -> NativeSettingsContent {
-    NativeSettingsContent(
+    NativeSettingsContent.row(
       reuseID: String(localized: title),
-      makeView: { LocalPreferenceRow(toggle: NativeToggle(id: anchor), anchor: anchor) },
-      update: { row, environment in
+      make: {
+        let control = NativeToggle(id: anchor)
+        let row = LocalPreferenceRow(editor: control, target: control, anchor: anchor)
+        row.toggle = control
+        return row
+      },
+      update: { (row: LocalPreferenceRow, environment) in
         row.toggle?.onChange = { value.wrappedValue = $0 }
         row.apply(title, in: environment)
         row.toggle?.isOn = value.wrappedValue
-      },
-      height: { row, width in row.height(at: width) }
-    )
+      })
   }
 
   static func port(_ preferences: LocalServerPreferences) -> NativeSettingsContent {
-    NativeSettingsContent(
+    NativeSettingsContent.row(
       reuseID: "port",
-      makeView: { LocalPreferenceRow(portField: NativeTextField()) },
-      update: { row, environment in
+      make: {
+        let field = NativeTextField()
+        let row = LocalPreferenceRow(editor: field, target: field.textField, fixedWidth: 90)
+        row.portField = field
+        field.ended = { [weak row] in row?.commitPort() }
+        return row
+      },
+      update: { (row: LocalPreferenceRow, environment) in
         row.preferences = preferences
         row.apply("Port", in: environment)
         if row.targetControl.currentEditor() == nil { row.showPort() }
+      })
+  }
+
+  static func picker(
+    _ title: String.LocalizationValue, choices: [String], selection: NativeValue<String>,
+    enabled: Bool = true
+  ) -> NativeSettingsContent {
+    NativeSettingsContent.row(
+      reuseID: String(localized: title),
+      make: {
+        let control = NativeChoicePicker()
+        let row = LocalPreferenceRow(editor: control, target: control)
+        row.picker = control
+        return row
       },
-      height: { row, width in row.height(at: width) }
-    )
+      update: { (row: LocalPreferenceRow, environment) in
+        if row.picker?.items.map(\.title) != choices {
+          row.picker?.items = choices.map { NativeMenuItem(title: $0) }
+        }
+        row.picker?.selectedID = selection.wrappedValue
+        row.picker?.onSelect = { selection.wrappedValue = $0 }
+        row.apply(title, enabled: enabled, in: environment)
+      })
   }
 
-  private init(toggle: NativeToggle, anchor: String?) {
-    self.toggle = toggle
-    editorView = toggle
-    targetControl = toggle
+  private init(
+    editor: NativeView, target: NSControl, fixedWidth: CGFloat? = nil, anchor: String? = nil
+  ) {
+    targetControl = target
     super.init(frame: .zero)
-    install(anchor: anchor)
-  }
-
-  private init(portField: NativeTextField) {
-    self.portField = portField
-    editorView = portField
-    targetControl = portField.textField
-    super.init(frame: .zero)
-    portField.ended = { [weak self] in self?.commitPort() }
-    install(anchor: nil)
-  }
-
-  private func install(anchor: String?) {
     label.configureAccessibility(isElement: false)
-    addSubview(label)
-    addSubview(editorView)
+    stack.append(label, share: 1)
+    stack.append(editor, fixed: fixedWidth)
+    addSubview(stack)
     if let anchor {
       targetControl.identify(anchor)
       search = AppKitSettingsRow(anchor, row: self, control: targetControl)
@@ -298,15 +288,17 @@ final class LocalPreferenceRow: NativeLayoutView {
     }
   }
 
-  private func apply(_ title: String.LocalizationValue, in environment: NativeViewContext) {
+  private func apply(
+    _ title: String.LocalizationValue, enabled: Bool = true, in environment: NativeViewContext
+  ) {
     locale = environment.locale
-    rtl = environment.isRightToLeft
+    stack.applyLayoutDirection(environment.isRightToLeft ? .rightToLeft : .leftToRight)
     label.value = String(localized: title, locale: locale)
-    label.align(rtl ? .right : .left)
+    label.align(environment.isRightToLeft ? .right : .left)
     targetControl.configureAccessibility(label: label.value)
-    targetControl.isEnabled = environment.isEnabled
+    targetControl.isEnabled = environment.isEnabled && enabled
     setSurface(background: search?.update(in: environment), cornerRadius: 5)
-    requestLayout()
+    invalidateMeasurement()
   }
 
   private var format: IntegerFormatStyle<Int> { .number.grouping(.never).locale(locale) }
@@ -326,28 +318,8 @@ final class LocalPreferenceRow: NativeLayoutView {
     showPort()
   }
 
-  private var controlWidth: CGFloat {
-    portField != nil ? 90 : editorView.contentSizeThatFits().width
-  }
-
-  private func labelWidth(_ width: CGFloat) -> CGFloat { max(1, width - controlWidth - 12) }
-
-  func height(at width: CGFloat) -> CGFloat {
-    max(editorView.contentSizeThatFits().height, label.height(for: labelWidth(width)))
-  }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    let width = limit.width ?? 400
-    return CGSize(width: width, height: height(at: width))
-  }
-
-  override func arrange(in rect: CGRect) {
-    let width = labelWidth(rect.width)
-    label.place(x: rtl ? rect.width - width : 0, y: 0, width: width, height: rect.height)
-    let height = editorView.contentSizeThatFits().height
-    editorView.place(
-      x: rtl ? 0 : rect.width - controlWidth, y: floor(rect.midY - height / 2),
-      width: controlWidth, height: height)
+    stack.preferredSize(in: limit)
   }
 
   override func mouseUp(with event: NSEvent) {
@@ -363,20 +335,18 @@ final class LocalServerNotice: NativeLayoutView {
   private let label = NativeLabel()
 
   static func content(_ text: String, locked: Bool = false) -> NativeSettingsContent {
-    NativeSettingsContent(
-      makeView: { LocalServerNotice() },
+    NativeSettingsContent.row(
+      make: { LocalServerNotice() },
       update: { row, environment in
         let rtl = environment.isRightToLeft
-        row.stack.userInterfaceLayoutDirection = rtl ? .rightToLeft : .leftToRight
+        row.stack.applyLayoutDirection(rtl ? .rightToLeft : .leftToRight)
         row.label.align(rtl ? .right : .left)
         row.label.value = text
         row.label.isSecondary = !locked
         row.label.font = .preferredFont(forTextStyle: locked ? .body : .callout)
         row.icon.isHidden = !locked
         row.invalidateMeasurement()
-      },
-      height: { row, width in max(16, row.contentSizeThatFits(width: width).height) }
-    )
+      })
   }
 
   override init(frame: CGRect) {
@@ -392,7 +362,6 @@ final class LocalServerNotice: NativeLayoutView {
   }
 }
 
-/// Action groups wrap at narrow widths, keeping Refresh at the trailing edge.
 final class LocalSettingsActions: NativeLayoutView {
   struct Action {
     let title: String.LocalizationValue
@@ -418,12 +387,10 @@ final class LocalSettingsActions: NativeLayoutView {
   private var rtl = false
 
   static func content(_ actions: [Action]) -> NativeSettingsContent {
-    NativeSettingsContent(
+    NativeSettingsContent.row(
       reuseID: actions.first.map { String(localized: $0.title) },
-      makeView: { LocalSettingsActions() },
-      update: { row, environment in row.apply(actions, in: environment) },
-      height: { row, width in row.height(at: width) }
-    )
+      make: { LocalSettingsActions() },
+      update: { $0.apply(actions, in: $1) })
   }
 
   private func apply(_ actions: [Action], in environment: NativeViewContext) {
@@ -473,9 +440,7 @@ final class LocalSettingsActions: NativeLayoutView {
     return CGSize(width: width, height: height(at: width))
   }
 
-  override func arrange(in rect: CGRect) {
-    _ = height(at: rect.width, place: true)
-  }
+  override func arrange(in rect: CGRect) { _ = height(at: rect.width, place: true) }
 }
 
 @Observable final class NotificationSettingsTab {
@@ -496,9 +461,7 @@ final class LocalSettingsActions: NativeLayoutView {
     self.isAvailable = isAvailable
   }
 
-  func makeView(in context: NativeViewContext = .init()) -> NotificationSettingsForm.Form {
-    let form = NotificationSettingsForm.Form()
-    form.owner = self
+  func makeView(in context: NativeViewContext = .init()) -> MacGeneralSettingsForm {
     var current = preferences.soundName
     sounds.bind { [preferences] in
       preferences.soundName
@@ -508,30 +471,51 @@ final class LocalSettingsActions: NativeLayoutView {
       self?.preview()
     }
     loadSounds()
-    form.update(in: context)
     Task { [weak self] in await self?.refreshAuthorization() }
-    return form
+    return MacGeneralSettingsForm(in: context) { [self] context in sections(context.locale) }
   }
 
-  var model: NotificationSettingsForm {
+  private func sections(_ locale: Locale) -> [DesktopSettingsSection] {
     let fields = NativeValue<DesktopPreferences>.constant(preferences)
-    return NotificationSettingsForm(
-      permission: permissionLabel, permissionAction: permissionAction,
-      turnEnded: fields.notifyTurnEnded, asksForInput: fields.notifyElicitations,
-      runnerOffline: fields.notifyRunnerOffline, playSound: fields.soundEnabled,
-      sound: fields.soundName, choices: soundNames, error: errorMessage)
+    var permissionRows: [NativeSettingsContent] = [
+      SettingsValueRow.content(
+        String(localized: "Permission", locale: locale), value: permissionLabel)
+    ]
+    if let action = permissionAction {
+      permissionRows.append(LocalSettingsActions.content([action]))
+    }
+    var soundRows: [NativeSettingsContent] = [
+      LocalPreferenceRow.toggle(
+        "Play sound", fields.soundEnabled, anchor: "settings.notifications.play-sound"),
+      LocalPreferenceRow.picker(
+        "Sound", choices: soundNames, selection: fields.soundName,
+        enabled: preferences.soundEnabled && !soundNames.isEmpty),
+    ]
+    if let errorMessage { soundRows.append(SettingsValueRow.content(errorMessage, error: true)) }
+    return [
+      DesktopSettingsSection(rows: permissionRows),
+      DesktopSettingsSection(
+        "Notify when",
+        footer: "The conversation you are viewing in the frontmost window never notifies.",
+        rows: [
+          LocalPreferenceRow.toggle("A turn finishes", fields.notifyTurnEnded),
+          LocalPreferenceRow.toggle("An agent asks for input", fields.notifyElicitations),
+          LocalPreferenceRow.toggle("A runner goes offline", fields.notifyRunnerOffline),
+        ]),
+      DesktopSettingsSection("Sound", rows: soundRows),
+    ]
   }
 
-  private var permissionAction: NotificationSettingsForm.PermissionAction? {
+  private var permissionAction: LocalSettingsActions.Action? {
     switch notifications.authorization {
     case .notDetermined, .unknown:
-      .init(title: "Allow Notifications\u{2026}", enabled: isAvailable) {
-        Task { await self.requestAuthorization() }
+      .init("Allow Notifications\u{2026}", enabled: isAvailable) { [weak self] in
+        Task { await self?.requestAuthorization() }
       }
     case .denied, .provisional:
-      .init(
-        title: "Open Notification Settings\u{2026}", enabled: true,
-        perform: openSystemNotificationSettings)
+      .init("Open Notification Settings\u{2026}") { [weak self] in
+        self?.openSystemNotificationSettings()
+      }
     case .authorized:
       nil
     }
@@ -562,28 +546,26 @@ final class LocalSettingsActions: NativeLayoutView {
   }
 
   private func preview() {
-    do {
-      try SystemSounds.play(preferences.soundName)
-    } catch {
+    do { try SystemSounds.play(preferences.soundName) } catch {
       errorMessage = "Could not play \(preferences.soundName)."
+    }
+  }
+
+  private func runAuthorization(
+    _ description: String, _ operation: () async throws -> Void
+  ) async {
+    do { try await operation() } catch {
+      errorMessage = "Could not \(description) notification permission: \(error)"
     }
   }
 
   private func refreshAuthorization() async {
     guard isAvailable else { return }
-    do {
-      try await notifications.refreshAuthorization()
-    } catch {
-      errorMessage = "Could not read notification permission: \(error)"
-    }
+    await runAuthorization("read") { try await notifications.refreshAuthorization() }
   }
 
   private func requestAuthorization() async {
-    do {
-      try await notifications.requestAuthorization()
-    } catch {
-      errorMessage = "Could not request notification permission: \(error)"
-    }
+    await runAuthorization("request") { try await notifications.requestAuthorization() }
   }
 
   private func openSystemNotificationSettings() {
@@ -592,151 +574,6 @@ final class LocalSettingsActions: NativeLayoutView {
     guard let url, NSWorkspace.shared.open(url) else {
       errorMessage = "Open System Settings > Notifications to change this."
       return
-    }
-  }
-}
-
-struct NotificationSettingsForm {
-  struct PermissionAction {
-    let title: String
-    let enabled: Bool
-    let perform: () -> Void
-  }
-
-  let permission: String
-  let permissionAction: PermissionAction?
-  @NativeValue var turnEnded: Bool
-  @NativeValue var asksForInput: Bool
-  @NativeValue var runnerOffline: Bool
-  @NativeValue var playSound: Bool
-  @NativeValue var sound: String
-  let choices: [String]
-  let error: String?
-
-  final class Form: NativeLayoutView {
-    var owner: NotificationSettingsTab?
-    private let observation = NativeObservation()
-    private let column = NativeStack(
-      .vertical, spacing: 8, insets: .init(top: 12, leading: 20, bottom: 20, trailing: 20))
-    private let pane: NativeScrollPane
-    private let permission = NativeLabel("", lines: 1)
-    private let authorization = NativeButton("")
-    private let actionRow = NativeStack(
-      .horizontal, insets: .init(horizontal: 10, vertical: 4), alignment: .center)
-    private let turnEnded = NativeToggle(label: "A turn finishes")
-    private let asksForInput = NativeToggle(label: "An agent asks for input")
-    private let runnerOffline = NativeToggle(label: "A runner goes offline")
-    private let playSound = NativeToggle(label: "Play sound", id: soundID)
-    private let sounds = NativeChoicePicker(label: "Sound")
-    private let error = NativeLabel("", font: .preferredFont(forTextStyle: .callout))
-    private let soundRow: NativeCardView
-    private lazy var reveal = AppKitSettingsRow(Self.soundID, row: soundRow, control: playSound)
-    private var model: NotificationSettingsForm?
-    static let soundID = "settings.notifications.play-sound"
-
-    override init(frame: CGRect) {
-      soundRow = Self.cardRow("Play sound", control: playSound)
-      pane = NativeScrollPane(content: column)
-      super.init(frame: frame)
-      actionRow.append(authorization)
-      actionRow.appendSpace()
-      authorization.onPress = { [weak self] in self?.model?.permissionAction?.perform() }
-      turnEnded.onChange = { [weak self] in self?.model?.turnEnded = $0 }
-      asksForInput.onChange = { [weak self] in self?.model?.asksForInput = $0 }
-      runnerOffline.onChange = { [weak self] in self?.model?.runnerOffline = $0 }
-      playSound.onChange = { [weak self] enabled in
-        guard let self, let model else { return }
-        model.playSound = enabled
-        self.sounds.isEnabled = self.playSound.isEnabled && enabled && !model.choices.isEmpty
-      }
-      sounds.onSelect = { [weak self] in self?.model?.sound = $0 }
-
-      let permissionGroup = Self.group([Self.row("Permission", control: permission), actionRow])
-      let notificationGroup = Self.group([
-        Self.row("A turn finishes", control: turnEnded),
-        Self.row("An agent asks for input", control: asksForInput),
-        Self.row("A runner goes offline", control: runnerOffline),
-      ])
-      let soundGroup = Self.group([soundRow, Self.row("Sound", control: sounds)])
-      let footer = NativeLabel(
-        "The conversation you are viewing in the frontmost window never notifies.",
-        font: .preferredFont(forTextStyle: .caption1), secondary: true)
-      error.textColor = .systemRed
-      for view in [
-        permissionGroup, Self.heading("Notify when"), notificationGroup, footer,
-        Self.heading("Sound"), soundGroup, error,
-      ] as [NativeView] {
-        column.append(view)
-      }
-      addSubview(pane)
-      attachmentDidChange = { [weak self] attached in
-        if attached { self?.reveal.revealIfMounted() }
-      }
-    }
-
-    func update(in context: NativeViewContext) {
-      observation.observe { [weak self] in
-        guard let self, let owner else { return }
-        apply(owner.model, in: context)
-      }
-    }
-
-    func apply(_ model: NotificationSettingsForm, in environment: NativeViewContext) {
-      self.model = model
-      permission.value = model.permission
-      if let action = model.permissionAction {
-        authorization.setTitle(action.title)
-        authorization.isEnabled = environment.isEnabled && action.enabled
-      }
-      actionRow.isHidden = model.permissionAction == nil
-      for (toggle, value) in [
-        (turnEnded, model.turnEnded), (asksForInput, model.asksForInput),
-        (runnerOffline, model.runnerOffline), (playSound, model.playSound),
-      ] {
-        toggle.isOn = value
-        toggle.isEnabled = environment.isEnabled
-      }
-      if sounds.items.map(\.title) != model.choices {
-        sounds.items = model.choices.map { NativeMenuItem(title: $0) }
-      }
-      sounds.selectedID = model.sound
-      sounds.isEnabled = environment.isEnabled && model.playSound && !model.choices.isEmpty
-      error.value = model.error ?? ""
-      error.isHidden = model.error == nil
-      soundRow.fillColor = reveal.update(in: environment) ?? .clear
-      invalidateMeasurement()
-    }
-
-    private static func heading(_ title: String) -> NativeLabel {
-      let label = NativeLabel(title, font: .preferredFont(forTextStyle: .headline), lines: 1)
-      label.isHeading = true
-      return label
-    }
-
-    private static func row(_ title: String, control: NativeView) -> NativeStack {
-      let label = NativeLabel(title)
-      control.configureAccessibility(label: title)
-      let stack = NativeStack(
-        .horizontal, spacing: 8, insets: .init(horizontal: 10, vertical: 6), alignment: .center)
-      stack.append(label, share: 1)
-      stack.append(control)
-      return stack
-    }
-
-    private static func cardRow(_ title: String, control: NativeView) -> NativeCardView {
-      let card = NativeCardView(
-        cornerRadius: 8, borderWidth: 0, content: row(title, control: control))
-      card.fillColor = .clear
-      card.borderColor = .clear
-      return card
-    }
-
-    private static func group(_ rows: [NativeView]) -> NativeCardView {
-      let list = NativeStack(.vertical, views: rows)
-      let card = NativeCardView(cornerRadius: 8, borderWidth: 0, content: list)
-      card.fillColor = .surfaceFill
-      card.borderColor = .clear
-      return card
     }
   }
 }

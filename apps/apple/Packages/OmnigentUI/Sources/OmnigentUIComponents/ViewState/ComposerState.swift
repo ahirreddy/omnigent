@@ -2,69 +2,44 @@ public import Foundation
 public import OmnigentCoreFFI
 public import UniformTypeIdentifiers
 
-// `HarnessChoice.builtin` mirrors the core's `Option<bool>` (not reported is not false).
 // swiftlint:disable discouraged_optional_boolean
-
-/// A draft that runs as a shell command: "Shell command", or why such a send is refused (the
-/// core's `ShellInput`).
+/// Hint indicating a draft runs as a shell command, or why it is refused.
 public typealias ComposerShellHint = OmnigentCoreFFI.ShellInput
-
 nonisolated extension ShellInput {
-  /// What the hint reads.
+  /// Displayed hint text.
   public var text: String { refusal ?? "Shell command" }
 }
-
 extension ComposerViewState {
-  /// The state with `hint` as its shell hint.
   func withShellHint(_ hint: ComposerShellHint?) -> Self {
     var state = self
     state.shellHint = hint
     return state
   }
 }
-
-/// Whether the composer can send, and why not. The reason comes from the core
-/// (read-only, archived, host offline, runner unbound, ...) and is shown verbatim.
+/// Whether the composer can send, or the core reason it cannot.
 nonisolated public enum ComposerAvailability: Hashable, Sendable {
-  /// Sending is possible.
   case available
-  /// Sending is not possible right now.
   case unavailable(reason: String)
-
-  /// The reason, when unavailable.
+  /// Unavailability reason, if unavailable.
   public var reason: String? {
     if case .unavailable(let reason) = self { return reason }
     return nil
   }
 }
-
-/// Where the last send stands.
+/// Delivery state of the last send attempt.
 nonisolated public enum DeliveryState: Hashable, Sendable {
-  /// Nothing in flight.
   case idle
-  /// A message is being sent.
   case sending
-  /// The send may or may not have reached the server. Another send is blocked until the user
-  /// confirms they checked the conversation; the core never retries on its own.
   case uncertain(message: String)
-  /// The send failed and nothing was delivered. The message returns to the field, or is
-  /// offered back when the field holds newer text.
   case failed(message: String)
 }
-
-/// The upload state of one draft attachment.
+/// Upload state of one draft attachment.
 nonisolated public enum DraftAttachmentState: Hashable, Sendable {
-  /// Read and checked locally; uploads on send.
   case ready
-  /// Uploading.
   case uploading(progress: Double?)
-  /// Uploaded; the server file id is known.
   case uploaded
-  /// Rejected or failed; the message says why.
   case failed(message: String)
-  /// The server may have received the file. Removing and reattaching starts a new upload.
   case uncertain(message: String)
-
   var failureMessage: String? {
     switch self {
     case .failed(let message), .uncertain(let message): message
@@ -72,163 +47,141 @@ nonisolated public enum DraftAttachmentState: Hashable, Sendable {
     }
   }
 }
-
-/// One attachment in the composer draft.
+/// One attachment staged in the composer draft.
 nonisolated public struct DraftAttachment: Hashable, Sendable, Identifiable {
   /// Stable draft id.
   public var id: String
   /// File name.
   public var title: String
-  /// What it holds.
+  /// Attachment media kind.
   public var kind: AttachmentKind
   /// Size in bytes, when known.
   public var byteCount: Int64?
   /// Upload state.
   public var state: DraftAttachmentState
-
   /// Creates a draft attachment.
   public init(
     id: String, title: String, kind: AttachmentKind, byteCount: Int64? = nil,
     state: DraftAttachmentState = .ready
   ) {
-    self.id = id
-    self.title = title
-    self.kind = kind
-    self.byteCount = byteCount
+    (self.id, self.title, self.kind, self.byteCount) = (id, title, kind, byteCount)
     self.state = state
   }
 }
-
-/// One harness the session could switch to (the core's `HarnessChoice`).
+/// One harness the session could switch to.
 nonisolated public struct HarnessChoice: Hashable, Sendable, Identifiable {
   /// Agent id.
   public var id: String
   /// Display name.
   public var name: String
-  /// Harness as sent.
+  /// Harness wire identifier.
   public var harness: String?
-  /// Built in.
+  /// Whether this is a built-in agent.
   public var builtin: Bool?
-  /// Why it cannot be chosen now (the core's rule); shown, never hidden.
+  /// Reason this harness cannot be chosen now, if any.
   public var unavailableReason: String?
-
   /// Creates a harness choice.
   public init(
     id: String, name: String, harness: String? = nil, builtin: Bool? = nil,
     unavailableReason: String? = nil
   ) {
-    self.id = id
-    self.name = name
-    self.harness = harness
-    self.builtin = builtin
+    (self.id, self.name, self.harness, self.builtin) = (id, name, harness, builtin)
     self.unavailableReason = unavailableReason
   }
 }
-
-/// What the composer renders. The draft text itself is a binding owned by the host.
+/// Composer view state (draft text itself is owned by the host binding).
 nonisolated public struct ComposerViewState: Hashable, Sendable {
-  /// Whether sending is possible.
+  /// Whether sending is currently allowed.
   public var availability: ComposerAvailability
-  /// The last send's state.
+  /// Last send delivery state.
   public var delivery: DeliveryState
-  /// A turn is running; the send button becomes Stop.
+  /// Whether a turn is currently running.
   public var isRunning: Bool
-  /// An interrupt is in flight.
+  /// Whether an interrupt request is in flight.
   public var isStopping: Bool
-  /// Draft attachments.
+  /// Staged draft attachments.
   public var attachments: [DraftAttachment]
-  /// The host accepts attachments on this server.
+  /// Whether the host accepts attachments.
   public var acceptsAttachments: Bool
-  /// The harness, model and effort picker, when the harness reports one.
+  /// Harness, model, and effort picker state.
   public var configuration: ComposerConfiguration?
-  /// Placeholder text, in the web's words ("Send a message…").
+  /// Input placeholder text.
   public var placeholder: String
-  /// The Host chip and its menu.
+  /// Host chip state.
   public var hosts: ComposerHosts?
-  /// The approval-mode (Permission) chip; ⇧Tab cycles it.
+  /// Approval-mode chip state.
   public var approvalModes: ApprovalModes?
-  /// The context tray above the card (directory, branch, PR, context use).
+  /// Context tray above the composer card.
   public var tray: ComposerTray?
   /// Commands and skills for the `/` menu.
   public var slashCommands: [SlashCommand]
   /// Workspace paths for the `@` menu.
   public var mentionCandidates: [String]
-  /// Queued and steering messages while the agent works.
+  /// Queued and steering messages.
   public var queue: [QueuedMessage]
-  /// The user prompt associated with the running turn.
+  /// User prompt associated with the running turn.
   public var activePrompt: String?
-  /// Inputs the host has received and is tracking.
+  /// Inputs tracked by the native harness queue.
   public var harnessQueue: [HarnessQueuedPrompt] = []
-  /// Which inputs a native start action can advance.
+  /// Scope describing which inputs a native start action can advance.
   public var harnessQueueScope: String?
-  /// Whether a new start action must wait for confirmation.
+  /// Whether starting a harness queue item awaits confirmation.
   public var startingHarnessQueue = false
-  /// In a session, or starting a new one (Start session).
+  /// Composer purpose (existing session vs new session).
   public var purpose: ComposerPurpose
-  /// Whether the draft and its menus take input. A new session keeps them while it can't start,
-  /// as choosing another agent or host is how it becomes able to; sending stays blocked.
-  public var isEditable: Bool {
-    purpose == .start || availability.reason == nil
-  }
-  /// The "Submit with ⌘ + Enter" setting: Return inserts a newline instead of sending.
+  /// Whether the draft field and pickers accept input.
+  public var isEditable: Bool { purpose == .start || availability.reason == nil }
+  /// Whether Return inserts a newline and Command-Return sends.
   public var submitWithCommandReturn: Bool
-  /// Send goes with an empty draft, as a workflow's run without additional instructions does.
+  /// Whether sending is permitted with an empty draft.
   public var sendsWithoutText = false
-  /// Agent, host, workspace and server, for the context row.
+  /// Execution context summary under the composer.
   public var context: ExecutionContext?
-  /// A message sent mid-turn steers the running turn; otherwise it waits for the turn to end.
+  /// Whether mid-turn sends steer the running turn.
   public var canSteer: Bool
-  /// The busy harness accepts follow-ups for its next turn.
+  /// Whether the busy harness accepts queued follow-ups.
   public var canQueueWhileRunning = true
-  /// The "Always steer" setting: a mid-turn send steers where it can rather than queueing.
+  /// Whether mid-turn sends prefer steering over queueing.
   public var prefersSteer = true
-  /// Sending will not become possible here (read-only, archived or closed); the touch composer
-  /// shows the reason in place of the field.
+  /// Whether the session is permanently read-only, archived, or closed.
   public var isReadOnly = false
-  /// A message that was not sent waits to be restored, as the field held newer text when it
-  /// failed: the failure banner offers Restore and Discard.
+  /// Whether failed unsent messages wait to be restored.
   public var offersUnsentMessage = false
-  /// The output of a local command (`/help`, a usage line), shown above the card.
+  /// Output banner from a local slash command.
   public var commandNotice: String?
-  /// The draft runs as a shell command (a leading `!` in Claude Code and Codex native
-  /// sessions): the card takes an accent ring and this hint, "Shell command", or why such a
-  /// send is refused. `nil` for any other draft.
+  /// Shell command hint when the draft starts with `!`.
   public var shellHint: ComposerShellHint?
-  /// The `/mcp` panel, shown in place of the completions while the draft is `/mcp`; `nil` where
-  /// the session has none (a side chat).
+  /// `/mcp` panel state when active.
   public var mcpPanel: McpServersPanelState?
-  /// A `/btw` answer over the composer, which holds sending until it is closed.
+  /// Active `/btw` quick answer overlay.
   public var quickAnswer: ComposerQuickAnswer?
-  /// Why the `/` menu may be incomplete (skill discovery failed or is partial).
+  /// Warning shown when `/` skill discovery is incomplete.
   public var slashCommandsNote: String?
-  /// Why the `@` menu has no results (the workspace search failed); shown while a mention is
-  /// typed, even with no rows.
+  /// Warning shown when `@` workspace search failed.
   public var mentionsNote: String?
-  /// Bumped by `/permissions`: open the approval-mode picker.
+  /// Counter bumped by `/permissions` to open the approval picker.
   public var approvalPickerRequest = 0
-  /// Bumped by Control-Shift-M: open the model picker.
+  /// Counter bumped by Control-Shift-M to open the model picker.
   public var modelPickerRequest = 0
-  /// Workspace paths tagged with `@`, shown as chips; they go with the next message.
+  /// Tagged workspace path chips sent with the next message.
   public var mentions: [String] = []
-  /// Local review comments attached to the draft, shown as chips; they go with the next message.
+  /// Attached local review comment chips.
   public var reviewComments: [ComposerReviewComment] = []
-  /// Transcript text the draft quotes (Reply), shown as removable blocks.
+  /// Quoted transcript blocks attached to the draft.
   public var quotes: [ComposerQuote] = []
-  /// The Browser design tools' requests to this session not yet sent, above the field.
+  /// Pending Browser design tool requests.
   public var designRequests: [DesignRequestRow] = []
-  /// The stream is not live: shown under the composer with Reconnect.
+  /// Live connection notice when the stream is not live.
   public var connection: ComposerConnectionNotice?
-  /// Replaces the placeholder while something else needs the user first (a pending request,
-  /// an offline session), in the web's words.
+  /// Temporary placeholder while the user must act elsewhere first.
   public var statusPlaceholder: String?
-  /// The agent is asleep, waking, or unreachable: shown under the composer.
+  /// Liveness notice shown under the composer.
   public var liveness: SessionLivenessNotice?
-  /// Edit and resend is waiting for the user to replace the draft ("Replace your draft?").
+  /// Whether edit-and-resend asks to confirm replacing the current draft.
   public var asksToReplaceDraft = false
-  /// Bumped each time a sent message loads to edit, so the editor takes focus.
+  /// Counter bumped whenever a sent message loads for editing.
   public var editLoads = 0
-
-  /// Creates composer state.
+  /// Creates composer view state.
   public init(
     availability: ComposerAvailability = .available, delivery: DeliveryState = .idle,
     isRunning: Bool = false, isStopping: Bool = false, attachments: [DraftAttachment] = [],
@@ -240,53 +193,41 @@ nonisolated public struct ComposerViewState: Hashable, Sendable {
     submitWithCommandReturn: Bool = false, context: ExecutionContext? = nil,
     canSteer: Bool = false
   ) {
-    self.availability = availability
-    self.delivery = delivery
-    self.isRunning = isRunning
-    self.isStopping = isStopping
-    self.attachments = attachments
-    self.acceptsAttachments = acceptsAttachments
-    self.configuration = configuration
-    self.placeholder = placeholder
-    self.hosts = hosts
-    self.approvalModes = approvalModes
-    self.tray = tray
-    self.slashCommands = slashCommands
-    self.mentionCandidates = mentionCandidates
-    self.queue = queue
-    self.purpose = purpose
-    self.submitWithCommandReturn = submitWithCommandReturn
-    self.context = context
+    (self.availability, self.delivery, self.isRunning) = (availability, delivery, isRunning)
+    (self.isStopping, self.attachments) = (isStopping, attachments)
+    (self.acceptsAttachments, self.configuration) = (acceptsAttachments, configuration)
+    (self.placeholder, self.hosts, self.approvalModes) = (placeholder, hosts, approvalModes)
+    (self.tray, self.slashCommands) = (tray, slashCommands)
+    (self.mentionCandidates, self.queue, self.purpose) = (mentionCandidates, queue, purpose)
+    (self.submitWithCommandReturn, self.context) = (submitWithCommandReturn, context)
     self.canSteer = canSteer
   }
 }
-
-/// Composer actions.
+/// Primary composer actions.
 public struct ComposerActions {
-  /// Send the draft (and attachments).
+  /// Send the current draft and attachments.
   public var send: @MainActor () -> Void
   /// Interrupt the running turn.
   public var interrupt: (@MainActor () -> Void)?
-  /// Stage new attachments.
+  /// Stage new attachment inputs.
   public var addAttachments: (@MainActor ([ComposerAttachmentInput]) -> Void)?
-  /// Remove a draft attachment.
+  /// Remove a staged attachment.
   public var removeAttachment: (@MainActor (DraftAttachment) -> Void)?
-  /// Retry a failed attachment.
+  /// Retry uploading a failed attachment.
   public var retryAttachment: (@MainActor (DraftAttachment) -> Void)?
-  /// Choose a model id (`nil` for the harness default).
+  /// Select a model id (`nil` for harness default).
   public var selectModel: (@MainActor (String?) -> Void)?
-  /// Choose a reasoning effort (`nil` for the model default).
+  /// Select a reasoning effort (`nil` for model default).
   public var selectEffort: (@MainActor (String?) -> Void)?
-  /// Switch harness (agent id).
+  /// Switch harness by agent id.
   public var selectAgent: (@MainActor (String) -> Void)?
-  /// The user checked the conversation after an uncertain send; allow another send.
+  /// Acknowledge an uncertain delivery so sending resumes.
   public var acknowledgeUncertainDelivery: (@MainActor () -> Void)?
-  /// Dismiss a failed delivery message.
+  /// Dismiss a failed delivery banner.
   public var dismissDeliveryError: (@MainActor () -> Void)?
-  /// Composer extras: host, approval mode, dictation, queue, Add menu.
+  /// Secondary composer actions (host, approvals, queue, mentions, tools).
   public var extras: ComposerExtraActions
-
-  /// Creates actions.
+  /// Creates composer actions.
   public init(
     send: @escaping @MainActor () -> Void, interrupt: (@MainActor () -> Void)? = nil,
     addAttachments: (@MainActor ([ComposerAttachmentInput]) -> Void)? = nil,
@@ -299,112 +240,78 @@ public struct ComposerActions {
     dismissDeliveryError: (@MainActor () -> Void)? = nil,
     extras: ComposerExtraActions = ComposerExtraActions()
   ) {
-    self.send = send
-    self.interrupt = interrupt
-    self.addAttachments = addAttachments
-    self.removeAttachment = removeAttachment
-    self.retryAttachment = retryAttachment
-    self.selectModel = selectModel
-    self.selectEffort = selectEffort
+    (self.send, self.interrupt, self.addAttachments) = (send, interrupt, addAttachments)
+    (self.removeAttachment, self.retryAttachment) = (removeAttachment, retryAttachment)
+    (self.selectModel, self.selectEffort) = (selectModel, selectEffort)
     self.selectAgent = selectAgent
     self.acknowledgeUncertainDelivery = acknowledgeUncertainDelivery
-    self.dismissDeliveryError = dismissDeliveryError
-    self.extras = extras
+    (self.dismissDeliveryError, self.extras) = (dismissDeliveryError, extras)
   }
 }
-
 // swiftlint:enable discouraged_optional_boolean
-
-/// The composer's per-user preferences, stored in `UserDefaults` (the Settings window writes them).
+/// UserDefaults keys for composer preferences.
 public enum ComposerPreferences {
-  /// "Submit with ⌘ + Enter": Return inserts a newline and Command-Return sends.
+  /// Key for "Submit with ⌘ + Enter".
   public static let submitWithCommandReturnKey = "composer.submitWithCommandReturn"
-  /// "Always steer" (on by default): a message sent mid-turn goes into the running turn instead
-  /// of waiting in the queue. The web's key.
+  /// Key for "Always steer".
   public static let alwaysSteerKey = "omnigent:always-steer"
 }
 
 // MARK: - ComposerConfiguration
-
-/// Where the agent picker lists an agent, as the web's new-session picker groups them.
+/// Section grouping for the new-session agent picker.
 nonisolated public enum AgentPickerGroup: Hashable, Sendable {
-  /// "Harnesses", inline (Claude Code, Cursor, Codex).
   case harness
-  /// "Harnesses", under "Other…".
   case otherHarness
-  /// "Agents", inline (built-in composed agents).
   case agent
-  /// "Agents", under "Other…" (custom and the user's own agents).
   case custom
 }
-
-/// Smart Routing (cost routing) in the model picker: the router picks the model and effort each
-/// turn while it is on.
+/// Smart Routing toggle state in the model picker.
 nonisolated public enum SmartRoutingState: Hashable, Sendable {
-  /// The server or the session does not offer it; the picker hides the toggle.
   case unavailable
-  /// Offered and off.
   case disabled
-  /// Offered and on.
   case enabled
 }
-
-/// The agent, model and reasoning picker the composer shows, in that order. Defaults are always
-/// shown as what they resolve to ("Default (GPT-5.2 Codex)"), or "Agent default" when unknown.
+/// Agent, model, and reasoning effort picker state for the composer.
 nonisolated public struct ComposerConfiguration: Hashable, Sendable {
-  /// The current harness, for its glyph.
+  /// Current harness identifier.
   public var harness: String?
-  /// The agent's display name, for example "Codex".
+  /// Agent display name.
   public var agentName: String?
-  /// Harnesses the session may switch to; empty hides the agent section.
+  /// Switchable harness choices.
   public var harnessChoices: [HarnessChoice]
-  /// The selected agent id among ``harnessChoices``.
+  /// Selected agent id among ``harnessChoices``.
   public var selectedAgentId: String?
-  /// Picker rows for the selected agent. Hidden rows are not shown.
+  /// Picker rows for the selected agent.
   public var modelOptions: [ModelOption]
-  /// The selected model id; `nil` is the agent's default.
+  /// Selected model id; `nil` is agent default.
   public var selectedModelId: String?
-  /// The model the agent runs when none is chosen, when the server reports it.
+  /// Base or terminal-reported running model.
   public var baseModel: String?
-  /// The current session names its running model from terminal reports.
+  /// Whether the session names its running model from terminal reports.
   public var usesModelReport = false
-  /// The selected reasoning effort; `nil` is the model's default.
+  /// Selected reasoning effort; `nil` is model default.
   public var selectedEffort: String?
-  /// Terminal observation. An older server supplies only the configured effort.
+  /// Terminal-observed reasoning effort, if reported.
   public var reportedEffort: ReportedValue?
-  /// The configuration is being applied.
+  /// Whether a configuration change is applying.
   public var isApplying: Bool
-  /// Why the model catalog could not load, if it failed.
+  /// Model catalog load error message.
   public var errorMessage: String?
-  /// Picker groups by agent id; empty lists the agents flat under "Agent".
+  /// Picker groups keyed by agent id.
   public var agentGroups: [String: AgentPickerGroup] = [:]
-  /// Smart Routing's toggle in the picker.
+  /// Smart Routing toggle state.
   public var smartRouting = SmartRoutingState.unavailable
-  /// Why the session takes no agent, model, routing or effort change now (a turn is running or
-  /// a request is waiting); `nil` when it takes them.
+  /// Reason configuration changes are temporarily blocked, if any.
   public var busyReason: String?
-
-  /// Whether a choice made now would be sent: no change is in flight and the session is free.
-  public var acceptsChanges: Bool { !isApplying && busyReason == nil }
-
-  /// The web's name for Smart Routing, which the chip shows while it is on.
-  public static let smartRoutingTitle = "Smart Routing"
-
-  /// Smart Routing is on: the router picks the model and effort.
+  var acceptsChanges: Bool { !isApplying && busyReason == nil }
+  static let smartRoutingTitle = "Smart Routing"
+  /// Whether Smart Routing is enabled.
   public var isSmartRoutingOn: Bool { smartRouting == .enabled }
-
-  /// The model the picker checks: none while Smart Routing picks it.
-  public var pickedModelId: String? {
-    if isSmartRoutingOn || (usesModelReport && selectedModelId == nil) { return Self.noSelection }
-    return selectedModelId
+  var pickedModelId: String? {
+    (isSmartRoutingOn || (usesModelReport && selectedModelId == nil))
+      ? Self.noSelection : selectedModelId
   }
-
-  /// The effort the picker checks: none while Smart Routing picks it.
-  public var pickedEffort: String? {
-    if isSmartRoutingOn { return Self.noSelection }
-    return observedSelection
-  }
-
+  var pickedEffort: String? { isSmartRoutingOn ? Self.noSelection : observedSelection }
   private var observedSelection: String? {
     switch reportedEffort {
     case .value(let effort): effort
@@ -413,68 +320,43 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
     case nil: selectedEffort
     }
   }
-
-  /// A picker selection no row has, so no row is checked while the selection is unknown.
   private static let noSelection = "\u{0}smart-routing"
-
-  /// Creates a configuration.
+  /// Creates composer configuration state.
   public init(
     harness: String? = nil, agentName: String? = nil, harnessChoices: [HarnessChoice] = [],
     selectedAgentId: String? = nil, modelOptions: [ModelOption] = [],
     selectedModelId: String? = nil, baseModel: String? = nil, selectedEffort: String? = nil,
     isApplying: Bool = false, errorMessage: String? = nil
   ) {
-    self.harness = harness
-    self.agentName = agentName
-    self.harnessChoices = harnessChoices
-    self.selectedAgentId = selectedAgentId
-    self.modelOptions = modelOptions
-    self.selectedModelId = selectedModelId
-    self.baseModel = baseModel
-    self.selectedEffort = selectedEffort
-    self.isApplying = isApplying
+    (self.harness, self.agentName, self.harnessChoices) = (harness, agentName, harnessChoices)
+    (self.selectedAgentId, self.modelOptions) = (selectedAgentId, modelOptions)
+    (self.selectedModelId, self.baseModel) = (selectedModelId, baseModel)
+    (self.selectedEffort, self.isApplying) = (selectedEffort, isApplying)
     self.errorMessage = errorMessage
   }
-
-  /// The selected agent row.
+  /// Selected agent row.
   public var selectedAgent: HarnessChoice? {
-    guard let selectedAgentId else { return nil }
-    return harnessChoices.first { $0.id == selectedAgentId }
+    selectedAgentId.flatMap { id in harnessChoices.first { $0.id == id } }
   }
-
-  /// The agent's name: the reported name, else the selected row's, else the harness's label.
-  public var agentTitle: String {
+  var agentTitle: String {
     (agentName ?? selectedAgent?.name).map { HarnessAppearance.agentName($0, harness: harness) }
       ?? HarnessAppearance(harness: harness).label
   }
-
-  /// Models the picker offers.
-  public var visibleModels: [ModelOption] { modelOptions.filter { !$0.hidden } }
-
-  /// The selected model row.
+  var visibleModels: [ModelOption] { modelOptions.filter { !$0.hidden } }
+  /// Selected model row.
   public var selectedModel: ModelOption? {
-    guard let selectedModelId else { return nil }
-    return modelOptions.first { $0.id == selectedModelId }
+    selectedModelId.flatMap { id in modelOptions.first { $0.id == id } }
   }
-
-  /// The row the agent marks as its default.
-  public var defaultModel: ModelOption? { modelOptions.first(where: \.isDefault) }
-
-  /// What "Default" resolves to: the default row's name, else the reported base model (by its
-  /// row's name when there is one). `nil` when unknown.
-  public var resolvedDefaultModelName: String? {
+  var defaultModel: ModelOption? { modelOptions.first(where: \.isDefault) }
+  var resolvedDefaultModelName: String? {
     if let defaultModel { return defaultModel.label }
     guard !usesModelReport, let baseModel, !baseModel.isEmpty else { return nil }
     return modelOptions.first { $0.id == baseModel || $0.model == baseModel }?.label ?? baseModel
   }
-
-  /// The default model's menu title: "Default (GPT-5.2 Codex)", or "Agent default".
-  public var defaultModelTitle: String {
+  var defaultModelTitle: String {
     resolvedDefaultModelName.map { "Default (\($0))" } ?? "Agent default"
   }
-
-  /// The model the chip names: the choice, else what the default resolves to.
-  public var modelTitle: String {
+  var modelTitle: String {
     if usesModelReport, let reported = baseModel {
       let label = selectedModel?.label ?? reported
       return isSmartRoutingOn ? "\(label) · \(Self.smartRoutingTitle)" : label
@@ -483,45 +365,28 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
     if usesModelReport { return "Model not reported" }
     return selectedModel?.label ?? selectedModelId ?? resolvedDefaultModelName ?? "Agent default"
   }
-
-  /// The model after the current one in the picker, wrapping (Control-Option-M); `nil` with
-  /// fewer than two models.
-  public var nextModelID: String? {
+  var nextModelID: String? {
     let models = visibleModels
     guard models.count > 1 else { return nil }
-    let current = effectiveModel.flatMap { model in
-      models.firstIndex { $0.id == model.id }
-    }
+    let current = effectiveModel.flatMap { model in models.firstIndex { $0.id == model.id } }
     return models[current.map { ($0 + 1) % models.count } ?? 0].id
   }
-
-  /// The effort after the current one, wrapping (Control-Option-E); `nil` with fewer than two.
-  public var nextEffort: String? {
+  var nextEffort: String? {
     guard efforts.count > 1 else { return nil }
     let current = (observedSelection ?? defaultEffort).flatMap { efforts.firstIndex(of: $0) }
     return efforts[current.map { ($0 + 1) % efforts.count } ?? 0]
   }
-
-  /// The model is the agent's default rather than a choice (the chip dims it).
-  public var isModelInherited: Bool { selectedModelId == nil && !isSmartRoutingOn }
-
-  /// The selected model, else the default one: the row whose efforts apply.
-  public var effectiveModel: ModelOption? {
+  var isModelInherited: Bool { selectedModelId == nil && !isSmartRoutingOn }
+  var effectiveModel: ModelOption? {
     usesModelReport ? selectedModel : (selectedModel ?? defaultModel)
   }
-
-  /// Efforts the selected (or default) model supports.
+  /// Reasoning efforts supported by ``effectiveModel``.
   public var efforts: [String] { effectiveModel?.supportedReasoningEfforts ?? [] }
-
-  /// The effective model's default effort, when reported.
-  public var defaultEffort: String? { effectiveModel?.defaultReasoningEffort }
-
-  /// The default effort's menu title: "Default (Medium)", or "Agent default".
-  public var defaultEffortTitle: String {
+  var defaultEffort: String? { effectiveModel?.defaultReasoningEffort }
+  var defaultEffortTitle: String {
     defaultEffort.map { "Default (\(Self.effortLabel($0)))" } ?? "Agent default"
   }
-
-  /// The effort the chip names, or `nil` when the model has no effort choice.
+  /// Chip label for the active effort, or `nil` when none applies.
   public var effortTitle: String? {
     switch reportedEffort {
     case .value(let effort): return Self.effortLabel(effort)
@@ -529,26 +394,20 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
     case .notReported: return "Effort not reported"
     case nil: break
     }
-    if isSmartRoutingOn { return nil }
-    let effort = selectedEffort ?? (efforts.isEmpty ? nil : defaultEffort)
-    guard let effort else { return nil }
+    guard !isSmartRoutingOn, let effort = selectedEffort ?? (efforts.isEmpty ? nil : defaultEffort)
+    else { return nil }
     let label = Self.effortLabel(effort)
     return usesModelReport ? "\(label) (configured)" : label
   }
-
-  /// `Agent · Model · Effort`, for the chip's help and accessibility.
+  /// Combined `Agent · Model · Effort` tooltip and accessibility title.
   public var title: String {
     [agentTitle, modelTitle, effortTitle].compactMap(\.self).joined(separator: " \u{00B7} ")
   }
-
-  /// Whether `model` (`nil`: the default) can be chosen for the selected agent.
+  /// Whether `model` (`nil` for default) is selectable.
   public func canSelect(model: String?) -> Bool {
-    guard let model else { return true }
-    return visibleModels.contains { $0.id == model }
+    model.map { id in visibleModels.contains { $0.id == id } } ?? true
   }
-
-  /// The effort to keep after choosing `model`: the current one when the new model supports it
-  /// (or reports no efforts), else the default.
+  /// Current effort kept after switching to `model`, or `nil` to reset to default.
   public func effortKept(selecting model: String?) -> String? {
     guard let selectedEffort else { return nil }
     let row = model.flatMap { id in modelOptions.first { $0.id == id } } ?? defaultModel
@@ -557,8 +416,7 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
     }
     return supported.contains(selectedEffort) ? selectedEffort : nil
   }
-
-  /// This configuration with choices the selected agent does not offer reset to the defaults.
+  /// Copy with unsupported model or effort choices reset to defaults.
   public var validated: Self {
     var copy = self
     if !canSelect(model: selectedModelId) { copy.selectedModelId = nil }
@@ -567,8 +425,7 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
     }
     return copy
   }
-
-  /// The web's effort labels: "Low", "Medium", "High", "xHigh", "Max".
+  /// Formatted effort label (e.g. `"Low"`, `"xHigh"`).
   public static func effortLabel(_ effort: String) -> String {
     switch effort.lowercased() {
     case "xhigh", "x-high", "extra_high": "xHigh"
@@ -576,17 +433,12 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
     }
   }
 }
-
-/// What a send does now: the composer says it before the user presses Send.
+/// Immediate action performed when the user submits the composer.
 nonisolated public enum ComposerSendIntent: Hashable, Sendable {
-  /// Sends (nothing is running).
   case send
-  /// Sends now into the running turn.
   case steer
-  /// Waits in the queue and sends after the running turn.
   case queue
-
-  /// What happens, for the label next to Send; `nil` when it simply sends.
+  /// Helper label next to Send, or `nil` for a normal send.
   public var label: String? {
     switch self {
     case .send: nil
@@ -594,10 +446,7 @@ nonisolated public enum ComposerSendIntent: Hashable, Sendable {
     case .queue: "Queued \u{00B7} after this turn"
     }
   }
-
-  /// What a send does in this state. Queued messages keep their order, so a send joins the
-  /// queue while it has items. While a turn runs, a harness that takes mid-turn input steers
-  /// (Omnigent's default); otherwise the message is queued.
+  /// Resolves the send intent from running, steering, and queue capabilities.
   public static func resolve(
     isRunning: Bool, canSteer: Bool, hasQueue: Bool, canQueue: Bool, prefersSteer: Bool = true
   ) -> Self {
@@ -606,8 +455,7 @@ nonisolated public enum ComposerSendIntent: Hashable, Sendable {
     guard isRunning else { return .send }
     return canSteer && prefersSteer ? .steer : .queue
   }
-
-  /// The other choice while a turn runs (the Send button's menu and Option-Return), if any.
+  /// Alternate mid-turn intent offered by Option-Return and the Send menu.
   public func alternative(canSteer: Bool, canQueue: Bool) -> Self? {
     switch self {
     case .send: nil
@@ -618,35 +466,27 @@ nonisolated public enum ComposerSendIntent: Hashable, Sendable {
 }
 
 // MARK: - ComposerAttachmentInput
-
-/// Something the user added to the composer. The host reads, checks and stages it with the core's
-/// attachment policy; the composer only collects it.
+/// User-supplied attachment input staged by the host.
 nonisolated public enum ComposerAttachmentInput: Hashable, Sendable {
-  /// A file URL from the importer, a drop or a paste. Importer URLs are security scoped: the host
-  /// must call `startAccessingSecurityScopedResource()` while it reads the file.
   case file(url: URL)
-  /// Raw bytes from the photo picker or a pasted image.
   case data(Data, suggestedName: String, contentType: UTType)
-
-  /// The name shown if reading the file fails.
+  /// Display filename used if reading fails.
   public var suggestedName: String {
     switch self {
     case .file(let url): url.lastPathComponent
     case .data(_, let name, _): name
     }
   }
-
-  /// The bytes and name passed to the host's attachment policy.
+  /// Read file payload passed to the attachment policy.
   public struct Contents {
     /// Original filename.
     public let name: String
-    /// MIME type reported by the system, when known.
+    /// MIME type, when known.
     public let mediaType: String?
-    /// The bytes to attach.
+    /// Raw bytes to attach.
     public let data: Data
   }
-
-  /// Reads a picked or pasted file under its security scope, or returns the supplied bytes.
+  /// Reads the file under security scope or returns the in-memory bytes.
   public func contents() throws -> Contents {
     switch self {
     case .file(let url):
@@ -663,94 +503,66 @@ nonisolated public enum ComposerAttachmentInput: Hashable, Sendable {
 }
 
 // MARK: - ComposerHosts
-
-/// One host in the Host chip's menu.
+/// One host entry in the Host chip menu.
 nonisolated public struct ComposerHost: Hashable, Sendable, Identifiable {
-  /// Where it runs.
+  /// Whether the host is a cloud sandbox or user machine.
   public enum Kind: Hashable, Sendable {
-    /// A managed cloud sandbox.
     case cloud
-    /// One of the user's machines.
     case machine
   }
-
   /// Host id.
   public var id: String
   /// Display name.
   public var name: String
-  /// Cloud or machine.
+  /// Cloud or machine kind.
   public var kind: Kind
-  /// Online.
+  /// Online reachability flag.
   public var isOnline: Bool
-
-  /// Creates a host.
+  /// Creates a composer host entry.
   public init(id: String, name: String, kind: Kind, isOnline: Bool) {
-    self.id = id
-    self.name = name
-    self.kind = kind
-    self.isOnline = isOnline
+    (self.id, self.name, self.kind, self.isOnline) = (id, name, kind, isOnline)
   }
 }
-
-/// The Host chip: the hosts offered and the selected one.
+/// State for the Host chip and menu.
 nonisolated public struct ComposerHosts: Hashable, Sendable {
-  /// Hosts, in any order; the menu groups them into Cloud, My machines and Offline hosts.
+  /// Offered hosts.
   public var hosts: [ComposerHost]
-  /// The selected host id.
+  /// Selected host id.
   public var selectedID: String?
-  /// The host can only change on a new session.
+  /// Whether host selection is locked after session creation.
   public var isLocked: Bool
-
-  /// Creates the chip state.
+  /// Creates host chip state.
   public init(hosts: [ComposerHost], selectedID: String?, isLocked: Bool = false) {
-    self.hosts = hosts
-    self.selectedID = selectedID
-    self.isLocked = isLocked
+    (self.hosts, self.selectedID, self.isLocked) = (hosts, selectedID, isLocked)
   }
-
-  /// The selected host.
+  /// Currently selected host.
   public var selected: ComposerHost? { hosts.first { $0.id == selectedID } }
 }
 
 // MARK: - ComposerHistory
-
-/// What the composer's Up and Down arrows and ⌘Return reach beyond the draft. Read on the key
-/// press, never while rendering.
+/// Callbacks for Up/Down prompt recall and queued-message shortcuts.
 public struct ComposerHistoryActions {
-  /// The user's earlier prompts in this session, oldest first.
+  /// Earlier user prompts in this session, oldest first.
   public var prompts: (@MainActor () -> [String])?
-  /// Takes the newest queued message out of the queue to edit it; `nil` when none is queued.
+  /// Pop the newest queued message for editing.
   public var takeLastQueued: (@MainActor () -> String?)?
-  /// Sends every queued message now, oldest first, steering the running turn.
+  /// Send all queued messages now, steering the running turn.
   public var sendAllQueued: (@MainActor () -> Void)?
-
-  /// Creates the actions.
+  /// Creates composer history actions.
   public init(
     prompts: (@MainActor () -> [String])? = nil,
     takeLastQueued: (@MainActor () -> String?)? = nil,
     sendAllQueued: (@MainActor () -> Void)? = nil
   ) {
-    self.prompts = prompts
-    self.takeLastQueued = takeLastQueued
+    (self.prompts, self.takeLastQueued) = (prompts, takeLastQueued)
     self.sendAllQueued = sendAllQueued
   }
 }
-
-/// Up and Down through earlier prompts, as a shell does: Up from an empty field shows the
-/// newest, each Up an older one, Down a newer one and finally the text the field had. Typing
-/// ends browsing.
 struct PromptRecall: Equatable {
-  /// How far back the shown prompt is (0 is the newest); `nil` while not browsing.
   private(set) var offset: Int?
-  /// The field's text before browsing.
   private var stash = ""
-  /// The prompt last put in the field.
   private var shown: String?
-
-  /// Whether the field shows a recalled prompt the user has not edited.
   func isBrowsing(_ draft: String) -> Bool { offset != nil && draft == shown }
-
-  /// The next older prompt, or `nil` when there is none or the field holds other text.
   mutating func older(draft: String, prompts: [String]) -> String? {
     if !isBrowsing(draft) { self = Self() }
     guard offset != nil || draft.isEmpty else { return nil }
@@ -761,8 +573,6 @@ struct PromptRecall: Equatable {
     shown = prompts[prompts.count - 1 - next]
     return shown
   }
-
-  /// The next newer prompt, then the text the field had; `nil` while not browsing.
   mutating func newer(draft: String, prompts: [String]) -> String? {
     guard isBrowsing(draft), let offset else {
       self = Self()

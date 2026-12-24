@@ -1,20 +1,21 @@
 public import Foundation
 public import OmnigentCoreFFI
 
-/// One saved workflow in the Workflows list (web `WorkflowRow`), backed directly by ``SavedWorkflow``.
+/// One saved workflow row in the Workflows list, backed by ``SavedWorkflow``.
 @dynamicMemberLookup
-nonisolated public struct WorkflowRowState: Hashable, Sendable, Identifiable {
-  /// The saved workflow record from the core.
+nonisolated public struct WorkflowRowState: Hashable, Sendable, Identifiable, CoreRecordWrapping {
+  /// Saved workflow record from the core.
   public var workflow: SavedWorkflow
-  /// A write for it is in flight.
+  /// Whether a write is in flight for this workflow.
   public var isBusy: Bool
-
-  /// Id.
+  /// Core key path for dynamic member lookup.
+  public static var coreKeyPath: WritableKeyPath<Self, SavedWorkflow> { \.workflow }
+  /// Workflow id.
   public var id: String {
     get { workflow.id }
     set { workflow.id = newValue }
   }
-  /// Whose it is, when someone shared it with the caller: they may run and clone it only.
+  /// Owner display name when shared with the caller.
   public var sharedBy: String? {
     get { workflow.sharedWithMe ? (workflow.ownerDisplayName ?? "someone else") : nil }
     set {
@@ -22,181 +23,129 @@ nonisolated public struct WorkflowRowState: Hashable, Sendable, Identifiable {
       workflow.ownerDisplayName = newValue
     }
   }
-
-  /// The caller only reads it.
+  /// Whether the caller has read-only access.
   public var isReadOnly: Bool { workflow.sharedWithMe }
-
-  /// Forwards mutable core workflow properties.
-  public subscript<Value>(dynamicMember keyPath: WritableKeyPath<SavedWorkflow, Value>) -> Value {
-    get { workflow[keyPath: keyPath] }
-    set { workflow[keyPath: keyPath] = newValue }
-  }
-
-  /// Forwards read-only core workflow properties.
-  public subscript<Value>(dynamicMember keyPath: KeyPath<SavedWorkflow, Value>) -> Value {
-    workflow[keyPath: keyPath]
-  }
-
   /// Creates a row from a core workflow record.
   public init(_ workflow: SavedWorkflow, isBusy: Bool = false) {
-    self.workflow = workflow
-    self.isBusy = isBusy
+    (self.workflow, self.isBusy) = (workflow, isBusy)
   }
 }
-
-/// One of the page's lists: the caller's workflows, or those shared with them.
-nonisolated public struct WorkflowListState: Hashable, Sendable {
-  /// The rows matching the search, in the server's order.
-  public var rows: [WorkflowRowState] = []
-  /// The list has any workflow at all, whatever the search.
-  public var hasAny = false
-  /// The first page is being read.
-  public var isLoading = false
-  /// Why the list could not be read.
-  public var loadError: String?
-  /// More pages remain.
-  public var hasMore = false
-  /// A further page is being read.
-  public var isLoadingMore = false
-
-  /// Creates a list.
-  public init() {}
-}
-
-/// The Workflows page (the web's `/workflows`).
+/// Paginated workflow list (owned or shared).
+public typealias WorkflowListState = PagedListViewState<WorkflowRowState>
+/// Workflows page view state.
 nonisolated public struct WorkflowsViewState: Hashable, Sendable {
-  /// The caller's workflows.
+  /// Caller's own workflows.
   public var yours: WorkflowListState
-  /// The workflows shared with the caller; `nil` where the server doesn't share them.
+  /// Workflows shared with the caller; `nil` when sharing is unsupported.
   public var shared: WorkflowListState?
-  /// Why the last action failed, until dismissed.
+  /// Last action failure message.
   public var actionError: String?
-  /// A clone is in flight, so Clone waits.
+  /// Whether a clone is in flight.
   public var isCloning = false
-  /// The server runs automations, so rows offer Create automation.
+  /// Whether the server supports automations.
   public var offersAutomations = false
-  /// The Delete confirmation to show, if any.
+  /// Pending Delete confirmation state.
   public var deletePrompt: WorkflowDeletePrompt?
-
-  /// Whether the caller has any workflow, theirs or shared, whatever the search.
-  public var hasAnyWorkflow: Bool { yours.hasAny || shared?.hasAny == true }
-
-  /// Creates the state.
+  var hasAnyWorkflow: Bool { yours.hasAny || shared?.hasAny == true }
+  /// Creates Workflows page state.
   public init(yours: WorkflowListState, shared: WorkflowListState? = nil) {
-    self.yours = yours
-    self.shared = shared
+    (self.yours, self.shared) = (yours, shared)
   }
 }
-
-/// What New workflow asks: a name, and what the workflow should do.
+/// Draft fields for creating a new workflow.
 nonisolated public struct NewWorkflowDraft: Hashable, Sendable {
-  /// The name as typed.
+  /// Workflow name as typed.
   public var name = ""
-  /// What it should do, as typed.
+  /// Workflow description as typed.
   public var description = ""
-
-  /// An empty draft.
+  /// Creates an empty draft.
   public init() {}
 }
-
-/// The workflow a Delete confirmation is about, and what the check of its automations found.
+/// Delete confirmation state for a workflow and its dependent automations check.
 nonisolated public enum WorkflowDeletePrompt: Hashable, Sendable, Identifiable {
-  /// The automations that run it are being checked; Delete waits.
   case checking(id: String, name: String)
-  /// The check failed; Delete waits for a retry.
   case checkFailed(id: String, name: String)
-  /// Ready: the names of the automations that run it, which can't load it once it is gone.
   case ready(id: String, name: String, automations: [String])
-
-  /// The workflow's id.
+  /// Target workflow id.
   public var id: String {
     switch self {
     case .checking(let id, _), .checkFailed(let id, _), .ready(let id, _, _): id
     }
   }
-
-  /// The workflow's name.
+  /// Target workflow name.
   public var name: String {
     switch self {
     case .checking(_, let name), .checkFailed(_, let name), .ready(_, let name, _): name
     }
   }
-
-  /// The confirmation's message (web `DeleteWorkflowDialog`).
+  /// Confirmation dialog body text.
   public var message: String {
     var text = "\u{201C}\(name)\u{201D} will be deleted. This cannot be undone."
     if case .ready(_, _, let automations) = self, !automations.isEmpty {
-      let quoted = automations.map { "\u{201C}\($0)\u{201D}" }
-      let names = TaskTimes.names(quoted)
+      let names = TaskTimes.names(automations.map { "\u{201C}\($0)\u{201D}" })
       let which = automations.count == 1 ? "the automation" : "these automations"
       text +=
         "\n\nFuture runs of \(names) won\u{2019}t be able to load this workflow. Edit or delete \(which) first."
     }
     return text
   }
-
-  /// The warning's title when automations run it.
-  public var automationsTitle: String? {
+  var automationsTitle: String? {
     guard case .ready(_, _, let automations) = self, !automations.isEmpty else { return nil }
     return automations.count == 1
       ? "This workflow is used by an automation"
       : "This workflow is used by \(automations.count) automations"
   }
 }
-
-/// What the Workflows page can do. Missing actions hide their controls.
+/// Actions for the Workflows page; `nil` hides the corresponding control.
 public struct WorkflowsActions {
-  /// Narrow both lists to a search.
+  /// Filter both lists by search query.
   public var search: (@MainActor (String) -> Void)?
-  /// Saves a New workflow draft and opens it; resolves to why it failed, `nil` once saved.
+  /// Create a workflow draft, returning an error message or `nil`.
   public var create: (@MainActor (NewWorkflowDraft) async -> String?)?
-  /// Whether a name is one of the caller's workflows already.
+  /// Whether `name` collides with an existing owned workflow.
   public var nameTaken: (@MainActor (String) -> Bool)?
-  /// Opens a workflow's page.
+  /// Open a workflow's detail page.
   public var open: (@MainActor (String) -> Void)?
-  /// Starts a run of a workflow.
+  /// Start a run of a workflow.
   public var run: (@MainActor (String) -> Void)?
-  /// Opens New automation with the workflow chosen.
+  /// Open New automation with the workflow preselected.
   public var createAutomation: (@MainActor (String) -> Void)?
-  /// Copies a workflow's plan into a new one.
+  /// Clone a workflow into a new one.
   public var clone: (@MainActor (String) -> Void)?
-  /// Asks to delete a workflow; the page then shows ``WorkflowsViewState/deletePrompt``.
+  /// Begin delete confirmation for a workflow.
   public var delete: (@MainActor (String) -> Void)?
-  /// Deletes the workflow of the confirmation.
+  /// Confirm deletion of a workflow.
   public var confirmDelete: (@MainActor (String) -> Void)?
-  /// Checks the confirmation's automations again.
+  /// Retry checking dependent automations.
   public var retryDeleteCheck: (@MainActor () -> Void)?
-  /// Closes the confirmation.
+  /// Dismiss delete confirmation.
   public var cancelDelete: (@MainActor () -> Void)?
-  /// Reads the caller's list again.
+  /// Retry loading owned workflows.
   public var retry: (@MainActor () -> Void)?
-  /// Reads the next page of the caller's list.
+  /// Load next page of owned workflows.
   public var loadMore: (@MainActor () -> Void)?
-  /// Reads the shared list again.
+  /// Retry loading shared workflows.
   public var retryShared: (@MainActor () -> Void)?
-  /// Reads the next page of the shared list.
+  /// Load next page of shared workflows.
   public var loadMoreShared: (@MainActor () -> Void)?
-  /// Clears ``WorkflowsViewState/actionError``.
+  /// Dismiss ``WorkflowsViewState/actionError``.
   public var dismissError: (@MainActor () -> Void)?
-
-  /// No actions.
+  /// Creates empty actions.
   public init() {}
 }
 
 // MARK: - WorkflowDetailState
-
-/// One step of a workflow, or of a run, backed directly by ``PlanStep``, ``StepNode`` and ``RunStep``.
+/// One step of a workflow or run, backed by ``PlanStep``, ``StepNode``, and ``RunStep``.
 nonisolated public struct WorkflowStepState: Hashable, Sendable, Identifiable {
-  /// The planned step from the core.
+  /// Planned step from the core.
   public var step: PlanStep
-  /// Its layout position from ``layoutWorkflowSteps(steps:)``.
+  /// Layout node from ``layoutWorkflowSteps(steps:)``.
   public var node: StepNode
-  /// Its run-time state and menu action; `nil` for the workflow definition itself.
+  /// Run-time state and menu action; `nil` for workflow definitions.
   public var runStep: RunStep?
-  /// The description as one plain line, for its box.
+  /// Plain-text preview of the step goal.
   public var goalPreview: String?
-
-  /// The step's id.
+  /// Step id.
   public var id: String {
     get { step.id }
     set {
@@ -204,39 +153,18 @@ nonisolated public struct WorkflowStepState: Hashable, Sendable, Identifiable {
       node.id = newValue
     }
   }
-  /// Its place in the workflow, from 1.
-  public var number: Int {
-    get { Int(node.number) }
-    set { node.number = UInt32(clamping: newValue) }
-  }
-  /// One line.
-  public var name: String {
-    get { step.name }
-    set { step.name = newValue }
-  }
-  /// Its description in Markdown.
+  /// 1-based step number.
+  public var number: Int { Int(node.number) }
+  /// Step title.
+  public var name: String { step.name }
+  /// Markdown step description.
   public var goal: String? {
     get { step.goal }
     set { step.goal = newValue }
   }
-  /// Where it stands in a run; `nil` for the workflow itself.
-  public var state: StepState? {
-    get { runStep?.state }
-    set {
-      if let newValue {
-        if runStep == nil {
-          runStep = RunStep(
-            id: step.id, number: node.number, name: step.name, state: newValue, goal: step.goal,
-            action: nil, actionTitle: nil)
-        } else {
-          runStep?.state = newValue
-        }
-      } else {
-        runStep = nil
-      }
-    }
-  }
-  /// What its menu offers in a run.
+  /// Step run-time state.
+  public var state: StepState? { runStep?.state }
+  /// Step run-time menu action.
   public var action: TaskMenuItem? {
     get {
       guard let action = runStep?.action, let title = runStep?.actionTitle else { return nil }
@@ -244,364 +172,303 @@ nonisolated public struct WorkflowStepState: Hashable, Sendable, Identifiable {
     }
     set {
       if let newValue {
-        if runStep == nil {
-          runStep = RunStep(
-            id: step.id, number: node.number, name: step.name, state: .waiting, goal: step.goal,
-            action: newValue.kind, actionTitle: newValue.title)
-        } else {
-          runStep?.action = newValue.kind
-          runStep?.actionTitle = newValue.title
-        }
+        var current = ensureRunStep()
+        current.action = newValue.kind
+        current.actionTitle = newValue.title
+        runStep = current
       } else {
         runStep?.action = nil
         runStep?.actionTitle = nil
       }
     }
   }
-  /// Its row, from 0, in the core's layout.
-  public var row: Int {
-    get { Int(node.row) }
-    set { node.row = UInt32(clamping: newValue) }
-  }
-  /// Its left edge in half columns, so each row centers under the widest.
-  public var halfColumn: Int {
-    get { Int(node.halfColumn) }
-    set { node.halfColumn = UInt32(clamping: newValue) }
-  }
-
+  /// 0-based layout row.
+  public var row: Int { Int(node.row) }
+  var halfColumn: Int { Int(node.halfColumn) }
   /// Creates a step from core layout and optional run state.
   public init(step: PlanStep, node: StepNode, runStep: RunStep? = nil) {
-    self.step = step
-    self.node = node
-    self.runStep = runStep
+    (self.step, self.node, self.runStep) = (step, node, runStep)
     self.goalPreview = step.goal.map { markdownPreviewText(markdown: $0) }
   }
-}
-
-/// A workflow's steps as a graph, backed directly by ``StepsLayout``.
-nonisolated public struct WorkflowGraphState: Hashable, Sendable {
-  /// One arrow.
-  public typealias Edge = StepEdge
-
-  /// The steps, in the workflow's order.
-  public var steps: [WorkflowStepState]
-  /// The core's graph layout (edges, rows, columns).
-  public var layout: StepsLayout
-
-  /// The dependencies no other path already implies.
-  public var edges: [StepEdge] {
-    get { layout.edges }
-    set { layout.edges = newValue }
+  @discardableResult
+  private mutating func ensureRunStep() -> RunStep {
+    if let runStep { return runStep }
+    let created = RunStep(
+      id: step.id, number: node.number, name: step.name, state: .waiting, goal: step.goal,
+      action: nil, actionTitle: nil)
+    runStep = created
+    return created
   }
-  /// How many rows.
+}
+/// Workflow step graph backed by ``StepsLayout``.
+nonisolated public struct WorkflowGraphState: Hashable, Sendable {
+  /// Directed dependency edge.
+  public typealias Edge = StepEdge
+  /// Ordered workflow steps.
+  public var steps: [WorkflowStepState]
+  /// Core graph layout.
+  public var layout: StepsLayout
+  /// Transitive-reduced dependency edges.
+  public var edges: [StepEdge] { layout.edges }
+  /// Row count.
   public var rows: Int {
     get { Int(layout.rows) }
     set { layout.rows = UInt32(clamping: newValue) }
   }
-  /// How many columns the widest row has.
-  public var columns: Int {
-    get { Int(layout.columns) }
-    set { layout.columns = UInt32(clamping: newValue) }
-  }
-
-  /// Lays out `planSteps` with ``layoutWorkflowSteps(steps:)`` and attaches any `runSteps`.
+  /// Maximum column count.
+  public var columns: Int { Int(layout.columns) }
+  /// Lays out `planSteps` and attaches optional `runSteps`.
   public init(steps planSteps: [PlanStep], runSteps: [RunStep] = []) {
     let layout = layoutWorkflowSteps(steps: planSteps)
-    let byID = Dictionary(planSteps.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-    let running = Dictionary(runSteps.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    let (byID, running) = (planSteps.keyed(by: \.id), runSteps.keyed(by: \.id))
     self.steps = layout.nodes.compactMap { node in
-      guard let step = byID[node.id] else { return nil }
-      return WorkflowStepState(step: step, node: node, runStep: running[step.id])
+      byID[node.id].map { WorkflowStepState(step: $0, node: node, runStep: running[$0.id]) }
     }
     self.layout = layout
   }
 }
-
-/// What a plan's run button shows.
+/// Plan run control state.
 public typealias WorkflowRunControl = PlanRunControl
-
-/// One run of a workflow: a session that ran it (web `WorkflowRunRow`).
+/// Starter session reference for a workflow run.
+public typealias WorkflowRunStarterState = OmnigentCoreFFI.RunStarter
+nonisolated extension RunStarter {
+  /// Starter session id.
+  public var sessionID: String { sessionId }
+  /// Creates a starter using UI property names.
+  public init(sessionID: String, title: String) { self.init(sessionId: sessionID, title: title) }
+}
+/// One run row of a workflow.
 nonisolated public struct WorkflowRunRowState: Hashable, Sendable, Identifiable {
-  /// The run's id.
+  /// Run id.
   public var id: String
-  /// Its session.
+  /// Session id.
   public var sessionID: String
-  /// The session's title, or "Untitled session".
+  /// Session title or `"Untitled session"`.
   public var title: String
-  /// When it started.
+  /// Run start timestamp.
   public var startedAt: Date
-  /// Its glyph's state.
+  /// Glyph state.
   public var glyph: StepState
-  /// Its one line: "2 of 5 done", "Waiting for you".
+  /// Single-line run status summary.
   public var stateLabel: String
-  /// It waits for the user, which the line shows in the attention color.
+  /// Whether the run waits for user attention.
   public var isWaiting = false
-  /// Its session is archived.
+  /// Whether the run's session is archived.
   public var isArchived = false
-  /// The session that started it, when another did: its id and title.
+  /// Parent session that launched this run, if any.
   public var startedBy: WorkflowRunStarterState?
-  /// Its stop, continue or "Stopping…" control.
+  /// Stop, continue, or stopping control.
   public var control: WorkflowRunControl?
-  /// A Stop or Continue is in flight.
+  /// Whether a Stop or Continue action is in flight.
   public var isActing = false
-  /// Its steps and where each stands.
+  /// Step states for this run.
   public var steps: [WorkflowStepState] = []
-  /// Its graph, for View on the graph.
+  /// Graph layout for this run.
   public var graph: WorkflowGraphState?
-  /// The workflow a run below another follows, which its row opens; `nil` otherwise.
+  /// Linked workflow id for descendant runs.
   public var workflowLinkID: String?
-  /// "Ran 3 workflows" and the runs below it; `nil` without any.
+  /// Descendant workflow runs started below this run.
   public var descendants: WorkflowDescendantsState?
-
-  /// Creates a row.
+  /// Creates a workflow run row.
   public init(
     id: String, sessionID: String, title: String, startedAt: Date, glyph: StepState,
     stateLabel: String
   ) {
-    self.id = id
-    self.sessionID = sessionID
-    self.title = title
-    self.startedAt = startedAt
-    self.glyph = glyph
-    self.stateLabel = stateLabel
+    (self.id, self.sessionID, self.title, self.startedAt) = (id, sessionID, title, startedAt)
+    (self.glyph, self.stateLabel) = (glyph, stateLabel)
   }
 }
-
-/// The session that started a run ("Started by …").
-nonisolated public struct WorkflowRunStarterState: Hashable, Sendable {
-  /// Its id.
-  public var sessionID: String
-  /// Its title, or "Untitled session".
-  public var title: String
-
-  /// Creates a starter.
-  public init(sessionID: String, title: String) {
-    self.sessionID = sessionID
-    self.title = title
-  }
-}
-
-/// "Ran N workflows": the workflow runs below a run, each right after the run that started it.
+/// Descendant workflow runs listed under a parent run.
 nonisolated public struct WorkflowDescendantsState: Hashable, Sendable {
-  /// "Ran 3 workflows".
+  /// Section header label (e.g. `"Ran 3 workflows"`).
   public var label: String
-  /// One of them works or waits, so the list starts open.
+  /// Whether the section starts expanded.
   public var startsOpen: Bool
-  /// The rows read so far.
+  /// Loaded descendant run rows.
   public var rows: [WorkflowRunRowState]
-  /// More can be read.
+  /// Whether more descendant runs can be loaded.
   public var hasMore = false
-  /// A further page is being read.
+  /// Whether another page is loading.
   public var isLoadingMore = false
-
-  /// Creates the list.
+  /// Creates descendant runs state.
   public init(label: String, startsOpen: Bool, rows: [WorkflowRunRowState]) {
-    self.label = label
-    self.startsOpen = startsOpen
-    self.rows = rows
+    (self.label, self.startsOpen, self.rows) = (label, startsOpen, rows)
   }
 }
-
-/// An automation that runs the workflow (web `WorkflowAutomations`).
+/// Automation row linked to a workflow.
 nonisolated public struct WorkflowAutomationRowState: Hashable, Sendable, Identifiable {
-  /// The automation's id.
+  /// Automation id.
   public var id: String
-  /// Its name.
+  /// Automation name.
   public var name: String
-  /// It is paused.
+  /// Whether the automation is paused.
   public var isPaused: Bool
-  /// "Weekdays at 8:00 AM · Next run in 3 hours", or that a trigger runs when items match.
+  /// Schedule or trigger summary line.
   public var schedule: String
-  /// "Last run 2 hours ago", or that it failed; `nil` before any run.
+  /// Last run summary line.
   public var lastRun: String?
-  /// The last run failed.
+  /// Whether the last run failed.
   public var lastRunFailed = false
-
-  /// Creates a row.
+  /// Creates a workflow automation row.
   public init(id: String, name: String, isPaused: Bool, schedule: String) {
-    self.id = id
-    self.name = name
-    self.isPaused = isPaused
-    self.schedule = schedule
+    (self.id, self.name, self.isPaused, self.schedule) = (id, name, isPaused, schedule)
   }
 }
-
-/// A section that loads: its rows, or why it could not.
+/// Loading wrapper for a workflow detail section.
 nonisolated public enum WorkflowSectionLoad<Row: Hashable & Sendable>: Hashable, Sendable {
-  /// Being read.
   case loading
-  /// Read.
   case loaded([Row])
-  /// Could not be read.
   case failed(String)
 }
-
-/// How Share shows on a workflow's page.
+/// Share button presentation on a workflow detail page.
 nonisolated public enum WorkflowShareButton: Hashable, Sendable {
-  /// Offered.
   case enabled
-  /// Shown disabled, with why.
   case disabled(String)
 }
-
-/// A workflow's page (the web's `/workflows/:id`).
+/// Workflow detail page view state.
 nonisolated public struct WorkflowDetailState: Hashable, Sendable {
-  /// Id.
+  /// Workflow id.
   public var id: String
-  /// Name.
+  /// Workflow name.
   public var name: String
-  /// The description as saved.
+  /// Saved description.
   public var description: String
-  /// It has no saved plan.
+  /// Whether this workflow has no saved plan yet.
   public var isDraft = false
-  /// Whose it is, when shared with the caller, who may run and clone it only.
+  /// Owner name when shared with the caller.
   public var sharedBy: String?
-  /// Run and Create automation are allowed: a saved plan with no unsaved proposal.
+  /// Whether Run and Create automation are allowed.
   public var canRun = false
-  /// Share on this page; `nil` hides it.
+  /// Share button state; `nil` hides Share.
   public var share: WorkflowShareButton?
-  /// A clone is in flight.
+  /// Whether a clone is in flight.
   public var isCloning = false
-  /// The server runs automations: Create automation and the Automations section show.
+  /// Whether the server supports automations.
   public var offersAutomations = false
-  /// A newer proposal's different description, which Save plan may apply.
+  /// Proposed updated description from the planner.
   public var proposedDescription: String?
-  /// The proposed description is chosen over the current one.
+  /// Whether the proposed description is selected.
   public var usesProposedDescription = false
-  /// The steps shown: the proposal's, else the saved plan's.
+  /// Displayed step graph (proposal or saved plan).
   public var graph: WorkflowGraphState?
-  /// The proposal differs from the saved plan.
+  /// Whether the proposal differs from the saved plan.
   public var hasUnsavedPlan = false
-  /// Save plan is in flight.
+  /// Whether saving the plan is in flight.
   public var isSavingPlan = false
-  /// Why the last Save plan failed.
+  /// Last plan save failure message.
   public var planError: String?
-  /// Why the planning chat's proposal could not be read.
+  /// Error loading the planning chat's proposal.
   public var proposalError: String?
-  /// The automations that run it; `nil` hides the section.
+  /// Automations running this workflow; `nil` hides the section.
   public var automations: WorkflowSectionLoad<WorkflowAutomationRowState>?
-  /// Its runs, newest first; `nil` hides the section, as for a draft.
+  /// Runs of this workflow, newest first; `nil` hides the section.
   public var runs: WorkflowSectionLoad<WorkflowRunRowState>?
-  /// More runs can be read.
+  /// Whether more runs can be loaded.
   public var hasMoreRuns = false
-  /// A further page of runs is being read.
+  /// Whether more runs are loading.
   public var isLoadingMoreRuns = false
-  /// The planning chat beside the page: it has a session to show.
+  /// Whether a planning session exists.
   public var hasPlanningSession = false
-  /// Why the last action failed, until dismissed.
+  /// Last action failure message.
   public var actionError: String?
-
-  /// The caller only reads it.
+  /// Whether the caller has read-only access.
   public var isReadOnly: Bool { sharedBy != nil }
-
-  /// Creates the state.
+  /// Creates workflow detail state.
   public init(id: String, name: String, description: String) {
-    self.id = id
-    self.name = name
-    self.description = description
+    (self.id, self.name, self.description) = (id, name, description)
   }
 }
-
-/// What a workflow's page can do. Missing actions hide their controls.
+/// Actions for a workflow detail page; `nil` hides the corresponding control.
 public struct WorkflowDetailActions {
-  /// Back to the Workflows page.
+  /// Return to the Workflows list.
   public var back: (@MainActor () -> Void)?
-  /// Starts a run.
+  /// Start a run.
   public var run: (@MainActor () -> Void)?
-  /// Opens New automation with this workflow.
+  /// Open New automation with this workflow.
   public var createAutomation: (@MainActor () -> Void)?
-  /// Copies its plan into a new workflow.
+  /// Clone this workflow.
   public var clone: (@MainActor () -> Void)?
-  /// Deletes it, after the page confirms.
+  /// Delete this workflow.
   public var delete: (@MainActor () -> Void)?
-  /// Opens the share sheet.
+  /// Open the share sheet.
   public var share: (@MainActor () -> Void)?
-  /// Opens, or brings forward, the planning chat.
+  /// Open or focus the planning chat.
   public var editPlan: (@MainActor () -> Void)?
-  /// Closes the planning chat.
+  /// Close the planning chat.
   public var closePlanner: (@MainActor () -> Void)?
-  /// Applies the proposal.
+  /// Apply the proposed plan.
   public var savePlan: (@MainActor () -> Void)?
-  /// Chooses the proposed description (`true`) or the current one.
+  /// Choose proposed (`true`) or current (`false`) description.
   public var chooseProposedDescription: (@MainActor (Bool) -> Void)?
-  /// Saves an edited description; resolves to why it failed, `nil` once handled.
+  /// Save an edited description, returning an error or `nil`.
   public var saveDescription: (@MainActor (String) async -> String?)?
-  /// Reads the planning chat's proposal again.
+  /// Retry reading the planning chat's proposal.
   public var retryProposal: (@MainActor () -> Void)?
-  /// Opens a session.
+  /// Open a session by id.
   public var openSession: (@MainActor (String) -> Void)?
-  /// Opens a session's Tasks tab at a step.
+  /// Open a session's Tasks tab at a step.
   public var openTask: (@MainActor (String, String) -> Void)?
-  /// Opens an automation's page.
+  /// Open an automation's detail page.
   public var openAutomation: (@MainActor (String) -> Void)?
-  /// Opens another workflow's page.
+  /// Open another workflow's detail page.
   public var openWorkflow: (@MainActor (String) -> Void)?
-  /// Stops or continues a run, by its id.
+  /// Stop or continue a run by id.
   public var runControl: (@MainActor (String, WorkflowRunControl) -> Void)?
-  /// A run's task action: its run id, the step id and what it asks.
+  /// Perform a task action on a run step.
   public var taskAction: (@MainActor (String, String, TaskAction) -> Void)?
-  /// Reads older runs.
+  /// Load older runs.
   public var loadMoreRuns: (@MainActor () -> Void)?
-  /// Reads more runs below a run, by its id.
+  /// Load more descendant runs under a run id.
   public var loadMoreDescendants: (@MainActor (String) -> Void)?
-  /// Clears ``WorkflowDetailState/actionError``.
+  /// Clear ``WorkflowDetailState/actionError``.
   public var dismissError: (@MainActor () -> Void)?
-
-  /// No actions.
+  /// Creates empty actions.
   public init() {}
 }
 
 // MARK: - WorkflowComposerState
-
-/// What Run a workflow sends (web `WorkflowRequest`).
+/// Payload sent when running a workflow from the composer or Tasks tab.
 nonisolated public struct RunWorkflowRequest: Hashable, Sendable {
-  /// A new workflow's description, or a saved one's details for this run, trimmed.
+  /// New workflow description or additional details for a saved workflow.
   public var description: String
-  /// The run starts with the user reviewing its plan.
+  /// Whether to review the plan before executing.
   public var reviewPlanFirst: Bool
-  /// The saved workflow to run; `nil` describes a new one.
+  /// Target saved workflow id, or `nil` for a new workflow.
   public var savedWorkflowID: String?
-
-  /// Creates a request.
+  /// Creates a run-workflow request.
   public init(description: String, reviewPlanFirst: Bool, savedWorkflowID: String?) {
-    self.description = description
-    self.reviewPlanFirst = reviewPlanFirst
+    (self.description, self.reviewPlanFirst) = (description, reviewPlanFirst)
     self.savedWorkflowID = savedWorkflowID
   }
 }
-
-/// The saved workflows Run a workflow offers for a search (web `WorkflowPicker`).
+/// Filtered saved workflows offered by the Run a workflow picker.
 nonisolated public struct RunWorkflowChoices: Hashable, Sendable {
-  /// Those with a saved plan whose name matches, the caller's then those shared with them.
+  /// Matching saved workflows with plans.
   public var rows: [WorkflowRowState] = []
-  /// The caller has any saved workflow to pick at all.
+  /// Whether any runnable saved workflow exists.
   public var hasAny = false
-  /// More can be read.
+  /// Whether more workflows can be loaded.
   public var hasMore = false
-  /// A further page is being read.
+  /// Whether more workflows are loading.
   public var isLoadingMore = false
-
-  /// Creates the choices.
+  /// Creates empty workflow choices.
   public init() {}
 }
-
-/// Run a workflow from the composer's Add menu or the Tasks tab: the saved workflows to pick,
-/// and what a run sends. `nil` where the agent has no workflow skill or the server no workflows.
+/// Source powering Run a workflow from the composer or Tasks tab.
 public struct WorkflowRunSource {
-  /// The workflows matching a search.
+  /// Return matching saved workflow choices for a search string.
   public var choices: @MainActor (String) -> RunWorkflowChoices
-  /// Reads the next page of workflows.
+  /// Load next page of workflows.
   public var loadMore: (@MainActor () -> Void)?
-  /// Reads the workflows again as the sheet opens, e.g. after the agent saved one.
+  /// Refresh workflows when the picker opens.
   public var refresh: @MainActor () -> Void
-  /// Why the session can't take the run now, if it can't.
+  /// Reason the session cannot send a run now, if any.
   public var blockedReason: @MainActor () -> String?
-  /// Sends the run.
+  /// Send the workflow run request.
   public var run: @MainActor (RunWorkflowRequest) -> Void
-  /// The draft to start a new workflow's description from.
+  /// Initial draft text for a new workflow's description.
   public var draft: @MainActor () -> String
-
-  /// Creates the source.
+  /// Creates a workflow run source.
   public init(
     choices: @escaping @MainActor (String) -> RunWorkflowChoices,
     loadMore: (@MainActor () -> Void)? = nil, refresh: @escaping @MainActor () -> Void = {},
@@ -609,35 +476,27 @@ public struct WorkflowRunSource {
     run: @escaping @MainActor (RunWorkflowRequest) -> Void,
     draft: @escaping @MainActor () -> String = { "" }
   ) {
-    self.choices = choices
-    self.loadMore = loadMore
-    self.refresh = refresh
-    self.blockedReason = blockedReason
-    self.run = run
-    self.draft = draft
+    (self.choices, self.loadMore, self.refresh) = (choices, loadMore, refresh)
+    (self.blockedReason, self.run, self.draft) = (blockedReason, run, draft)
   }
 }
-
-/// Save as workflow from the Tasks tab (web `SaveWorkflowDialog`).
+/// Source powering Save as workflow from the Tasks tab.
 public struct WorkflowSaveSource {
-  /// The name to start from: the plan's.
+  /// Initial workflow name from the current plan.
   public var initialName: String
-  /// Why Save as workflow is disabled, as for a saved workflow's run.
+  /// Reason Save as workflow is disabled, if any.
   public var disabledReason: String?
-  /// Why the session can't take the request now, if it can't.
+  /// Reason the session cannot send the request now, if any.
   public var blockedReason: @MainActor () -> String?
-  /// Asks the agent to save the plan under a name.
+  /// Ask the agent to save the plan under the given name.
   public var save: @MainActor (String) -> Void
-
-  /// Creates the source.
+  /// Creates a workflow save source.
   public init(
     initialName: String, disabledReason: String? = nil,
     blockedReason: @escaping @MainActor () -> String? = { nil },
     save: @escaping @MainActor (String) -> Void
   ) {
-    self.initialName = initialName
-    self.disabledReason = disabledReason
-    self.blockedReason = blockedReason
-    self.save = save
+    (self.initialName, self.disabledReason) = (initialName, disabledReason)
+    (self.blockedReason, self.save) = (blockedReason, save)
   }
 }

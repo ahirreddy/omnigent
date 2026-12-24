@@ -1,5 +1,25 @@
 public import Foundation
 
+extension JSONDecoder {
+  nonisolated static var snakeCase: JSONDecoder {
+    let decoder = JSONDecoder()
+    decoder.keyDecodingStrategy = .convertFromSnakeCase
+    return decoder
+  }
+}
+
+private nonisolated func isSafeRelativePath(_ path: String) -> Bool {
+  !path.isEmpty && !path.hasPrefix("/") && !path.split(separator: "/").contains("..")
+}
+
+private nonisolated func ignoringMissing<Value>(
+  _ body: () throws -> Value?
+) throws -> Value? {
+  do { return try body() } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile {
+    return nil
+  }
+}
+
 /// A user-installed launcher for provisioning a host from the Connect a Host sheet.
 nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
   /// The provider name shown in the Connect a Host sheet.
@@ -34,7 +54,6 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
     public let extensionModes: [String]
     /// Live status and optional host tools exposed by the CLI.
     public let inventory: Inventory?
-
   }
   /// Optional naming and cached hostname conventions of the installed CLI.
   public let instanceNaming: InstanceNaming?
@@ -43,26 +62,20 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
   public static func load(home: URL = FileManager.default.homeDirectoryForCurrentUser) throws
     -> Self?
   {
-    let file = home.appending(path: ".omnigent/host-launcher.json")
-    let data: Data
-    do {
-      data = try Data(contentsOf: file)
-    } catch CocoaError.fileReadNoSuchFile {
-      return nil
+    let data = try ignoringMissing {
+      try Data(contentsOf: home.appending(path: ".omnigent/host-launcher.json"))
     }
+    guard let data else { return nil }
     let launcher = try JSONDecoder().decode(Self.self, from: data)
     guard launcher.instanceNaming?.isValid != false,
       launcher.management?.inventory?.isValid != false,
       launcher.management.map({ $0.extendArguments.isEmpty == $0.extensionModes.isEmpty }) ?? true,
-      !launcher.name.isEmpty,
-      !launcher.instanceTypes.isEmpty,
+      !launcher.name.isEmpty, !launcher.instanceTypes.isEmpty,
       launcher.instanceTypes.allSatisfy({ !$0.isEmpty }),
       Set(launcher.instanceTypes).count == launcher.instanceTypes.count,
       launcher.executable.hasPrefix("/"),
       FileManager.default.isExecutableFile(atPath: launcher.executable)
-    else {
-      throw LauncherError.invalidConfiguration
-    }
+    else { throw LauncherError.invalidConfiguration }
     return launcher
   }
 
@@ -71,9 +84,7 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
     instanceType: String?, server: URL, instanceName: String = "", restarting: Bool = false,
     connectOnly: Bool = false
   ) throws -> String {
-    guard instanceType.map(instanceTypes.contains) ?? true else {
-      throw LauncherError.invalidConfiguration
-    }
+    try validateInstanceType(instanceType)
     var commands = [try scriptHeader(instanceName)]
     if restarting {
       guard let stopArguments = management?.stopArguments, !stopArguments.isEmpty else {
@@ -82,14 +93,14 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
       commands.append(Self.shellCommand([executable] + stopArguments))
     }
     let origin = try ServerOrigin(url: server)
-    let command = origin.isLoopback ? loopbackHostCommand ?? hostCommand : hostCommand
-    var host = command.arguments + ["--no-open"]
+    let baseHost = origin.isLoopback ? loopbackHostCommand ?? hostCommand : hostCommand
+    var host = baseHost.arguments + ["--no-open"]
     var target = server.absoluteString
     var mapping: String?
     let notice: String
     if origin.isLoopback {
       let port = origin.port ?? origin.scheme.defaultPort
-      let remotePort = port < 1024 ? port + 10000 : port
+      let remotePort = port < 1024 ? port + 10_000 : port
       guard var components = URLComponents(url: server, resolvingAgainstBaseURL: false) else {
         throw URLError(.badURL)
       }
@@ -103,12 +114,12 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
       notice = "The host will run in the background after it registers with the server."
     }
     host += ["--server", target]
-    let announce = #"printf '\033]2;omni-host:%s\007' "$(hostname)""#
-    let remoteCommand = announce + "\nexec " + Self.shellCommand(host)
+    let remoteCommand =
+      #"printf '\033]2;omni-host:%s\007' "$(hostname)""# + "\nexec " + Self.shellCommand(host)
     commands.append(Self.shellCommand(["echo", notice]))
     if !connectOnly {
       commands.append(
-        Self.shellCommand([executable] + startArguments + [instanceType].compactMap { $0 }))
+        Self.shellCommand([executable] + startArguments + [instanceType].compactMap(\.self)))
     }
     if let mapping {
       commands.append(forwarding("-R", mapping: mapping, remoteCommand: remoteCommand))
@@ -123,11 +134,9 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
 
   /// Starts an existing machine using its configured type.
   public func startScript(instanceName: String, instanceType: String? = nil) throws -> String {
-    guard instanceType.map(instanceTypes.contains) ?? true else {
-      throw LauncherError.invalidConfiguration
-    }
-    return try scriptHeader(instanceName) + "\nexec "
-      + Self.shellCommand([executable] + startArguments + [instanceType].compactMap { $0 })
+    try validateInstanceType(instanceType)
+    return try execScript(
+      instanceName, arguments: startArguments + [instanceType].compactMap(\.self))
   }
 
   /// Runs the provider's graceful stop for this instance.
@@ -135,7 +144,7 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
     guard let arguments = management?.stopArguments, !arguments.isEmpty else {
       throw LauncherError.invalidConfiguration
     }
-    return try scriptHeader(instanceName) + "\nexec " + Self.shellCommand([executable] + arguments)
+    return try execScript(instanceName, arguments: arguments)
   }
 
   /// Opens a loopback-only SSH forward for as long as its terminal is kept.
@@ -150,7 +159,32 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
       + forwarding(reverse ? "-R" : "-L", mapping: mapping, remoteCommand: nil)
   }
 
-  /// Opens the requested forward on a private master, independently of the provider's defaults.
+  /// Runs a configured tool against the selected instance.
+  public func toolScript(instanceName: String, toolID: String) throws -> String {
+    guard let tool = management?.inventory?.tools.first(where: { $0.id == toolID }) else {
+      throw LauncherError.invalidConfiguration
+    }
+    return try execScript(instanceName, arguments: tool.arguments)
+  }
+
+  /// Extends the named instance without starting another host or opening SSH.
+  public func extendScript(instanceName: String, mode: String) throws -> String {
+    guard let management, management.extensionModes.contains(mode) else {
+      throw LauncherError.invalidConfiguration
+    }
+    return try execScript(instanceName, arguments: management.extendArguments + [mode])
+  }
+
+  private func validateInstanceType(_ instanceType: String?) throws {
+    guard instanceType.map(instanceTypes.contains) ?? true else {
+      throw LauncherError.invalidConfiguration
+    }
+  }
+
+  private func execScript(_ instanceName: String, arguments: [String]) throws -> String {
+    try scriptHeader(instanceName) + "\nexec " + Self.shellCommand([executable] + arguments)
+  }
+
   private func forwarding(_ direction: String, mapping: String, remoteCommand: String?) -> String {
     let provider = Self.shellCommand([executable] + sshArguments)
     let channel =
@@ -173,24 +207,6 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
       """
   }
 
-  /// Runs a configured tool against the selected instance.
-  public func toolScript(instanceName: String, toolID: String) throws -> String {
-    guard let tool = management?.inventory?.tools.first(where: { $0.id == toolID }) else {
-      throw LauncherError.invalidConfiguration
-    }
-    return try scriptHeader(instanceName) + "\nexec "
-      + Self.shellCommand([executable] + tool.arguments)
-  }
-
-  /// Extends the named instance without starting another host or opening SSH.
-  public func extendScript(instanceName: String, mode: String) throws -> String {
-    guard let management, management.extensionModes.contains(mode) else {
-      throw LauncherError.invalidConfiguration
-    }
-    return try scriptHeader(instanceName) + "\nexec "
-      + Self.shellCommand([executable] + management.extendArguments + [mode])
-  }
-
   private func scriptHeader(_ instanceName: String) throws -> String {
     guard instanceName.isEmpty || instanceNaming != nil, InstanceNaming.accepts(instanceName)
     else { throw LauncherError.invalidName }
@@ -210,9 +226,7 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
     guard title.hasPrefix(prefix) else { return nil }
     let name = title.dropFirst(prefix.count)
     guard !name.isEmpty, name.count <= 253,
-      name.allSatisfy({
-        $0.isASCII && ($0.isLetter || $0.isNumber || ".-_".contains($0))
-      })
+      name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || ".-_".contains($0)) })
     else { return nil }
     return String(name)
   }
@@ -239,7 +253,12 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
 }
 
 private nonisolated enum InventoryKey: CodingKey {
-  case statusArguments, preferences, portHistory, linuxResources, tools, aliasDiscovery
+  case statusArguments
+  case preferences
+  case portHistory
+  case linuxResources
+  case tools
+  case aliasDiscovery
 }
 
 extension RemoteHostLauncher {
@@ -248,13 +267,10 @@ extension RemoteHostLauncher {
     let statusArguments: [String]
     /// Optional provider-wide preferences exposed by its CLI.
     public let preferences: Preferences?
-
     /// Optional config and SSH sources that describe aliases, independently of power selectors.
     public let aliasDiscovery: AliasDiscovery?
-
     /// Where this provider remembers earlier port mappings.
     public let portHistory: PortHistory?
-
     /// Enables live CPU, RAM, swap and filesystem readings for Linux instances.
     public let linuxResources: Bool
     /// Tools offered in each instance's action menu.
@@ -277,7 +293,6 @@ extension RemoteHostLauncher {
         && Set(tools.map(\.id)).count == tools.count && preferences?.isValid != false
         && portHistory?.isValid != false && aliasDiscovery?.isValid != false
     }
-
   }
 
   /// The provider's report for a single local instance selector.
@@ -293,8 +308,7 @@ extension RemoteHostLauncher {
 
     static func decode(_ output: String) throws -> Self {
       // The CLI can print progress lines before the JSON document.
-      let decoder = JSONDecoder()
-      decoder.keyDecodingStrategy = .convertFromSnakeCase
+      let decoder = JSONDecoder.snakeCase
       for line in output.indices
       where output[line] == "{"
         && (line == output.startIndex || output[output.index(before: line)].isNewline)
@@ -331,6 +345,7 @@ extension RemoteHostLauncher {
     /// Description shown before performing a consequential action.
     public let confirmation: String?
   }
+
   /// Compute allocation details.
   nonisolated public struct Instance: Decodable, Sendable {
     /// The actual hardware type.
@@ -350,10 +365,9 @@ extension RemoteHostLauncher {
 
   /// Reads a setting, or updates it and reads back the value accepted by the provider.
   public func preference(_ key: String, setting value: String? = nil) async throws -> String {
-    guard let preferences = management?.inventory?.preferences, preferences.fields[key] != nil
-    else {
-      throw LauncherError.invalidConfiguration
-    }
+    guard let preferences = management?.inventory?.preferences,
+      preferences.fields[key] != nil
+    else { throw LauncherError.invalidConfiguration }
     let arguments = preferences.arguments + [key]
     if let value {
       guard !value.isEmpty else { throw LauncherError.invalidConfiguration }
@@ -364,26 +378,23 @@ extension RemoteHostLauncher {
   }
 
   private func readOutput(instanceName: String, arguments: [String]) async throws -> String {
-    guard instanceName.isEmpty || instanceNaming != nil, InstanceNaming.accepts(instanceName) else {
-      throw LauncherError.invalidName
-    }
+    guard instanceName.isEmpty || instanceNaming != nil,
+      InstanceNaming.accepts(instanceName)
+    else { throw LauncherError.invalidName }
     var environment = ProcessInfo.processInfo.environment
     if let key = instanceNaming?.environmentVariable {
       environment[key] = instanceName.isEmpty ? nil : instanceName
     }
     let command = URL(filePath: executable)
-    let directory = command.deletingLastPathComponent().path
     let path = environment["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
-    environment["PATH"] = directory + ":" + path
+    environment["PATH"] = command.deletingLastPathComponent().path + ":" + path
     let result = try await LocalCommand.run(
       LocalProcessLaunch(
-        executable: command, arguments: arguments,
-        environment: environment, workingDirectory: FileManager.default.homeDirectoryForCurrentUser),
+        executable: command, arguments: arguments, environment: environment,
+        workingDirectory: FileManager.default.homeDirectoryForCurrentUser),
       runner: PosixSpawnProcessRunner(), clock: SystemLocalServerClock(), timeout: .seconds(35),
       cancelOnDismiss: true)
-    guard result.exit == .exited(0) else {
-      throw StatusError.failed(result.exit.summary)
-    }
+    guard result.exit == .exited(0) else { throw StatusError.failed(result.exit.summary) }
     return result.standardOutput
   }
 
@@ -405,16 +416,13 @@ extension RemoteHostLauncher {
     let prefix: String
 
     var isValid: Bool {
-      [configPath, sshDirectory].allSatisfy { path in
-        !path.isEmpty && !path.hasPrefix("/") && !path.split(separator: "/").contains("..")
-      } && prefix.wholeMatch(of: /^[A-Za-z0-9][A-Za-z0-9_-]*$/) != nil
+      isSafeRelativePath(configPath) && isSafeRelativePath(sshDirectory)
+        && prefix.wholeMatch(of: /^[A-Za-z0-9][A-Za-z0-9_-]*$/) != nil
     }
 
     private func accepts(_ stem: String) -> Bool {
-      guard stem == prefix || stem.hasPrefix(prefix + "-") || stem.hasPrefix(prefix + "_") else {
-        return false
-      }
-      return stem.wholeMatch(of: /^[A-Za-z0-9_.-]+$/) != nil
+      (stem == prefix || stem.hasPrefix(prefix + "-") || stem.hasPrefix(prefix + "_"))
+        && stem.wholeMatch(of: /^[A-Za-z0-9_.-]+$/) != nil
     }
 
     /// Reads exact SSH destinations for the configured instances, ignoring other namespaces.
@@ -422,40 +430,32 @@ extension RemoteHostLauncher {
       home: URL = FileManager.default.homeDirectoryForCurrentUser,
       parse: @Sendable (String) throws -> [String]
     ) async throws -> Set<String> {
-      let source: String
-      do {
-        source = try String(contentsOf: home.appending(path: configPath), encoding: .utf8)
-      } catch CocoaError.fileReadNoSuchFile { return [] } catch CocoaError.fileNoSuchFile {
-        return []
+      let source = try ignoringMissing {
+        try String(contentsOf: home.appending(path: configPath), encoding: .utf8)
       }
-      let keys = try parse(source)
-      return Set(keys.filter(accepts).map { $0 + ".ssh" })
+      guard let source else { return [] }
+      return Set(try parse(source).filter(accepts).map { $0 + ".ssh" })
     }
 
     /// Maps SSH configuration filenames to their modification dates without reading their contents.
     @concurrent public func sshAliases(
       home: URL = FileManager.default.homeDirectoryForCurrentUser
     ) async throws -> [String: Date] {
-      let files: [URL]
-      do {
-        files = try FileManager.default.contentsOfDirectory(
-          at: home.appending(path: sshDirectory), includingPropertiesForKeys: nil)
-      } catch CocoaError.fileReadNoSuchFile { return [:] } catch CocoaError.fileNoSuchFile {
-        return [:]
-      }
+      let files =
+        try ignoringMissing {
+          try FileManager.default.contentsOfDirectory(
+            at: home.appending(path: sshDirectory), includingPropertiesForKeys: nil)
+        } ?? []
       var result: [String: Date] = [:]
       for file in files
       where file.pathExtension == "ssh" && accepts(file.deletingPathExtension().lastPathComponent) {
-        do {
+        let modified: Date? = try ignoringMissing {
           let values = try file.resolvingSymlinksInPath().resourceValues(forKeys: [
             .isRegularFileKey, .contentModificationDateKey,
           ])
-          if values.isRegularFile == true {
-            result[file.lastPathComponent] = values.contentModificationDate
-          }
-        } catch CocoaError.fileReadNoSuchFile { continue } catch CocoaError.fileNoSuchFile {
-          continue
+          return values.isRegularFile == true ? values.contentModificationDate : nil
         }
+        if let modified { result[file.lastPathComponent] = modified }
       }
       return result
     }
@@ -472,7 +472,7 @@ extension RemoteHostLauncher {
       let identifier = /^[A-Za-z_][A-Za-z0-9_]*$/
       let component = /^[.A-Za-z0-9_-]+$/
       return environmentVariable.wholeMatch(of: identifier) != nil
-        && [directoryPrefix, hostnameFile, instanceMarkerFile].compactMap { $0 }.allSatisfy {
+        && [directoryPrefix, hostnameFile, instanceMarkerFile].compactMap(\.self).allSatisfy {
           $0 != "." && $0 != ".." && $0.wholeMatch(of: component) != nil
         }
     }
@@ -481,8 +481,7 @@ extension RemoteHostLauncher {
       name.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "-_".contains($0)) }
     }
 
-    /// Known CLI instances on this Mac, including the unnamed default. Cache presence does
-    /// not indicate that a machine is online or registered with a particular server.
+    /// Known CLI instances on this Mac, including the unnamed default.
     public func knownInstances(home: URL = FileManager.default.homeDirectoryForCurrentUser) throws
       -> [(name: String, hostname: String)]
     {
@@ -514,9 +513,7 @@ extension RemoteHostLauncher {
           if RemoteHostLauncher.hostname(fromTerminalTitle: "omni-host:" + host) != nil {
             result.append((name, host))
           }
-        } catch CocoaError.fileReadNoSuchFile {
-          if remembered { result.append((name, "")) }
-        } catch CocoaError.fileNoSuchFile {
+        } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile {
           if remembered { result.append((name, "")) }
         }
       }
@@ -550,34 +547,26 @@ extension RemoteHostLauncher {
     let namedPrefix: String
 
     var isValid: Bool {
-      !relativePath.isEmpty && !relativePath.hasPrefix("/")
-        && !relativePath.split(separator: "/").contains("..")
-        && !defaultKey.isEmpty && !namedPrefix.isEmpty
+      isSafeRelativePath(relativePath) && !defaultKey.isEmpty && !namedPrefix.isEmpty
     }
 
     /// Returns the selected instance's saved mappings, newest first.
     @concurrent public func mappings(
       for name: String, home: URL = FileManager.default.homeDirectoryForCurrentUser
-    ) async throws
-      -> [PortMapping]
-    {
-      let data: Data
-      do { data = try Data(contentsOf: home.appending(path: relativePath)) } catch CocoaError
-        .fileReadNoSuchFile
-      { return [] }
-      let decoder = JSONDecoder()
-      decoder.keyDecodingStrategy = .convertFromSnakeCase
-      let cache = try decoder.decode(MappingCache.self, from: data)
-      let key = name.isEmpty ? defaultKey : namedPrefix + name
-      let ports = cache.instances[key] ?? [:]
+    ) async throws -> [PortMapping] {
+      let data = try ignoringMissing {
+        try Data(contentsOf: home.appending(path: relativePath))
+      }
+      guard let data else { return [] }
+      let cache = try JSONDecoder.snakeCase.decode(MappingCache.self, from: data)
+      let ports = cache.instances[name.isEmpty ? defaultKey : namedPrefix + name] ?? [:]
       return ports.compactMap { (key, entry) -> PortMapping? in
         guard let remote = UInt16(key), remote > 0, let local = entry.localPort, local > 0 else {
           return nil
         }
         return PortMapping(local: local, remote: remote, date: entry.decidedAt)
-      }.sorted { left, right in
-        if left.date == right.date { return left.remote < right.remote }
-        return (left.date ?? "") > (right.date ?? "")
+      }.sorted {
+        $0.date == $1.date ? $0.remote < $1.remote : ($0.date ?? "") > ($1.date ?? "")
       }
     }
   }

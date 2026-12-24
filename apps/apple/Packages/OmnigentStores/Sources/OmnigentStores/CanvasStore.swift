@@ -2,18 +2,14 @@ import Foundation
 public import Observation
 public import OmnigentCoreFFI
 
-/// The Canvas page: the caller's top-level sessions, the board on screen, and the card spots the
-/// user placed. Spots and the board are kept on this device per server and user, as the web keeps
-/// them in local storage; the server never learns the layout.
+/// The Canvas page.
 @Observable
 public final class CanvasStore {
   /// The caller's canvas sessions.
   public private(set) var sessions: CreationLoad<[SessionSummary]> = .idle
-  /// The rest of the list is loading behind the sidebar's rows on screen; once the full list is
-  /// known, reloads are silent, as the web's.
+  /// The rest of the list is loading behind the sidebar's rows on screen.
   public private(set) var isRefreshing = false
-  /// The list on screen is the sidebar's rows, until the first full read lands; their grid
-  /// spots aren't saved before then.
+  /// The list on screen is the sidebar's rows, until the first full read lands.
   public private(set) var isPreview = false
   /// The last reload's failure, while the earlier list stays on screen.
   public private(set) var refreshError: CoreError?
@@ -63,8 +59,7 @@ public final class CanvasStore {
     activeBoard = defaults.string(forKey: boardKey(key)) ?? mainCanvasId()
   }
 
-  /// Reads the sessions, keeping the list on screen until the read lands. The first read paints
-  /// `preview` (the sidebar's rows) at once and says it is loading the rest, as the web's.
+  /// Reads the sessions, keeping the list on screen until the read lands.
   public func load(viewerID: String?, preview: [SessionSummary] = []) async {
     let id = UUID()
     loadID = id
@@ -125,10 +120,9 @@ public final class CanvasStore {
   ) {
     guard loadID == id, rows.count > partialCount else { return }
     partialCount = rows.count
-    let ids = Set(rows.map(\.id))
     isPreview = true
     isRefreshing = true
-    sessions = .loaded(rows + preview.filter { !ids.contains($0.id) })
+    sessions = .loaded(rows.appendingUnseen(preview, by: \.id))
     relayout(projects: projects, viewerID: viewerID)
   }
 
@@ -139,10 +133,7 @@ public final class CanvasStore {
     if let key { defaults.set(board, forKey: boardKey(key)) }
   }
 
-  /// Places every listed card on its board and, once the full list is known, saves each spot,
-  /// grid slots included, so nothing moves on a reload; spots of sessions no longer listed
-  /// (deleted, or gone from the canvas) go, as the web's. Cards on screen keep their spots as
-  /// more of the list arrives. Run after the sessions, projects or viewer change.
+  /// Places every listed card on its board and, once the full list is known, saves each spot.
   public func relayout(projects: [ProjectSummary], viewerID: String?) {
     self.projects = projects
     self.viewerID = viewerID
@@ -153,9 +144,9 @@ public final class CanvasStore {
     let next = canvasPositions(
       sessions: listed, projects: projects, saved: shown, viewerId: viewerID)
     if next != positions { positions = next }
-    let nextBoards = Dictionary(
-      listed.map { ($0.id, canvasIdFor(session: $0, projects: projects, viewerId: viewerID)) },
-      uniquingKeysWith: { first, _ in first })
+    let nextBoards = listed.keyedFirst {
+      ($0.id, canvasIdFor(session: $0, projects: projects, viewerId: viewerID))
+    }
     if nextBoards != boardOf { boardOf = nextBoards }
     guard !isPreview, next != saved else { return }
     saved = next
@@ -206,13 +197,10 @@ public struct CanvasLinkRequest: Equatable, Sendable {
   }
 }
 
-/// UniFFI delivers page updates off the main actor.
 private nonisolated final class CanvasPageRelay: CanvasPageListener, Sendable {
   let receive: @Sendable ([SessionSummary]) -> Void
 
-  init(_ receive: @escaping @Sendable ([SessionSummary]) -> Void) {
-    self.receive = receive
-  }
+  init(_ receive: @escaping @Sendable ([SessionSummary]) -> Void) { self.receive = receive }
 
   func onPage(sessions: [SessionSummary]) { receive(sessions) }
 }

@@ -24,16 +24,11 @@ public struct WorkspaceDocumentView: WorkspaceScreen {
   }
 
   /// Creates the native document browser.
-  public func makeView() -> NativeView {
-    let pane = WorkspaceDocumentBrowser(frame: .zero)
-    update(pane)
-    return pane
-  }
+  public func makeView() -> NativeView { makeBoundView(WorkspaceDocumentBrowser(frame: .zero)) }
 
   /// Updates an existing document browser in place.
   public func update(_ view: NativeView, context: NativeViewContext?) {
-    guard let pane = view as? WorkspaceDocumentBrowser else { return }
-    pane.bind(context) { [weak pane] in pane?.show(self) }
+    updateBoundView(view, as: WorkspaceDocumentBrowser.self, context: context) { $0.show(self) }
   }
   func showDocument(in page: WorkspacePage, context: NativeViewContext) {
     guard let document = model.document else {
@@ -80,7 +75,6 @@ public struct WorkspaceDocumentView: WorkspaceScreen {
     Task { await model.open(document, commentID: commentID) }
   }
 
-  /// Comments, and handing spans to the agent through the host's hooks.
   private func review(for file: WorkspaceFile) -> FileReviewContext? {
     guard
       actions.canEdit || actions.mention != nil || actions.ask != nil || actions.commentLink != nil
@@ -117,9 +111,6 @@ public struct WorkspaceDocumentView: WorkspaceScreen {
   }
 }
 
-// MARK: - Document Browser
-
-/// The browsing rail docks beside the document on wide screens and opens in a popover otherwise.
 final class WorkspaceDocumentBrowser: WorkspaceSurface {
   private let filesDocked = StoredPreference("workspace.filesTreeDocked", default: true)
   private let changesDocked = StoredPreference("workspace.changedFilesDocked", default: true)
@@ -146,31 +137,14 @@ final class WorkspaceDocumentBrowser: WorkspaceSurface {
   private var prompting = false
   private var showsPopover = false
   private var showsDiff = false
-  #if os(macOS)
-    private let split = NSSplitView()
-    private var railWidth: CGFloat = 240
-  #else
-    private let divider = WorkspaceRule()
-  #endif
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    #if os(macOS)
-      split.isVertical = true
-      split.dividerStyle = .thin
-      split.delegate = self
-      split.addArrangedSubview(page)
-      addSubview(split)
-    #else
-      addSubview(page)
-    #endif
+    setupDocumentContainer()
     sidebar.invoke = { [weak self] in self?.toggleRail() }
     back.invoke = { [weak self] in self?.navigate(forward: false) }
     forward.invoke = { [weak self] in self?.navigate(forward: true) }
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   func show(_ next: WorkspaceDocumentView) {
     let diff = next.showsDiff
@@ -188,7 +162,11 @@ final class WorkspaceDocumentBrowser: WorkspaceSurface {
 
   override func attached(_ visible: Bool) {
     active = visible
-    if visible { presentPendingQuestion() } else { popover.close(animated: WorkspaceTheme.animates) }
+    if visible {
+      presentPendingQuestion()
+    } else {
+      popover.close(animated: WorkspaceTheme.animates)
+    }
   }
 
   private var shouldDock: Bool { showsDiff ? changesDocked.value : filesDocked.value }
@@ -235,7 +213,8 @@ final class WorkspaceDocumentBrowser: WorkspaceSurface {
       showsPopover = true
       updateToolbar(next)
       popover.present(
-        rail, size: CGSize(width: 320, height: 400), from: sidebar, animated: WorkspaceTheme.animates
+        rail, size: CGSize(width: 320, height: 400), from: sidebar,
+        animated: WorkspaceTheme.animates
       ) { [weak self] in
         self?.showsPopover = false
         self?.refresh()
@@ -267,29 +246,12 @@ final class WorkspaceDocumentBrowser: WorkspaceSurface {
   private func setDocked(_ visible: Bool) {
     guard visible != docked else { return }
     docked = visible
-    #if os(macOS)
-      if visible {
-        split.insertArrangedSubview(rail, at: 0)
-        split.setHoldingPriority(.defaultHigh, forSubviewAt: 0)
-        split.setPosition(railWidth, ofDividerAt: 0)
-      } else {
-        railWidth = min(390, max(175, rail.frame.width))
-        split.removeArrangedSubview(rail)
-        rail.removeFromSuperview()
-      }
-    #else
-      display(rail, when: visible)
-      display(divider, when: visible)
-    #endif
+    updateDockedRail(visible)
   }
 
   override func placeContents() {
     let hasDocument = model?.model.document != nil
-    #if os(macOS)
-      let edge: CGFloat = 26
-    #else
-      let edge: CGFloat = 40
-    #endif
+    let edge: CGFloat = platformValue(mac: 26, touch: 40)
     let top = hasDocument ? edge + 11 : 0
     let width = bounds.width
     let height = max(0, bounds.height - top)
@@ -301,23 +263,60 @@ final class WorkspaceDocumentBrowser: WorkspaceSurface {
       position(alternate, leading: width - edge - 12, top: 5, width: edge, height: edge)
       rule.place(x: 0, y: top - 1, width: width, height: 1)
     }
-    #if os(macOS)
-      split.place(x: 0, y: top, width: width, height: height)
-    #endif
     if wide != (width >= 720) {
       wide = width >= 720
       if wide { popover.close() }
       refresh()
     }
-    #if os(iOS)
+    placeDocumentArea(top: top, width: width, height: height)
+  }
+
+  #if os(macOS)
+    private let split = NSSplitView()
+    private var railWidth: CGFloat = 240
+
+    private func setupDocumentContainer() {
+      split.isVertical = true
+      split.dividerStyle = .thin
+      split.delegate = self
+      split.addArrangedSubview(page)
+      addSubview(split)
+    }
+
+    private func updateDockedRail(_ visible: Bool) {
+      if visible {
+        split.insertArrangedSubview(rail, at: 0)
+        split.setHoldingPriority(.defaultHigh, forSubviewAt: 0)
+        split.setPosition(railWidth, ofDividerAt: 0)
+      } else {
+        railWidth = min(390, max(175, rail.frame.width))
+        split.removeArrangedSubview(rail)
+        rail.removeFromSuperview()
+      }
+    }
+
+    private func placeDocumentArea(top: CGFloat, width: CGFloat, height: CGFloat) {
+      split.place(x: 0, y: top, width: width, height: height)
+    }
+  #else
+    private let divider = WorkspaceRule()
+
+    private func setupDocumentContainer() { addSubview(page) }
+
+    private func updateDockedRail(_ visible: Bool) {
+      display(rail, when: visible)
+      display(divider, when: visible)
+    }
+
+    private func placeDocumentArea(top: CGFloat, width: CGFloat, height: CGFloat) {
       let leading: CGFloat = docked ? 241 : 0
       if docked {
         position(rail, leading: 0, top: top, width: 240, height: height)
         position(divider, leading: 240, top: top, width: 1, height: height)
       }
       position(page, leading: leading, top: top, width: width - leading, height: height)
-    #endif
-  }
+    }
+  #endif
 
   private func presentPendingQuestion() {
     guard active, !prompting, let browser = model?.model else { return }
@@ -374,9 +373,6 @@ extension WorkspaceDocumentView {
   }
 }
 
-// MARK: - File Breadcrumbs
-
-/// Each path component opens a tree with that item selected beside its siblings.
 final class WorkspaceFileBreadcrumbs: WorkspaceSurface {
   private let strip = NativeScrollPane(content: NativeLayoutView(frame: .zero), axis: .horizontal)
   private let popover = WorkspacePopover()
@@ -399,15 +395,8 @@ final class WorkspaceFileBreadcrumbs: WorkspaceSurface {
     addSubview(strip)
     strip.alignsToEnd = true
     identify("workspace.breadcrumbs", label: "File path")
-    #if os(macOS)
-      strip.scrollView.hasHorizontalScroller = false
-    #else
-      strip.scrollView.showsHorizontalScrollIndicator = false
-    #endif
+    strip.hideHorizontalScroller()
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   override func attached(_ visible: Bool) {
     if !visible { popover.close(animated: WorkspaceTheme.animates) }
@@ -444,19 +433,7 @@ final class WorkspaceFileBreadcrumbs: WorkspaceSurface {
     }
     button.setHelp("Show items beside " + name)
     button.attachContextMenu { [weak self] in self?.commands(segment) ?? [] }
-    #if os(macOS)
-      button.isBordered = false
-      button.font = .preferredFont(forTextStyle: .caption1)
-      button.contentTintColor = .secondaryLabelColor
-    #else
-      button.configuration?.contentInsets = .zero
-      button.configuration?.titleTextAttributesTransformer =
-        UIConfigurationTextAttributesTransformer { input in
-          var attributes = input
-          attributes.font = .preferredFont(forTextStyle: .caption1)
-          return attributes
-        }
-    #endif
+    button.styleBreadcrumb()
     items.append((segment, button))
     components.append(button)
     strip.content.addSubview(button)

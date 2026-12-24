@@ -2,9 +2,7 @@ import Foundation
 public import Observation
 public import OmnigentCoreFFI
 
-/// One session's terminals, kept current by the core while the session is open (list reads,
-/// `session.resource.*`, `session.terminal.activity` and the runner's `terminal_pending`), and
-/// what its Terminal view can show.
+/// One session's terminals.
 @Observable
 public final class SessionTerminalsStore {
   /// The session.
@@ -17,12 +15,9 @@ public final class SessionTerminalsStore {
   public private(set) var lastError: CoreError?
   /// A create or delete is in flight.
   public private(set) var isBusy = false
-  /// The terminal names the session's agent declares, in order: the only names ``create(_:)``
-  /// accepts (for a native harness, the host's shells with `$SHELL` first). Empty when the agent
-  /// declares none, and until ``knowsDeclaredTerminalNames``.
+  /// The terminal names the session's agent declares, in order.
   public private(set) var declaredTerminalNames: [String] = []
-  /// ``loadDeclaredTerminalNames()`` finished and the server reported the names. An older server
-  /// that does not report them leaves this `false`.
+  /// ``loadDeclaredTerminalNames()`` finished and the server reported the names.
   public private(set) var knowsDeclaredTerminalNames = false
 
   private let core: ClientCore
@@ -39,26 +34,16 @@ public final class SessionTerminalsStore {
   public var newestLiveShell: TerminalRow? { userShells.last { $0.status != .exited } }
 
   /// Re-reads the terminals; the result arrives through the core's events.
-  public func refresh() {
-    core.refreshTerminals(sessionId: sessionID)
-  }
+  public func refresh() { core.refreshTerminals(sessionId: sessionID) }
 
   /// Reads every terminal now, an authoritative list (the events may still be refilling it).
-  /// A failure is also recorded in ``lastError``.
   public func list() async -> Result<[TerminalResource], CoreError> {
-    do {
-      let terminals = try await core.listTerminals(sessionId: sessionID)
-      lastError = nil
-      return .success(terminals)
-    } catch {
-      let failure = coreError(error)
-      lastError = failure
-      return .failure(failure)
-    }
+    let result = await coreResult { try await core.listTerminals(sessionId: sessionID) }
+    lastError = if case .failure(let failure) = result { failure } else { nil }
+    return result
   }
 
-  /// Reads ``declaredTerminalNames`` from the session's agent. A failure is recorded in
-  /// ``lastError`` and leaves the previous names.
+  /// Reads ``declaredTerminalNames`` from the session's agent.
   public func loadDeclaredTerminalNames() async {
     do {
       let names = try await core.declaredTerminalNames(sessionId: sessionID)
@@ -72,39 +57,25 @@ public final class SessionTerminalsStore {
   /// Launches a terminal (for example a host shell such as `zsh`).
   @discardableResult
   public func create(_ name: String) async -> TerminalResource? {
-    isBusy = true
-    defer { isBusy = false }
-    do {
-      let terminal = try await core.createTerminal(sessionId: sessionID, terminalName: name)
-      lastError = nil
-      return terminal
-    } catch {
-      lastError = coreError(error)
-      return nil
+    await performSaving(on: self, busy: \.isBusy, error: \.lastError) {
+      try await core.createTerminal(sessionId: sessionID, terminalName: name)
     }
   }
 
   /// Reads current jobs before closing. Older runners and failed reads require confirmation.
   public func shellActivity(_ terminalID: String) async -> ShellActivity {
-    do {
-      return try await core.terminalShellActivity(sessionId: sessionID, terminalId: terminalID)
-    } catch { return .unknown }
+    (try? await core.terminalShellActivity(sessionId: sessionID, terminalId: terminalID))
+      ?? .unknown
   }
 
   /// Closes a terminal.
   public func delete(_ terminalID: String) async {
-    isBusy = true
-    defer { isBusy = false }
-    do {
+    await performSaving(on: self, busy: \.isBusy, error: \.lastError) {
       _ = try await core.deleteTerminal(sessionId: sessionID, terminalId: terminalID)
-      lastError = nil
-    } catch {
-      lastError = coreError(error)
     }
   }
 
-  /// An attach to `terminalID`, idle until started. A caller below owner `permissionLevel`
-  /// attaches read-only; `hostID` routes the socket on sharded deployments.
+  /// An attach to `terminalID`, idle until started.
   public func attach(terminalID: String, permissionLevel: Int64?, hostID: String?)
     -> TerminalAttach
   {
@@ -114,9 +85,7 @@ public final class SessionTerminalsStore {
   }
 
   /// Clears ``lastError`` after the user has seen it.
-  public func dismissError() {
-    lastError = nil
-  }
+  public func dismissError() { lastError = nil }
 
   func apply(terminals: [TerminalRow], harness: HarnessTerminal) {
     rows = terminals
@@ -126,28 +95,19 @@ public final class SessionTerminalsStore {
 
 /// One event from a terminal attach, in order.
 public enum TerminalAttachEvent: Equatable, Sendable {
-  /// The attach state changed.
   case state(TerminalAttachState)
-  /// Pane output bytes.
   case output([UInt8])
-  /// A reattach is starting: clear the screen before the next output.
   case resetScreen
-  /// The remote program copied text; offer it to the clipboard with the user's consent.
   case clipboardWrite(String)
-  /// Input was not sent (never buffered for later).
   case inputDropped(byteCount: UInt64, reason: TerminalInputDropReason)
-  /// A frame the client could not use; the attach continues.
   case notice(String)
 }
 
-/// Forwards attach callbacks, in order, from the core's thread into one stream.
 nonisolated final class TerminalAttachRelay: TerminalAttachListener, Sendable {
   let events: AsyncStream<TerminalAttachEvent>
   private let continuation: AsyncStream<TerminalAttachEvent>.Continuation
 
-  init() {
-    (events, continuation) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
-  }
+  init() { (events, continuation) = AsyncStream.makeStream(bufferingPolicy: .unbounded) }
 
   func onState(state: TerminalAttachState) { continuation.yield(.state(state)) }
   func onOutput(bytes: Data) { continuation.yield(.output(Array(bytes))) }
@@ -161,8 +121,7 @@ nonisolated final class TerminalAttachRelay: TerminalAttachListener, Sendable {
   func finish() { continuation.finish() }
 }
 
-/// One terminal attach driven by the core's `TerminalAttach` machine. ``events`` has exactly
-/// one consumer: iterate it once, for the attach's lifetime. Releasing the attach detaches.
+/// One terminal attach driven by the core's `TerminalAttach` machine.
 public final class TerminalAttach {
   /// The session.
   public let sessionID: String
@@ -207,10 +166,6 @@ public final class TerminalAttach {
 
   /// Reports the renderer's grid size.
   public func resize(columns: UInt16, rows: UInt16) throws(CoreError) {
-    do {
-      try driver.resize(cols: columns, rows: rows)
-    } catch {
-      throw coreError(error)
-    }
+    do { try driver.resize(cols: columns, rows: rows) } catch { throw coreError(error) }
   }
 }

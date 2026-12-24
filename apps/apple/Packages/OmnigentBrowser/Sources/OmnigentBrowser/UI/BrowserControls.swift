@@ -1,3 +1,4 @@
+internal import CoreGraphics
 internal import OmnigentPlatform
 
 #if os(macOS)
@@ -6,16 +7,288 @@ internal import OmnigentPlatform
   internal import UIKit
 #endif
 
-extension NativeView {
-  func pinToBrowserBounds(of parent: NativeView) {
-    frame = parent.bounds
-    #if os(macOS)
+#if os(macOS)
+  nonisolated func browserValue<Value>(
+    mac: @autoclosure () -> Value, touch: @autoclosure () -> Value
+  ) -> Value { mac() }
+
+  func currentCGContext() -> CGContext? { NSGraphicsContext.current?.cgContext }
+
+  extension NativeView {
+    var isCompactWidth: Bool { false }
+    func keyboardAdjustedBounds(in rect: CGRect) -> CGRect { rect }
+    func applySystemBackground() {}
+    func applyTouchSurfaceFill() {}
+    func applyGroupedBackground() {}
+    func hideAccessibilityElements() {}
+    func configureCanvasRedraw() { layerContentsRedrawPolicy = .duringViewResize }
+    func setMobileCustomActions(_ actions: [(String, @MainActor () -> Bool)]) {}
+    func applyPopoverShadow() {
+      wantsLayer = true
+      layer?.shadowOpacity = 0.22
+      layer?.shadowRadius = 8
+      layer?.shadowOffset = CGSize(width: 0, height: -4)
+    }
+    func pinToBrowserBounds(of parent: NativeView) {
+      frame = parent.bounds
       autoresizingMask = [.width, .height]
-    #else
-      autoresizingMask = [.flexibleWidth, .flexibleHeight]
-    #endif
-    parent.addSubview(self)
+      parent.addSubview(self)
+    }
   }
+
+  extension NativeSelectableText {
+    func setAttributed(_ value: NSAttributedString) { textField.attributedStringValue = value }
+  }
+
+  extension NativeScrollPane {
+    func hideHorizontalIndicator() { scrollView.hasHorizontalScroller = false }
+    func dismissKeyboardOnDrag() {}
+  }
+
+  extension NativeSearchField {
+    func dismissKeyboard() {}
+  }
+
+  extension NativeSegmentsBase {
+    var chosenSegment: Int {
+      get { selectedSegment }
+      set { selectedSegment = newValue }
+    }
+    func configureSymbolSegments(
+      _ items: [(symbol: String, title: String)], target: AnyObject, action: Selector
+    ) {
+      segmentCount = items.count
+      self.target = target
+      self.action = action
+      for (index, item) in items.enumerated() {
+        setImage(
+          NSImage(systemSymbolName: item.symbol, accessibilityDescription: item.title),
+          forSegment: index)
+        setToolTip(item.title, forSegment: index)
+      }
+    }
+  }
+
+  extension NativeMenuButton {
+    func styleBookmarkFolder() {
+      isBordered = false
+      (cell as? NSPopUpButtonCell)?.arrowPosition = .noArrow
+      font = .preferredFont(forTextStyle: .callout)
+    }
+    func setTouchPrimaryTint() {}
+  }
+
+  extension NativeButton {
+    static func plain(
+      _ title: String, symbol: String? = nil, id: String? = nil,
+      pressed: (@MainActor () -> Void)? = nil
+    ) -> NativeButton {
+      let button = NativeButton(
+        title, symbol: symbol, role: .standard, id: id, iconOnly: symbol != nil, pressed: pressed)
+      button.isBordered = false
+      return button
+    }
+    static func bordered(
+      _ title: String, symbol: String? = nil, role: NativeButtonRole = .standard,
+      id: String? = nil, pressed: (@MainActor () -> Void)? = nil
+    ) -> NativeButton { NativeButton(title, symbol: symbol, role: role, id: id, pressed: pressed) }
+    func setTint(_ color: NativeColor?) { contentTintColor = color }
+    func setTouchPrimaryTint() {}
+    func setCompactSize() { controlSize = .small }
+    func setToggleStyle() { setButtonType(.pushOnPushOff) }
+    func setEscapeKey(_ enabled: Bool) { keyEquivalent = enabled ? "\u{1b}" : "" }
+    func styleLeadingMenuRow(image: NativeImage?) {
+      self.image = image
+      imagePosition = .imageLeading
+      alignment = .natural
+    }
+    func styleBookmarkLink() {
+      font = .preferredFont(forTextStyle: .callout)
+      cell?.lineBreakMode = .byTruncatingTail
+    }
+    func styleCompactTouchButton() {}
+    func styleNavigationIcon(isHistory: Bool, tooltip: String) { setToolTip(tooltip) }
+  }
+
+  extension NativeTextField {
+    func selectAllText() { textField.selectText(nil) }
+    func resignFocus() {
+      if textField.currentEditor() != nil { window?.makeFirstResponder(nil) }
+    }
+    func focusIfVisible() { focus() }
+    func setReturnKey(search: Bool = false, go: Bool = false) {}
+  }
+#else
+  nonisolated func browserValue<Value>(
+    mac: @autoclosure () -> Value, touch: @autoclosure () -> Value
+  ) -> Value { touch() }
+
+  func currentCGContext() -> CGContext? { UIGraphicsGetCurrentContext() }
+
+  extension NativeView {
+    var isCompactWidth: Bool { traitCollection.horizontalSizeClass == .compact }
+    func keyboardAdjustedBounds(in rect: CGRect) -> CGRect {
+      var area = rect.inset(by: safeAreaInsets)
+      let keyboard = keyboardLayoutGuide.layoutFrame
+      if keyboard.height > 0 {
+        area.size.height = max(0, min(area.height, keyboard.minY - area.minY))
+      }
+      return area
+    }
+    func applySystemBackground() { backgroundColor = .systemBackground }
+    func applyTouchSurfaceFill() { setSurface(background: .surfaceFill) }
+    func applyGroupedBackground() { backgroundColor = .systemGroupedBackground }
+    func hideAccessibilityElements() { accessibilityElementsHidden = true }
+    func configureCanvasRedraw() {
+      isOpaque = false
+      contentMode = .redraw
+    }
+    func setMobileCustomActions(_ actions: [(String, @MainActor () -> Bool)]) {
+      accessibilityCustomActions = actions.map { title, perform in
+        UIAccessibilityCustomAction(name: title) { _ in perform() }
+      }
+    }
+    func applyPopoverShadow() {
+      layer.shadowOpacity = 0.22
+      layer.shadowRadius = 8
+      layer.shadowOffset = CGSize(width: 0, height: 4)
+    }
+    func pinToBrowserBounds(of parent: NativeView) {
+      frame = parent.bounds
+      autoresizingMask = [.flexibleWidth, .flexibleHeight]
+      parent.addSubview(self)
+    }
+  }
+
+  extension NativeSelectableText {
+    func setAttributed(_ value: NSAttributedString) { textView.attributedText = value }
+  }
+
+  extension NativeScrollPane {
+    func hideHorizontalIndicator() { scrollView.showsHorizontalScrollIndicator = false }
+    func dismissKeyboardOnDrag() { scrollView.keyboardDismissMode = .onDrag }
+  }
+
+  extension NativeSearchField {
+    func dismissKeyboard() { searchField.resignFirstResponder() }
+  }
+
+  extension NativeSegmentsBase {
+    var chosenSegment: Int {
+      get { selectedSegmentIndex }
+      set { selectedSegmentIndex = newValue }
+    }
+    func configureSymbolSegments(
+      _ items: [(symbol: String, title: String)], target: AnyObject, action: Selector
+    ) {
+      addTarget(target, action: action, for: .valueChanged)
+      for (index, item) in items.enumerated() {
+        let icon = UIImage(systemName: item.symbol)
+        icon?.accessibilityLabel = item.title
+        insertSegment(with: icon, at: index, animated: false)
+      }
+    }
+  }
+
+  extension NativeMenuButton {
+    func styleBookmarkFolder() {
+      configuration?.baseForegroundColor = .label
+      configuration?.titleLineBreakMode = .byTruncatingTail
+    }
+    func setTouchPrimaryTint() { configuration?.baseForegroundColor = .label }
+  }
+
+  extension NativeButton {
+    static func plain(
+      _ title: String, symbol: String? = nil, id: String? = nil,
+      pressed: (@MainActor () -> Void)? = nil
+    ) -> NativeButton {
+      let button = NativeButton(
+        title, symbol: symbol, role: .standard, id: id, iconOnly: symbol != nil, pressed: pressed)
+      if symbol != nil { button.configuration?.contentInsets = .zero }
+      return button
+    }
+    static func bordered(
+      _ title: String, symbol: String? = nil, role: NativeButtonRole = .standard,
+      id: String? = nil, pressed: (@MainActor () -> Void)? = nil
+    ) -> NativeButton {
+      let button = NativeButton(title, symbol: symbol, role: role, id: id, pressed: pressed)
+      if role == .standard {
+        var config = UIButton.Configuration.bordered()
+        config.title = title
+        config.image = symbol.flatMap { UIImage(systemName: $0) }
+        config.imagePadding = 4
+        button.configuration = config
+      }
+      return button
+    }
+    func setTint(_ color: NativeColor?) { configuration?.baseForegroundColor = color }
+    func setTouchPrimaryTint() { setTint(.primaryLabel) }
+    func setCompactSize() {}
+    func setToggleStyle() {}
+    func setEscapeKey(_ enabled: Bool) {}
+    func styleLeadingMenuRow(image: NativeImage?) {
+      configuration?.image = image
+      configuration?.imagePadding = 8
+      contentHorizontalAlignment = .leading
+    }
+    func styleBookmarkLink() { setTint(.primaryLabel) }
+    func styleCompactTouchButton() {
+      configuration?.contentInsets = .init(top: 4, leading: 6, bottom: 4, trailing: 6)
+      configuration?.titleLineBreakMode = .byWordWrapping
+    }
+    func styleNavigationIcon(isHistory: Bool, tooltip: String) {
+      setTint(.primaryLabel)
+      configuration?.preferredSymbolConfigurationForImage =
+        .init(textStyle: isHistory ? .title3 : .body)
+    }
+  }
+
+  extension NativeTextField {
+    func selectAllText() { textField.selectAll(nil) }
+    func resignFocus() { textField.resignFirstResponder() }
+    func focusIfVisible() { if window?.isHidden == false { focus() } }
+    func setReturnKey(search: Bool = false, go: Bool = false) {
+      if search { textField.returnKeyType = .search }
+      if go { textField.returnKeyType = .go }
+    }
+  }
+#endif
+
+final class BrowserProgressBar: NativeLayoutView {
+  #if os(macOS)
+    private let indicator = NSProgressIndicator()
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      indicator.style = .bar
+      indicator.maxValue = 1
+      indicator.isIndeterminate = false
+      addSubview(indicator)
+    }
+    func update(visible: Bool, value: Double, indeterminate: Bool = false) {
+      isHidden = !visible
+      let fraction = value.isFinite ? min(1, max(0, value)) : 0
+      indicator.isIndeterminate = indeterminate
+      if indeterminate && visible {
+        indicator.startAnimation(nil)
+      } else {
+        indicator.stopAnimation(nil)
+        indicator.doubleValue = fraction
+      }
+    }
+  #else
+    private let indicator = UIProgressView(progressViewStyle: .default)
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      addSubview(indicator)
+    }
+    func update(visible: Bool, value: Double, indeterminate: Bool = false) {
+      isHidden = !visible
+      let fraction = value.isFinite ? min(1, max(0, value)) : 0
+      indicator.isHidden = indeterminate
+      indicator.progress = Float(fraction)
+    }
+  #endif
 }
 
 extension NativeLabel {
@@ -38,67 +311,10 @@ extension NativeStack {
 }
 
 extension NativeButton {
-  static func plain(
-    _ title: String, symbol: String? = nil, id: String? = nil,
-    pressed: (@MainActor () -> Void)? = nil
-  ) -> NativeButton {
-    let button = NativeButton(
-      title, symbol: symbol, role: .standard, id: id, iconOnly: symbol != nil, pressed: pressed)
-    #if os(macOS)
-      button.isBordered = false
-    #else
-      if symbol != nil { button.configuration?.contentInsets = .zero }
-    #endif
-    return button
-  }
-
-  static func bordered(
-    _ title: String, symbol: String? = nil, role: NativeButtonRole = .standard, id: String? = nil,
-    pressed: (@MainActor () -> Void)? = nil
-  ) -> NativeButton {
-    let button = NativeButton(title, symbol: symbol, role: role, id: id, pressed: pressed)
-    #if os(iOS)
-      if role == .standard {
-        var config = UIButton.Configuration.bordered()
-        config.title = title
-        config.image = symbol.flatMap { UIImage(systemName: $0) }
-        config.imagePadding = 4
-        button.configuration = config
-      }
-    #endif
-    return button
-  }
-
   func update(title: String, symbol: String? = nil) {
     setTitle(title)
     setSymbol(symbol)
     setHelp(symbol != nil ? title : nil)
-  }
-
-  func setTint(_ color: NativeColor?) {
-    #if os(macOS)
-      contentTintColor = color
-    #else
-      configuration?.baseForegroundColor = color
-    #endif
-  }
-}
-
-extension NativeTextField {
-  func selectAllText() {
-    #if os(macOS)
-      textField.selectText(nil)
-    #else
-      textField.selectAll(nil)
-    #endif
-  }
-
-  func resignFocus() {
-    #if os(macOS)
-      if textField.currentEditor() != nil { window?.makeFirstResponder(nil) }
-    #else
-      textField.resignFirstResponder()
-    #endif
   }
 }
 
@@ -114,7 +330,6 @@ extension NativeMenuItem {
   }
 }
 
-/// Selectable details remain reachable even in a short split pane.
 final class BrowserMessagePanel: NativeLayoutView {
   private let content = NativeStack(.vertical, spacing: 14)
 
@@ -192,34 +407,16 @@ final class BrowserMessagePanel: NativeLayoutView {
           ]))
     }
     let message = NativeSelectableText()
-    #if os(macOS)
-      message.textField.attributedStringValue = body
-    #else
-      message.textView.attributedText = body
-    #endif
+    message.setAttributed(body)
     let scroll = NativeScrollPane(content: message)
     let buttons = NativeWrapRow(spacing: 8, views: actions)
     content.append(header)
     content.append(scroll, share: 1)
     content.append(buttons)
     addSubview(content)
-    applyBackground()
+    setSurface(background: .windowBackground)
+    onAppearanceChange { [weak self] in self?.setSurface(background: .windowBackground) }
   }
-
-  private func applyBackground() {
-    #if os(macOS)
-      setSurface(background: .windowBackgroundColor)
-    #else
-      setSurface(background: .systemBackground)
-    #endif
-  }
-
-  #if os(macOS)
-    override func viewDidChangeEffectiveAppearance() {
-      super.viewDidChangeEffectiveAppearance()
-      applyBackground()
-    }
-  #endif
 
   override func arrange(in rect: CGRect) {
     let width = max(1, min(rect.width - 48, 520))
@@ -274,7 +471,6 @@ final class BrowserBanner: NativeBlurSurface {
   }
 }
 
-/// Virtualizes the browser's library and settings rows. The native table owns scroll position.
 final class BrowserRowList: NativeLayoutView {
   private let list: NativeListView<Int, Int>
   private var currentReuseID = "browser.row"
@@ -282,28 +478,32 @@ final class BrowserRowList: NativeLayoutView {
     get { list.emptyView }
     set { list.emptyView = newValue }
   }
-  #if os(macOS)
-    var selectionChanged: ((Int) -> Void)? {
-      didSet { list.selectionMode = selectionChanged == nil ? .none : .single() }
-    }
-    var selectionTable: NSTableView { list.tableView }
-  #endif
 
   init(rowHeight: CGFloat) {
     list = NativeListView(style: .plain, rowHeight: .fixed(rowHeight))
     super.init(frame: .zero)
     list.usesAlternatingRowBackgrounds = true
-    #if os(macOS)
+    configurePlatform()
+    addSubview(list)
+  }
+
+  #if os(macOS)
+    var selectionChanged: ((Int) -> Void)? {
+      didSet { list.selectionMode = selectionChanged == nil ? .none : .single() }
+    }
+    var selectionTable: NSTableView { list.tableView }
+    private func configurePlatform() {
       list.onSelectionChanged = { [weak self] selection in
         self?.selectionChanged?(selection.first ?? -1)
       }
-    #else
+    }
+  #else
+    private func configurePlatform() {
       list.showsSeparators = true
       list.tableView.separatorInset = .zero
       list.tableView.keyboardDismissMode = .onDrag
-    #endif
-    addSubview(list)
-  }
+    }
+  #endif
 
   func show<Item, Row: NativeView>(
     _ items: [Item], make: @escaping () -> Row, update: @escaping (Row, Item) -> Void
@@ -321,15 +521,32 @@ final class BrowserRowList: NativeLayoutView {
   }
 }
 
-/// A plain-text multiline field for a design request or a pasted list of addresses.
 final class BrowserTextEditor: NativeLayoutView {
   private let placeholder = NativeLabel.browser("", secondary: true)
   var changed: ((String) -> Void)?
+
+  init(_ title: String, identifier: String) {
+    super.init(frame: .zero)
+    placeholder.value = title
+    placeholder.configureAccessibility(isElement: false)
+    editor.configureAccessibility(id: identifier, label: title)
+    editor.font = .preferredFont(forTextStyle: .body)
+    configurePlatform()
+    addSubview(placeholder)
+  }
+
+  private func update() {
+    placeholder.isHidden = !text.isEmpty
+    changed?(text)
+  }
+
+  override func arrange(in rect: CGRect) {
+    arrangeEditor(in: rect)
+    placeholder.place(
+      x: 8, y: 8, width: max(0, rect.width - 16), height: placeholder.intrinsicContentSize.height)
+  }
+
   #if os(macOS)
-    override func hitTest(_ point: NSPoint) -> NSView? {
-      let hit = super.hitTest(point)
-      return hit === placeholder ? editor : hit
-    }
     let editor = NSTextView()
     private let scroll = NSScrollView()
     var text: String {
@@ -339,25 +556,11 @@ final class BrowserTextEditor: NativeLayoutView {
         placeholder.isHidden = !newValue.isEmpty
       }
     }
-  #else
-    let editor = UITextView()
-    var text: String {
-      get { editor.text }
-      set {
-        editor.text = newValue
-        placeholder.isHidden = !newValue.isEmpty
-      }
-    }
-  #endif
+    func configureAddressInput() {}
+    func dismissKeyboard() {}
 
-  init(_ title: String, identifier: String) {
-    super.init(frame: .zero)
-    placeholder.value = title
-    placeholder.configureAccessibility(isElement: false)
-    editor.configureAccessibility(id: identifier, label: title)
-    editor.font = .preferredFont(forTextStyle: .body)
-    editor.delegate = self
-    #if os(macOS)
+    private func configurePlatform() {
+      editor.delegate = self
       scroll.documentView = editor
       scroll.hasVerticalScroller = true
       scroll.autohidesScrollers = true
@@ -370,16 +573,14 @@ final class BrowserTextEditor: NativeLayoutView {
       editor.isHorizontallyResizable = false
       editor.textContainer?.widthTracksTextView = true
       addSubview(scroll)
-    #else
-      editor.adjustsFontForContentSizeCategory = true
-      editor.setSurface(background: .surfaceFill, cornerRadius: 8)
-      addSubview(editor)
-    #endif
-    addSubview(placeholder)
-  }
+    }
 
-  override func arrange(in rect: CGRect) {
-    #if os(macOS)
+    override func hitTest(_ point: NSPoint) -> NSView? {
+      let hit = super.hitTest(point)
+      return hit === placeholder ? editor : hit
+    }
+
+    private func arrangeEditor(in rect: CGRect) {
       scroll.place(in: rect)
       editor.minSize = scroll.contentSize
       editor.maxSize = CGSize(
@@ -392,17 +593,31 @@ final class BrowserTextEditor: NativeLayoutView {
             width: scroll.contentSize.width,
             height: max(editor.frame.height, scroll.contentSize.height)))
       }
-    #else
-      editor.place(in: rect)
-    #endif
-    placeholder.place(
-      x: 8, y: 8, width: max(0, rect.width - 16), height: placeholder.intrinsicContentSize.height)
-  }
+    }
+  #else
+    let editor = UITextView()
+    var text: String {
+      get { editor.text }
+      set {
+        editor.text = newValue
+        placeholder.isHidden = !newValue.isEmpty
+      }
+    }
+    func configureAddressInput() {
+      editor.autocorrectionType = .no
+      editor.autocapitalizationType = .none
+    }
+    func dismissKeyboard() { editor.resignFirstResponder() }
 
-  private func update() {
-    placeholder.isHidden = !text.isEmpty
-    changed?(text)
-  }
+    private func configurePlatform() {
+      editor.delegate = self
+      editor.adjustsFontForContentSizeCategory = true
+      editor.setSurface(background: .surfaceFill, cornerRadius: 8)
+      addSubview(editor)
+    }
+
+    private func arrangeEditor(in rect: CGRect) { editor.place(in: rect) }
+  #endif
 }
 
 #if os(macOS)

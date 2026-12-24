@@ -249,34 +249,24 @@ mod tests {
     use crate::auth::databricks::test_support::{ACCOUNT_ISSUER, TOKEN_BODY, tokens};
 
     #[test]
-    fn token_response_decoding_refresh_fallback_and_validation() {
-        let decoded = tokens_from_response(TOKEN_BODY.as_bytes(), 1_000_000, None, None).unwrap();
-        assert_eq!(
-            (
-                decoded.access_token.expose(),
-                decoded.refresh_token.expose(),
-                decoded.expires_at_ms
-            ),
-            ("opaque-access", "opaque-refresh", 1_120_000)
-        );
-        assert!(!format!("{decoded:?}").contains("opaque-access"));
-        assert_eq!(decoded.to_token_set().expires_at_ms, Some(1_120_000));
+    fn token_response_decoding_and_validation() {
+        use DatabricksError as E;
 
-        // Omitted refresh_token retains previous refresh token on refresh, fails on initial exchange.
-        let no_refresh = br#"{"access_token":"new","token_type":"Bearer","expires_in":120}"#;
+        let dec = tokens_from_response(TOKEN_BODY.as_bytes(), 1_000_000, None, None).unwrap();
+        assert_eq!(dec.access_token.expose(), "opaque-access");
+        assert_eq!(dec.refresh_token.expose(), "opaque-refresh");
+        assert_eq!(dec.expires_at_ms, 1_120_000);
+        assert!(!format!("{dec:?}").contains("opaque-access"));
+        assert_eq!(dec.to_token_set().expires_at_ms, Some(1_120_000));
+
+        let no_ref = br#"{"access_token":"new","token_type":"Bearer","expires_in":120}"#;
         let prev = SecretString::new("old-refresh");
+        let kept = tokens_from_response(no_ref, 0, Some(&prev), None).unwrap();
+        assert_eq!(kept.refresh_token.expose(), "old-refresh");
         assert_eq!(
-            tokens_from_response(no_refresh, 0, Some(&prev), None)
-                .unwrap()
-                .refresh_token
-                .expose(),
-            "old-refresh"
+            tokens_from_response(no_ref, 0, None, None),
+            Err(E::InvalidTokenResponse)
         );
-        assert_eq!(
-            tokens_from_response(no_refresh, 0, None, None),
-            Err(DatabricksError::InvalidTokenResponse)
-        );
-
         for bad in [
             r#"{"access_token":"","refresh_token":"r","token_type":"Bearer","expires_in":120}"#,
             r#"{"access_token":"a","refresh_token":"r","token_type":"Basic","expires_in":120}"#,
@@ -284,61 +274,54 @@ mod tests {
             r#"{"access_token":"a","refresh_token":null,"token_type":"Bearer","expires_in":120}"#,
             "not json",
         ] {
-            assert_eq!(
-                tokens_from_response(bad.as_bytes(), 0, Some(&prev), None),
-                Err(DatabricksError::InvalidTokenResponse),
-                "{bad}"
-            );
+            let res = tokens_from_response(bad.as_bytes(), 0, Some(&prev), None);
+            assert_eq!(res, Err(E::InvalidTokenResponse), "{bad}");
         }
     }
 
     #[test]
-    fn credential_record_v1_v2_codec_and_malformed_rejection() {
+    fn record_codec_versions_and_rejections() {
+        use DatabricksError as E;
+
         let legacy = tokens("a", "r", 3_000_000, None);
-        let enc_v1 = encode_record(&legacy).unwrap();
+        let v1 = encode_record(&legacy).unwrap();
         assert_eq!(
-            serde_json::from_slice::<Value>(&enc_v1).unwrap()["version"],
+            serde_json::from_slice::<Value>(&v1).unwrap()["version"],
             json!(1)
         );
-        assert_eq!(decode_record(&enc_v1).unwrap(), legacy);
+        assert_eq!(decode_record(&v1).unwrap(), legacy);
 
-        let aware = tokens(
-            "a",
-            "r",
-            3_000_000,
-            Some(OAuthIssuer::parse(ACCOUNT_ISSUER).unwrap()),
-        );
-        let enc_v2 = encode_record(&aware).unwrap();
+        let iss = OAuthIssuer::parse(ACCOUNT_ISSUER).unwrap();
+        let aware = tokens("a", "r", 3_000_000, Some(iss));
+        let v2 = encode_record(&aware).unwrap();
         assert_eq!(
-            serde_json::from_slice::<Value>(&enc_v2).unwrap()["version"],
+            serde_json::from_slice::<Value>(&v2).unwrap()["version"],
             json!(2)
         );
-        assert_eq!(decode_record(&enc_v2).unwrap(), aware);
+        assert_eq!(decode_record(&v2).unwrap(), aware);
 
-        // Swift Apple-reference-date format + distantPast expiry clamp.
-        let swift_v2 = format!(
+        let swift = format!(
             r#"{{"version":2,"tokens":{{"accessToken":"a","refreshToken":"r","expiresAt":12.5,"issuer":"{ACCOUNT_ISSUER}"}}}}"#
         );
         assert_eq!(
-            decode_record(swift_v2.as_bytes()).unwrap().expires_at_ms,
+            decode_record(swift.as_bytes()).unwrap().expires_at_ms,
             APPLE_REFERENCE_DATE_UNIX_MS + 12_500
         );
-        let distant_past = br#"{"version":1,"tokens":{"accessToken":"a","refreshToken":"r","expiresAt":-63114076800}}"#;
-        assert_eq!(decode_record(distant_past).unwrap().expires_at_ms, 0);
+        let past = br#"{"version":1,"tokens":{"accessToken":"a","refreshToken":"r","expiresAt":-63114076800}}"#;
+        assert_eq!(decode_record(past).unwrap().expires_at_ms, 0);
         assert_eq!(unix_ms_from_reference_seconds(f64::NAN), None);
         assert_eq!(
             encode_record(&tokens("bad token", "r", 0, None)),
-            Err(DatabricksError::InvalidCredentialData)
+            Err(E::InvalidCredentialData)
         );
-
         for bad in [
             "not-json".to_owned(),
-            r#"{"version":99,"tokens":{"accessToken":"a","refreshToken":"r","expiresAt":1000}}"#.to_owned(),
-            r#"{"version":2,"tokens":{"accessToken":"a","refreshToken":"r","expiresAt":1000}}"#.to_owned(),
-            r#"{"version":2,"tokens":{"accessToken":"a","refreshToken":"r","expiresAt":1000,"issuer":"https://example.com/oidc"}}"#.to_owned(),
+            r#"{"version":99,"tokens":{"accessToken":"a","refreshToken":"r","expiresAt":1000}}"#.into(),
+            r#"{"version":2,"tokens":{"accessToken":"a","refreshToken":"r","expiresAt":1000}}"#.into(),
+            r#"{"version":2,"tokens":{"accessToken":"a","refreshToken":"r","expiresAt":1000,"issuer":"https://example.com/oidc"}}"#.into(),
             format!(r#"{{"version":1,"tokens":{{"accessToken":"a","refreshToken":"r","expiresAt":1000,"issuer":"{ACCOUNT_ISSUER}"}}}}"#),
         ] {
-            assert_eq!(decode_record(bad.as_bytes()), Err(DatabricksError::InvalidCredentialData), "{bad}");
+            assert_eq!(decode_record(bad.as_bytes()), Err(E::InvalidCredentialData), "{bad}");
         }
     }
 }

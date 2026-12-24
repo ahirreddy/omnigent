@@ -1,4 +1,4 @@
-public import Foundation
+import Foundation
 public import OmnigentCoreFFI
 public import OmnigentPlatform
 public import OmnigentWorkspaceUI
@@ -9,480 +9,378 @@ public import OmnigentWorkspaceUI
   public import UIKit
 #endif
 
-/// One commit as the Commits view and the "Changes since" picker list it (the core's `PullRequestCommit`).
+/// One commit in the Commits view and "Changes since" picker.
 public typealias PullRequestCommitRow = OmnigentCoreFFI.PullRequestCommit
-
 nonisolated extension PullRequestCommit: @retroactive Identifiable {
-  /// The id.
+  /// Commit SHA identifier.
   public var id: String { sha }
-  /// The first seven characters of the id.
+  /// First seven characters of the commit SHA.
   public var shortSha: String { String(sha.prefix(7)) }
-  /// Parsed authored date.
-  public var authoredDate: Date? { parseISO8601Date(date) }
-
-  /// "Head of #41" when it heads another pull request.
-  public func headOfLabel(numberPrefix: String = "#") -> String? {
+  var authoredDate: Date? { parseISO8601Date(date) }
+  func headOfLabel(numberPrefix: String = "#") -> String? {
     let numbers = headOf.map { "\(numberPrefix)\($0.number)" }
     return numbers.isEmpty ? nil : "Head of \(numbers.joined(separator: ", "))"
   }
-
-  /// Commits whose id, title or author contains `query`, ignoring case (the web's
-  /// `filterCommits`).
+  /// Filters commits matching `query` by SHA, title, or author.
   public static func filter(_ commits: [Self], query: String) -> [Self] {
-    let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    guard !needle.isEmpty else { return commits }
+    guard let needle = query.trimmedNonEmpty?.lowercased() else { return commits }
     return commits.filter { commit in
       [commit.sha, commit.title, commit.author ?? ""].contains { $0.lowercased().contains(needle) }
     }
   }
 }
-
-/// The commit list's state.
+/// Commit list state.
 nonisolated public struct PullRequestCommitsState: Hashable, Sendable {
-  /// Oldest first.
+  /// Commits, oldest first.
   public var commits: [PullRequestCommitRow] = []
-  /// Provider PR number prefix ("#", "!").
+  /// Provider PR number prefix (`#`, `!`).
   public var numberPrefix = "#"
-  /// The provider has more than it listed.
+  /// Whether more commits exist on the provider.
   public var hasMore = false
-  /// The most commits listed.
+  /// Maximum number of commits listed.
   public var limit: UInt64 = 250
-  /// Being read with none shown.
+  /// Whether commits are loading.
   public var isLoading = false
-  /// The history cannot be read here.
+  /// Whether commit history is unavailable.
   public var isUnavailable = false
-  /// Why the read failed.
+  /// Load failure message.
   public var error: String?
-  /// The search.
+  /// Current search query.
   public var query = ""
-
-  /// An empty list.
+  /// Creates an empty commit list.
   public init() {}
 }
-
-/// The bar over one commit's patch: back to the list, and to the older or newer commit.
+/// Navigation bar above an individual commit patch.
 nonisolated public struct PullRequestCommitBarState: Hashable, Sendable {
-  /// The commit.
+  /// Open commit SHA.
   public var sha: String
-  /// Its title, when the list has it.
+  /// Commit title, when known.
   public var title: String?
-  /// The older commit.
+  /// Older commit SHA.
   public var previous: String?
-  /// The newer commit.
+  /// Newer commit SHA.
   public var next: String?
-
-  /// Creates the bar.
+  /// Creates commit bar state.
   public init(sha: String, title: String?, previous: String?, next: String?) {
-    self.sha = sha
-    self.title = title
-    self.previous = previous
-    self.next = next
+    (self.sha, self.title, self.previous, self.next) = (sha, title, previous, next)
   }
 }
-
-/// The find bar.
+/// Find bar state for PR changes.
 nonisolated public struct PullRequestFindState: Hashable, Sendable {
-  /// Shows the field.
+  /// Whether the find bar is open.
   public var isOpen = false
-  /// The query.
+  /// Search query text.
   public var query = ""
-  /// Case-sensitive.
+  /// Case-sensitive search flag.
   public var matchCase = false
-  /// A regular expression.
+  /// Regular expression search flag.
   public var regex = false
-  /// "3 of 12", "No results", "Invalid".
+  /// Status text (e.g. `"3 of 12"`).
   public var status = ""
-  /// Matches to step through.
+  /// Total visible matches.
   public var total = 0
-  /// "+4 in hidden files" when the filters hide matches.
+  /// Hidden match summary, if any.
   public var hidden: String?
-
-  /// A closed bar.
+  /// Creates a closed find bar.
   public init() {}
 }
-
-/// The viewed count, its bar and Hide viewed.
+/// Viewed-file progress counter and filter flag.
 nonisolated public struct PullRequestViewedProgress: Hashable, Sendable {
-  /// Viewed files.
+  /// Count of viewed files.
   public var viewed: Int
-  /// Listed files.
+  /// Total listed files.
   public var total: Int
-  /// The list is truncated, so the total is a lower bound.
+  /// Whether the file list is truncated.
   public var partial: Bool
-  /// Viewed files are hidden.
+  /// Whether viewed files are hidden.
   public var hideViewed: Bool
-
-  /// Creates the progress.
+  /// Creates viewed progress state.
   public init(viewed: Int, total: Int, partial: Bool, hideViewed: Bool) {
-    self.viewed = viewed
-    self.total = total
-    self.partial = partial
+    (self.viewed, self.total, self.partial) = (viewed, total, partial)
     self.hideViewed = hideViewed
   }
-
-  /// "2 / 5 files viewed (partial)".
-  public var label: String {
-    "\(viewed) / \(total) files viewed\(partial ? " (partial)" : "")"
-  }
+  /// Formatted progress label.
+  public var label: String { "\(viewed) / \(total) files viewed\(partial ? " (partial)" : "")" }
 }
-
-/// The "Changes since" picker: the PR base, or one of its commits.
+/// State for the "Changes since" commit picker.
 nonisolated public struct PullRequestChangesSinceState: Hashable, Sendable {
-  /// Newest first, without the head.
+  /// Commits newest first, excluding head.
   public var commits: [PullRequestCommitRow] = []
-  /// Provider PR number prefix ("#", "!").
+  /// Provider PR number prefix.
   public var numberPrefix = "#"
-  /// The picked commit, or `nil` for the PR base.
+  /// Selected commit SHA, or `nil` for PR base.
   public var selected: String?
-  /// "Since PR base", "Since abc1234".
+  /// Picker button label.
   public var label = "Since PR base"
-  /// The list is being read.
+  /// Whether commits are loading.
   public var isLoading = false
-  /// Why it failed; opening the picker again retries.
+  /// Load error message.
   public var error: String?
-  /// Only the first commits are listed.
+  /// Note when commit list is truncated.
   public var limitNote: String?
-
-  /// The base.
+  /// Creates base-selected picker state.
   public init() {}
 }
-
-/// What the Changes tab's body shows.
+/// Main body content of the Changes tab.
 public enum PullRequestChangesBody {
-  /// The commit list.
   case commits(PullRequestCommitsState)
-  /// A message in place of the files, with a button when something clears it.
   case message(String, isLoading: Bool, action: (title: String, run: @MainActor () -> Void)?)
-  /// The files.
   case diff(StackedDiffContent)
 }
-
-/// A file of the sidebar's tree.
+/// One changed file in the sidebar tree.
 nonisolated public struct PullRequestTreeFile: Hashable, Sendable {
-  /// The file.
+  /// File path.
   public var path: String
-  /// How it changed.
+  /// Change kind.
   public var kind: ChangedFileKind
-  /// Added lines.
+  /// Added lines count.
   public var added: UInt64?
-  /// Removed lines.
+  /// Removed lines count.
   public var removed: UInt64?
-
-  /// Creates a file.
+  /// Creates a tree file entry.
   public init(path: String, kind: ChangedFileKind, added: UInt64?, removed: UInt64?) {
-    self.path = path
-    self.kind = kind
-    self.added = added
-    self.removed = removed
+    (self.path, self.kind, self.added, self.removed) = (path, kind, added, removed)
   }
 }
-
-/// Comments on files the diff can't show: earlier revisions and files without a diff.
+/// Comments attached to files without a displayable diff.
 public struct PullRequestUnavailableComments: Identifiable {
-  /// The file.
+  /// File path.
   public var path: String
-  /// File actions (show earlier comments).
+  /// Optional header action view.
   public var actions: NativeView?
-  /// The comments.
+  /// Comments view.
   public var comments: NativeView
-
-  /// The path.
+  /// Stable identifier.
   public var id: String { path }
-
-  /// Creates a group.
+  /// Creates an unavailable-comments group.
   public init(path: String, actions: NativeView?, comments: NativeView) {
-    self.path = path
-    self.actions = actions
-    self.comments = comments
+    (self.path, self.actions, self.comments) = (path, actions, comments)
   }
 }
-
-/// The Changes tab, as the web's `PullRequestChangesTab` lays it out.
+/// State for the PR Changes tab.
 public struct PullRequestChangesState {
-  /// Why review conversations are incomplete or failed.
+  /// Review conversations warning or error.
   public var reviewNotice: String?
-  /// More review conversations can be read.
+  /// Whether more review conversations can be loaded.
   public var hasMoreThreads = false
-  /// Why the changed-file list is incomplete.
+  /// Changed-file list truncation or warning note.
   public var listingNotice: String?
-  /// What find covers when the patch lacks some files.
+  /// Search coverage note when patch lacks some files.
   public var coverageNote: String?
-  /// "New commits since you last viewed".
+  /// Whether to show the viewed-marks reset notice.
   public var showsResetNotice = false
-  /// The Changes | Commits switch shows: the provider lists commits.
+  /// Whether the provider offers commit history.
   public var offersCommits = false
-  /// The switch is on Commits.
+  /// Whether Commits mode is active.
   public var showsCommitList = false
-  /// The "Changes since" picker, in Changes with commits.
+  /// "Changes since" picker state.
   public var changesSince: PullRequestChangesSinceState?
-  /// The file list, layout and collapse controls show.
+  /// Whether file list, layout, and collapse controls show.
   public var showsFileControls = false
-  /// Unresolved conversations can be stepped through.
+  /// Whether unresolved conversations can be stepped through.
   public var canNavigateThreads = false
-  /// Review conversations are being read.
+  /// Whether review conversations are loading.
   public var isLoadingThreads = false
-  /// Unified or side by side.
+  /// Diff layout mode.
   public var layout = DiffLayoutMode.unified
-  /// Every visible file is collapsed.
+  /// Whether all visible files are collapsed.
   public var allCollapsed = false
-  /// The find bar; `nil` in the commit list.
+  /// Find bar state; `nil` in commits mode.
   public var find: PullRequestFindState?
-  /// The viewed progress, while marks are available.
+  /// Viewed-files progress state.
   public var progress: PullRequestViewedProgress?
-  /// The bar over an open commit.
+  /// Commit navigation bar above an open commit.
   public var commitBar: PullRequestCommitBarState?
-  /// The sidebar's files (after the filters).
+  /// Sidebar tree files after filtering.
   public var treeFiles: [PullRequestTreeFile] = []
-  /// What the sidebar says instead of files.
+  /// Placeholder message in the sidebar.
   public var treeMessage: String?
-  /// The sidebar is loading.
+  /// Whether the sidebar tree is loading.
   public var treeLoading = false
-  /// Viewed files, checked in the tree.
+  /// Viewed file paths.
   public var viewedPaths: Set<String> = []
-  /// The file at the top of the diff.
+  /// Top visible diff file path.
   public var activePath: String?
-  /// The path filter.
+  /// Current path filter query.
   public var pathFilter = ""
-  /// The filter field shows (there are files to filter).
+  /// Whether the path filter field is offered.
   public var offersFilter = false
-  /// The body.
+  /// Tab body content.
   public var body = PullRequestChangesBody.message("", isLoading: true, action: nil)
-  /// Comments on files the diff can't show.
+  /// Comments on files without diffs.
   public var unavailable: [PullRequestUnavailableComments] = []
-  /// Local comments could not be read.
+  /// Whether local comments failed to load.
   public var localCommentsFailed = false
-
-  /// An empty tab.
+  /// Creates an empty Changes tab state.
   public init() {}
 }
-
-/// What the Changes tab's controls do. `nil` leaves a control out.
+/// Actions for the PR Changes tab; `nil` hides the corresponding control.
 public struct PullRequestChangesActions {
-  /// Reads more review conversations.
+  /// Load more review conversations.
   public var loadMoreThreads: (@MainActor () -> Void)?
-  /// Dismisses the viewed-marks notice.
+  /// Dismiss the viewed-marks reset notice.
   public var dismissResetNotice: (@MainActor () -> Void)?
-  /// Shows commits (`true`) or changes.
+  /// Switch between commits (`true`) and changes (`false`).
   public var showCommits: (@MainActor (Bool) -> Void)?
-  /// Picks the "Changes since" commit, or `nil` for the base.
+  /// Choose the "Changes since" commit, or `nil` for PR base.
   public var setSince: (@MainActor (String?) -> Void)?
-  /// The "Changes since" picker opened; reads the commits.
+  /// Load commits when opening "Changes since".
   public var openSince: (@MainActor () -> Void)?
-  /// Steps to the next (`true`) or previous unresolved conversation.
+  /// Step to next (`true`) or previous unresolved conversation.
   public var navigateThread: (@MainActor (Bool) -> Void)?
-  /// Switches unified and side by side.
+  /// Switch unified/side-by-side layout.
   public var setLayout: (@MainActor (DiffLayoutMode) -> Void)?
-  /// Collapses or expands every visible file.
+  /// Collapse or expand all visible files.
   public var toggleAll: (@MainActor () -> Void)?
-  /// Opens or closes the find bar.
+  /// Open or close the find bar.
   public var setFindOpen: (@MainActor (Bool) -> Void)?
-  /// Changes the find query.
+  /// Update the find query.
   public var setFindQuery: (@MainActor (String) -> Void)?
-  /// Toggles match case.
+  /// Toggle case-sensitive find.
   public var toggleMatchCase: (@MainActor () -> Void)?
-  /// Toggles regular expressions.
+  /// Toggle regex find.
   public var toggleRegex: (@MainActor () -> Void)?
-  /// Steps to the next (`true`) or previous match.
+  /// Step to next (`true`) or previous find match.
   public var stepFind: (@MainActor (Bool) -> Void)?
-  /// Clears the filters hiding matches.
+  /// Clear filters hiding find matches.
   public var showHidden: (@MainActor () -> Void)?
-  /// Hides or shows viewed files.
+  /// Hide or show viewed files.
   public var setHideViewed: (@MainActor (Bool) -> Void)?
-  /// Back from a commit to the list.
+  /// Return from a commit patch to the commit list.
   public var backToCommits: (@MainActor () -> Void)?
-  /// Opens a commit.
+  /// Open a commit patch inline.
   public var openCommit: (@MainActor (String) -> Void)?
-  /// Opens the same commit in a separate native tab.
+  /// Open a commit patch in a separate tab.
   public var openCommitInTab: (@MainActor (String) -> Void)?
-  /// Changes the commit search.
+  /// Update commit search query.
   public var setCommitQuery: (@MainActor (String) -> Void)?
-  /// Jumps to a file from the tree.
+  /// Jump to a file from the sidebar tree.
   public var jumpToFile: (@MainActor (String) -> Void)?
-  /// Changes the path filter.
+  /// Update path filter text.
   public var setPathFilter: (@MainActor (String) -> Void)?
-  /// Reads the local comments again.
+  /// Retry loading local comments.
   public var retryLocalComments: (@MainActor () -> Void)?
-  /// The diff's own actions.
+  /// Stacked diff actions.
   public var diff = StackedDiffActions()
-
-  /// No actions.
+  /// Creates empty actions.
   public init() {}
 }
 
 // MARK: - PullRequestReviewState
-
-/// A comment in an inline review conversation (the core's `ReviewComment`).
+/// A comment inside an inline review conversation.
 public typealias PullRequestReviewCommentRow = OmnigentCoreFFI.ReviewComment
-
-nonisolated extension ReviewComment: @retroactive Identifiable {
-  /// Display author, defaulting to `"unknown"`.
-  public var displayAuthor: String { author ?? "unknown" }
-
-  /// Parsed creation date.
-  public var date: Date? {
-    get { parseISO8601Date(createdAt) }
-    set { createdAt = newValue?.formatted(.iso8601) }
-  }
-
-  /// Parsed provider page URL.
-  public var pageURL: URL? {
-    get { url.flatMap(URL.init(string:)) }
-    set { url = newValue?.absoluteString }
-  }
-
-  /// The provider hides it.
-  public var hidden: Bool {
-    get { minimized }
-    set { minimized = newValue }
-  }
+nonisolated extension ReviewComment: @retroactive Identifiable, ProviderLinkDated {
+  var displayAuthor: String { author ?? "unknown" }
+  /// Whether the provider hides this comment.
+  public var hidden: Bool { minimized }
 }
-
-/// An inline review conversation, embedding the core's ``ReviewThread`` plus UI-only fields.
-nonisolated public struct PullRequestReviewThreadState: Hashable, Sendable, Identifiable {
+/// Inline review conversation wrapping ``ReviewThread`` with UI-only reply state.
+@dynamicMemberLookup
+nonisolated public struct PullRequestReviewThreadState: Hashable, Sendable, Identifiable,
+  CoreRecordWrapping
+{
   /// Core review thread payload.
   public var thread: ReviewThread
-  /// The viewer can reply.
+  /// Whether the viewer can reply.
   public var canReply: Bool
-  /// The reply being written.
+  /// Draft reply text.
   public var reply: String
-  /// Whether the thread displays its original diff hunk (unplaced threads).
+  /// Whether to show the original diff hunk for unplaced threads.
   public var showsOriginalContext = false
-  /// The lines a suggestion in the conversation replaces; `nil` when they can't be read.
+  /// Lines replaced by a review suggestion, if available.
   public var suggestionSource: PullRequestSuggestionSource?
   var lineLabelOverride: String?
-
-  /// Stable id.
+  /// Core key path for dynamic member lookup.
+  public static var coreKeyPath: WritableKeyPath<Self, ReviewThread> { \.thread }
+  /// Stable thread identifier.
   public var id: String { thread.id }
-
-  /// "New line 12", "Old lines 2–4" or "File conversation".
+  /// Human-readable line range or file-conversation label.
   public var lineLabel: String {
     if let lineLabelOverride { return lineLabelOverride }
     let line = thread.outdated ? thread.originalLine : thread.line
     let start = thread.outdated ? thread.originalStartLine : thread.startLine
     return Self.lineLabel(old: thread.side == .left, start: start, end: thread.onFile ? nil : line)
   }
-
-  /// Its lines changed since it was written.
-  public var outdated: Bool {
-    get { thread.outdated }
-    set { thread.outdated = newValue }
-  }
-
-  /// Resolved on the provider; it starts folded.
-  public var resolved: Bool {
-    get { thread.resolved }
-    set { thread.resolved = newValue }
-  }
-
-  /// The comments, oldest first.
+  /// Thread comments, oldest first.
   public var comments: [ReviewComment] {
     get { thread.comments.comments }
     set { thread.comments.comments = newValue }
   }
-
-  /// Older comments remain to be read.
-  public var hasOlderComments: Bool {
-    get { thread.comments.hasMore }
-    set { thread.comments.hasMore = newValue }
+  var hasOlderComments: Bool { thread.comments.hasMore }
+  /// Comment loading warning, if any.
+  public var warning: String? { thread.comments.warning }
+  var originalContext: String? {
+    showsOriginalContext && !thread.diffHunk.isEmpty ? thread.diffHunk : nil
   }
-
-  /// Why some comments could not be read.
-  public var warning: String? {
-    get { thread.comments.warning }
-    set { thread.comments.warning = newValue }
-  }
-
-  /// The patch lines it was written on, for a conversation no line holds.
-  public var originalContext: String? {
-    get { showsOriginalContext && !thread.diffHunk.isEmpty ? thread.diffHunk : nil }
-    set {
-      thread.diffHunk = newValue ?? ""
-      showsOriginalContext = !(newValue ?? "").isEmpty
-    }
-  }
-
-  /// Creates a conversation directly from the core's ``ReviewThread``.
+  /// Creates a conversation directly from ``ReviewThread``.
   public init(
     thread: ReviewThread, canReply: Bool = false, reply: String = "",
     showsOriginalContext: Bool = false, suggestionSource: PullRequestSuggestionSource? = nil
   ) {
-    self.thread = thread
-    self.canReply = canReply
-    self.reply = reply
-    self.showsOriginalContext = showsOriginalContext
-    self.suggestionSource = suggestionSource
+    (self.thread, self.canReply, self.reply) = (thread, canReply, reply)
+    (self.showsOriginalContext, self.suggestionSource) = (showsOriginalContext, suggestionSource)
   }
-}
-
-/// A new conversation being written on lines of the diff.
-nonisolated public struct PullRequestNewThreadState: Hashable, Sendable {
-  /// "New line 12" or "Old lines 2–4".
-  public var lineLabel: String
-  /// The comment.
-  public var body: String
-  /// Why it can't be posted yet.
-  public var problem: String?
-  /// Whether it goes to the agent rather than the provider.
-  public var toAgent = false
-  /// The provider takes new threads.
-  public var offersProvider = true
-  /// The server keeps local comments for the agent.
-  public var offersAgent = false
-  /// The PR moved since the lines were chosen.
-  public var isStale = false
-
-  /// Creates the state.
-  public init(lineLabel: String, body: String, problem: String?) {
-    self.lineLabel = lineLabel
-    self.body = body
-    self.problem = problem
-  }
-}
-
-/// What review conversations can do. `nil` hides the control.
-public struct PullRequestReviewActions {
-  /// Host controls for changing one thread’s resolved state.
-  public var resolution: (@MainActor (String) -> NativeView?)?
-  /// Host controls for a published inline comment.
-  public var commentTools: (@MainActor (String, String) -> NativeView?)?
-  /// Keeps a reply's text, by thread.
-  public var setReply: (@MainActor (_ threadID: String, _ text: String) -> Void)?
-  /// Posts a thread's reply.
-  public var reply: (@MainActor (_ threadID: String) -> Void)?
-  /// Adds the entered reply or selected lines as a private draft.
-  public var stage: (@MainActor (_ thread: String?) -> Void)?
-  /// A host with pending-review support requires a confirmed empty review before posting publicly.
-  public var canPublishImmediately = true
-  /// What the private draft action will do.
-  public var stageTitle = "Add to review"
-  /// Reads a thread's older comments.
-  public var loadOlder: (@MainActor (_ threadID: String) -> Void)?
-  /// Keeps the new conversation's text.
-  public var setNewBody: (@MainActor (String) -> Void)?
-  /// Posts the new conversation.
-  public var postNew: (@MainActor () -> Void)?
-  /// Drops the new conversation.
-  public var cancelNew: (@MainActor () -> Void)?
-  /// Sends the new comment to the agent (`true`) or the provider.
-  public var setNewToAgent: (@MainActor (Bool) -> Void)?
-  /// A change is in flight.
-  public var isBusy = false
-  /// The provider account replies post as; `nil` when the host doesn't name it.
-  public var account: String?
-  /// The provider's name, for the unnamed account.
-  public var providerName = "GitHub"
-
-  /// No actions.
-  public init() {}
-}
-
-nonisolated extension PullRequestReviewThreadState {
-  /// Where a conversation sits: "New line 12", "Old lines 2–4", or "File conversation" without
-  /// a line (the web's label).
+  /// Formats a thread's line range label.
   public static func lineLabel(old: Bool, start: UInt64?, end: UInt64?) -> String {
     guard let end else { return "File conversation" }
     let side = old ? "Old" : "New"
-    if let start, start < end { return "\(side) lines \(start)\u{2013}\(end)" }
-    return "\(side) line \(end)"
+    return start.map { $0 < end ? "\(side) lines \($0)\u{2013}\(end)" : "\(side) line \(end)" }
+      ?? "\(side) line \(end)"
   }
+}
+/// Draft state for a new conversation anchored to diff lines.
+nonisolated public struct PullRequestNewThreadState: Hashable, Sendable {
+  /// Formatted target line range label.
+  public var lineLabel: String
+  /// Draft comment body.
+  public var body: String
+  /// Validation problem preventing posting.
+  public var problem: String?
+  /// Whether the comment targets the agent instead of the provider.
+  public var toAgent = false
+  /// Whether the provider accepts new threads.
+  public var offersProvider = true
+  /// Whether local agent comments are offered.
+  public var offersAgent = false
+  /// Whether the PR moved since lines were selected.
+  public var isStale = false
+  /// Creates new-thread draft state.
+  public init(lineLabel: String, body: String, problem: String?) {
+    (self.lineLabel, self.body, self.problem) = (lineLabel, body, problem)
+  }
+}
+/// Actions for inline review conversations; `nil` hides the corresponding control.
+public struct PullRequestReviewActions {
+  /// Host controls for changing a thread's resolved state.
+  public var resolution: (@MainActor (String) -> NativeView?)?
+  /// Host controls for a published inline comment.
+  public var commentTools: (@MainActor (String, String) -> NativeView?)?
+  /// Update a thread's draft reply text.
+  public var setReply: (@MainActor (_ threadID: String, _ text: String) -> Void)?
+  /// Post a thread's reply.
+  public var reply: (@MainActor (_ threadID: String) -> Void)?
+  /// Stage a reply or new thread as a pending review draft.
+  public var stage: (@MainActor (_ thread: String?) -> Void)?
+  /// Whether comments can publish immediately without confirming a pending review.
+  public var canPublishImmediately = true
+  /// Button title for staging a private review draft.
+  public var stageTitle = "Add to review"
+  /// Load older comments for a thread.
+  public var loadOlder: (@MainActor (_ threadID: String) -> Void)?
+  /// Update the new conversation body text.
+  public var setNewBody: (@MainActor (String) -> Void)?
+  /// Post the new conversation.
+  public var postNew: (@MainActor () -> Void)?
+  /// Discard the new conversation draft.
+  public var cancelNew: (@MainActor () -> Void)?
+  /// Direct the new comment to the agent (`true`) or provider (`false`).
+  public var setNewToAgent: (@MainActor (Bool) -> Void)?
+  /// Whether a review mutation is in flight.
+  public var isBusy = false
+  /// Provider account replies post as.
+  public var account: String?
+  /// Provider display name.
+  public var providerName = "GitHub"
+  /// Creates empty review actions.
+  public init() {}
 }

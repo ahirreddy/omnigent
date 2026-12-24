@@ -11,10 +11,7 @@ public import OmnigentUIComponents
   public import UIKit
 #endif
 
-/// Settings > Servers: the server settings of each signed-in server, with a server picker. Each
-/// server's ``ServerSettingsStore`` lives while the Mac's Settings page (or the iPhone and iPad
-/// Settings screen) shows it. Links and menus pick the server and pane through
-/// ``SettingsNavigator``.
+/// Settings > Servers: the server settings of each signed-in server, with a server picker.
 public struct ServerSettingsContainer {
   private let connections: @MainActor () -> [ConnectionStore]
   private let opener: ExternalURLOpener
@@ -67,11 +64,9 @@ public struct ServerSettingsContainer {
     let fields = Fields()
     private let changes = NativeObservation()
     private var account: SettingsSearchAccount?
-    #if os(iOS)
-      var source: ServerSettingsView?
-      weak var detail: NativeView?
-      var pane: ServerSettingsPane?
-    #endif
+    var source: ServerSettingsView?
+    weak var detail: NativeView?
+    var pane: ServerSettingsPane?
 
     func show(_ container: ServerSettingsContainer, in context: NativeViewContext) {
       changes.observe { [weak self] in
@@ -87,28 +82,21 @@ public struct ServerSettingsContainer {
           self.account = account
           content = configuration.makeView(in: context)
         }
-        #if os(iOS)
-          self.source = configuration
-          if let detail, let pane {
-            configuration.updatePane(pane, view: detail, in: context)
-          }
-        #endif
+        source = configuration
+        if let detail, let pane { configuration.updatePane(pane, view: detail, in: context) }
       }
     }
   }
 
-  #if os(iOS)
-    /// A pushed page follows the root's server selection and all updates from the same store.
-    static func pushed(
-      _ pane: ServerSettingsPane, from root: NativeView, in context: NativeViewContext
-    ) -> NativeView? {
-      guard let root = root as? Mounted, let source = root.source else { return nil }
-      let detail = source.makePane(pane, in: context)
-      root.pane = pane
-      root.detail = detail
-      return detail
-    }
-  #endif
+  static func pushed(
+    _ pane: ServerSettingsPane, from root: NativeView, in context: NativeViewContext
+  ) -> NativeView? {
+    guard let root = root as? Mounted, let source = root.source else { return nil }
+    let detail = source.makePane(pane, in: context)
+    root.pane = pane
+    root.detail = detail
+    return detail
+  }
 
   private func selectedConnection(_ servers: [ConnectionStore]) -> ConnectionStore? {
     _ = fields.reload
@@ -190,7 +178,6 @@ public struct ServerSettingsContainer {
     return ServerChoice(id: url, name: name, url: url)
   }
 
-  /// The signed-in server `url` names, ignoring case and a trailing slash.
   static func server(_ url: String?, in ids: [String]) -> String? {
     guard let url else { return nil }
     let key = ServerChoice.normalizedID(url)
@@ -200,16 +187,15 @@ public struct ServerSettingsContainer {
   private func wiring(_ store: ServerSettingsStore, connection: ConnectionStore?)
     -> ServerSettingsWiring
   {
-    var open: (@MainActor (String) -> Void)?
-    if let openSession, let selected = fields.selected, let url = URL(string: selected) {
-      open = { openSession(url, $0) }
-    }
+    let open: (@MainActor (String) -> Void)? =
+      if let openSession, let selected = fields.selected, let url = URL(string: selected) {
+        { openSession(url, $0) }
+      } else { nil }
     return ServerSettingsWiring(
       store: store, connection: connection, openSession: open,
-      openWebSettings: { openWebSettings($0) }, signOut: { signOut($0) })
+      openWebSettings: openWebSettings, signOut: signOut)
   }
 
-  /// Signs the server's connection out and forgets its account, as the window's Sign Out does.
   private func signOut(_ connection: ConnectionStore) {
     #if os(iOS)
       if PhoneRelayPairingController.shared.disconnectPairedSession(connection) {
@@ -226,8 +212,6 @@ public struct ServerSettingsContainer {
     }
   }
 
-  /// Opens the server's web settings page for `pane`: OAuth and provider sign-ins finish there,
-  /// with the browser's own session.
   private func openWebSettings(_ pane: ServerSettingsPane) {
     let section = pane == .mcp ? "mcp" : "integrations"
     guard let selected = fields.selected, var url = URL(string: selected) else { return }
@@ -240,7 +224,6 @@ public struct ServerSettingsContainer {
 
 // MARK: - Search
 
-/// Scope the result index to the connected account and its live connection.
 struct SettingsSearchAccount: Hashable {
   let serverURL: String
   private let accountID: String
@@ -308,7 +291,6 @@ extension ServerSettingsContainer {
 
 // MARK: - Wiring
 
-/// What each control in a server's settings does to its ``ServerSettingsStore``.
 struct ServerSettingsWiring {
   let store: ServerSettingsStore
   let connection: ConnectionStore?
@@ -338,16 +320,36 @@ struct ServerSettingsWiring {
     actions.importSessions = { host, source, limit, sessionID in
       await store.importSessions(
         hostID: host, source: source, limit: UInt32(clamping: limit), sessionID: sessionID
-      )
-      .map(ServerSettingsAdapter.importSummary)
+      ).map(ServerSettingsAdapter.importSummary)
     }
-    actions.changePassword = { await store.changePassword(current: $0, new: $1) }
-    adminActions(&actions)
+    actions.changePassword = store.changePassword(current:new:)
+    actions.resetPassword = { await store.resetPassword($0.id) }
+    actions.removeMember = { member in Task { await store.removeMember(member.id) } }
+    if store.info.value?.accountsEnabled == true { actions.invite = store.invite(isAdmin:) }
+    actions.addPolicy = { template, name, values in
+      guard let entry = store.policyRegistry.value?.first(where: { $0.handler == template.id })
+      else { return false }
+      return await store.addPolicy(entry, name: name, values: values)
+    }
+    actions.setPolicyEnabled = { row, enabled in
+      Task { await store.setPolicyEnabled(row.id, enabled) }
+    }
+    actions.deletePolicy = { row in Task { await store.deletePolicy(row.id) } }
     actions.changeSharing = { change in
       Task { await store.updateSharing(ServerSettingsAdapter.update(change)) }
     }
-    archivedActions(&actions)
-    actions.saveTitleInstructions = { await store.saveTitleInstructions($0) }
+    actions.unarchive = { ids in Task { await store.unarchive(ids) } }
+    actions.delete = { ids in Task { await store.delete(ids) } }
+    actions.discoverArchivedProjects = store.discoverArchivedProjects
+    actions.selectArchiveProject = { choice in
+      let project = choice.map {
+        OmnigentCoreFFI.ProjectSummary(
+          id: $0.id.hasPrefix("label:") ? nil : $0.id, name: $0.title, icon: nil)
+      }
+      Task { await store.selectArchiveProject(project) }
+    }
+    actions.loadMoreArchived = { Task { await store.loadMoreArchived() } }
+    actions.saveTitleInstructions = store.saveTitleInstructions
     actions.advisor = AdvisorMapping.actions(advisor)
     if let connection, store.info.value?.adminView == true {
       actions.setAdminView = { enabled in
@@ -364,50 +366,8 @@ struct ServerSettingsWiring {
     return actions
   }
 
-  private func archivedActions(_ actions: inout ServerSettingsActions) {
-    actions.unarchive = { ids in Task { await store.unarchive(ids) } }
-    actions.delete = { ids in Task { await store.delete(ids) } }
-    actions.discoverArchivedProjects = { await store.discoverArchivedProjects() }
-    actions.selectArchiveProject = { choice in
-      let project = choice.map {
-        OmnigentCoreFFI.ProjectSummary(
-          id: $0.id.hasPrefix("label:") ? nil : $0.id, name: $0.title, icon: nil)
-      }
-      Task { await store.selectArchiveProject(project) }
-    }
-    actions.loadMoreArchived = { Task { await store.loadMoreArchived() } }
-  }
-
-  /// Members and Policies: password resets, removals, invites and default policies.
-  private func adminActions(_ actions: inout ServerSettingsActions) {
-    actions.resetPassword = { await store.resetPassword($0.id) }
-    actions.removeMember = { member in Task { await store.removeMember(member.id) } }
-    if store.info.value?.accountsEnabled == true {
-      actions.invite = { isAdmin in await store.invite(isAdmin: isAdmin) }
-    }
-    actions.addPolicy = { template, name, values in
-      guard let entry = store.policyRegistry.value?.first(where: { $0.handler == template.id })
-      else { return false }
-      return await store.addPolicy(entry, name: name, values: values)
-    }
-    actions.setPolicyEnabled = { row, enabled in
-      Task { await store.setPolicyEnabled(row.id, enabled) }
-    }
-    actions.deletePolicy = { row in Task { await store.deletePolicy(row.id) } }
-  }
-
-  /// The connection's Omni Advisor.
   private var advisor: AdvisorStore? { connection?.pages?.feeds.advisor }
 
-  /// Sharing, Admin › General (sharing and the advisor's admin controls) and Omni Advisor.
-  private func loadShared(_ pane: ServerSettingsPane) async {
-    if pane != .advisor { await store.loadSharing() }
-    if pane != .sharing {
-      await AdvisorMapping.load(advisor, info: store.info.value, admin: pane == .adminGeneral)
-    }
-  }
-
-  /// Reads what `pane` shows.
   func load(_ pane: ServerSettingsPane) async {
     if store.info.value == nil { await store.loadInfo() }
     switch pane {
@@ -418,7 +378,11 @@ struct ServerSettingsWiring {
     case .policies:
       await store.loadPolicies()
       await store.loadPolicyRegistry()
-    case .sharing, .adminGeneral, .advisor: await loadShared(pane)
+    case .sharing, .adminGeneral, .advisor:
+      if pane != .advisor { await store.loadSharing() }
+      if pane != .sharing {
+        await AdvisorMapping.load(advisor, info: store.info.value, admin: pane == .adminGeneral)
+      }
     case .archived: await store.loadArchived()
     case .sessions: await store.loadTitleInstructions()
     case .account, .harnesses, .customAgents, .git: break
@@ -430,20 +394,13 @@ struct ServerSettingsWiring {
 
 /// A place in Settings: a tab (a category of the Mac's page), or one server's settings pane.
 public enum SettingsDestination: Hashable, Sendable {
-  /// A tab, by id (its title, for example ``SettingsNavigator/generalTab``).
   case tab(String)
-  /// The Servers tab on `url`'s settings (the first signed-in server when `nil`), at `pane`
-  /// (the server's first pane when `nil` or not offered).
   case server(url: String?, pane: ServerSettingsPane?)
-  /// The Harnesses pane of `url`'s settings, on a host and harness, as the web's
-  /// `/settings/harnesses/<harness>?host=<host>`.
   case harness(url: String?, focus: HarnessSettingsFocus)
-  /// Settings search, with the keyboard in its field (the palette's Search Settings…).
   case search
 }
 
-/// The host and harness the Harnesses pane opens to. Each request is distinct, so asking again
-/// shows them again.
+/// The host and harness the Harnesses pane opens to.
 public struct HarnessSettingsFocus: Hashable, Sendable {
   /// The harness whose details open; `nil` shows the harness list.
   public let harness: String?
@@ -459,25 +416,16 @@ public struct HarnessSettingsFocus: Hashable, Sendable {
   }
 }
 
-/// A server and pane the Servers tab shows next. Each request is distinct, so asking for the
-/// same server twice still moves the tab back to it.
+/// A server and pane the Servers tab shows next.
 public struct ServerSettingsRequest: Hashable, Sendable {
   /// The server, or `nil` for the first one.
   public let url: String?
   /// The pane, or `nil` for the first one.
   public let pane: ServerSettingsPane?
-  let id: UUID
-
-  init(url: String?, pane: ServerSettingsPane?) {
-    self.url = url
-    self.pane = pane
-    id = UUID()
-  }
+  let id = UUID()
 }
 
-/// Which Settings tab shows, and the server pane to show next. Each Mac window has its own,
-/// which also says whether the window shows its Settings page; iPhone and iPad have one for
-/// their Settings screen.
+/// Which Settings tab shows, and the server pane to show next.
 @MainActor
 @Observable
 public final class SettingsNavigator {
@@ -498,8 +446,7 @@ public final class SettingsNavigator {
   public private(set) var serverRequest: ServerSettingsRequest?
   /// The host and harness the Harnesses pane shows next; it clears it once shown.
   public private(set) var harnessFocus: HarnessSettingsFocus?
-  /// Whether a Mac window shows its Settings page over its content. iPhone and iPad present
-  /// their Settings screen themselves.
+  /// Whether a Mac window shows its Settings page over its content.
   public private(set) var isPresented = false
   /// Settings search takes the keyboard; its field clears this once it has.
   public var focusesSearch = false
@@ -508,7 +455,6 @@ public final class SettingsNavigator {
   /// Whether a server's settings have shown and said which panes they offer.
   public private(set) var hasServerPanes = false
 
-  /// The server whose settings the user last selected.
   var settingsServerURL: String?
   var indexedSettingsAccount: SettingsSearchAccount?
 
@@ -524,8 +470,7 @@ public final class SettingsNavigator {
   /// Moves Settings to `destination`; the caller shows it.
   public func show(_ destination: SettingsDestination) {
     switch destination {
-    case .tab(let id):
-      select(id)
+    case .tab(let id): select(id)
     case .server(let url, let pane):
       select(Self.serversTab)
       serverRequest = ServerSettingsRequest(url: url, pane: pane)
@@ -533,15 +478,11 @@ public final class SettingsNavigator {
       select(Self.serversTab)
       serverRequest = ServerSettingsRequest(url: url, pane: .harnesses)
       harnessFocus = focus
-    case .search:
-      focusesSearch = true
+    case .search: focusesSearch = true
     }
   }
 
-  /// Asks the Harnesses pane for a host and harness, without moving Settings.
-  func focusHarness(_ focus: HarnessSettingsFocus) {
-    harnessFocus = focus
-  }
+  func focusHarness(_ focus: HarnessSettingsFocus) { harnessFocus = focus }
 
   /// Takes the pending host and harness, clearing them.
   public func takeHarnessFocus() -> HarnessSettingsFocus? {
@@ -557,8 +498,29 @@ public final class SettingsNavigator {
     return request
   }
 
-  private func select(_ id: String) {
-    if tab != id { tab = id }
+  private func select(_ id: String) { if tab != id { tab = id } }
+}
+
+/// Opens Settings at a destination. The app sets it where it has Settings to show.
+public struct OpenSettingsDestinationAction {
+  private let open: @MainActor (SettingsDestination) -> Void
+
+  /// Creates the action.
+  public init(_ open: @escaping @MainActor (SettingsDestination) -> Void) { self.open = open }
+
+  /// Opens Settings at `destination`.
+  @MainActor public func callAsFunction(_ destination: SettingsDestination) { open(destination) }
+}
+
+extension NativeViewContext {
+  /// Opens Settings at a destination; `nil` where there is no Settings to show.
+  public var openSettingsAt: OpenSettingsDestinationAction? {
+    get { self[OpenSettingsAt.self] }
+    set { self[OpenSettingsAt.self] = newValue }
+  }
+
+  private enum OpenSettingsAt: NativeContextKey {
+    static let defaultValue: OpenSettingsDestinationAction? = nil
   }
 }
 
@@ -575,47 +537,14 @@ public final class SettingsNavigator {
       if isPresented { isPresented = false }
     }
   }
-#endif
 
-/// Opens Settings at a destination. The app sets it where it has Settings to show.
-public struct OpenSettingsDestinationAction {
-  private let open: @MainActor (SettingsDestination) -> Void
-
-  /// Creates the action.
-  public init(_ open: @escaping @MainActor (SettingsDestination) -> Void) {
-    self.open = open
-  }
-
-  /// Opens Settings at `destination`.
-  @MainActor public func callAsFunction(_ destination: SettingsDestination) {
-    open(destination)
-  }
-}
-
-extension NativeViewContext {
-  /// Opens Settings at a destination; `nil` where there is no Settings to show.
-  public var openSettingsAt: OpenSettingsDestinationAction? {
-    get { self[OpenSettingsAt.self] }
-    set { self[OpenSettingsAt.self] = newValue }
-  }
-
-  private enum OpenSettingsAt: NativeContextKey {
-    static let defaultValue: OpenSettingsDestinationAction? = nil
-  }
-}
-
-#if os(macOS)
   extension OpenSettingsDestinationAction {
     /// Shows a window's Settings page at the destination.
     @MainActor public static func settingsPage(_ navigator: SettingsNavigator) -> Self {
       Self { destination in navigator.open(destination) }
     }
   }
-#endif
 
-// MARK: - Settings Page Host
-
-#if os(macOS)
   /// Covers a workspace with its Settings page, retaining its tabs, scroll offsets and drafts.
   public final class SettingsPageHost: NativeLayoutView {
     private let navigator: SettingsNavigator
@@ -661,7 +590,7 @@ extension NativeViewContext {
       content?.removeFromSuperview()
       content = view
       view.isHidden = displayedPage != nil
-      addSubview(view, positioned: .below, relativeTo: displayedPage)
+      insert(view, below: displayedPage)
       presentation.bind { [navigator] in
         navigator.isPresented
       } update: { [weak self] in
@@ -680,20 +609,19 @@ extension NativeViewContext {
 
     private func present(_ shown: Bool) {
       guard shown != (displayedPage != nil) else { return }
+      content?.isHidden = shown
       if shown {
         addSubview(takeover)
-        content?.isHidden = true
         let page = makePage(context)
         displayedPage = page
         addSubview(page)
       } else {
-        content?.isHidden = false
         displayedPage?.removeFromSuperview()
         displayedPage = nil
         takeover.removeFromSuperview()
       }
-      setAccessibilityChildren([shown ? displayedPage : content].compactMap { $0 })
-      needsLayout = true
+      setAccessibleElements([shown ? displayedPage : content].compactMap { $0 })
+      requestLayout()
     }
 
     public override func arrange(in rect: CGRect) {
@@ -702,15 +630,12 @@ extension NativeViewContext {
     }
   }
 
-  /// Gives Settings the title bar and keyboard while its page covers the workspace.
   final class SettingsWindowTakeover: NSView {
     static let title = "Settings"
     private weak var covered: NSWindow?
     private weak var previousResponder: NSResponder?
-    /// The title and subtitle (a session's status) the covered content last gave the window.
     private var coveredTitle = ""
     private var coveredSubtitle = ""
-    /// The toolbars this hid, and whether each saved its own configuration.
     private var hiddenToolbars: [(toolbar: NSToolbar, autosaves: Bool)] = []
     private var observations: [NSKeyValueObservation] = []
 
@@ -730,20 +655,18 @@ extension NativeViewContext {
       keepTitle(of: window)
       hideToolbar(of: window)
       // The covered content still names the window and swaps its toolbar as it changes.
+      let keepTitle: @Sendable (NSWindow, NSKeyValueObservedChange<String>) -> Void = {
+        [weak self] window, _ in MainActor.assumeIsolated { self?.keepTitle(of: window) }
+      }
       observations = [
-        window.observe(\.title) { [weak self] window, _ in
-          MainActor.assumeIsolated { self?.keepTitle(of: window) }
-        },
-        window.observe(\.subtitle) { [weak self] window, _ in
-          MainActor.assumeIsolated { self?.keepTitle(of: window) }
-        },
+        window.observe(\.title, changeHandler: keepTitle),
+        window.observe(\.subtitle, changeHandler: keepTitle),
         window.observe(\.toolbar) { [weak self] window, _ in
           MainActor.assumeIsolated { self?.hideToolbar(of: window) }
         },
       ]
     }
 
-    /// Titles the window Settings, with no subtitle, remembering what the content called it.
     private func keepTitle(of window: NSWindow) {
       if window.title != Self.title {
         coveredTitle = window.title
@@ -755,8 +678,6 @@ extension NativeViewContext {
       }
     }
 
-    /// Hides the window's toolbar, leaving the title bar. Its hidden state is not saved: a
-    /// quit from Settings must not start the next launch without a toolbar.
     private func hideToolbar(of window: NSWindow) {
       guard let toolbar = window.toolbar, toolbar.isVisible else { return }
       hiddenToolbars.append((toolbar, toolbar.autosavesConfiguration))
@@ -764,8 +685,6 @@ extension NativeViewContext {
       toolbar.isVisible = false
     }
 
-    /// Gives the window back: its own title, the toolbars this hid, and the keyboard to the
-    /// view that had it, if that view is still in the window.
     func handBack() {
       observations = []
       guard let window = covered else { return }

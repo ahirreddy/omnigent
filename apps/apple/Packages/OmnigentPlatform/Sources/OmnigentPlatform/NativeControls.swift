@@ -3,6 +3,8 @@ import QuartzCore
 
 #if os(macOS)
   public import AppKit
+  /// Platform base class for interactive controls.
+  public typealias NativeControl = NSControl
   /// Platform base class for single- or multi-line labels.
   public typealias NativeLabelBase = NSTextField
   /// Platform base class for standard push/toggle buttons.
@@ -19,6 +21,8 @@ import QuartzCore
   public typealias NativeStepperBase = NSStepper
 #else
   public import UIKit
+  /// Platform base class for interactive controls.
+  public typealias NativeControl = UIControl
   /// Platform base class for single- or multi-line labels.
   public typealias NativeLabelBase = UILabel
   /// Platform base class for standard push/toggle buttons.
@@ -358,7 +362,7 @@ public nonisolated enum NativeButtonRole: Equatable, Sendable {
   case destructive
 }
 
-/// Cross-platform native button with role styling, optional SF Symbol, busy spinner, and toggle state.
+/// Cross-platform native button with role styling, optional SF Symbol, busy spinner.
 @MainActor
 public final class NativeButton: NativeButtonBase {
   /// Handler invoked when the user activates the button.
@@ -452,6 +456,22 @@ public final class NativeButton: NativeButtonBase {
       configuration?.background.backgroundColor =
         selected ? tintColor.withAlphaComponent(0.15) : .clear
       accessibilityValue = selected ? String(localized: "On") : String(localized: "Off")
+    #endif
+  }
+
+  /// Removes the default key equivalent on macOS while keeping primary accent styling.
+  public func disableKeyEquivalent() {
+    #if os(macOS)
+      keyEquivalent = ""
+      if buttonRole == .primary { bezelColor = .controlAccentColor }
+    #endif
+  }
+
+  /// Applies compact toolbar sizing on macOS (no-op on iOS).
+  public func applyCompactChrome() {
+    #if os(macOS)
+      controlSize = .small
+      imageScaling = .scaleProportionallyDown
     #endif
   }
 
@@ -886,7 +906,8 @@ public nonisolated enum NativeBlurStyle: Equatable, Sendable {
   case sidebar
 }
 
-/// Cross-platform translucent material backdrop backed by `NSVisualEffectView` / `UIVisualEffectView`.
+/// Cross-platform translucent material backdrop backed by `NSVisualEffectView` /
+/// `UIVisualEffectView`.
 @MainActor
 open class NativeBlurSurface: NativeLayoutView {
   #if os(macOS)
@@ -994,13 +1015,9 @@ public final class NativeRule: NativeLayoutView {
     self.axis = axis
     self.thickness = thickness
     super.init(frame: .zero)
-    #if os(macOS)
-      wantsLayer = true
-      applyColor()
-    #else
-      backgroundColor = .separator
-      isAccessibilityElement = false
-    #endif
+    configureAccessibility(isElement: false)
+    setSurface(background: .separator)
+    onAppearanceChange { [weak self] in self?.setSurface(background: .separator) }
   }
 
   public override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
@@ -1009,19 +1026,6 @@ public final class NativeRule: NativeLayoutView {
     case .vertical: CGSize(width: thickness, height: limit.height ?? 1)
     }
   }
-
-  #if os(macOS)
-    private func applyColor() {
-      effectiveAppearance.performAsCurrentDrawingAppearance {
-        layer?.backgroundColor = NSColor.separatorColor.cgColor
-      }
-    }
-
-    public override func viewDidChangeEffectiveAppearance() {
-      super.viewDidChangeEffectiveAppearance()
-      applyColor()
-    }
-  #endif
 }
 
 // MARK: - NativeIcon
@@ -1069,7 +1073,7 @@ public final class NativeIcon: NativeIconBase {
 
 // MARK: - NativeCardView
 
-/// Rounded bordered surface using system background and separator colors, refreshed on appearance changes.
+/// Rounded bordered surface using system background and separator colors.
 @MainActor
 open class NativeCardView: NativeLayoutView {
   /// Corner radius in points.
@@ -1112,17 +1116,9 @@ open class NativeCardView: NativeLayoutView {
     self.insets = insets
     self.content = content
     super.init(frame: .zero)
-    #if os(macOS)
-      wantsLayer = true
-    #else
-      registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self]) {
-        (view: Self, _: UITraitCollection) in
-        view.applyColors()
-      }
-    #endif
     if let content { addSubview(content) }
-    applyChrome()
     applyColors()
+    onAppearanceChange { [weak self] in self?.applyColors() }
   }
 
   open override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
@@ -1142,37 +1138,11 @@ open class NativeCardView: NativeLayoutView {
     content.place(in: insets.inset(rect, rtl: isLayoutRightToLeft))
   }
 
-  private func applyChrome() {
-    #if os(macOS)
-      layer?.cornerRadius = cornerRadius
-      layer?.borderWidth = borderWidth
-    #else
-      layer.cornerRadius = cornerRadius
-      layer.borderWidth = borderWidth
-    #endif
-  }
+  private func applyChrome() { applyColors() }
 
   private func applyColors() {
-    #if os(macOS)
-      effectiveAppearance.performAsCurrentDrawingAppearance {
-        layer?.backgroundColor = (fillColor ?? .controlBackgroundColor).cgColor
-        layer?.borderColor = (borderColor ?? .separatorColor).cgColor
-      }
-    #else
-      backgroundColor = fillColor ?? .secondarySystemBackground
-      layer.borderColor = (borderColor ?? .separator).resolvedColor(with: traitCollection).cgColor
-    #endif
+    setSurface(
+      background: fillColor ?? .surfaceFill, border: borderColor ?? .separator,
+      borderWidth: borderWidth, cornerRadius: cornerRadius, continuous: false)
   }
-
-  #if os(macOS)
-    open override func viewDidChangeEffectiveAppearance() {
-      super.viewDidChangeEffectiveAppearance()
-      applyColors()
-    }
-  #else
-    open override func layoutSubviews() {
-      super.layoutSubviews()
-      layer.borderColor = (borderColor ?? .separator).resolvedColor(with: traitCollection).cgColor
-    }
-  #endif
 }

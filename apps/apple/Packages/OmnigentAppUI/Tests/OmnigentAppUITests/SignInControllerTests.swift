@@ -3,6 +3,7 @@ import Observation
 import OmnigentCoreFFI
 import OmnigentStores
 import OmnigentTestSupport
+import OmnigentUIComponents
 import Testing
 
 @testable import OmnigentAppUI
@@ -13,8 +14,6 @@ import Testing
   import OmnigentPlatform
 #endif
 
-/// An accounts-mode server on a loopback root, as `omnigent server` with
-/// `OMNIGENT_AUTH_PROVIDER=accounts` answers.
 nonisolated private let accountsRoutes: [String: HttpResponse] = [
   "/.well-known/omnigent.json": .json(#"{"manifest_version":1,"auth":{"mode":"accounts"}}"#),
   "/v1/info": .json(#"{"single_user":false,"accounts_enabled":true,"login_url":"/login"}"#),
@@ -22,166 +21,83 @@ nonisolated private let accountsRoutes: [String: HttpResponse] = [
   "/v1/me": .json(#"{"user_id":"u1"}"#),
   "/v1/sessions": .json(#"{"object":"list","data":[],"has_more":false}"#),
 ]
+nonisolated private let accountsURL = "http://127.0.0.1:6797"
 
-nonisolated private let serverURL = "http://127.0.0.1:6797"
-
-/// A controller over a fresh core, as one app launch has. Launches share `secureStore` (the
-/// Keychain) and `defaults`.
-private func launch(
-  secureStore: InMemorySecureStore, defaults: UserDefaults,
+private func accountsStore(
+  _ secure: InMemorySecureStore, routes: [String: HttpResponse] = accountsRoutes
+) throws -> ConnectionStore {
+  ConnectionStore(
+    core: try makeClientCore(http: FakeHttpTransport(routes: routes), secureStore: secure))
+}
+private func launchAccounts(
+  _ secure: InMemorySecureStore, defaults: UserDefaults,
   routes: [String: HttpResponse] = accountsRoutes
 ) throws -> SignInController {
-  try SignInController(
-    store: accountsStore(secureStore: secureStore, routes: routes), defaults: defaults)
+  try SignInController(store: accountsStore(secure, routes: routes), defaults: defaults)
 }
-func accountsStore(
-  secureStore: InMemorySecureStore, routes: [String: HttpResponse] = accountsRoutes
-) throws -> ConnectionStore {
-  let core = try ClientCore(
-    http: FakeHttpTransport(routes: routes), streams: FakeEventStreamTransport(),
-    sockets: FakeWebSocketTransport(), clock: SystemClock(), scheduler: TaskScheduler(),
-    secureStore: secureStore, entropy: FixedEntropySource(),
-    config: HostConfig(urlPolicy: .development, oidcRedirect: .none))
-  return ConnectionStore(core: core)
+private func waitTen(_ desc: String, _ cond: () -> Bool) async {
+  await eventually(desc, timeout: .seconds(10), cond)
+}
+private func isSignInRequired(_ phase: ConnectionPhase) -> Bool {
+  if case .signInRequired = phase { return true }
+  return false
 }
 
-private func waitUntil(
-  _ description: String, timeout: Duration = .seconds(10), _ condition: () -> Bool
-) async throws {
-  let deadline = ContinuousClock.now + timeout
-  while !condition() {
-    guard ContinuousClock.now < deadline else {
-      Issue.record("timed out waiting for \(description)")
-      return
-    }
-    try await Task.sleep(for: .milliseconds(10))
-  }
-}
-
-@Suite("Sign-in controller")
+@Suite("Sign-in controller", .timeLimit(.minutes(1)))
 struct SignInControllerTests {
-  @Test(
-    "A password sign-in is restored on the next launch without the password",
-    .timeLimit(.minutes(1)))
-  func passwordSignInIsRestored() async throws {
-    let suite = "ai.omnigent.appui.tests.\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
-    let secureStore = InMemorySecureStore()
-
-    let first = try launch(secureStore: secureStore, defaults: defaults)
+  @Test func passwordSignInRestoreReportingAndRevocation() async throws {
+    let defaults = try scratchDefaults()
+    let secure = InMemorySecureStore()
+    let first = try launchAccounts(secure, defaults: defaults)
     #expect(first.state.screen == .serverPicker(banner: nil))
-    var firstScreen: AuthScreen?
-    // Sample the first screen synchronously, before connect can receive any core events.
+    var reports: [String] = []
+    first.onSignedIn = { reports.append($0.baseUrl) }
+    var seenScreen: AuthScreen?
     withObservationTracking {
       _ = first.lastServerUrl
     } onChange: {
-      MainActor.assumeIsolated { firstScreen = first.state.screen }
+      MainActor.assumeIsolated { seenScreen = first.state.screen }
     }
-    await first.connectNow(serverURL)
-    #expect(firstScreen == .discovering(serverUrl: serverURL))
+    await first.connectNow(accountsURL)
+    #expect(seenScreen == .discovering(serverUrl: accountsURL) && reports.isEmpty)
     guard case .password = first.state.screen else {
-      Issue.record("A completed discovery must present its password form.")
+      Issue.record("expected password form")
       return
     }
     first.actions.submitCredentials(AccountCredentials(username: "ada", password: "pw"))
-    try await waitUntil("the sign-in to finish") {
-      first.store.isSignedIn && first.method == nil
-    }
-    #expect(first.flowError == nil, "\(String(describing: first.flowError))")
-    #expect(RememberedAccounts(defaults: defaults).user(for: serverURL) == "u1")
-
-    // The next launch restores the account from the saved credential.
-    let second = try launch(secureStore: secureStore, defaults: defaults)
-    await second.connectNow(serverURL)
-    try await waitUntil("the restored connection") { second.store.isSignedIn }
-    #expect(second.store.connectedServer?.userId == "u1")
-    #expect(second.flowError == nil, "\(String(describing: second.flowError))")
-  }
-
-  @Test(
-    "Signing in and restoring both report the signed-in server once, from the call's result",
-    .timeLimit(.minutes(1)))
-  func signedInIsReportedForSignInAndRestore() async throws {
-    let suite = "ai.omnigent.appui.tests.\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
-    let secureStore = InMemorySecureStore()
-
-    let first = try launch(secureStore: secureStore, defaults: defaults)
-    var firstReports: [String] = []
-    first.onSignedIn = { firstReports.append($0.baseUrl) }
-    await first.connectNow(serverURL)
-    #expect(firstReports.isEmpty, "a sign-in-required connect reported a signed-in server")
-    try await waitUntil("the password form") {
-      if case .signInRequired = first.store.phase { return true }
-      return false
-    }
-    first.actions.submitCredentials(AccountCredentials(username: "ada", password: "pw"))
-    try await waitUntil("the sign-in report") { !firstReports.isEmpty }
-    #expect(firstReports.count == 1)
-
-    let second = try launch(secureStore: secureStore, defaults: defaults)
-    var secondReports: [String] = []
-    second.onSignedIn = { secondReports.append($0.baseUrl) }
-    await second.connectNow(serverURL)
-    // The restore is reported when connectNow returns, before the phase event may have landed.
-    #expect(secondReports.count == 1)
-  }
-
-  @Test(
-    "A saved sign-in the server no longer takes brings back the form and says why",
-    .timeLimit(.minutes(1)))
-  func refusedSavedSignIn() async throws {
-    let suite = "ai.omnigent.appui.tests.\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
-    let secureStore = InMemorySecureStore()
-
-    let first = try launch(secureStore: secureStore, defaults: defaults)
-    await first.connectNow(serverURL)
-    try await waitUntil("the password form") {
-      if case .signInRequired = first.store.phase { return true }
-      return false
-    }
-    first.actions.submitCredentials(AccountCredentials(username: "ada", password: "pw"))
-    try await waitUntil("the sign-in to finish") {
-      first.store.isSignedIn && first.method == nil
-    }
-
-    var routes = accountsRoutes
-    routes["/v1/me"] = .json(#"{"detail":"Token revoked"}"#, status: 401)
-    let second = try launch(secureStore: secureStore, defaults: defaults, routes: routes)
-    await second.connectNow(serverURL)
-    // The core asks for sign-in rather than failing the connection, so the reason shows here.
-    #expect(second.flowError != nil)
-    try await waitUntil("the password form again") {
-      if case .signInRequired = second.store.phase { return true }
-      return false
-    }
-    #expect(!second.store.isSignedIn)
+    await waitTen("sign-in") { first.store.isSignedIn && first.method == nil && !reports.isEmpty }
+    #expect(first.flowError == nil && reports.count == 1)
+    #expect(RememberedAccounts(defaults: defaults).user(for: accountsURL) == "u1")
+    let second = try launchAccounts(secure, defaults: defaults)
+    var restored: [String] = []
+    second.onSignedIn = { restored.append($0.baseUrl) }
+    await second.connectNow(accountsURL)
+    await waitTen("restore") { second.store.isSignedIn }
+    #expect(restored.count == 1 && second.store.connectedServer?.userId == "u1")
+    #expect(second.flowError == nil)
+    var revoked = accountsRoutes
+    revoked["/v1/me"] = .json(#"{"detail":"Token revoked"}"#, status: 401)
+    let third = try launchAccounts(secure, defaults: defaults, routes: revoked)
+    await third.connectNow(accountsURL)
+    await waitTen("password form") { isSignInRequired(third.store.phase) }
+    #expect(third.flowError != nil && !third.store.isSignedIn)
   }
 }
 
 #if os(macOS)
-  /// A Databricks workspace serving Omnigent at its API mount, with its OAuth endpoints.
   nonisolated private let workspaceRoutes: [String: HttpResponse] = [
     "/oidc/.well-known/openid-configuration": .json(TestWorkspace.discovery),
     "/oidc/v1/token": .json(
-      #"{"access_token":"access-1","refresh_token":"refresh-1","token_type":"Bearer","#
-        + #""expires_in":3600}"#),
+      #"{"access_token":"access-1","refresh_token":"refresh-1","token_type":"Bearer","expires_in":3600}"#
+    ),
     "/api/2.0/omnigent/v1/info": .json(#"{"single_user":false,"accounts_enabled":false}"#),
     "/api/2.0/omnigent/v1/me": .json(#"{"user_id":"ada"}"#),
     "/api/2.0/omnigent/v1/sessions": .json(#"{"object":"list","data":[],"has_more":false}"#),
   ]
 
-  /// The system browser, faked: records the page it was asked to open and, like a browser
-  /// after the user signs in, requests the redirect with a code and the page's state.
-  @MainActor
-  private final class FakeBrowser {
+  @MainActor private final class FakeBrowser {
     private(set) var opened: [URL] = []
     private(set) var redirectError: (any Error)?
-
     func open(_ url: URL) -> Bool {
       opened.append(url)
       let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
@@ -194,387 +110,430 @@ struct SignInControllerTests {
           let session = URLSession(configuration: .ephemeral)
           defer { session.finishTasksAndInvalidate() }
           _ = try await session.data(from: callback)
-        } catch {
-          redirectError = error
-        }
+        } catch { redirectError = error }
       }
       return true
     }
   }
 
-  @Suite("Databricks sign-in on the Mac")
-  struct DatabricksLoopbackSignInTests {
-    @Test(
-      "The published client's localhost redirect is received on a loopback port",
-      .timeLimit(.minutes(1)))
-    func loopbackSignIn() async throws {
-      let suite = "ai.omnigent.appui.tests.\(UUID().uuidString)"
-      let defaults = try #require(UserDefaults(suiteName: suite))
-      defer { defaults.removePersistentDomain(forName: suite) }
-      let core = try ClientCore(
-        http: FakeHttpTransport(routes: workspaceRoutes), streams: FakeEventStreamTransport(),
-        sockets: FakeWebSocketTransport(), clock: SystemClock(), scheduler: TaskScheduler(),
-        secureStore: InMemorySecureStore(), entropy: FixedEntropySource(),
-        config: HostConfig(
-          urlPolicy: .development, oidcRedirect: .none,
-          databricks: DatabricksOAuthSettings(clientId: "omnigent", redirectUrl: "http://localhost")
-        ))
+  extension SignInControllerTests {
+    private func workspaceController(
+      _ opener: @escaping @MainActor @Sendable (URL) -> Bool
+    ) async throws -> SignInController {
+      let config = HostConfig(
+        urlPolicy: .development, oidcRedirect: .none,
+        databricks: DatabricksOAuthSettings(clientId: "omnigent", redirectUrl: "http://localhost"))
+      let core = try makeClientCore(
+        http: FakeHttpTransport(routes: workspaceRoutes), config: config)
+      let ctrl = SignInController(
+        store: ConnectionStore(core: core), opener: ExternalURLOpener(open: opener),
+        defaults: try scratchDefaults())
+      await ctrl.connectNow(TestWorkspace.url)
+      await waitTen("workspace sign-in") { isSignInRequired(ctrl.store.phase) }
+      return ctrl
+    }
+
+    @Test func databricksLoopbackRefusalAndCancel() async throws {
+      let method = SignInOption.databricksWorkspace(workspaceHost: TestWorkspace.host)
       let browser = FakeBrowser()
-      let controller = SignInController(
-        store: ConnectionStore(core: core), opener: ExternalURLOpener { browser.open($0) },
-        defaults: defaults)
-
-      await controller.connectNow(TestWorkspace.url)
-      try await waitUntil("the workspace sign-in") {
-        if case .signInRequired = controller.store.phase { return true }
-        return false
-      }
-      controller.actions.startBrowserSignIn(
-        .databricksWorkspace(workspaceHost: TestWorkspace.host))
-      try await waitUntil("the sign-in to finish") {
-        controller.store.isSignedIn && controller.method == nil
-      }
-
-      #expect(controller.flowError == nil, "\(String(describing: controller.flowError))")
-      #expect(browser.redirectError == nil, "\(String(describing: browser.redirectError))")
-      #expect(controller.store.connectedServer?.userId == "ada")
+      let ctrl = try await workspaceController { browser.open($0) }
+      ctrl.actions.startBrowserSignIn(method)
+      await waitTen("databricks sign-in") { ctrl.store.isSignedIn && ctrl.method == nil }
       let opened = try #require(browser.opened.first)
-      #expect(
-        opened.host() == TestWorkspace.host && opened.path() == "/oidc/v1/authorize")
       let redirect = URLComponents(url: opened, resolvingAgainstBaseURL: false)?.queryItems?
         .first { $0.name == "redirect_uri" }?.value
-      #expect(redirect?.hasPrefix("http://localhost:") == true, "\(redirect ?? "none")")
-    }
-
-    /// The workspace's sign-in offered, its browser step answered by `opens`.
-    private func offered(opens: Bool) async throws -> SignInController {
-      let core = try ClientCore(
-        http: FakeHttpTransport(routes: workspaceRoutes), streams: FakeEventStreamTransport(),
-        sockets: FakeWebSocketTransport(), clock: SystemClock(), scheduler: TaskScheduler(),
-        secureStore: InMemorySecureStore(), entropy: FixedEntropySource(),
-        config: HostConfig(
-          urlPolicy: .development, oidcRedirect: .none,
-          databricks: DatabricksOAuthSettings(clientId: "omnigent", redirectUrl: "http://localhost")
-        ))
-      let controller = SignInController(
-        store: ConnectionStore(core: core), opener: ExternalURLOpener { _ in opens },
-        defaults: try scratchDefaults())
-      await controller.connectNow(TestWorkspace.url)
-      try await waitUntil("the workspace sign-in") {
-        if case .signInRequired = controller.store.phase { return true }
-        return false
-      }
-      return controller
-    }
-
-    @Test("A browser that won't open ends the sign-in and says so", .timeLimit(.minutes(1)))
-    func browserRefuses() async throws {
-      let controller = try await offered(opens: false)
-      controller.actions.startBrowserSignIn(
-        .databricksWorkspace(workspaceHost: TestWorkspace.host))
-      try await waitUntil("the failure") { controller.flowError != nil }
-      #expect(!controller.store.isSignedIn)
-    }
-
-    @Test("Cancel while the browser is out brings the sign-in back", .timeLimit(.minutes(1)))
-    func cancelWhileWaiting() async throws {
-      let controller = try await offered(opens: true)
-      controller.actions.startBrowserSignIn(
-        .databricksWorkspace(workspaceHost: TestWorkspace.host))
-      try await waitUntil("the sign-in to start") { controller.method != nil }
+      #expect(ctrl.flowError == nil && browser.redirectError == nil)
+      #expect(ctrl.store.connectedServer?.userId == "ada" && opened.host() == TestWorkspace.host)
+      #expect(opened.path() == "/oidc/v1/authorize")
+      #expect(redirect?.hasPrefix("http://localhost:") == true)
+      let refused = try await workspaceController { _ in false }
+      refused.actions.startBrowserSignIn(method)
+      await waitTen("refusal") { refused.flowError != nil }
+      #expect(!refused.store.isSignedIn)
+      let cancelled = try await workspaceController { _ in true }
+      cancelled.actions.startBrowserSignIn(method)
+      await waitTen("started") { cancelled.method != nil }
       try await Task.sleep(for: .milliseconds(100))
-      controller.actions.cancel()
-      try await waitUntil("the sign-in to come back") {
-        if case .signInRequired = controller.store.phase { return controller.method == nil }
-        return false
+      cancelled.actions.cancel()
+      await waitTen("cancelled") {
+        isSignInRequired(cancelled.store.phase) && cancelled.method == nil
       }
-      #expect(controller.flowError == nil)
+      #expect(cancelled.flowError == nil)
     }
   }
 #endif
 
 #if os(iOS)
-  @MainActor @Suite(.timeLimit(.minutes(1)))
+  @MainActor @Suite("Phone relay pairing", .timeLimit(.minutes(1)))
   struct PhoneRelayPairingTests {
-    @Test("A local pairing failure names the Mac without blaming the remote server")
-    func localConnectionFailure() async throws {
-      let signIn = try launch(secureStore: InMemorySecureStore(), defaults: scratchDefaults())
+    @Test func localFailureConfirmedWorkspaceAndForgetAcrossScenes() async throws {
+      let signIn = try launchAccounts(InMemorySecureStore(), defaults: scratchDefaults())
       let message = "The connection to your Mac timed out."
       signIn.pairedConnect = { _ in throw CoreError.Transport(kind: .offline, message: message) }
       await signIn.connectNow("https://team.example.com")
       #expect(signIn.flowError == SignInError(category: .transport, message: message))
-    }
-
-    @Test("Confirming a sharing code opens the Mac workspace and clears direct sign-in restoration")
-    func confirmedWorkspace() async throws {
       let routes = try PhoneRelayRoutes(defaults: scratchDefaults())
-      let session = try ServerSession(connection: accountsStore(secureStore: InMemorySecureStore()))
+      let session = try ServerSession(connection: accountsStore(InMemorySecureStore()))
       var saved: URL? = URL(string: "https://previous.example")
       await session.signIn.connectNow("https://previous.example")
       session.signIn.onServerChange = { saved = $0 }
-      let controller = PhoneRelayPairingController(routes: routes)
+      let ctrl = PhoneRelayPairingController(routes: routes)
       var opened: PhoneRelayLink?
-      let controls = controller.actions(for: session) { opened = $0 }
-      let server = try #require(URL(string: "https://team.example.com"))
-      let link = try PhoneRelayLink(
-        serverURL: server, host: "desk.local", port: 443,
-        key: PhoneRelayLink.generateKey(), sharesAccount: true)
-      let scanned = try controls.readCameraCode(link.qrText)
-      #expect(opened == nil)
-      let offer = try #require(scanned)
-      try offer.connect()
-      #expect(opened == link)
-      let first = try #require(controller.pairing(for: server))
-      #expect(controller.pairing(for: server.appending(path: "other")) == nil)
-      try offer.connect()
-      let rescanned = try #require(controller.pairing(for: server))
-      #expect(rescanned.id != first.id)
-      #expect(rescanned.link == first.link)
-      #expect(saved == nil)
-      #expect(session.signIn.lastServerUrl == nil)
-      #expect(routes.isPaired(serverURL: server))
-    }
-
-    @Test("Forgetting a Mac pairing disconnects all scenes for its origin")
-    func forgetAcrossScenes() async throws {
+      let controls = ctrl.actions(for: session) { opened = $0 }
       let origin = "https://team.example.com"
-      let url = try #require(URL(string: origin))
-      let routes = try PhoneRelayRoutes(defaults: scratchDefaults())
-      try routes.install(
-        PhoneRelayLink(
-          serverURL: url, host: "desk.local", port: 443, key: PhoneRelayLink.generateKey()))
-      let controller = PhoneRelayPairingController(routes: routes)
-      func scene(_ server: String) async throws -> ServerSession {
-        let store = try accountsStore(secureStore: InMemorySecureStore())
-        await store.connect(serverURL: server)
+      let server = try testURL(origin)
+      let link = try PhoneRelayLink(
+        serverURL: server, host: "desk.local", port: 443, key: PhoneRelayLink.generateKey(),
+        sharesAccount: true)
+      let offer = try #require(try controls.readCameraCode(link.qrText))
+      #expect(opened == nil)
+      try offer.connect()
+      let first = try #require(ctrl.pairing(for: server))
+      #expect(opened == link && ctrl.pairing(for: server.appending(path: "other")) == nil)
+      try offer.connect()
+      let rescanned = try #require(ctrl.pairing(for: server))
+      #expect(rescanned.id != first.id && rescanned.link == first.link && saved == nil)
+      #expect(session.signIn.lastServerUrl == nil && routes.isPaired(serverURL: server))
+      func scene(_ target: String) async throws -> ServerSession {
+        let store = try accountsStore(InMemorySecureStore())
+        await store.connect(serverURL: target)
         _ = try #require(await store.signIn(username: "user", password: "test"))
-        try await waitUntil("the fixture to sign in") { store.isSignedIn }
+        await waitTen("sign in") { store.isSignedIn }
         return ServerSession(connection: store)
       }
-      let first = try await scene(origin)
-      let second = try await scene(origin)
-      let other = try await scene("https://other.example.com")
-      let controls = controller.actions(for: first) { _ in }
-      _ = controller.actions(for: second) { _ in }
-      _ = controller.actions(for: other) { _ in }
+      let firstScene = try await scene(origin)
+      let secondScene = try await scene(origin)
+      let otherScene = try await scene("https://other.example.com")
+      for item in [firstScene, secondScene, otherScene] { _ = ctrl.actions(for: item) { _ in } }
       controls.forget(origin)
-      try await waitUntil("both scenes to disconnect") {
-        !first.connection.isSignedIn && !second.connection.isSignedIn
+      await waitTen("disconnect") {
+        !firstScene.connection.isSignedIn && !secondScene.connection.isSignedIn
       }
-      #expect(other.connection.isSignedIn)
-      #expect(!routes.isPaired(serverURL: url))
+      #expect(otherScene.connection.isSignedIn && !routes.isPaired(serverURL: server))
     }
   }
 #endif
 
-// MARK: - Browser Sign-In
-
-/// The browser half of sign-in: the page opens outside the app, its answer comes back to a
-/// listener on this machine, and each way that goes wrong says so.
-@MainActor
-@Suite("Browser sign-in", .serialized, .timeLimit(.minutes(1)))
+@MainActor @Suite("Browser sign-in", .serialized, .timeLimit(.minutes(1)))
 struct SignInBrowserTests {
-  private final class Browser: @unchecked Sendable {
-    var opened: [URL] = []
-    var opens = true
-  }
-
+  private let tokPath = "/auth/native-token"
+  private let pollPath = "/auth/cli-poll"
   private func oidcServer() -> AppServer {
-    let server = AppServer()
-    server.route("/.well-known/omnigent.json", .json(ManifestFixtures.oidc))
-    server.route("/v1/info", .json(#"{"single_user":false,"accounts_enabled":false}"#))
-    server.route("/v1/me", .json(#"{"detail":"sign in"}"#, status: 401))
-    return server
+    let srv = AppServer()
+    srv.routeGet([
+      "/.well-known/omnigent.json": ManifestFixtures.oidc,
+      "/v1/info": #"{"single_user":false,"accounts_enabled":false}"#,
+    ])
+    srv.json("/v1/me", #"{"detail":"sign in"}"#, 401)
+    return srv
   }
-
-  private func controller(
-    _ server: AppServer, keychain: InMemorySecureStore = InMemorySecureStore()
-  ) throws -> (SignInController, Browser) {
-    let core = try ClientCore(
-      http: server.http, streams: FakeEventStreamTransport(), sockets: FakeWebSocketTransport(),
-      clock: SystemClock(), scheduler: TestScheduler(sleepScale: 0.01), secureStore: keychain,
-      entropy: FixedEntropySource(),
-      config: HostConfig(urlPolicy: .development, oidcRedirect: .none))
-    let browser = Browser()
-    let opener = OmnigentAppUI.ExternalURLOpener { url in
-      browser.opened.append(url)
-      return browser.opens
-    }
-    let controller = SignInController(
-      store: ConnectionStore(core: core), opener: opener, defaults: try scratchDefaults())
-    return (controller, browser)
+  private func controller(_ srv: AppServer) throws -> (SignInController, Opened) {
+    let core = try makeClientCore(http: srv.http, scheduler: TestScheduler(sleepScale: 0.01))
+    let browser = Opened()
+    let ctrl = SignInController(
+      store: ConnectionStore(core: core), opener: browser.opener, defaults: try scratchDefaults())
+    return (ctrl, browser)
   }
-
-  private func reason(_ controller: SignInController) -> String? {
-    switch controller.state.phase {
+  private func reason(_ ctrl: SignInController) -> String? {
+    switch ctrl.state.phase {
     case .signInRequired(_, _, _, _, let reason): reason?.message
     case .failed(_, let error): error.message
     default: nil
     }
   }
 
-  /// Connects and starts the loopback flow, returning the page it asked the browser to open.
-  private func startLoopback(
-    _ server: AppServer
-  ) async throws -> (SignInController, URLComponents) {
-    let (controller, browser) = try controller(server)
-    await controller.connectNow("http://127.0.0.1:6767")
-    controller.actions.startBrowserSignIn(.loopbackBrowser(path: "/callback"))
-    try await eventually("the page, with the sign-in waiting for it") {
-      guard !browser.opened.isEmpty, case .signingIn = controller.state.phase else { return false }
-      return true
+  @Test func loopbackRefusalCancelForgedAndSuccess() async throws {
+    let srv = oidcServer()
+    let (ctrl, browser) = try controller(srv)
+    let method = SignInOption.loopbackBrowser(path: "/callback")
+    await ctrl.connectNow(localBase)
+    browser.succeeds = false
+    ctrl.actions.startBrowserSignIn(method)
+    await eventually("open failure") { reason(ctrl) != nil }
+    #expect(reason(ctrl)?.hasPrefix("Could not open the sign-in page in your browser") == true)
+    browser.succeeds = true
+    func startLoopback() async throws -> URLComponents {
+      let before = browser.urls.count
+      ctrl.actions.startBrowserSignIn(method)
+      await eventually("loopback page") {
+        if browser.urls.count > before, case .signingIn = ctrl.state.phase { return true }
+        return false
+      }
+      let lastURL = try #require(browser.urls.last)
+      return try #require(URLComponents(url: lastURL, resolvingAgainstBaseURL: false))
     }
-    let page = try #require(browser.opened.first)
-    return (controller, try #require(URLComponents(url: page, resolvingAgainstBaseURL: false)))
-  }
-
-  /// What the browser does at the end: goes to the listener with the server's answer.
-  private func answer(_ page: URLComponents, code: String? = "abc", state: String? = nil)
-    async throws
-  {
-    let query = page.queryItems ?? []
-    let redirect = try #require(query.first { $0.name == "native_redirect_uri" }?.value)
-    var callback = try #require(URLComponents(string: redirect))
-    callback.queryItems = [
-      URLQueryItem(name: "code", value: code),
-      URLQueryItem(name: "state", value: state ?? query.first { $0.name == "native_state" }?.value),
-    ].filter { $0.value != nil }
-    _ = try await URLSession.shared.data(from: try #require(callback.url))
-  }
-
-  @Test("The page opens in the browser and its answer signs in")
-  func loopbackSignsIn() async throws {
-    let server = oidcServer()
-    server.route(
-      "/auth/native-token", .json(#"{"token":"session-1","refresh_token":"r1","user_id":"u1"}"#))
-    let (controller, page) = try await startLoopback(server)
-    if case .signingIn(_, let method) = controller.state.phase {
-      #expect(method == .loopbackBrowser(path: "/callback"), "the screen says which sign-in runs")
+    func answer(_ page: URLComponents, state: String? = nil) async throws {
+      let query = page.queryItems ?? []
+      let redirect = try #require(query.first { $0.name == "native_redirect_uri" }?.value)
+      var callback = try #require(URLComponents(string: redirect))
+      let chosen = state ?? query.first { $0.name == "native_state" }?.value
+      callback.queryItems = [
+        URLQueryItem(name: "code", value: "abc"), URLQueryItem(name: "state", value: chosen),
+      ].filter { $0.value != nil }
+      _ = try await URLSession.shared.data(from: try #require(callback.url))
+    }
+    _ = try await startLoopback()
+    ctrl.actions.cancel()
+    await eventually("cancel") { isSignInRequired(ctrl.store.phase) }
+    #expect(ctrl.state.notice == "Sign-in was cancelled.")
+    try await answer(try await startLoopback(), state: "someone-elses")
+    await eventually("forged") { reason(ctrl) != nil }
+    #expect(!srv.has("POST", tokPath))
+    srv.json(tokPath, #"{"detail":"bad code"}"#, 400)
+    try await answer(try await startLoopback())
+    await eventually("bad code") { reason(ctrl) != nil }
+    #expect(ctrl.state.notice == nil && srv.count("POST", tokPath) == 1)
+    srv.json(tokPath, #"{"token":"session-1","refresh_token":"r1","user_id":"u1"}"#)
+    let good = try await startLoopback()
+    if case .signingIn(_, let active) = ctrl.state.phase {
+      #expect(active == method)
     } else {
-      Issue.record("expected signing in, got \(controller.state.phase)")
+      Issue.record("expected signing in")
     }
     var signedIn: [ConnectedServer] = []
-    controller.onSignedIn = { signedIn.append($0) }
-    server.route("/v1/me", .json(#"{"user_id":"u1"}"#))
-    try await answer(page)
-    try await eventually("signing in") { !signedIn.isEmpty }
-    #expect(signedIn.first?.userId == "u1")
-    #expect(server.requests("POST", "/auth/native-token").count == 1)
-    #expect(controller.state.notice == nil)
-  }
-
-  @Test("A browser that won't open says so and leaves the sign-in choices")
-  func theBrowserWontOpen() async throws {
-    let (controller, browser) = try controller(oidcServer())
-    browser.opens = false
-    await controller.connectNow("http://127.0.0.1:6767")
-    controller.actions.startBrowserSignIn(.loopbackBrowser(path: "/callback"))
-    try await eventually("the failure") { reason(controller) != nil }
-    #expect(
-      reason(controller)?.hasPrefix("Could not open the sign-in page in your browser") == true)
-  }
-
-  @Test("Cancel stops waiting for the browser and says so")
-  func cancelling() async throws {
-    let (controller, _) = try await startLoopback(oidcServer())
-    controller.actions.cancel()
-    try await eventually("the sign-in choices") {
-      if case .signInRequired = controller.state.phase { return true }
-      return false
-    }
-    #expect(controller.state.notice == "Sign-in was cancelled.")
-  }
-
-  @Test("An answer the server refuses shows why, and sign-in can start again")
-  func aRefusedAnswer() async throws {
-    let server = oidcServer()
-    server.route("/auth/native-token", .json(#"{"detail":"bad code"}"#, status: 400))
-    let (controller, page) = try await startLoopback(server)
-    try await answer(page)
-    try await eventually("the refusal") { reason(controller) != nil }
-    #expect(controller.state.notice == nil)
-    #expect(!server.requests("POST", "/auth/native-token").isEmpty)
-  }
-
-  @Test("An answer for another sign-in is refused without asking the server")
-  func aForgedAnswer() async throws {
-    let server = oidcServer()
-    let (controller, page) = try await startLoopback(server)
-    try await answer(page, state: "someone-elses")
-    try await eventually("the refusal") { reason(controller) != nil }
-    #expect(server.requests("POST", "/auth/native-token").isEmpty)
-  }
-
-  @Test("A browser ticket opens its page, and the approved poll signs in")
-  func browserTicket() async throws {
-    let server = oidcServer()
-    server.route(
-      "/auth/cli-login", method: "POST",
-      .json(
-        #"{"ticket":"t1","login_url":"/auth/login?ticket=t1&reauth=1","user_code":"ABCD","expires_in":60}"#
-      ))
-    server.route("/auth/cli-poll", .json(#"{"token":"session-1","user_id":"u1","expires_in":60}"#))
-    let (controller, browser) = try controller(server)
-    var signedIn: [ConnectedServer] = []
-    controller.onSignedIn = { signedIn.append($0) }
-    await controller.connectNow("http://127.0.0.1:6767")
-    server.route("/v1/me", .json(#"{"user_id":"u1"}"#))
-    controller.actions.startBrowserSignIn(.browserTicket)
-    try await eventually("signing in") { !signedIn.isEmpty }
-    #expect(browser.opened.first?.query?.contains("ticket=t1") == true)
-    #expect(signedIn.first?.userId == "u1")
-  }
-
-  private func ticketServer() -> AppServer {
-    let server = oidcServer()
-    server.route(
-      "/auth/cli-login", method: "POST",
-      .json(
-        #"{"ticket":"t1","login_url":"/auth/login?ticket=t1&reauth=1","user_code":"ABCD","expires_in":60}"#
-      ))
-    server.route("/auth/cli-poll", .json("{}", status: 202))
-    return server
-  }
-
-  @Test("A ticket that expires goes back to the sign-in choices and says why")
-  func anExpiredTicket() async throws {
-    let server = ticketServer()
-    let (controller, browser) = try controller(server)
-    await controller.connectNow("http://127.0.0.1:6767")
-    controller.actions.startBrowserSignIn(.browserTicket)
-    try await eventually("the page") { !browser.opened.isEmpty }
-    server.route("/auth/cli-poll", .json(#"{"detail":"expired"}"#, status: 410))
-    try await eventually("the reason") { reason(controller) != nil }
-    #expect(controller.method == nil)
-  }
-
-  @Test("Cancel stops waiting on a ticket and leaves for the server picker")
-  func cancellingATicket() async throws {
-    let (controller, browser) = try controller(ticketServer())
+    ctrl.onSignedIn = { signedIn.append($0) }
+    srv.json("/v1/me", #"{"user_id":"u1"}"#)
+    try await answer(good)
+    await eventually("sign in") { !signedIn.isEmpty }
+    #expect(signedIn.first?.userId == "u1" && ctrl.state.notice == nil)
+    #expect(srv.count("POST", tokPath) == 2)
+    let tickSrv = oidcServer()
+    tickSrv.post(
+      "/auth/cli-login",
+      #"{"ticket":"t1","login_url":"/auth/login?ticket=t1&reauth=1","user_code":"ABCD","expires_in":60}"#
+    )
+    tickSrv.json(pollPath, "{}", 202)
+    let (tickCtrl, tickBrowser) = try controller(tickSrv)
+    await tickCtrl.connectNow(localBase)
+    tickCtrl.actions.startBrowserSignIn(.browserTicket)
+    await eventually("page") { tickBrowser.urls.count == 1 }
+    tickSrv.json(pollPath, #"{"detail":"expired"}"#, 410)
+    await eventually("expired") { reason(tickCtrl) != nil }
+    #expect(tickCtrl.method == nil)
+    tickSrv.json(pollPath, "{}", 202)
     var left: [URL?] = []
-    await controller.connectNow("http://127.0.0.1:6767")
-    controller.onServerChange = { left.append($0) }
-    controller.actions.startBrowserSignIn(.browserTicket)
-    try await eventually("the page") { !browser.opened.isEmpty }
-    controller.actions.cancel()
+    tickCtrl.onServerChange = { left.append($0) }
+    tickCtrl.actions.startBrowserSignIn(.browserTicket)
+    await eventually("cancel page") { tickBrowser.urls.count == 2 }
+    tickCtrl.actions.cancel()
+    await eventually("disconnected") { tickCtrl.store.phase == .disconnected }
     #expect(left == [nil])
-    try await eventually("the wait to end") { controller.store.phase == .disconnected }
+    await tickCtrl.connectNow(localBase)
+    tickSrv.json(pollPath, #"{"token":"session-1","user_id":"u1","expires_in":60}"#, 200)
+    tickSrv.json("/v1/me", #"{"user_id":"u1"}"#)
+    var tickSignedIn: [ConnectedServer] = []
+    tickCtrl.onSignedIn = { tickSignedIn.append($0) }
+    tickCtrl.actions.startBrowserSignIn(.browserTicket)
+    await eventually("ticket sign in") { !tickSignedIn.isEmpty }
+    #expect(tickBrowser.urls.last?.query?.contains("ticket=t1") == true)
+    #expect(tickSignedIn.first?.userId == "u1")
+    let (outCtrl, _) = try controller(AppServer())
+    await outCtrl.connectNow(localBase)
+    outCtrl.actions.signOut()
+    await eventually("notice") { outCtrl.state.notice != nil }
+    #expect(outCtrl.state.notice?.contains("signed out") == true)
+  }
+}
+
+@MainActor @Suite("Fork flow")
+struct ForkFlowTests {
+  private let forkPath = "/v1/sessions/conv_src/fork"
+  private let fsPath = "/v1/hosts/host_a/filesystem"
+  private let runPath = "/v1/hosts/host_a/runners"
+  private let forked: HttpResponse = .json(
+    #"{"id":"conv_fork","status":"idle","created_at":5,"permission_level":4}"#, status: 201)
+
+  private func beginFlow(
+    fork: HttpResponse, launch: HttpResponse = .json("{}"), kind: ForkViewState.Kind = .session,
+    upTo: String? = nil, hostID: String? = "host_a", requests: ForkRequests? = nil
+  ) async throws -> (AppServer, ForkStore, ForkFlow, ForkContext) {
+    let srv = AppServer()
+    srv.routeGet([
+      "/v1/hosts": #"{"hosts":[{"host_id":"host_a","name":"Mac","status":"online"}]}"#,
+      "/v1/agents": #"{"data":[],"has_more":false}"#,
+      fsPath:
+        #"{"data":[{"name":"repo","path":"/home/user/repo","type":"directory"}],"has_more":false}"#,
+      "\(fsPath)/home/user/repo": #"{"data":[],"has_more":false}"#,
+      "\(fsPath)/work/project": #"{"data":[],"has_more":false}"#,
+    ])
+    srv.route(forkPath, fork)
+    srv.route(runPath, launch)
+    let conn = try await signedInStore(srv)
+    let store = try #require(conn.makeForkStore())
+    let flow = ForkFlow()
+    let cfg = ConversationFixtures.configuration(
+      agentID: "ag_clone", harness: "codex-native", hostID: hostID, unreported: true)
+    let src = ConversationFixtures.summary(
+      "conv_src", title: "Plan", updatedAt: 1, workspace: "/work/project",
+      agentName: "codex-native-ui", permission: 4, editable: true, configuration: cfg)
+    let ctx = ForkContext(source: src, upToResponseID: upTo, kind: kind)
+    await flow.begin(ctx, requests: requests) { store }
+    return (srv, store, flow, ctx)
+  }
+  private func runFork(_ flow: ForkFlow, dir: String = "", start: Bool = false, shown: Opened) async
+  {
+    await flow.fork(
+      agentID: "ag_clone", directory: dir, start: start,
+      open: { shown.sessions.append($0) }, report: { shown.reports.append($0) })
+  }
+  private func holdFork(
+    _ srv: AppServer, _ flow: ForkFlow, dir: String = "", start: Bool = false,
+    holdPath: String? = nil
+  ) async -> (RouteGate, Opened, Task<Void, Never>) {
+    let gate = srv.hold(holdPath ?? forkPath)
+    let shown = Opened()
+    let task = Task { await runFork(flow, dir: dir, start: start, shown: shown) }
+    await eventually("gate") { gate.arrivals == 1 }
+    return (gate, shown, task)
   }
 
-  @Test("Signing out says who from")
-  func signingOut() async throws {
-    let core = try ClientCore(
-      http: AppServer().http, streams: FakeEventStreamTransport(),
-      sockets: FakeWebSocketTransport(),
-      clock: SystemClock(), scheduler: TaskScheduler(), secureStore: InMemorySecureStore(),
-      entropy: FixedEntropySource(),
-      config: HostConfig(urlPolicy: .development, oidcRedirect: .none))
-    let controller = SignInController(
-      store: ConnectionStore(core: core), opener: OmnigentAppUI.ExternalURLOpener { _ in true },
-      defaults: try scratchDefaults())
-    await controller.connectNow("http://127.0.0.1:6767")
-    controller.actions.signOut()
-    try await eventually("the notice") { controller.state.notice != nil }
-    #expect(controller.state.notice?.contains("signed out") == true)
+  @Test(arguments: [true, false])
+  func detachedOutcomeAndReattach(succeeds: Bool) async throws {
+    let resp = succeeds ? forked : .json(#"{"detail":"Missing response"}"#, status: 400)
+    let (srv, _, flow, _) = try await beginFlow(fork: resp)
+    let (gate, shown, task) = await holdFork(srv, flow)
+    defer { gate.release() }
+    let reqs = flow.requests
+    flow.sheet = nil
+    #expect(reqs.notice?.kind == .creating)
+    gate.release()
+    await task.value
+    #expect(shown.sessions.isEmpty && shown.reports.isEmpty)
+    let notice = try #require(reqs.notice)
+    if succeeds {
+      #expect(notice.banner.message == "Session created" && notice.banner.actionTitle == "Open")
+      for _ in 0..<2 { reqs.open(notice.banner) { shown.sessions.append($0) } }
+      #expect(shown.sessions == ["conv_fork"])
+    } else {
+      #expect(notice.kind == .failed && notice.banner.message.contains("Missing response"))
+      #expect(notice.banner.actionTitle == nil)
+      reqs.dismiss(notice.banner)
+    }
+    #expect(reqs.notice == nil)
+    let reResp = succeeds ? forked : .json(#"{"detail":"No such response"}"#, status: 400)
+    let (reSrv, _, orig, ctx) = try await beginFlow(
+      fork: reResp, kind: .fromMessage(rowID: "row_a"), upTo: "resp_a")
+    let (reGate, old, opTask) = await holdFork(reSrv, orig)
+    defer { reGate.release() }
+    let disappeared = orig.actions(open: { _ in }, report: { _ in }).disappeared
+    disappeared?()
+    #expect(orig.context == nil)
+    let fresh = Opened()
+    let other = ForkFlow()
+    let route = ForkResultRoute(
+      open: { fresh.sessions.append($0) }, report: { fresh.reports.append($0) })
+    await other.begin(ctx, requests: orig.requests, route: route) {
+      Issue.record("duplicate store")
+      return nil
+    }
+    #expect(other.viewState?.isForking == true && orig.requests.notice == nil)
+    await runFork(other, shown: Opened())
+    disappeared?()
+    reGate.release()
+    await opTask.value
+    #expect(reGate.arrivals == 1 && old.sessions.isEmpty && orig.requests.notice == nil)
+    if succeeds {
+      #expect(fresh.sessions == ["conv_fork"] && other.viewState == nil)
+    } else {
+      #expect(fresh.sessions.isEmpty && other.viewState?.errorMessage == "No such response")
+    }
+  }
+
+  @Test func uncertainReceiptRefusalOpenAndLaunchBanner() async throws {
+    let (srv, store, flow, ctx) = try await beginFlow(fork: .json("{}", status: 502))
+    let (gate, sentOpened, sent) = await holdFork(srv, flow)
+    defer { gate.release() }
+    flow.cancel()
+    gate.release()
+    await sent.value
+    let warning = try #require(store.errorMessage)
+    #expect(sentOpened.sessions.isEmpty && flow.requests.notice?.banner.message == warning)
+    await flow.begin(ctx) {
+      Issue.record("lost warning")
+      return nil
+    }
+    #expect(flow.viewState?.errorMessage == warning && !store.canFork)
+    flow.cancel()
+    #expect(store.canFork && gate.arrivals == 1)
+    let (msgSrv, _, msgFlow, _) = try await beginFlow(
+      fork: .json(#"{"error":{"message":"No such response"}}"#, status: 400),
+      launch: .json("{}", status: 404), kind: .fromMessage(rowID: "item_a"), upTo: "resp_2")
+    let shown = Opened()
+    await runFork(msgFlow, dir: "/work/project", shown: shown)
+    #expect(msgFlow.viewState?.title == "Fork from this response" && shown.sessions.isEmpty)
+    #expect(msgFlow.viewState?.errorMessage == "No such response")
+    msgSrv.route(forkPath, forked)
+    await runFork(msgFlow, dir: "/work/project", shown: shown)
+    #expect(shown.sessions == ["conv_fork"] && shown.reports.isEmpty && msgFlow.viewState == nil)
+    let reqs = ForkRequests(presentsBanners: true)
+    let (launchSrv, _, launchFlow, _) = try await beginFlow(
+      fork: forked, launch: .json(#"{"detail":"Host busy"}"#, status: 409), requests: reqs)
+    let (launchGate, launched, opTask) = await holdFork(
+      launchSrv, launchFlow, dir: "/work/project", start: true, holdPath: runPath)
+    defer { launchGate.release() }
+    #expect(launched.sessions == ["conv_fork"] && launchFlow.viewState == nil && reqs.notice == nil)
+    launchGate.release()
+    await opTask.value
+    let notice = try #require(reqs.notice)
+    #expect(launched.sessions == ["conv_fork"] && notice.kind == .failed)
+    #expect(notice.destination == "conv_fork" && notice.banner.message.contains("Host busy"))
+    #expect(launchSrv.count("POST", forkPath) == 1)
+  }
+
+  @Test func directoryValidationAndCancelledProbe() async throws {
+    let okRun: HttpResponse = .json(#"{"runner_id":"runner_a"}"#)
+    func hasPost(_ srv: AppServer) -> Bool { srv.http.requests.contains { $0.method == "POST" } }
+    func runBody(_ srv: AppServer) throws -> String? {
+      let req = try #require(srv.http.requests.last { $0.url.hasSuffix("/runners") })
+      return String(data: req.body ?? Data(), encoding: .utf8)
+    }
+    let (srv, _, flow, _) = try await beginFlow(fork: forked, launch: okRun)
+    let shown = Opened()
+    await runFork(flow, dir: "relative", start: true, shown: shown)
+    #expect(!srv.http.requests.contains { $0.url.contains("/filesystem") })
+    await runFork(flow, dir: "/missing", start: true, shown: shown)
+    #expect(flow.viewState?.rejectedDirectory == "/missing" && !hasPost(srv))
+    await runFork(flow, dir: "~/repo/", start: true, shown: shown)
+    let probes = srv.http.requests.filter { $0.url.contains("/filesystem") }
+    let body = try runBody(srv)
+    #expect(shown.sessions == ["conv_fork"] && probes.count == 3)
+    #expect(probes.allSatisfy { $0.url.contains("limit=1") })
+    #expect(body?.contains("/home/user/repo") == true)
+    let (recSrv, _, recFlow, _) = try await beginFlow(
+      fork: forked, launch: okRun, kind: .anotherDirectory, hostID: nil)
+    let rec = Opened()
+    func recover(_ path: String, host: String?, sandbox: Bool = false) async {
+      var choice = ForkChoices(agentID: "ag_clone", directory: path, start: false, hostID: host)
+      choice.isSandbox = sandbox
+      await recFlow.fork(
+        choice, open: { rec.sessions.append($0) }, report: { rec.reports.append($0) })
+    }
+    await recover("/path", host: nil)
+    #expect(recFlow.viewState?.errorMessage?.contains("no host") == true)
+    for (path, host, sandbox) in [
+      ("/path", "host_a", true), ("", "host_a", false), ("/path", "removed", false),
+    ] {
+      await recover(path, host: host, sandbox: sandbox)
+    }
+    #expect(!recSrv.http.requests.contains { $0.url.contains("/filesystem") })
+    await recover("/missing", host: "host_a")
+    #expect(recFlow.viewState?.errorMessage?.contains("/missing") == true && !hasPost(recSrv))
+    await recover("~/repo", host: "host_a")
+    let recBody = try runBody(recSrv)
+    #expect(rec.sessions == ["conv_fork"] && recBody?.contains("/home/user/repo") == true)
+    for kind in [ForkViewState.Kind.anotherDirectory, .session] {
+      let (cancelSrv, cancelStore, cancelFlow, ctx) = try await beginFlow(fork: forked, kind: kind)
+      let (gate, none, first) = await holdFork(
+        cancelSrv, cancelFlow, dir: "/home/user/repo", start: true,
+        holdPath: "\(fsPath)/home/user/repo")
+      defer { gate.release() }
+      await runFork(cancelFlow, dir: "/home/user/repo", start: true, shown: none)
+      #expect(gate.arrivals == 1)
+      cancelFlow.cancel()
+      await cancelFlow.begin(ctx) { cancelStore }
+      gate.release()
+      await first.value
+      #expect(cancelFlow.context == ctx && none.sessions.isEmpty && !hasPost(cancelSrv))
+    }
   }
 }

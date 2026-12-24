@@ -8,7 +8,6 @@ internal import UniformTypeIdentifiers
   internal import UIKit
 #endif
 
-/// Clear browsing data for one profile, with a time range.
 final class BrowserClearDataView: BrowserSheetPanel {
   private let environment: BrowserEnvironment
   private let profileID: UUID
@@ -44,9 +43,13 @@ final class BrowserClearDataView: BrowserSheetPanel {
     identify("browser.clearData")
     done.identify("browser.clearData.confirm")
     done.onPress = { [weak self] in self?.clear() }
-    picker.items = Range.allCases.map { NativeMenuItem(title: $0.rawValue, identifier: $0.rawValue) }
+    picker.items = Range.allCases.map {
+      NativeMenuItem(title: $0.rawValue, identifier: $0.rawValue)
+    }
     picker.selectedID = range.rawValue
-    picker.onSelect = { [weak self] raw in if let choice = Range(rawValue: raw) { self?.range = choice } }
+    picker.onSelect = { [weak self] raw in
+      if let choice = Range(rawValue: raw) { self?.range = choice }
+    }
     let profileRow = NativeStack(.horizontal, alignment: .center)
     profileRow.append(BrowserProfileChip(profile: environment.profiles.profile(id: profileID)))
     profileRow.appendSpace()
@@ -125,16 +128,11 @@ final class DataToggle: NativeLayoutView {
 
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let measured = row.contentSizeThatFits(width: limit.width ?? 380)
-    #if os(macOS)
-      let minimum: CGFloat = 24
-    #else
-      let minimum: CGFloat = 44
-    #endif
-    return CGSize(width: measured.width, height: max(minimum, measured.height))
+    return CGSize(
+      width: measured.width, height: max(browserValue(mac: 24, touch: 44), measured.height))
   }
 }
 
-/// Remembered permission decisions of one profile, with removal.
 final class BrowserSiteSettingsView: BrowserSheetPanel {
   private let store: BrowserPermissionStore
   private let profile: BrowserProfile
@@ -193,7 +191,6 @@ private final class PermissionRow: NativeLayoutView {
   }
 }
 
-/// The bar and Other Bookmarks share one table. Only expanded branches get visible rows.
 final class BrowserBookmarksManagerView: BrowserSheetPanel {
   private let store: BrowserBookmarkStore
   private let open: (URL, Bool) -> Void
@@ -202,10 +199,6 @@ final class BrowserBookmarksManagerView: BrowserSheetPanel {
   private var expanded: Set<UUID> = []
   private var message: String?
   private var error: BrowserError?
-  #if os(macOS)
-    private let load = NativeButton.bordered(
-      "Import from HTML…", symbol: "square.and.arrow.down", id: "browser.bookmarks.import")
-  #endif
 
   init(store: BrowserBookmarkStore, open: @escaping (URL, Bool) -> Void) {
     self.store = store
@@ -213,10 +206,7 @@ final class BrowserBookmarksManagerView: BrowserSheetPanel {
     super.init(title: "Bookmarks")
     identify("browser.bookmarks")
     addSubview(list)
-    #if os(macOS)
-      load.onPress = { [weak self] in self?.importHTML() }
-      addSubview(load)
-    #endif
+    setupImportButton()
     observation.observe { [weak self] in self?.refresh() }
   }
 
@@ -289,6 +279,23 @@ final class BrowserBookmarksManagerView: BrowserSheetPanel {
   }
 
   #if os(macOS)
+    private let load = NativeButton.bordered(
+      "Import from HTML…", symbol: "square.and.arrow.down", id: "browser.bookmarks.import")
+
+    private func setupImportButton() {
+      load.onPress = { [weak self] in self?.importHTML() }
+      addSubview(load)
+    }
+
+    private func layoutImportButton(in frame: CGRect) {
+      let width = min(frame.width / 2, ceil(load.intrinsicContentSize.width) + 4)
+      load.place(
+        x: isLayoutRightToLeft ? frame.minX : frame.maxX - width,
+        y: heading.frame.midY - 14, width: width, height: 28)
+      heading.frame.size.width = max(1, frame.width - width - 8)
+      if isLayoutRightToLeft { heading.frame.origin.x = load.frame.maxX + 8 }
+    }
+
     private func importHTML() {
       guard let window else { return }
       let panel = NSOpenPanel()
@@ -313,18 +320,14 @@ final class BrowserBookmarksManagerView: BrowserSheetPanel {
       }
       updateMessage()
     }
+  #else
+    private func setupImportButton() {}
+    private func layoutImportButton(in frame: CGRect) {}
   #endif
 
   override func arrange(in rect: CGRect) {
     let frame = placeSheet(in: rect)
-    #if os(macOS)
-      let width = min(frame.width / 2, ceil(load.intrinsicContentSize.width) + 4)
-      load.place(
-        x: isLayoutRightToLeft ? frame.minX : frame.maxX - width,
-        y: heading.frame.midY - 14, width: width, height: 28)
-      heading.frame.size.width = max(1, frame.width - width - 8)
-      if isLayoutRightToLeft { heading.frame.origin.x = load.frame.maxX + 8 }
-    #endif
+    layoutImportButton(in: frame)
     list.place(in: frame)
   }
 }
@@ -365,9 +368,7 @@ private final class BrowserBookmarkRow: NativeLayoutView {
     more.show("More", symbol: "ellipsis.circle", iconOnly: true)
     labels.append(title)
     labels.append(address)
-    #if os(iOS)
-      labels.isUserInteractionEnabled = false
-    #endif
+    labels.setInteractionEnabled(false)
     for child in [image, labels, button, more] as [NativeView] { addSubview(child) }
   }
 
@@ -410,7 +411,6 @@ private final class BrowserBookmarkRow: NativeLayoutView {
   }
 }
 
-/// Web page addresses explicitly supplied by the user, without credentials or callback parameters.
 nonisolated struct BrowserTabImport {
   var pages: [URL] = []
 
@@ -492,14 +492,8 @@ final class BrowserTabImportView: BrowserSheetPanel {
       review.open(chosen, in: environment, beside: opener)
       dismissSheet()
     }
-    #if os(iOS)
-      draft.editor.autocorrectionType = .no
-      draft.editor.autocapitalizationType = .none
-      for button in [reviewButton, chooseFile, done, selectAll] {
-        button.configuration?.contentInsets = .init(top: 4, leading: 6, bottom: 4, trailing: 6)
-        button.configuration?.titleLineBreakMode = .byWordWrapping
-      }
-    #endif
+    draft.configureAddressInput()
+    for button in [reviewButton, chooseFile, done, selectAll] { button.styleCompactTouchButton() }
     refresh()
   }
 
@@ -509,9 +503,7 @@ final class BrowserTabImportView: BrowserSheetPanel {
     showIssue(review.pages.count == count ? "No new web page addresses were found." : nil)
     draft.text = ""
     reviewButton.isEnabled = false
-    #if os(iOS)
-      draft.editor.resignFirstResponder()
-    #endif
+    draft.dismissKeyboard()
     refresh()
   }
 
@@ -537,21 +529,6 @@ final class BrowserTabImportView: BrowserSheetPanel {
     requestLayout()
   }
 
-  private func showPicker() {
-    #if os(macOS)
-      guard let window else { return }
-      let panel = NSOpenPanel()
-      panel.allowedContentTypes = [.html]
-      panel.beginSheetModal(for: window) { [weak self] result in
-        if result == .OK, let file = panel.url { self?.importBookmarks(file) }
-      }
-    #else
-      let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.html])
-      picker.delegate = self
-      (containingController ?? window?.rootViewController)?.present(picker, animated: true)
-    #endif
-  }
-
   fileprivate func importBookmarks(_ file: URL) {
     do {
       let access = file.startAccessingSecurityScopedResource()
@@ -575,8 +552,25 @@ final class BrowserTabImportView: BrowserSheetPanel {
   }
 }
 
-#if os(iOS)
+#if os(macOS)
+  extension BrowserTabImportView {
+    fileprivate func showPicker() {
+      guard let window else { return }
+      let panel = NSOpenPanel()
+      panel.allowedContentTypes = [.html]
+      panel.beginSheetModal(for: window) { [weak self] result in
+        if result == .OK, let file = panel.url { self?.importBookmarks(file) }
+      }
+    }
+  }
+#else
   extension BrowserTabImportView: UIDocumentPickerDelegate {
+    fileprivate func showPicker() {
+      let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.html])
+      picker.delegate = self
+      (containingController ?? window?.rootViewController)?.present(picker, animated: true)
+    }
+
     func documentPicker(
       _ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]
     ) {

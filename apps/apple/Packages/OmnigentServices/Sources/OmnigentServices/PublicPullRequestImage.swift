@@ -22,21 +22,14 @@ nonisolated public enum PublicPullRequestImage {
   static func read(_ asset: UUID, configuration: URLSessionConfiguration) async throws -> Data {
     let address = "https://github.com/user-attachments/assets/" + asset.uuidString.lowercased()
     guard let initial = URL(string: address) else { throw Unavailable() }
-    configuration.httpCookieStorage = nil
-    configuration.httpCookieAcceptPolicy = .never
-    configuration.httpShouldSetCookies = false
+    _ = makeStatelessSessionConfiguration(
+      from: configuration, requestTimeout: 15, resourceTimeout: 30)
     configuration.urlCredentialStorage = nil
     configuration.httpAdditionalHeaders = nil
-    configuration.urlCache = nil
-    configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-    configuration.timeoutIntervalForRequest = 15
-    configuration.timeoutIntervalForResource = 30
     let session = URLSession(
       configuration: configuration, delegate: PublicImageDelegate(), delegateQueue: nil)
     defer { session.invalidateAndCancel() }
-    do {
-      return try await fetch(initial, session: session)
-    } catch {
+    do { return try await fetch(initial, session: session) } catch {
       try Task.checkCancellation()
       throw Unavailable()
     }
@@ -93,7 +86,6 @@ nonisolated public enum PublicPullRequestImage {
     return data
   }
 
-  /// The runner accepts only the provider's signed image host, including relative locations on it.
   static func signedDestination(_ location: String, relativeTo current: URL) -> URL? {
     let reference = String(location.prefix { $0 != "#" })
     let path = reference.prefix { $0 != "?" }.lowercased()
@@ -116,9 +108,7 @@ nonisolated private final class PublicImageDelegate: NSObject, URLSessionTaskDel
     _ session: URLSession, task: URLSessionTask,
     willPerformHTTPRedirection response: HTTPURLResponse,
     newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
-  ) {
-    completionHandler(nil)
-  }
+  ) { completionHandler(nil) }
 
   func urlSession(
     _ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,

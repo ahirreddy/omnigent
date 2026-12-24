@@ -1,107 +1,62 @@
-//! Databricks sign-in and renewal through the real core: a host error or a user action at each
-//! await.
+//! Databricks sign-in, renewal, cancellation, sign-out race, and slice routing tests.
 
-use std::sync::Arc;
+#![allow(
+    clippy::too_many_lines,
+    reason = "end-to-end Databricks sign-in and renewal lifecycle checks"
+)]
 
 use super::*;
 use crate::connection::UrlPolicy;
 use crate::engine::lock;
-use crate::test_support::{Harness, databricks, json, phases, route_databricks, workspace_host};
+use crate::host::{ConnectionFailure, SocketEnd};
+use crate::test_support::{
+    Harness, connection_errors, databricks, json, last_phase, locked, offline, phases,
+    route_databricks, workspace_host,
+};
 
 const TOKEN: &str = "/oidc/v1/token";
 
-fn offline() -> crate::http::TransportError {
-    crate::http::TransportError::Offline {
-        message: "no route".into(),
-    }
-}
-
-fn locked() -> crate::host::SecureStoreError {
-    crate::host::SecureStoreError::Unavailable {
-        message: "device locked".into(),
-    }
-}
-
 fn connect(harness: &mut Harness) -> Result<ConnectionPhase, CoreError> {
-    let core = Arc::clone(&harness.core);
-    harness.run(async move {
-        core.connect(format!("{}/?o=42", workspace_host()), None)
-            .await
-    })
+    harness.connect_to(&format!("{}/?o=42", workspace_host()))
 }
 
-fn callback_for(challenge: &DatabricksChallenge) -> String {
-    let state = Url::parse(&challenge.authorize_url)
-        .unwrap()
-        .query_pairs()
-        .find(|(name, _)| name == "state")
-        .map(|(_, value)| value.into_owned())
-        .unwrap();
-    format!("https://login.databricks.com/mobile-redirect?state={state}&code=abc")
-}
-
-/// A harness on the sign-in screen of a workspace, the login started.
 fn signing_in() -> (Harness, DatabricksChallenge) {
-    let mut harness = databricks();
-    route_databricks(&harness, "access-1", 3_600);
-    connect(&mut harness).unwrap();
-    let challenge = harness.core.begin_databricks_sign_in(None).unwrap();
-    (harness, challenge)
+    let mut h = databricks();
+    route_databricks(&h, "access-1", 3_600);
+    connect(&mut h).unwrap();
+    let challenge = h.core.begin_databricks_sign_in(None).unwrap();
+    (h, challenge)
 }
 
 fn complete(
-    harness: &mut Harness,
+    h: &mut Harness,
     challenge: &DatabricksChallenge,
 ) -> Result<ConnectedServer, CoreError> {
-    let core = Arc::clone(&harness.core);
+    let state = Url::parse(&challenge.authorize_url)
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "state")
+        .map(|(_, v)| v.into_owned())
+        .unwrap();
     let attempt = challenge.attempt_id;
-    let callback = callback_for(challenge);
-    harness.run(async move { core.complete_databricks_sign_in(attempt, callback).await })
-}
-
-fn signed_in() -> Harness {
-    let (mut harness, challenge) = signing_in();
-    complete(&mut harness, &challenge).unwrap();
-    harness.events.take();
-    harness
-}
-
-fn last_phase(harness: &Harness) -> ConnectionPhase {
-    phases(&harness.events.all()).pop().unwrap()
-}
-
-fn connection_errors(events: &[CoreEvent]) -> Vec<CoreError> {
-    events
-        .iter()
-        .filter_map(|event| match event {
-            CoreEvent::Error {
-                scope: ErrorScope::Connection,
-                error,
-            } => Some(error.clone()),
-            _ => None,
-        })
-        .collect()
-}
-
-fn token_error(status: u16, code: &str) -> crate::http::HttpResponse {
-    json(status, &serde_json::json!({ "error": code }).to_string())
+    let callback = format!("https://login.databricks.com/mobile-redirect?state={state}&code=abc");
+    h.call(|c| async move { c.complete_databricks_sign_in(attempt, callback).await })
 }
 
 #[test]
-fn the_build_client_is_checked_when_a_workspace_is_used() {
-    let mut harness = Harness::with_databricks(
+fn build_client_validation_cancellation_and_exchange_or_save_failures() {
+    let mut bad = Harness::with_databricks(
         UrlPolicy::Release,
         Some(DatabricksOAuthSettings {
             client_id: "not a client id!".into(),
             redirect_url: "https://login.databricks.com/mobile-redirect".into(),
         }),
     );
-    let error = connect(&mut harness).unwrap_err();
-    assert!(matches!(error, CoreError::Databricks { .. }), "{error:?}");
     assert!(matches!(
-        last_phase(&harness),
-        ConnectionPhase::Failed { .. }
+        connect(&mut bad).unwrap_err(),
+        CoreError::Databricks { .. }
     ));
+    assert!(matches!(last_phase(&bad), ConnectionPhase::Failed { .. }));
     assert_eq!(
         format!(
             "{:?}",
@@ -112,153 +67,125 @@ fn the_build_client_is_checked_when_a_workspace_is_used() {
         ),
         "DatabricksAuth { configured: true, .. }"
     );
-}
 
-#[test]
-fn cancelling_a_login_returns_to_sign_in_once() {
-    let (mut harness, challenge) = signing_in();
-    harness.pump();
-    harness.core.cancel_databricks_sign_in(challenge.attempt_id);
-    harness.pump();
+    // Cancel returns to SignInRequired once and invalidates the attempt.
+    let (mut h, ch) = signing_in();
+    h.pump();
+    h.core.cancel_databricks_sign_in(ch.attempt_id);
+    h.pump();
     assert!(matches!(
-        last_phase(&harness),
+        last_phase(&h),
         ConnectionPhase::SignInRequired { reason: None, .. }
     ));
-    harness.events.take();
-    // The same attempt again, or one that never existed, changes nothing.
-    harness.core.cancel_databricks_sign_in(challenge.attempt_id);
-    harness.core.cancel_databricks_sign_in(999);
-    harness.pump();
-    assert_eq!(harness.events.take(), []);
-    let error = complete(&mut harness, &challenge).unwrap_err();
-    assert!(matches!(error, CoreError::InvalidState { .. }), "{error:?}");
-
-    // A core with no build client has nothing to cancel.
+    h.events.take();
+    h.core.cancel_databricks_sign_in(ch.attempt_id);
+    h.core.cancel_databricks_sign_in(999);
+    h.pump();
+    assert_eq!(h.events.take(), []);
+    assert!(matches!(
+        complete(&mut h, &ch).unwrap_err(),
+        CoreError::InvalidState { .. }
+    ));
     let mut plain = Harness::new(UrlPolicy::Development);
     plain.core.cancel_databricks_sign_in(1);
     plain.pump();
     assert_eq!(plain.events.take(), []);
+
+    // Refused exchange and store save error both return to SignInRequired with reason.
+    for fail_store in [false, true] {
+        let (mut h, ch) = signing_in();
+        if fail_store {
+            *lock(&h.store.set_failure) = Some(locked());
+        } else {
+            h.http
+                .route(TOKEN, json(400, r#"{"error":"invalid_grant"}"#));
+        }
+        assert!(matches!(
+            complete(&mut h, &ch).unwrap_err(),
+            CoreError::Databricks { .. }
+        ));
+        assert!(matches!(
+            last_phase(&h),
+            ConnectionPhase::SignInRequired {
+                reason: Some(_),
+                ..
+            }
+        ));
+    }
 }
 
 #[test]
-fn a_refused_exchange_or_a_failed_save_returns_to_sign_in_with_the_reason() {
-    let (mut harness, challenge) = signing_in();
-    harness.http.route(TOKEN, token_error(400, "invalid_grant"));
-    let error = complete(&mut harness, &challenge).unwrap_err();
-    assert!(matches!(error, CoreError::Databricks { .. }), "{error:?}");
+fn offline_refresh_renewal_retry_sign_out_race_and_slice_routing() {
+    // Sign in, then verify offline connect keeps grant and succeeds once back online.
+    let (mut h, ch) = signing_in();
+    complete(&mut h, &ch).unwrap();
+    h.core.disconnect();
+    h.pump();
+    h.advance(4_000_000);
+    h.http.fail_next(TOKEN, offline());
+    assert!(!connect(&mut h).unwrap_err().requires_sign_in());
+    assert!(matches!(last_phase(&h), ConnectionPhase::Failed { .. }));
+    route_databricks(&h, "access-2", 3_600);
     assert!(matches!(
-        last_phase(&harness),
-        ConnectionPhase::SignInRequired {
-            reason: Some(_),
-            ..
-        }
-    ));
-
-    let (mut harness, challenge) = signing_in();
-    *lock(&harness.store.set_failure) = Some(locked());
-    let error = complete(&mut harness, &challenge).unwrap_err();
-    assert!(matches!(error, CoreError::Databricks { .. }), "{error:?}");
-    assert!(matches!(
-        last_phase(&harness),
-        ConnectionPhase::SignInRequired {
-            reason: Some(_),
-            ..
-        }
-    ));
-}
-
-/// Offline at launch with a good grant: the app must offer Retry, not throw the user at a browser.
-#[test]
-fn a_network_failure_refreshing_the_saved_grant_is_not_a_sign_in_prompt() {
-    let mut harness = signed_in();
-    harness.core.disconnect();
-    harness.pump();
-    harness.advance(4_000_000);
-    harness.http.fail_next(TOKEN, offline());
-    let error = connect(&mut harness).unwrap_err();
-    assert!(!error.requires_sign_in(), "{error:?}");
-    assert!(
-        matches!(last_phase(&harness), ConnectionPhase::Failed { .. }),
-        "{:?}",
-        last_phase(&harness)
-    );
-    // The grant is still there.
-    route_databricks(&harness, "access-2", 3_600);
-    assert!(matches!(
-        connect(&mut harness),
+        connect(&mut h),
         Ok(ConnectionPhase::Connected { .. })
     ));
-}
 
-#[test]
-fn a_network_failure_at_renewal_keeps_the_connection_and_retries() {
-    let mut harness = signed_in();
-    harness.http.fail_next(TOKEN, offline());
-    harness.advance(3_600_000);
-    let events = harness.events.take();
-    assert_eq!(connection_errors(&events).len(), 1, "{events:#?}");
-    assert_eq!(phases(&events), []);
-
-    route_databricks(&harness, "access-2", 3_600);
-    harness.advance(RENEWAL_RETRY_MS);
-    let events = harness.events.take();
+    // Transient renewal error emits event and retries after RENEWAL_RETRY_MS.
+    h.events.take();
+    h.http.fail_next(TOKEN, offline());
+    h.advance(3_600_000);
+    let ev = h.events.take();
+    assert_eq!((connection_errors(&ev).len(), phases(&ev).len()), (1, 0));
+    route_databricks(&h, "access-3", 3_600);
+    h.advance(RENEWAL_RETRY_MS);
     assert!(
-        events
+        h.events
+            .take()
             .iter()
-            .any(|event| matches!(event, CoreEvent::CredentialRotated { .. })),
-        "{events:#?}"
+            .any(|e| matches!(e, CoreEvent::CredentialRotated { .. }))
     );
-}
 
-/// Signing out while a refresh is out: the rotated grant must not come back.
-#[test]
-fn signing_out_during_a_refresh_discards_its_result() {
-    let mut harness = signed_in();
-    let gate = harness.http.hold(TOKEN);
-    route_databricks(&harness, "access-2", 3_600);
-    harness.advance(3_600_000);
-    let core = Arc::clone(&harness.core);
-    harness.run(async move { core.sign_out().await }).unwrap();
-    assert!(lock(&harness.store.items).is_empty());
+    // Sign-out during an in-flight refresh discards its rotated grant.
+    let gate = h.http.hold(TOKEN);
+    route_databricks(&h, "access-4", 3_600);
+    h.advance(3_600_000);
+    h.call(|c| async move { c.sign_out().await }).unwrap();
+    assert_eq!(lock(&h.store.items).len(), 0);
     gate.send(()).unwrap();
-    harness.pump();
-    assert!(lock(&harness.store.items).is_empty(), "no grant comes back");
-}
+    h.pump();
+    assert_eq!(lock(&h.store.items).len(), 0);
 
-#[test]
-fn a_session_on_a_known_host_and_the_updates_socket_carry_the_routing_key() {
-    let (mut harness, challenge) = signing_in();
-    harness.http.route(
+    // Slice key propagates to redialed updates socket and session stream header.
+    let (mut sh, sch) = signing_in();
+    sh.http.route(
         "/api/2.0/omnigent/v1/sessions",
-        json(
-            200,
-            r#"{"object":"list","data":[{"id":"conv_a","status":"idle","title":"A","created_at":1,"updated_at":1,"permission_level":4,"host_id":"host_a"}],"has_more":false}"#,
-        ),
+        json(200, r#"{"object":"list","data":[{"id":"conv_a","status":"idle","title":"A","created_at":1,"updated_at":1,"permission_level":4,"host_id":"host_a"}],"has_more":false}"#),
     );
-    complete(&mut harness, &challenge).unwrap();
-    harness.pump();
-    // The first socket opens before the first list names any host; the next one knows.
-    let (_, first_socket, _) = harness.sockets.last();
-    first_socket.ended(crate::host::SocketEnd::Failed {
-        failure: crate::host::ConnectionFailure::Offline {
+    complete(&mut sh, &sch).unwrap();
+    sh.pump();
+    sh.sockets.last().1.ended(SocketEnd::Failed {
+        failure: ConnectionFailure::Offline {
             message: "gone".into(),
         },
     });
-    harness.pump();
-    harness.advance(60_000);
-    let (socket_request, _, _) = harness.sockets.last();
+    sh.pump();
+    sh.advance(60_000);
     assert!(
-        socket_request.url.contains("omnigent_slice_key=host_a"),
-        "{}",
-        socket_request.url
+        sh.sockets
+            .last()
+            .0
+            .url
+            .contains("omnigent_slice_key=host_a")
     );
-    harness.core.open_session("conv_a".into());
-    harness.pump();
-    let (_, _, stream_request) = harness.streams.last();
+    sh.core.open_session("conv_a".into());
+    sh.pump();
     assert!(
-        stream_request.headers.iter().any(
-            |header| header.name == omnigent_core::SLICE_KEY_HEADER && header.value == "host_a"
-        ),
-        "{stream_request:?}"
+        sh.streams
+            .last()
+            .2
+            .headers
+            .iter()
+            .any(|hdr| hdr.name == omnigent_core::SLICE_KEY_HEADER && hdr.value == "host_a")
     );
 }

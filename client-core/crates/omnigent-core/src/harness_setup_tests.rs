@@ -1,44 +1,30 @@
 // Tests for the harness setup checklist (mirrors web lib/harnessSetup.test.ts).
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::*;
 
-fn codex() -> HarnessDefinition {
-    HarnessDefinition::from_value(&json!({
-        "id": "codex-native",
-        "label": "Codex",
-        "setup_steps": [
-            {"kind": "install", "title": "Install Codex", "detail": "We'll install Codex.",
-             "action": "install", "command": null, "status_key": "installed"},
-            {"kind": "auth", "title": "Sign in", "detail": "Sign in to Codex.",
-             "action": "command", "command": "codex login", "status_key": "authed"},
-            {"kind": "note", "title": "Optional", "detail": "", "action": "command",
-             "command": "omni setup", "status_key": null}
-        ]
-    }))
-    .unwrap()
+fn parse(raw: &str) -> Value {
+    serde_json::from_str(raw).unwrap()
 }
 
-fn host(availability: &Value) -> SetupHost {
-    SetupHost::from_value(&json!({
-        "host_id": "h1", "name": "Mac", "status": "online",
-        "configured_harnesses": {"codex-native": availability}
-    }))
-    .unwrap()
+fn codex() -> HarnessDefinition {
+    let raw = r#"{"id":"codex-native","label":"Codex","setup_steps":[{"kind":"install","title":"Install Codex","detail":"We'll install Codex.","action":"install","command":null,"status_key":"installed"},{"kind":"auth","title":"Sign in","detail":"Sign in to Codex.","action":"command","command":"codex login","status_key":"authed"},{"kind":"note","title":"Optional","detail":"","action":"command","command":"omni setup","status_key":null}]}"#;
+    HarnessDefinition::from_value(&parse(raw)).unwrap()
+}
+
+fn host(avail: &Value) -> SetupHost {
+    let body = json!({"host_id": "h1", "name": "Mac", "status": "online", "configured_harnesses": {"codex-native": avail}});
+    SetupHost::from_value(&body).unwrap()
 }
 
 fn enabled() -> SetupFeatures {
-    SetupFeatures::from_value(&json!({
-        "features": {"harness_install": true},
-        "installable_harnesses": ["codex-native"]
-    }))
-    .unwrap()
+    let raw = r#"{"features":{"harness_install":true},"installable_harnesses":["codex-native"]}"#;
+    SetupFeatures::from_value(&parse(raw)).unwrap()
 }
 
 #[test]
-#[allow(clippy::too_many_lines, reason = "consolidated scenario test")]
 fn availability_and_setup_plan_follow_readiness_and_features() {
-    for (raw, expected) in [
+    for (raw, want) in [
         (json!(true), HarnessAvailability::Ready),
         (json!(false), HarnessAvailability::NotConfigured),
         (json!("needs-auth"), HarnessAvailability::NeedsAuth),
@@ -51,40 +37,30 @@ fn availability_and_setup_plan_follow_readiness_and_features() {
             },
         ),
     ] {
-        assert_eq!(HarnessAvailability::from_value(&raw), expected, "{raw}");
+        assert_eq!(HarnessAvailability::from_value(&raw), want, "{raw}");
     }
 
-    let missing = setup_plan(
-        Some(&codex()),
-        "codex-native",
-        Some(&host(&json!("binary-missing"))),
-        &enabled(),
-    );
-    assert_eq!(missing.steps.len(), 2);
-    assert_eq!(missing.steps[0].control, SetupStepControl::Install);
+    let (cx, en, off) = (codex(), enabled(), SetupFeatures::default());
+    let plan = |av: Value, feat: &SetupFeatures| {
+        setup_plan(Some(&cx), "codex-native", Some(&host(&av)), feat)
+    };
+
+    let miss = plan(json!("binary-missing"), &en);
+    assert_eq!(miss.steps.len(), 2);
+    assert_eq!(miss.steps[0].control, SetupStepControl::Install);
     assert_eq!(
-        missing.steps[1].control,
+        miss.steps[1].control,
         SetupStepControl::Credential { enabled: false }
     );
 
-    let needs_auth = setup_plan(
-        Some(&codex()),
-        "codex-native",
-        Some(&host(&json!("needs-auth"))),
-        &enabled(),
-    );
-    assert_eq!(needs_auth.steps[0].status, SetupStepStatus::Done);
+    let auth = plan(json!("needs-auth"), &en);
+    assert_eq!(auth.steps[0].status, SetupStepStatus::Done);
     assert_eq!(
-        needs_auth.steps[1].control,
+        auth.steps[1].control,
         SetupStepControl::Credential { enabled: true }
     );
 
-    let ready = setup_plan(
-        Some(&codex()),
-        "codex-native",
-        Some(&host(&json!(true))),
-        &enabled(),
-    );
+    let ready = plan(json!(true), &en);
     assert!(
         ready.all_done
             && ready
@@ -93,12 +69,7 @@ fn availability_and_setup_plan_follow_readiness_and_features() {
                 .all(|s| s.control == SetupStepControl::None)
     );
 
-    let manual = setup_plan(
-        Some(&codex()),
-        "codex-native",
-        Some(&host(&json!("binary-missing"))),
-        &SetupFeatures::default(),
-    );
+    let manual = plan(json!("binary-missing"), &off);
     assert_eq!(
         manual.steps[0].control,
         SetupStepControl::Command {
@@ -112,14 +83,9 @@ fn availability_and_setup_plan_follow_readiness_and_features() {
         }
     );
 
-    let tmux = setup_plan(
-        Some(&codex()),
-        "codex-native",
-        Some(&host(&json!("tmux-unavailable"))),
-        &SetupFeatures::default(),
-    );
+    let tmux = plan(json!("tmux-unavailable"), &off);
     assert!(!tmux.all_done && tmux.steps.last().unwrap().kind == "tmux");
-    assert!(setup_plan(None, "goose-native", None, &enabled()).needs_omni_setup);
+    assert!(setup_plan(None, "goose-native", None, &en).needs_omni_setup);
     assert_eq!(
         step_status(Some("mystery"), Some(&HarnessAvailability::Ready)),
         SetupStepStatus::Unknown
@@ -127,16 +93,13 @@ fn availability_and_setup_plan_follow_readiness_and_features() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines, reason = "consolidated scenario test")]
 fn credentials_inventory_host_ordering_and_definitions() {
     let mut offline = host(&json!("binary-missing"));
     offline.status = "offline".into();
-    assert!(
-        !installable(&enabled(), "codex-native", Some(&offline))
-            && !authable(&enabled(), "codex-native", Some(&offline))
-    );
+    assert!(!installable(&enabled(), "codex-native", Some(&offline)));
+    assert!(!authable(&enabled(), "codex-native", Some(&offline)));
 
-    let detected = [
+    let det = [
         DetectedCredential {
             family: "anthropic".into(),
             source: "$A".into(),
@@ -149,45 +112,41 @@ fn credentials_inventory_host_ordering_and_definitions() {
         },
     ];
     assert_eq!(
-        adoptable_credential("codex-native", &detected).map(|f| f.family),
-        Some("openai".to_owned())
+        adoptable_credential("codex-native", &det).map(|f| f.family),
+        Some("openai".into())
     );
-    assert_eq!(adoptable_credential("claude-native", &detected[1..]), None);
+    assert_eq!(adoptable_credential("claude-native", &det[1..]), None);
 
-    assert_eq!(
-        credential_body(&CredentialInput::Key {
-            secret: " sk-1 ".into()
-        }),
-        Ok(json!({"kind": "key", "secret": "sk-1"}))
-    );
+    let key_ok = credential_body(&CredentialInput::Key {
+        secret: " sk-1 ".into(),
+    });
+    assert_eq!(key_ok, Ok(json!({"kind": "key", "secret": "sk-1"})));
     assert!(credential_body(&CredentialInput::Key { secret: " ".into() }).is_err());
-    assert!(
-        credential_body(&CredentialInput::Gateway {
-            base_url: "ftp://x".into(),
-            secret: "k".into()
-        })
-        .is_err()
-    );
-    assert_eq!(
-        credential_body(&CredentialInput::Gateway {
-            base_url: "https://openrouter.ai/api/v1".into(),
-            secret: "k".into()
-        }),
-        Ok(json!({"kind": "gateway", "base_url": "https://openrouter.ai/api/v1", "secret": "k"}))
-    );
+    let bad_gw = CredentialInput::Gateway {
+        base_url: "ftp://x".into(),
+        secret: "k".into(),
+    };
+    assert!(credential_body(&bad_gw).is_err());
+    let ok_gw = CredentialInput::Gateway {
+        base_url: "https://openrouter.ai/api/v1".into(),
+        secret: "k".into(),
+    };
+    let want_gw =
+        json!({"kind": "gateway", "base_url": "https://openrouter.ai/api/v1", "secret": "k"});
+    assert_eq!(credential_body(&ok_gw), Ok(want_gw));
 
     let rows = inventory(Some(&host(&json!("needs-auth"))));
-    let codex_row = rows
+    let cx = rows
         .iter()
         .find(|r| r.harness.harness == "codex-native")
         .unwrap();
-    assert!(codex_row.needs_setup && !codex_row.ready && rows[0].status.is_none());
+    assert!(cx.needs_setup && !cx.ready && rows[0].status.is_none());
 
-    let mk = |id: &str, status: &str, sandbox: Option<&str>| SetupHost {
+    let mk = |id: &str, st: &str, sbx: Option<&str>| SetupHost {
         host_id: id.into(),
         name: id.into(),
-        status: status.into(),
-        sandbox_provider: sandbox.map(str::to_owned),
+        status: st.into(),
+        sandbox_provider: sbx.map(str::to_owned),
         ..SetupHost::default()
     };
     let ordered = ordered_hosts(vec![
@@ -195,30 +154,16 @@ fn credentials_inventory_host_ordering_and_definitions() {
         mk("b", "online", Some("modal")),
         mk("c", "online", None),
     ]);
-    assert_eq!(
-        ordered
-            .iter()
-            .map(|h| h.host_id.as_str())
-            .collect::<Vec<_>>(),
-        ["c", "b", "a"]
-    );
+    let ids: Vec<_> = ordered.iter().map(|h| h.host_id.as_str()).collect();
+    assert_eq!(ids, ["c", "b", "a"]);
 
-    assert_eq!(
-        acknowledged_availability(&json!({"configured_harnesses": {"codex-native": true}}))
-            .unwrap()
-            .get("codex-native"),
-        Some(&HarnessAvailability::Ready)
-    );
+    let ack = acknowledged_availability(&json!({"configured_harnesses": {"codex-native": true}}))
+        .unwrap();
+    assert_eq!(ack.get("codex-native"), Some(&HarnessAvailability::Ready));
     assert!(acknowledged_availability(&json!({"object": "harness_install"})).is_err());
 
-    let defs = harness_definitions(&json!({
-        "data": [{"id": "codex", "label": "Codex CLI", "setup_steps": []}],
-        "setup_steps": {
-            "codex": [{"kind": "install", "title": "Install", "detail": "", "action": "install"}],
-            "codex-native": [{"kind": "auth", "title": "Sign in", "detail": "", "action": "auth", "command": "codex login", "status_key": "authed"}]
-        }
-    }))
-    .unwrap();
+    let defs_raw = r#"{"data":[{"id":"codex","label":"Codex CLI","setup_steps":[]}],"setup_steps":{"codex":[{"kind":"install","title":"Install","detail":"","action":"install"}],"codex-native":[{"kind":"auth","title":"Sign in","detail":"","action":"auth","command":"codex login","status_key":"authed"}]}}"#;
+    let defs = harness_definitions(&parse(defs_raw)).unwrap();
     assert_eq!(
         (defs[0].setup_steps.len(), defs[1].id.as_str()),
         (1, "codex-native")

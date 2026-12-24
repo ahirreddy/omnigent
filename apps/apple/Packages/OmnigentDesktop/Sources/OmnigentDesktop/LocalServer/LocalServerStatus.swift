@@ -3,12 +3,8 @@ public import Observation
 
 /// Who started a process, which decides whether quitting the app stops it.
 nonisolated public enum LocalServiceOwnership: Equatable, Sendable {
-  /// This launch of the app spawned it.
   case owned
-  /// An earlier launch spawned it and quit without stopping it (it crashed); found through the
-  /// app's record, so this launch stops it on quit as if it had started it.
   case recovered
-  /// Started outside the app, for example `omnigent server` in Terminal. Never stopped on quit.
   case adopted
 
   /// Whether the app stops it when it quits.
@@ -57,33 +53,21 @@ nonisolated public struct LocalServerEndpoint: Equatable, Sendable {
 
 /// Why the manager started a server, which decides whether the app offers to open a window.
 nonisolated public enum LocalServerStartTrigger: Equatable, Sendable {
-  /// The user chose Start Server.
   case user
-  /// A window's "Get started locally", which connects that window itself.
   case window
-  /// Settings > Local Server > Start when Omnigent opens.
   case launch
-  /// An automatic restart after a crash.
   case restart(attempt: Int)
 }
 
 /// The local server's state.
 nonisolated public enum LocalServerStatus: Equatable, Sendable {
-  /// Local processes are off for this build.
   case unavailable(LocalServerUnavailableReason)
-  /// Not running.
   case stopped
-  /// Looking for the CLI or a server that is already running.
   case checking
-  /// Spawned and waiting for `/health` and the manifest.
   case starting(LocalServerStartTrigger)
-  /// Ready.
   case running(LocalServerEndpoint, LocalServiceOwnership)
-  /// Stopping.
   case stopping
-  /// It exited on its own. `restartAt` is set while a restart is scheduled.
   case crashed(LocalProcessExit, restartAt: Date?)
-  /// Starting or stopping failed.
   case failed(LocalServerError)
 
   /// The endpoint while running.
@@ -133,21 +117,13 @@ nonisolated public enum LocalServerStatus: Equatable, Sendable {
 
 /// The host connection's state: this Mac running agent work for a server.
 nonisolated public enum LocalHostStatus: Equatable, Sendable {
-  /// Local processes are off for this build.
   case unavailable(LocalServerUnavailableReason)
-  /// Not hosting.
   case stopped
-  /// Waiting for the user to allow host mode.
   case awaitingConfirmation(serverURL: URL)
-  /// Spawned and waiting for `omnigent host` to report it connected.
   case connecting(serverURL: URL)
-  /// Connected and taking work.
   case connected(serverURL: URL, LocalServiceOwnership)
-  /// Stopping.
   case stopping
-  /// It exited on its own. `restartAt` is set while a restart is scheduled.
   case crashed(serverURL: URL, LocalProcessExit, restartAt: Date?)
-  /// Starting or stopping failed.
   case failed(LocalServerError)
 
   /// The server being hosted for, while connecting or connected.
@@ -196,9 +172,7 @@ nonisolated public enum LocalHostStatus: Equatable, Sendable {
 nonisolated public struct LocalServerRecord: Codable, Equatable, Sendable {
   /// Which process.
   public enum Kind: String, Codable, Sendable, CaseIterable {
-    /// `omnigent server`.
     case server
-    /// `omnigent host`.
     case host
   }
 
@@ -235,9 +209,7 @@ nonisolated public struct LocalServerRecordStore: Sendable {
   public let directory: URL
 
   /// Creates a store.
-  public init(directory: URL) {
-    self.directory = directory
-  }
+  public init(directory: URL) { self.directory = directory }
 
   /// `~/Library/Application Support/<bundle identifier>/LocalServer`.
   public static func applicationSupport(bundleIdentifier: String?) -> Self {
@@ -262,9 +234,7 @@ nonisolated public struct LocalServerRecordStore: Sendable {
     } catch {
       throw .recordFailed("reading \(url.path): \(error.localizedDescription)")
     }
-    do {
-      return try JSONDecoder().decode(LocalServerRecord.self, from: data)
-    } catch {
+    do { return try JSONDecoder().decode(LocalServerRecord.self, from: data) } catch {
       throw .recordFailed("\(url.path) is not a valid record: \(error)")
     }
   }
@@ -274,8 +244,7 @@ nonisolated public struct LocalServerRecordStore: Sendable {
     let url = fileURL(record.kind)
     do {
       try FileManager.default.createDirectory(
-        at: directory, withIntermediateDirectories: true,
-        attributes: [.posixPermissions: 0o700])
+        at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
       let encoder = JSONEncoder()
       encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
       try encoder.encode(record).write(to: url, options: [.atomic])
@@ -298,9 +267,7 @@ nonisolated public struct LocalServerRecordStore: Sendable {
   }
 }
 
-/// The CLI's own record of the machine's canonical local server: `<data dir>/local_server.pid`,
-/// two lines (PID, then port), written by `omnigent server` and `omnigent server --background`.
-/// Mirrors `_read_local_server_pid_file()` in `omnigent/host/local_server.py`.
+/// The CLI's own record of the machine's canonical local server.
 nonisolated public struct CanonicalServerRecord: Equatable, Sendable {
   /// The recorded PID.
   public var pid: Int32
@@ -346,33 +313,19 @@ nonisolated public struct CanonicalServerRecord: Equatable, Sendable {
 
 /// Every way managing a local server or host can fail. Each one is shown as state, never dropped.
 nonisolated public enum LocalServerError: Error, Equatable, Sendable {
-  /// No usable `omnigent` CLI was found. `searched` lists the places tried, in order.
   case cliNotFound(searched: [String])
-  /// The CLI path set in Settings is missing or not executable.
   case configuredCLIInvalid(path: String)
-  /// `posix_spawn` failed before the process ran.
   case spawnFailed(executable: String, errno: Int32)
-  /// A pipe or file action could not be prepared for the child.
   case spawnSetupFailed(String)
-  /// The fixed port in Settings is taken by another process.
   case portUnavailable(port: Int)
-  /// The process exited before it reported ready.
   case exitedBeforeReady(LocalProcessExit, lastLines: [String])
-  /// The process ran but never became ready in time.
   case readinessTimedOut(seconds: Int, lastProblem: String?)
-  /// Something answered on the server's port that is not an Omnigent server.
   case notAnOmnigentServer(url: URL, detail: String)
-  /// The app's record of the server it started could not be read or written.
   case recordFailed(String)
-  /// A short CLI command (`server stop`, `host stop`) failed.
   case commandFailed(command: String, exit: LocalProcessExit?, output: String)
-  /// Hosting needs a server URL: start the local server or open a server window first.
   case noServerForHost
-  /// `omnigent host` could not sign in to the server non-interactively.
   case hostAuthenticationRequired(serverURL: URL, detail: String)
-  /// The process crashed `attempts` times in a row and is no longer restarted.
   case restartLimitReached(attempts: Int, lastExit: LocalProcessExit)
-  /// Local processes are off for this build.
   case unavailable(LocalServerUnavailableReason)
 
   /// One or two sentences for Settings, the menu bar and the issue log.
@@ -412,12 +365,8 @@ nonisolated public enum LocalServerError: Error, Equatable, Sendable {
 
 /// How a process ended.
 nonisolated public enum LocalProcessExit: Equatable, Sendable {
-  /// It called `exit` with this status.
   case exited(Int32)
-  /// A signal ended it.
   case signaled(Int32)
-  /// It ended, but `waitpid` could not report how. Used for processes the app did not spawn,
-  /// whose status only their parent can collect.
   case unknown
 
   /// "exited with status 1", "was ended by signal 9 (Killed)".
@@ -435,25 +384,14 @@ nonisolated public enum LocalProcessExit: Equatable, Sendable {
 }
 
 /// Whether this build may run the `omnigent` CLI as a child process.
-///
-/// The Developer ID edition (`OmnigentMac`) can. The Mac App Store edition runs in App Sandbox,
-/// where a child process inherits the sandbox and cannot reach the user's CLI install, its
-/// `~/.omnigent` data or the agent tools host mode needs. That edition passes `.unavailable` and
-/// every local-server surface shows `explanation` instead of controls.
 nonisolated public enum LocalServerCapability: Equatable, Sendable {
-  /// Starting, adopting and stopping local processes is allowed.
   case available
-  /// Local processes are off for this build.
   case unavailable(LocalServerUnavailableReason)
 
   /// `.unavailable(.appSandbox)` inside App Sandbox, otherwise `.available`.
-  ///
-  /// The app should pass its edition's capability explicitly; this is the fallback for code that
-  /// has no edition, such as the example app and tests.
   public static func detect(
     environment: [String: String] = ProcessInfo.processInfo.environment
   ) -> Self {
-    // macOS sets this variable for every process launched inside App Sandbox.
     environment["APP_SANDBOX_CONTAINER_ID"] == nil ? .available : .unavailable(.appSandbox)
   }
 
@@ -463,9 +401,7 @@ nonisolated public enum LocalServerCapability: Equatable, Sendable {
 
 /// Why local processes are off.
 nonisolated public enum LocalServerUnavailableReason: Equatable, Sendable {
-  /// The Mac App Store edition runs in App Sandbox.
   case appSandbox
-  /// Turned off for another reason, such as an organization policy.
   case disabled(String)
 
   /// A sentence or two for Settings and the menu bar.
@@ -497,26 +433,20 @@ public final class LocalServerPreferences {
   @ObservationIgnored private let defaults: UserDefaults
 
   /// The CLI chosen in Settings, or `nil` to find it automatically.
-  public var cliPath: String? {
-    didSet { persist(cliPath, oldValue, forKey: Key.cliPath) }
-  }
+  public var cliPath: String? { didSet { persist(cliPath, oldValue, forKey: Key.cliPath) } }
   /// Start (or adopt) the local server when the app opens. Off by default.
   public var startOnLaunch: Bool {
     didSet { persist(startOnLaunch, oldValue, forKey: Key.startOnLaunch) }
   }
-  /// A fixed port, or `nil` for automatic: the CLI's canonical server, which prefers 6767,
-  /// falls back to a free port and is shared with `omnigent run` in Terminal.
-  public var port: Int? {
-    didSet { persist(port, oldValue, forKey: Key.port) }
-  }
+  /// A fixed port, or `nil` for automatic.
+  public var port: Int? { didSet { persist(port, oldValue, forKey: Key.port) } }
   /// The CLI data directory (`OMNIGENT_DATA_DIR`), or `nil` for `~/.omnigent`.
   public var dataDirectory: String? {
     didSet { persist(dataDirectory, oldValue, forKey: Key.dataDirectory) }
   }
-  /// The user stopped this Mac hosting its local server, which it otherwise does whenever the
-  /// app opens. Off by default.
+  /// The user stopped this Mac hosting its local server.
   public var localHostingStopped: Bool {
-    didSet { defaults.set(localHostingStopped, forKey: Key.localHostingStopped) }
+    didSet { persist(localHostingStopped, oldValue, forKey: Key.localHostingStopped) }
   }
   /// Restart a server or host the app started when it crashes. On by default.
   public var restartOnCrash: Bool {
@@ -530,18 +460,21 @@ public final class LocalServerPreferences {
   /// Loads settings.
   public init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
-    cliPath = defaults.string(forKey: Key.cliPath).flatMap { $0.isEmpty ? nil : $0 }
+    cliPath = Self.nonEmptyString(defaults, forKey: Key.cliPath)
     startOnLaunch = defaults.object(forKey: Key.startOnLaunch) as? Bool ?? false
     port = (defaults.object(forKey: Key.port) as? Int).flatMap {
       (1...65_535).contains($0) ? $0 : nil
     }
-    dataDirectory = defaults.string(forKey: Key.dataDirectory).flatMap { $0.isEmpty ? nil : $0 }
+    dataDirectory = Self.nonEmptyString(defaults, forKey: Key.dataDirectory)
     localHostingStopped = defaults.bool(forKey: Key.localHostingStopped)
     restartOnCrash = defaults.object(forKey: Key.restartOnCrash) as? Bool ?? true
     showsMenuBarExtra = defaults.object(forKey: Key.showsMenuBarExtra) as? Bool ?? true
   }
 
-  /// A nil value removes the key. Skip unchanged writes to avoid waking defaults observers.
+  private static func nonEmptyString(_ defaults: UserDefaults, forKey key: String) -> String? {
+    defaults.string(forKey: key).flatMap { $0.isEmpty ? nil : $0 }
+  }
+
   private func persist<Value: Equatable>(_ value: Value?, _ oldValue: Value?, forKey key: String) {
     guard value != oldValue else { return }
     defaults.set(value, forKey: key)
@@ -549,17 +482,23 @@ public final class LocalServerPreferences {
 
   /// The data directory in effect: the setting, else `OMNIGENT_DATA_DIR`, else `~/.omnigent`.
   public func effectiveDataDirectory(environment: [String: String], home: URL) -> URL {
-    let configured =
-      dataDirectory
-      ?? environment["OMNIGENT_DATA_DIR"].flatMap {
-        $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0
-      }
-    guard let configured else {
+    Self.omnigentDirectory(
+      configured: dataDirectory, envKey: "OMNIGENT_DATA_DIR", environment: environment, home: home)
+  }
+
+  nonisolated static func omnigentDirectory(
+    configured: String? = nil, envKey: String, environment: [String: String], home: URL
+  ) -> URL {
+    let raw = configured ?? environment[envKey]?.trimmingCharacters(in: .whitespaces)
+    guard let raw, !raw.isEmpty else {
       return home.appending(path: ".omnigent", directoryHint: .isDirectory)
     }
-    let expanded =
-      configured.hasPrefix("~") ? home.path + String(configured.dropFirst()) : configured
-    return URL(filePath: expanded, directoryHint: .isDirectory).standardizedFileURL
+    let directory =
+      raw.hasPrefix("~")
+      ? home.appending(
+        path: String(raw.dropFirst()).trimmingPrefix("/"), directoryHint: .isDirectory)
+      : URL(filePath: raw, directoryHint: .isDirectory)
+    return directory.standardizedFileURL
   }
 }
 
@@ -590,7 +529,6 @@ nonisolated public struct LocalRestartPolicy: Equatable, Sendable {
 
   /// The attempt number for a new crash.
   public func attempt(after previousAttempts: Int, uptime: Duration?) -> Int {
-    guard let uptime, uptime >= stableUptime else { return previousAttempts + 1 }
-    return 1
+    uptime.map { $0 >= stableUptime ? 1 : previousAttempts + 1 } ?? previousAttempts + 1
   }
 }

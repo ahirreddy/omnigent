@@ -1,8 +1,7 @@
 public import Observation
 public import OmnigentCoreFFI
 
-/// One project's Project settings sheet: its stored defaults, the hosts and agents to choose
-/// from, the chosen agent's models, and the save.
+/// One project's Project settings sheet.
 @Observable
 public final class ProjectSettingsStore {
   /// The project; a label-only one gains an id when saved.
@@ -36,34 +35,28 @@ public final class ProjectSettingsStore {
 
   /// Loads `agentID`'s models on `hostID`; a newer request supersedes an older one.
   public func loadModels(agentID: String?, hostID: String?) async {
-    modelsGeneration += 1
-    let generation = modelsGeneration
     guard let agentID, let hostID else {
+      modelsGeneration += 1
       models = .idle
       return
     }
-    models = .loading
-    let result: CreationLoad<[ModelChoice]> = await .fetch {
+    await loadSlot(on: self, \.models, generation: \.modelsGeneration) {
       try await core.creationModels(agentId: agentID, hostId: hostID)
     }
-    guard generation == modelsGeneration else { return }
-    models = result
   }
 
   /// Saves `settings`, keeping any other stored keys.
   public func save(_ settings: ProjectSettings, alwaysUseWorktree: Bool) async -> Bool {
-    guard case .loaded = self.settings, !isSaving else { return false }
-    isSaving = true
-    defer { isSaving = false }
-    do {
-      project = try await core.saveProjectSettings(
+    guard case .loaded = self.settings else { return false }
+    let saved = await performSaving(
+      on: self, busy: \.isSaving, error: \.saveError, rejectIfBusy: true
+    ) {
+      try await core.saveProjectSettings(
         project: project, settings: settings, alwaysUseWorktree: alwaysUseWorktree)
-      saveError = nil
-      return true
-    } catch {
-      saveError = coreError(error)
-      return false
     }
+    guard let saved else { return false }
+    project = saved
+    return true
   }
 }
 
@@ -76,23 +69,18 @@ extension ConnectionStore {
 
 // MARK: - ProjectBoardPreviews
 
-/// The opening sentences of each board card's last reply (the core's `boardReplyPreview`), read
-/// once per finished turn: a session that is working keeps showing its previous reply.
+/// The opening sentences of each board card's last reply (the core's `boardReplyPreview`).
 @Observable
 public final class ProjectBoardPreviews {
   /// Each session's preview; `nil` when its newest items hold no reply.
   public private(set) var previews: [String: String] = [:]
-  /// Why a session's last read failed, until it reads again. The card keeps the reply it had,
-  /// as the web's does.
+  /// Why a session's last read failed, until it reads again.
   public private(set) var errors: [String: CoreError] = [:]
-  /// The `updatedAt` each session's preview was read for.
   @ObservationIgnored private var stamps: [String: Int64] = [:]
   @ObservationIgnored private let core: ClientCore?
 
   /// Creates the store.
-  public init(core: ClientCore?) {
-    self.core = core
-  }
+  public init(core: ClientCore?) { self.core = core }
 
   /// Reads `sessionID`'s preview unless it is working or was read for this `updatedAt` already.
   public func load(_ sessionID: String, updatedAt: Int64, isWorking: Bool) async {

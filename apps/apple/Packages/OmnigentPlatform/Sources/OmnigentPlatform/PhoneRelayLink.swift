@@ -3,7 +3,7 @@ public import Foundation
 public import Network
 import Security
 
-/// A camera-scanned capability for one Mac sharing one server. Only show it to the phone being paired.
+/// A camera-scanned capability for one Mac sharing one server.
 public nonisolated struct PhoneRelayLink: Sendable, Equatable, CustomStringConvertible,
   CustomDebugStringConvertible
 {
@@ -146,7 +146,7 @@ public nonisolated struct PhoneRelayLink: Sendable, Equatable, CustomStringConve
     unsafe SymmetricKey(size: .bits256).withUnsafeBytes { unsafe Data($0) }
   }
 
-  /// Both peers authenticate with the scanned key. The HTTPS connection to the server runs inside this connection.
+  /// Both peers authenticate with the scanned key.
   public func tlsOptions() -> NWProtocolTLS.Options {
     let tls = NWProtocolTLS.Options()
     let options = tls.securityProtocolOptions

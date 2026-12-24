@@ -241,137 +241,53 @@ mod tests {
     use super::*;
 
     #[test]
-    fn each_format_names_itself_and_only_the_four_mcp_formats_parse() {
-        for format in [
-            TextFormat::Email,
-            TextFormat::Uri,
-            TextFormat::Date,
-            TextFormat::DateTime,
-        ] {
-            assert_eq!(TextFormat::parse(format.as_str()), Some(format));
-            assert_eq!(format.to_string(), format.as_str());
-            assert_ne!(format.expected(), "");
-        }
-        for other in ["time", "uuid", "hostname", "ipv4", "Email", ""] {
-            assert_eq!(TextFormat::parse(other), None, "{other}");
-        }
-    }
+    fn formats_parse_and_validate_inputs() {
+        use TextFormat as F;
 
-    #[test]
-    fn email_addresses_need_a_dot_atom_and_a_dotted_hostname() {
-        for valid in [
-            "name@example.com",
-            "first.last+tag@mail.example.org",
-            "o'brien@example.co",
-            "a@b-c.example",
-        ] {
-            assert!(TextFormat::Email.matches(valid), "{valid}");
+        for f in [F::Email, F::Uri, F::Date, F::DateTime] {
+            assert_eq!(
+                (F::parse(f.as_str()), f.to_string().as_str()),
+                (Some(f), f.as_str())
+            );
+            assert_ne!(f.expected(), "");
         }
+        for bad in ["time", "uuid", "hostname", "ipv4", "Email", ""] {
+            assert_eq!(F::parse(bad), None, "{bad}");
+        }
+
+        let check = |f: F, ok: &str, bad: &str, extra_bad: &[&str]| {
+            for v in ok.split(' ') {
+                assert!(f.matches(v), "{v}");
+            }
+            for v in bad.split(' ').chain(extra_bad.iter().copied()) {
+                assert!(!f.matches(v), "{v}");
+            }
+        };
         let long_local = format!("{}@example.com", "a".repeat(65));
         let long_label = format!("a@{}.com", "b".repeat(64));
-        for invalid in [
-            "",
-            "name",
-            "name@",
-            "@example.com",
-            "name@localhost",
-            "name@@example.com",
-            ".name@example.com",
-            "name.@example.com",
-            "na..me@example.com",
-            "na me@example.com",
-            "name@-example.com",
-            "name@example-.com",
-            "name@example..com",
-            "\"quoted\"@example.com",
-            "name@[192.0.2.1]",
-            "näme@example.com",
-            long_local.as_str(),
-            long_label.as_str(),
-        ] {
-            assert!(!TextFormat::Email.matches(invalid), "{invalid}");
-        }
-    }
-
-    #[test]
-    fn uris_need_a_scheme_and_only_uri_characters() {
-        for valid in [
-            "https://example.com",
-            "https://example.com/a/b?c=d&e=%20f#top",
-            "mailto:name@example.com",
-            "urn:isbn:0451450523",
-            "http://[2001:db8::1]:8080/",
-        ] {
-            assert!(TextFormat::Uri.matches(valid), "{valid}");
-        }
-        for invalid in [
-            "",
-            "example.com",
-            "/relative/path",
-            "1http://example.com",
-            "ht tp://example.com",
-            "https://example.com/a b",
-            "https://example.com/%zz",
-            "https://example.com/%2",
-            "https://example.com/\"quoted\"",
-            "https://exämple.com",
-            "https://example.com/<tag>",
-            "http:",
-        ] {
-            assert!(!TextFormat::Uri.matches(invalid), "{invalid}");
-        }
-    }
-
-    #[test]
-    fn dates_are_real_calendar_days() {
-        for valid in ["2026-11-17", "2024-02-29", "2000-02-29", "1999-12-31"] {
-            assert!(TextFormat::Date.matches(valid), "{valid}");
-        }
-        for invalid in [
-            "",
-            "2026-1-17",
-            "2026/11/17",
-            "2026-13-01",
-            "2026-00-10",
-            "2026-11-00",
-            "2026-11-31",
-            "2025-02-29",
-            "1900-02-29",
-            "2026-11-17T00:00:00Z",
-            "２０２６-11-17",
-        ] {
-            assert!(!TextFormat::Date.matches(invalid), "{invalid}");
-        }
-    }
-
-    #[test]
-    fn date_times_need_seconds_and_an_offset() {
-        for valid in [
-            "2026-11-17T13:05:00Z",
-            "2026-11-17T13:05:00-08:00",
-            "2026-11-17T23:59:59.123456+05:30",
-            "2024-02-29T00:00:00+00:00",
-        ] {
-            assert!(TextFormat::DateTime.matches(valid), "{valid}");
-        }
-        for invalid in [
-            "",
-            "2026-11-17",
-            "2026-11-17T13:05Z",
-            "2026-11-17T13:05:00",
-            "2026-11-17 13:05:00Z",
-            "2026-11-17t13:05:00z",
-            "2026-11-17T24:00:00Z",
-            "2026-11-17T13:60:00Z",
-            "2026-11-17T13:05:60Z",
-            "2026-11-17T13:05:00.Z",
-            "2026-11-17T13:05:00+0800",
-            "2026-11-17T13:05:00+24:00",
-            "2026-11-17T13:05:00+08:60",
-            "2026-11-31T13:05:00Z",
-            "2026-11-17T13:05:00ZZ",
-        ] {
-            assert!(!TextFormat::DateTime.matches(invalid), "{invalid}");
-        }
+        check(
+            F::Email,
+            "name@example.com first.last+tag@mail.example.org o'brien@example.co a@b-c.example",
+            "name name@ @example.com name@localhost name@@example.com .name@example.com name.@example.com na..me@example.com name@-example.com name@example-.com name@example..com \"quoted\"@example.com name@[192.0.2.1] näme@example.com",
+            &["", "na me@example.com", &long_local, &long_label],
+        );
+        check(
+            F::Uri,
+            "https://example.com https://example.com/a/b?c=d&e=%20f#top mailto:name@example.com urn:isbn:0451450523 http://[2001:db8::1]:8080/",
+            "example.com /relative/path 1http://example.com https://example.com/%zz https://example.com/%2 https://example.com/\"quoted\" https://exämple.com https://example.com/<tag> http:",
+            &["", "ht tp://example.com", "https://example.com/a b"],
+        );
+        check(
+            F::Date,
+            "2026-11-17 2024-02-29 2000-02-29 1999-12-31",
+            "2026-1-17 2026/11/17 2026-13-01 2026-00-10 2026-11-00 2026-11-31 2025-02-29 1900-02-29 2026-11-17T00:00:00Z ２０２６-11-17",
+            &[""],
+        );
+        check(
+            F::DateTime,
+            "2026-11-17T13:05:00Z 2026-11-17T13:05:00-08:00 2026-11-17T23:59:59.123456+05:30 2024-02-29T00:00:00+00:00",
+            "2026-11-17 2026-11-17T13:05Z 2026-11-17T13:05:00 2026-11-17t13:05:00z 2026-11-17T24:00:00Z 2026-11-17T13:60:00Z 2026-11-17T13:05:60Z 2026-11-17T13:05:00.Z 2026-11-17T13:05:00+0800 2026-11-17T13:05:00+24:00 2026-11-17T13:05:00+08:60 2026-11-31T13:05:00Z 2026-11-17T13:05:00ZZ",
+            &["", "2026-11-17 13:05:00Z"],
+        );
     }
 }

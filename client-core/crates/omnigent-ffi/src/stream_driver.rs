@@ -1,5 +1,4 @@
-//! One open session: its `GET …/stream` machine, executed through the host's event-stream
-//! transport, and its `ConversationSync`, hydrated through the REST client.
+//! Per-session stream driver and older-history pagination.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -7,50 +6,65 @@ use std::sync::Arc;
 use futures::future::AbortHandle;
 use omnigent_core as core;
 use omnigent_core::SessionError;
-use omnigent_core::items::ConversationPage;
+use omnigent_core::items::{ConversationPage, HistoryPage};
 use omnigent_core::realtime::{
     AttemptId, ConnectionFailure, ConnectionState, HydrationFailure, SessionStream, SplitMix64,
     StreamConfig, StreamInput, StreamOutput,
 };
-use omnigent_core::reconcile::{HydrationRequest, SyncError};
+use omnigent_core::reconcile::{HistoryPaging, HydrationRequest, OlderHistoryRequest, SyncError};
 use omnigent_core::reducer;
+use omnigent_core::sessions::OLDER_HISTORY_PAGE_LIMIT;
 
 use crate::engine::{Engine, Msg};
-use crate::errors::CoreError;
+use crate::errors::{CoreError, core_error};
 use crate::events::{CoreEvent, ErrorScope};
 use crate::host::{ByteSink, SinkEvent, StreamHandle};
+use crate::remote_browser::BrowserActionRequest;
 use crate::runtime::post;
 use crate::sync::{Applied, ConversationSync};
+use crate::terminal::TerminalView;
 
-/// Which opening of a session a late callback belongs to: attempt and read tokens restart when a
-/// session is closed and reopened, so they alone cannot tell the two apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DriverInstance(u64);
 
-/// The state of one open session.
+enum PageAhead {
+    Fetching {
+        request: OlderHistoryRequest,
+        publish: bool,
+    },
+    Ready {
+        request: OlderHistoryRequest,
+        page: HistoryPage,
+    },
+}
+
+pub(crate) enum HistoryMsg {
+    Load(String),
+    Loaded {
+        session_id: String,
+        driver: DriverInstance,
+        request: OlderHistoryRequest,
+        result: Box<Result<HistoryPage, SessionError>>,
+    },
+}
+
 pub(crate) struct SessionDriver {
     pub(crate) instance: DriverInstance,
     pub(crate) sync: Arc<ConversationSync>,
-    /// Absent for the offline demo, which has no stream.
     machine: Option<SessionStream<SplitMix64>>,
-    handles: HashMap<AttemptId, Arc<dyn StreamHandle>>,
-    timers: HashMap<u64, AbortHandle>,
+    pub(crate) handles: HashMap<AttemptId, Arc<dyn StreamHandle>>,
+    pub(crate) timers: HashMap<u64, AbortHandle>,
     live_attempt: Option<AttemptId>,
     revision: u64,
     pub(crate) terminals: omnigent_core::terminal::TerminalInventory,
-    pub(crate) terminal_view: Option<crate::terminal_driver::TerminalView>,
+    pub(crate) terminal_view: Option<TerminalView>,
     pub(crate) terminal_tick: Option<AbortHandle>,
-    /// Whether the open stream attempt carried the replica routing key.
     stream_keyed: bool,
-    /// The history paging state last reported.
-    pub(crate) paging: Option<omnigent_core::reconcile::HistoryPaging>,
-    /// A single decoded page above the published history.
-    pub(crate) history_ahead: Option<crate::history_driver::PageAhead>,
-    /// This device's saved copy of the session.
+    pub(crate) paging: Option<HistoryPaging>,
+    history_ahead: Option<PageAhead>,
     pub(crate) saved: crate::cache_driver::DriverSaved,
 }
 
-/// What a failed history read means for the stream.
 fn hydration_failure(error: &SessionError) -> HydrationFailure {
     use core::http::TransportError;
     match error {
@@ -80,7 +94,6 @@ impl Engine {
             });
             let instance = DriverInstance(self.next_driver);
             self.next_driver += 1;
-            // A new opening starts the execution logs' live view afresh; reconnects keep it.
             self.sessions.clear_stream_log(session_id);
             self.drivers.insert(
                 session_id.to_owned(),
@@ -101,7 +114,6 @@ impl Engine {
                     saved: crate::cache_driver::DriverSaved::default(),
                 },
             );
-            // The saved rows go out in the reset below, before any network read.
             if let Some(applied) = self.restore_saved(session_id)
                 && let Some(driver) = self.drivers.get_mut(session_id)
             {
@@ -109,7 +121,6 @@ impl Engine {
             }
         }
         self.emit_reset(session_id);
-        // Every opening tells its new store, which starts online, when it is offline.
         if let Some(driver) = self.drivers.get_mut(session_id) {
             driver.saved.offline_reported = false;
         }
@@ -128,8 +139,6 @@ impl Engine {
         }
     }
 
-    /// The demo has no stream to wait for: an open session is live while the demo is connected
-    /// and stopped once it disconnects.
     pub(crate) fn demo_link(&self, session_id: &str, state: ConnectionState) {
         self.emit(CoreEvent::SessionLinkChanged {
             session_id: session_id.to_owned(),
@@ -179,14 +188,12 @@ impl Engine {
         self.sessions.clear_stream_log(session_id);
     }
 
-    /// Whether `session_id` is still open under the opening that `instance` names.
     pub(crate) fn is_current_driver(&self, session_id: &str, instance: DriverInstance) -> bool {
         self.drivers
             .get(session_id)
             .is_some_and(|driver| driver.instance == instance)
     }
 
-    /// A stream input from a sink or timer, dropped when its opening has closed.
     pub(crate) fn stream_message(
         &mut self,
         session_id: &str,
@@ -200,7 +207,6 @@ impl Engine {
 
     pub(crate) fn stream_input(&mut self, session_id: &str, input: StreamInput) {
         let now = self.host.now_ms();
-        // A stream refused with 400 reached the wrong replica: re-address the next attempt.
         if let StreamInput::Response { head, .. } = &input
             && head.status == 400
         {
@@ -214,7 +220,6 @@ impl Engine {
         let Some(driver) = self.drivers.get_mut(session_id) else {
             return;
         };
-        // A finished attempt or a fired timer has nothing left to cancel.
         match &input {
             StreamInput::Finished { attempt, .. } => {
                 driver.handles.remove(attempt);
@@ -227,8 +232,7 @@ impl Engine {
         let Some(machine) = driver.machine.as_mut() else {
             return;
         };
-        let outputs = machine.handle(now, input);
-        for output in outputs {
+        for output in machine.handle(now, input) {
             self.stream_output(session_id, output);
         }
     }
@@ -288,7 +292,6 @@ impl Engine {
         }
     }
 
-    /// Holds an opened stream's handle, or cancels it when its session has closed.
     pub(crate) fn keep_stream_handle(
         &mut self,
         session_id: &str,
@@ -302,9 +305,6 @@ impl Engine {
         }
     }
 
-    /// Opens `attempt`, first looking up the host the session routes by when a host-sharded
-    /// server would otherwise get the request unkeyed: a sub-agent or side chat has no host of
-    /// its own, and its stream is refused by every replica but its parent's.
     fn open_stream(&mut self, session_id: &str, attempt: AttemptId) {
         let Some(driver) = self.drivers.get(session_id).map(|driver| driver.instance) else {
             return;
@@ -317,7 +317,6 @@ impl Engine {
         let tx = self.sender();
         let id = session_id.to_owned();
         self.host.spawn(async move {
-            // Found or not, the attempt opens: unkeyed is what it would have been anyway.
             sessions.resolve_session_host(&id).await;
             post(
                 &tx,
@@ -330,7 +329,6 @@ impl Engine {
         });
     }
 
-    /// The host lookup for `attempt` finished: open it, unless the attempt has ended since.
     pub(crate) fn stream_routed(
         &mut self,
         session_id: &str,
@@ -458,7 +456,6 @@ impl Engine {
         let decoded = reducer::decode_event(value.clone(), session_id);
         let sync = Arc::clone(&driver.sync);
         if let Ok(Some(decoded)) = &decoded {
-            // An undecodable event is reported by the sync below; this only stamps metadata.
             self.sessions.record_stream_event(session_id, decoded);
         }
         let applied = sync.handle_event_raw(value);
@@ -490,13 +487,11 @@ impl Engine {
                 ErrorScope::Session {
                     session_id: session_id.to_owned(),
                 },
-                crate::errors::core_error(error),
+                core_error(error),
             ),
         }
     }
 
-    /// A message to `session_id` is being sent: an open, idle conversation shows working until
-    /// the server reports the turn, the send fails or the expectation's time runs out.
     pub(crate) fn expect_turn(&mut self, session_id: &str, expectation: u64) {
         let Some(driver) = self.drivers.get(session_id) else {
             return;
@@ -508,29 +503,26 @@ impl Engine {
             session_id: session_id.to_owned(),
             expectation,
         };
-        // Never aborted: ids are never reused, so an expectation that already ended stays so.
-        let delay = core::reconcile::TURN_EXPECTATION_MS;
-        drop(self.host.after(delay, move || {
-            post(&tx, Msg::Client(ended));
-        }));
+        drop(
+            self.host
+                .after(core::reconcile::TURN_EXPECTATION_MS, move || {
+                    post(&tx, Msg::Client(ended));
+                }),
+        );
     }
 
-    /// The send behind `expectation` was refused, or its time ran out.
     pub(crate) fn end_turn_expectation(&mut self, session_id: &str, expectation: u64) {
-        let Some(driver) = self.drivers.get(session_id) else {
-            return;
-        };
-        let applied = driver.sync.end_turn_expectation_raw(expectation);
-        self.publish(session_id, applied);
+        if let Some(driver) = self.drivers.get(session_id) {
+            let applied = driver.sync.end_turn_expectation_raw(expectation);
+            self.publish(session_id, applied);
+        }
     }
 
     pub(crate) fn request_hydration(&self, session_id: &str) {
-        let Some(driver) = self.drivers.get(session_id) else {
-            return;
-        };
-        if let Some(request) = driver.sync.request_hydration_raw() {
-            let attempt = driver.live_attempt;
-            self.spawn_hydration(session_id, attempt, request);
+        if let Some(driver) = self.drivers.get(session_id)
+            && let Some(request) = driver.sync.request_hydration_raw()
+        {
+            self.spawn_hydration(session_id, driver.live_attempt, request);
         }
     }
 
@@ -591,8 +583,6 @@ impl Engine {
                     if current {
                         self.sessions.set_live_session(session_id, true);
                     }
-                    // The rows first: an app told "hydrated" before they land shows an empty
-                    // session for a moment.
                     self.publish(session_id, applied);
                     self.saved_hydrated(session_id, page.snapshot);
                     if current {
@@ -600,8 +590,6 @@ impl Engine {
                             session_id: session_id.to_owned(),
                         });
                     }
-                    // Before reporting paging, so a page with nothing to read never shows as
-                    // done with more above it.
                     self.prepare_older_history(session_id);
                     self.emit_paging(session_id);
                     self.terminals_after_hydration(session_id);
@@ -634,7 +622,6 @@ impl Engine {
         }
     }
 
-    /// Reports what one sync input changed and starts the work it asks for.
     pub(crate) fn publish(&mut self, session_id: &str, applied: Applied) {
         if let Some(driver) = self.drivers.get_mut(session_id) {
             driver.revision = applied.revision;
@@ -659,7 +646,7 @@ impl Engine {
             });
         }
         if let Some(request) = applied.effects.browser_action {
-            let request = crate::browser::BrowserActionRequest::from(request);
+            let request = BrowserActionRequest::from(request);
             self.emit(CoreEvent::BrowserActionRequested {
                 session_id: request.session_id,
                 action_id: request.action_id,
@@ -690,7 +677,6 @@ impl Engine {
         }
     }
 
-    /// Session-list rows for the open sessions (a `snapshot` or `changed` frame).
     pub(crate) fn sync_list_rows(&mut self, rows: &[omnigent_protocol::SessionListItem]) {
         let syncs: Vec<(String, Arc<ConversationSync>)> = self
             .drivers
@@ -703,32 +689,213 @@ impl Engine {
                     self.publish(&id, applied);
                     self.publish_terminals(&id);
                 }
-                Err(error) => self.error(
-                    ErrorScope::Session {
-                        session_id: id.clone(),
-                    },
-                    error,
-                ),
+                Err(error) => self.error(ErrorScope::Session { session_id: id }, error),
             }
         }
     }
 
-    /// A `removed` frame: open sessions among `ids` close.
     pub(crate) fn sync_removed(&mut self, ids: &[String]) {
         let open: Vec<String> = self.drivers.keys().cloned().collect();
         for id in open {
-            let removed = self
+            if self
                 .drivers
                 .get(&id)
-                .is_some_and(|driver| driver.sync.handle_removed_raw(ids));
-            if removed {
+                .is_some_and(|driver| driver.sync.handle_removed_raw(ids))
+            {
                 self.close_session(&id);
                 self.emit(CoreEvent::SessionClosed { session_id: id });
             }
         }
     }
-}
 
-#[cfg(test)]
-#[path = "stream_driver_tests.rs"]
-mod tests;
+    pub(crate) fn history_message(&mut self, message: HistoryMsg) {
+        match message {
+            HistoryMsg::Load(session_id) => {
+                if self.request_older(&session_id, true) {
+                    self.emit_paging(&session_id);
+                }
+            }
+            HistoryMsg::Loaded {
+                session_id,
+                driver,
+                request,
+                result,
+            } => {
+                if self.is_current_driver(&session_id, driver) {
+                    self.history_read_finished(&session_id, &request, *result);
+                }
+            }
+        }
+    }
+
+    fn prepare_older_history(&mut self, session_id: &str) {
+        let empty = self
+            .drivers
+            .get(session_id)
+            .is_some_and(|driver| driver.sync.transcript_row_count_raw() == 0);
+        self.request_older(session_id, empty);
+    }
+
+    fn request_older(&mut self, session_id: &str, publish: bool) -> bool {
+        if self.saved.offline.is_some() {
+            return false;
+        }
+        let Some(driver) = self.drivers.get_mut(session_id) else {
+            return false;
+        };
+        let request = if publish {
+            driver.sync.begin_older_history_raw()
+        } else {
+            driver.sync.next_older_history_raw()
+        };
+        let Some(request) = request else {
+            return false;
+        };
+        let instance = driver.instance;
+        match driver.history_ahead.take() {
+            Some(PageAhead::Fetching {
+                request: active, ..
+            }) if active == request => {
+                driver.history_ahead = Some(PageAhead::Fetching { request, publish });
+                return publish;
+            }
+            Some(PageAhead::Ready {
+                request: cached,
+                page,
+            }) if cached == request => {
+                if publish {
+                    driver.history_ahead = Some(PageAhead::Fetching {
+                        request: request.clone(),
+                        publish,
+                    });
+                    post(
+                        &self.sender(),
+                        Msg::History(HistoryMsg::Loaded {
+                            session_id: session_id.to_owned(),
+                            driver: instance,
+                            request,
+                            result: Box::new(Ok(page)),
+                        }),
+                    );
+                } else {
+                    driver.history_ahead = Some(PageAhead::Ready { request, page });
+                }
+                return publish;
+            }
+            _ => {}
+        }
+        driver.history_ahead = Some(PageAhead::Fetching {
+            request: request.clone(),
+            publish,
+        });
+        let sessions = Arc::clone(&self.sessions);
+        let tx = self.sender();
+        let id = session_id.to_owned();
+        self.host.spawn(async move {
+            let result = sessions
+                .history_page(&id, Some(&request.cursor), OLDER_HISTORY_PAGE_LIMIT)
+                .await;
+            post(
+                &tx,
+                Msg::History(HistoryMsg::Loaded {
+                    session_id: id,
+                    driver: instance,
+                    request,
+                    result: Box::new(result),
+                }),
+            );
+        });
+        true
+    }
+
+    fn history_read_finished(
+        &mut self,
+        session_id: &str,
+        request: &OlderHistoryRequest,
+        result: Result<HistoryPage, SessionError>,
+    ) {
+        let Some(driver) = self.drivers.get_mut(session_id) else {
+            return;
+        };
+        let Some(PageAhead::Fetching {
+            request: active,
+            publish,
+        }) = &driver.history_ahead
+        else {
+            return;
+        };
+        if active != request {
+            return;
+        }
+        let publish = *publish;
+        driver.history_ahead = None;
+        if publish {
+            self.older_loaded(session_id, request, result);
+        } else if driver.sync.next_older_history_raw().as_ref() == Some(request)
+            && let Ok(page) = result
+        {
+            driver.history_ahead = Some(PageAhead::Ready {
+                request: request.clone(),
+                page,
+            });
+        }
+    }
+
+    pub(crate) fn older_loaded(
+        &mut self,
+        session_id: &str,
+        request: &OlderHistoryRequest,
+        result: Result<HistoryPage, SessionError>,
+    ) {
+        let Some(sync) = self
+            .drivers
+            .get(session_id)
+            .map(|driver| Arc::clone(&driver.sync))
+        else {
+            return;
+        };
+        let awaited = sync.history_paging_raw().is_loading;
+        let shown_before = sync.transcript_row_count_raw();
+        let applied = result.map_err(CoreError::from).and_then(|page| {
+            sync.finish_older_history_raw(request, &page.items, page.next_cursor.as_deref())
+        });
+        match applied {
+            Ok(applied) => {
+                self.publish(session_id, applied);
+                self.save_conversation(session_id);
+                let shows_nothing = sync.transcript_row_count_raw() == shown_before;
+                if awaited && shows_nothing && self.request_older(session_id, true) {
+                    return;
+                }
+                self.request_older(session_id, false);
+            }
+            Err(error) => {
+                if sync.older_history_failed_raw(request) {
+                    self.error(
+                        ErrorScope::Session {
+                            session_id: session_id.to_owned(),
+                        },
+                        error,
+                    );
+                }
+            }
+        }
+        self.emit_paging(session_id);
+    }
+
+    pub(crate) fn emit_paging(&mut self, session_id: &str) {
+        let Some(driver) = self.drivers.get_mut(session_id) else {
+            return;
+        };
+        let paging = driver.sync.history_paging_raw();
+        if driver.paging == Some(paging) {
+            return;
+        }
+        driver.paging = Some(paging);
+        self.emit(CoreEvent::HistoryPagingChanged {
+            session_id: session_id.to_owned(),
+            has_older: paging.has_older,
+            is_loading: paging.is_loading,
+        });
+    }
+}

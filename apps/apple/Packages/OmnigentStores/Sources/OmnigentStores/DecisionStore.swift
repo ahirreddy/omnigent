@@ -6,12 +6,10 @@ public import OmnigentCoreFFI
 public final class DecisionStore {
   /// Every card, pending or locally answered.
   public private(set) var cards: [DecisionCard] = []
-  /// Answers given here, by card id. One stays from the tap until the server retires its card,
-  /// so the card shows the answer and never reads as pending in between.
+  /// Answers given here, by card id.
   public private(set) var answers: [String: DecisionResponse] = [:]
   /// The last failed answer, by card id.
   public private(set) var errors: [String: CoreError] = [:]
-  /// The native delivery attempt each answer went out for, by card id.
   private var answeredAttempts: [String: String] = [:]
 
   private let sessionID: String
@@ -38,9 +36,7 @@ public final class DecisionStore {
     }
   }
 
-  /// Sends `response` for `card`, once. The answer shows at once (``answers``) and stays until
-  /// the server retires the card; answering the last pending card also shows the session
-  /// running in the list. A failure takes both back and is kept in ``errors``.
+  /// Sends `response` for `card`, once.
   public func resolve(_ card: DecisionCard, with response: DecisionResponse) async {
     guard answers[card.id] == nil else { return }
     let othersPending = pending.contains { $0.id != card.id }
@@ -63,9 +59,7 @@ public final class DecisionStore {
     self.cards = cards
     let ids = Set(cards.map(\.id))
     errors = errors.filter { ids.contains($0.key) }
-    for id in answers.keys where !ids.contains(id) {
-      answers[id] = nil
-    }
+    for id in answers.keys where !ids.contains(id) { answers[id] = nil }
     // A verdict the agent's terminal never confirmed comes back under a new attempt; the card
     // reopens so it can be sent again.
     for card in cards where answers[card.id] != nil {

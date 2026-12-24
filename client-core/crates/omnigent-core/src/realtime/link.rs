@@ -273,84 +273,57 @@ const fn connection_disposition(failure: &ConnectionFailure) -> Disposition {
 mod tests {
     use super::*;
 
-    fn transport(error: TransportError) -> LinkError {
-        LinkError::Connection(ConnectionFailure::Transport(error))
-    }
-
     #[test]
-    fn http_and_transport_errors_classify_retry_and_sign_in() {
+    fn link_errors_classify_retry_and_sign_in() {
+        use LinkError as E;
+        use TransportError as T;
+
         for status in [301, 307, 401, 403] {
-            let error = LinkError::HttpStatus { status };
-            assert!(!error.is_retryable(), "{status}");
-            assert_eq!(error.requires_sign_in(), matches!(status, 401 | 403));
+            let e = E::HttpStatus { status };
+            assert!(!e.is_retryable() && e.requires_sign_in() == matches!(status, 401 | 403));
         }
         for status in [400, 404, 429, 503] {
-            assert!(LinkError::HttpStatus { status }.is_retryable(), "{status}");
+            assert!(E::HttpStatus { status }.is_retryable());
         }
+        let tr = |e| E::Connection(ConnectionFailure::Transport(e));
+        let s = || "x".to_owned();
+        assert!(tr(T::Offline { message: s() }).is_retryable());
+        assert!(tr(T::Timeout { message: s() }).is_retryable());
+        assert!(!tr(T::Tls { message: s() }).is_retryable() && !tr(T::Cancelled).is_retryable());
 
-        let detail = String::from("detail");
-        assert!(
-            transport(TransportError::Offline {
-                message: detail.clone()
-            })
-            .is_retryable()
-        );
-        assert!(
-            transport(TransportError::Timeout {
-                message: detail.clone()
-            })
-            .is_retryable()
-        );
-        assert!(!transport(TransportError::Tls { message: detail }).is_retryable());
-        assert!(!transport(TransportError::Cancelled).is_retryable());
-    }
-
-    #[test]
-    fn hydration_socket_and_stream_errors_classify_by_cause() {
-        let auth = ConnectionFailure::AuthenticationRequired {
-            message: "challenge".into(),
-        };
-        assert!(LinkError::Hydration(HydrationFailure::Connection(auth)).requires_sign_in());
-        let unauth = LinkError::Hydration(HydrationFailure::HttpStatus { status: 401 });
-        assert!(!unauth.is_retryable() && unauth.requires_sign_in());
-        assert!(
-            !LinkError::Hydration(HydrationFailure::Malformed {
-                message: "x".into()
-            })
-            .is_retryable()
-        );
-        let policy = LinkError::SocketClosed {
+        let auth = ConnectionFailure::AuthenticationRequired { message: s() };
+        assert!(E::Hydration(HydrationFailure::Connection(auth)).requires_sign_in());
+        let h401 = E::Hydration(HydrationFailure::HttpStatus { status: 401 });
+        let hmal = E::Hydration(HydrationFailure::Malformed { message: s() });
+        let c1008 = E::SocketClosed {
             code: 1008,
-            reason: "unauth".into(),
+            reason: s(),
         };
-        assert!(!policy.is_retryable() && policy.requires_sign_in());
-        assert!(
-            !LinkError::HostContract {
-                message: "x".into()
-            }
-            .is_retryable()
-        );
-
-        for error in [
-            LinkError::EndOfStream,
-            LinkError::Stalled { silent_ms: 45_000 },
-            LinkError::UnexpectedContentType {
-                content_type: Some("text/html".into()),
-            },
-            LinkError::Sse(SseError::LineTooLong { line: 1, limit: 1 }),
-            LinkError::MalformedEvent {
-                message: "x".into(),
-            },
-            LinkError::SendFailed(TransportError::Cancelled),
-            LinkError::SocketClosed {
-                code: 1001,
-                reason: String::new(),
-            },
+        for (err, sign_in) in [
+            (h401, true),
+            (hmal, false),
+            (c1008, true),
+            (E::HostContract { message: s() }, false),
         ] {
-            assert!(
-                error.is_retryable() && !error.requires_sign_in(),
-                "{error:?}"
-            );
+            assert!(!err.is_retryable() && err.requires_sign_in() == sign_in);
+        }
+        let ct = E::UnexpectedContentType {
+            content_type: Some("text/html".into()),
+        };
+        let c1001 = E::SocketClosed {
+            code: 1001,
+            reason: String::new(),
+        };
+        for err in [
+            E::EndOfStream,
+            E::Stalled { silent_ms: 45_000 },
+            ct,
+            E::Sse(SseError::LineTooLong { line: 1, limit: 1 }),
+            E::MalformedEvent { message: s() },
+            E::SendFailed(T::Cancelled),
+            c1001,
+        ] {
+            assert!(err.is_retryable() && !err.requires_sign_in(), "{err:?}");
         }
     }
 }

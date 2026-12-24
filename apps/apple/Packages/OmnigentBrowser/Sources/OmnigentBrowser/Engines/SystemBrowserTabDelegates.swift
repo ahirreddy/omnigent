@@ -9,16 +9,12 @@ internal import WebKit
   internal import UIKit
 #endif
 
-/// Navigation on WebKit: the URL policy for every navigation, downloads through `WKDownload`,
-/// HTTP authentication and certificate errors as engine-neutral prompts.
 extension SystemBrowserTab: WKNavigationDelegate {
   func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation?) {
     state.lastError = nil
   }
 
-  func webView(_ webView: WKWebView, didCommit navigation: WKNavigation?) {
-    mainFrameCommitted()
-  }
+  func webView(_ webView: WKWebView, didCommit navigation: WKNavigation?) { mainFrameCommitted() }
 
   func webView(
     _ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation?,
@@ -30,9 +26,7 @@ extension SystemBrowserTab: WKNavigationDelegate {
 
   func webView(
     _ webView: WKWebView, didFail navigation: WKNavigation?, withError error: any Error
-  ) {
-    report(error, url: webView.url)
-  }
+  ) { report(error, url: webView.url) }
 
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
     state.lastError = .contentProcessTerminated(reason: "WebKit did not say why.")
@@ -78,15 +72,11 @@ extension SystemBrowserTab: WKNavigationDelegate {
 
   func webView(
     _ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload
-  ) {
-    track(download)
-  }
+  ) { track(download) }
 
   func webView(
     _ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload
-  ) {
-    track(download)
-  }
+  ) { track(download) }
 
   private func track(_ download: WKDownload) {
     let tracker = SystemDownloadTracker(tab: self, download: download)
@@ -128,7 +118,6 @@ extension SystemBrowserTab: WKNavigationDelegate {
     }
   }
 
-  /// Certificate errors: evaluate the trust; an untrusted server becomes an interstitial prompt.
   private func serverTrust(
     _ challenge: URLAuthenticationChallenge,
     completionHandler:
@@ -175,7 +164,6 @@ extension SystemBrowserTab: WKNavigationDelegate {
   }
 }
 
-/// Follows one `WKDownload`: asks for the destination, then reports progress.
 final class SystemDownloadTracker: NSObject, WKDownloadDelegate {
   private weak var tab: SystemBrowserTab?
   private let download: WKDownload
@@ -251,9 +239,7 @@ final class SystemDownloadTracker: NSObject, WKDownloadDelegate {
     record?.state =
       nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
       ? .cancelled : .failed(error.localizedDescription)
-    if record == nil {
-      tab?.state.lastError = .downloadFailed(error.localizedDescription)
-    }
+    if record == nil { tab?.state.lastError = .downloadFailed(error.localizedDescription) }
     finish()
   }
 
@@ -263,10 +249,7 @@ final class SystemDownloadTracker: NSObject, WKDownloadDelegate {
   }
 }
 
-/// Page UI requests on WebKit: JavaScript dialogs, the open panel, camera and microphone, and
-/// popups, mapped to the engine-neutral prompts.
 extension SystemBrowserTab: WKUIDelegate {
-  /// Queues `prompt` for the delegate, or denies it when there is none.
   func present(_ prompt: BrowserPrompt) {
     state.enqueue(prompt)
     guard let delegate else {
@@ -278,8 +261,6 @@ extension SystemBrowserTab: WKUIDelegate {
     delegate.tab(self, didRequest: prompt)
   }
 
-  /// Drops answered prompts from the queue. Prompts are marked finished before their answer
-  /// runs, so this is called from the answer.
   func pruneFinishedPrompts() {
     for prompt in state.pendingPrompts where prompt.base.isFinished {
       state.remove(prompt.base)
@@ -393,8 +374,6 @@ extension SystemBrowserTab: WKUIDelegate {
     present(.permission(prompt))
   }
 
-  /// window.open and target=_blank: a new tab on WebKit's configuration, so `window.opener`
-  /// works.
   func webView(
     _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
     for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures
@@ -449,15 +428,10 @@ extension SystemBrowserTab: WKUIDelegate {
   }
 }
 
-/// Agent input on WebKit. WKWebView has no public API for synthetic trusted input, so events
-/// are dispatched from script: pages see `isTrusted == false`, and default actions come from
-/// `click()`, `execCommand('insertText')` and `requestSubmit()`. Nothing reaches app chrome.
 final class SystemAgentInput: BrowserAgentInput {
   private weak var tab: SystemBrowserTab?
 
-  init(tab: SystemBrowserTab) {
-    self.tab = tab
-  }
+  init(tab: SystemBrowserTab) { self.tab = tab }
 
   var isRendererDirect: Bool { false }
   var needsHostWindow: Bool { true }
@@ -552,7 +526,6 @@ final class SystemAgentInput: BrowserAgentInput {
       """)
   }
 
-  /// A JavaScript string literal for `text`.
   static func jsString(_ text: String) throws(BrowserError) -> String {
     try AgentBrowserScripts.literal(text)
   }

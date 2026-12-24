@@ -3,15 +3,12 @@ public import Observation
 public import OmnigentCoreFFI
 import OmnigentWorkspaceUI
 
-/// The composer of one conversation: draft text, quotes, attachments, and sending through the
-/// core's submission ledger. A sent draft leaves the field at once and comes back if it is not
-/// accepted. An uncertain send blocks the next one until the user reviews it.
+/// The composer of one conversation.
 @Observable
 public final class ComposerStore {
   @ObservationIgnored let mentionHistory = DraftMentionHistory()
 
-  /// The draft text after the last quote. Changes are recorded in the core, so a late send
-  /// result keeps newer text.
+  /// The draft text after the last quote.
   public var text = "" {
     didSet {
       guard text != oldValue else { return }
@@ -19,8 +16,7 @@ public final class ComposerStore {
       draftDidChange()
     }
   }
-  /// Transcript text the draft quotes (Reply), each after the text typed before it; sent as
-  /// Markdown block quotes ahead of ``text``.
+  /// Transcript text the draft quotes, each after the text typed before it.
   public internal(set) var quotes: [ReplyQuote] = [] {
     didSet { if quotes != oldValue { draftDidChange() } }
   }
@@ -31,7 +27,6 @@ public final class ComposerStore {
   /// A send is in flight or its outcome is uncertain and unreviewed.
   public internal(set) var isBlocked = false
   @ObservationIgnored var isStoppingSideChat = false
-  /// A closed tab releases its composer when the active send has a definite outcome.
   @ObservationIgnored var sendFinished: (() -> Void)?
   var needsSendReceipt: Bool { isSending || onSendConfirmed != nil }
   @ObservationIgnored var onSendConfirmed: (@MainActor () -> Void)?
@@ -79,8 +74,7 @@ public final class ComposerStore {
   public internal(set) var skills: [Skill] = [] {
     didSet { if skills != oldValue { refreshRules() } }
   }
-  /// Why the skill list is missing or incomplete (a failed read, or sources the host could not
-  /// read); `nil` when complete.
+  /// Why the skill list is missing or incomplete; `nil` when complete.
   public internal(set) var skillsProblem: String?
   /// The output of the last local command (`/help`, a usage line), until dismissed.
   public internal(set) var commandNotice: String?
@@ -90,20 +84,14 @@ public final class ComposerStore {
   }
   /// Bumped by `/permissions`: the composer opens its approval-mode picker.
   public internal(set) var approvalPickerRequests = 0
-  /// The session has a Goal control, so `/goal` opens the Goal sheet. The screen sets it from
-  /// the session's harness and agent (the core's `goalControl`).
-  public var offersGoal = false {
-    didSet { if offersGoal != oldValue { refreshRules() } }
-  }
+  /// The session has a Goal control, so `/goal` opens the Goal sheet.
+  public var offersGoal = false { didSet { if offersGoal != oldValue { refreshRules() } } }
   /// The `/rewind` picker, while it is open.
   public internal(set) var rewindPicker: RewindPicker?
-  /// A sent message waiting to replace the draft (Edit and resend), until the user confirms or
-  /// keeps the draft.
+  /// A sent message waiting to replace the draft, until the user confirms or keeps the draft.
   public internal(set) var pendingEdit: String?
   /// Bumped each time a sent message is loaded to edit, so the composer takes focus.
   public internal(set) var editLoads = 0
-  /// The core's verdicts on the configuration, computed when it changes rather than on every
-  /// read, so views that redraw while a reply streams make no core calls.
   var rules = ConfigurationRules()
   /// Workspace paths matching the draft's `@` mention, for the `@` menu.
   public internal(set) var mentionCandidates: [String] = []
@@ -120,8 +108,7 @@ public final class ComposerStore {
   }
   /// Why the `@` menu has no results (the workspace search failed); `nil` otherwise.
   public internal(set) var mentionProblem: String?
-  /// Finds workspace paths for an `@` query; `nil` turns mentions off. A draft restored before
-  /// it was set lists its mention once it is.
+  /// Finds workspace paths for an `@` query; `nil` turns mentions off.
   public var searchMentions: (@MainActor (String) async throws -> [String])? {
     didSet { mentionTextChanged() }
   }
@@ -133,8 +120,7 @@ public final class ComposerStore {
   public internal(set) var configurationError: CoreError?
   /// Messages queued to send after the running turn.
   public internal(set) var queue = MessageQueue()
-  /// Messages that did not go out and could not return to the field, as the user had typed
-  /// since; oldest first. ``restoreUnsent()`` puts them back and ``discardUnsent()`` drops them.
+  /// Messages that did not go out and could not return to the field, as the user had typed since.
   public internal(set) var unsentOffers: [UnsentSend] = []
   /// The session's workspace path, from the last configuration read.
   public internal(set) var workspace: String?
@@ -150,40 +136,24 @@ public final class ComposerStore {
   /// The `/btw` answer closed here, by ``quickAnswerKey(question:answer:)``.
   public internal(set) var dismissedQuickAnswer: String?
   private var applyingCoreText = false
-  /// ``restore(_:)`` is setting the fields one by one; it records the draft once at the end.
   @ObservationIgnored private var isRestoring = false
-  /// The draft had something to send, at the last change.
   @ObservationIgnored private var hadDraft = false
-  /// The message that left the field when Send was pressed, until the server answers.
   @ObservationIgnored var inFlight: UnsentSend?
-  /// Queued messages that were sent while another was in flight: they go once it is accepted.
   @ObservationIgnored var followUps: Set<Int> = []
-  /// Told when the draft becomes empty or not (the sidebar's draft marker).
   @ObservationIgnored var draftChanged: ((Bool) -> Void)?
-  /// Told the new draft, to keep it across launches.
   @ObservationIgnored var draftStored: ((SavedDraft) -> Void)?
-  /// What `/context`, `/mcp` and held sends read from the conversation.
   @ObservationIgnored var conversationFacts: (@MainActor () -> ConversationFacts?)?
-  /// Called as a message that asks the session's agent to fork a side chat goes out, typed or
-  /// from the queue, so the window opens the fork when the session reports it. Returns what
-  /// withdraws that wait when the server does not take the message.
+  /// Called as a message that asks the session's agent to fork a side chat goes out.
   @ObservationIgnored public var awaitSideChatFork: (@MainActor () -> (@MainActor () -> Void)?)?
-  /// The approval mode the harness last reported on the stream.
   @ObservationIgnored var reportedApprovalMode: String?
   @ObservationIgnored var lastApprovalSectionMode: String?
   /// Changes when an external harness switch invalidates the loaded picker and its actions.
   public internal(set) var configurationRevision = 0
   @ObservationIgnored var terminalSettings: SessionSettings?
   @ObservationIgnored var supersededTerminal: SessionRuntimeIdentity?
-  /// Returns once the events the core sent before its answer are applied: a refused send's
-  /// working state is withdrawn by then.
   @ObservationIgnored var eventsBeforeAnswer: @MainActor () async -> Void = {}
-  /// The conversation that shows a message as soon as it is sent. It owns this composer.
   @ObservationIgnored weak var transcript: ConversationStore?
-  /// Retries messages held for the host while it already reads online.
   @ObservationIgnored var hostRecheck: Task<Void, Never>?
-  /// How long a held message waits while the host already reads online before it is tried again:
-  /// a short outage can come and go between header updates.
   @ObservationIgnored var hostRecheckDelay: Duration = .seconds(60)
 
   init(sessionID: String, core: ClientCore) {
@@ -195,16 +165,15 @@ public final class ComposerStore {
   /// Whether a send could start now.
   public var canSend: Bool {
     !isSending && !isBlocked
-      && (!draftMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        || !attachments.items.isEmpty || !mentions.isEmpty || !reviewComments.isEmpty)
+      && (!draftMessage.trimmed.isEmpty || !attachments.items.isEmpty || !mentions.isEmpty
+        || !reviewComments.isEmpty)
   }
 
-  /// Records a changed draft: the sidebar's marker, the saved copy and the core's text.
   private func draftDidChange() {
     guard !isRestoring else { return }
     draftRevision &+= 1
     let message = draftMessage
-    let hasDraft = !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    let hasDraft = !message.trimmed.isEmpty
     if hasDraft != hadDraft {
       hadDraft = hasDraft
       draftChanged?(hasDraft)
@@ -214,8 +183,7 @@ public final class ComposerStore {
     recordingError { try core.updateComposer(sessionId: sessionID, text: message) }
   }
 
-  /// Reads the skills the session's host offers, for the `/` menu. A failure leaves the
-  /// built-in commands and says why in ``skillsProblem``.
+  /// Reads the skills the session's host offers, for the `/` menu.
   public func loadSkills() async {
     do {
       let catalog = try await core.sessionSkills(sessionId: sessionID)
@@ -252,8 +220,10 @@ public final class ComposerStore {
     do {
       try await transfer(id, firstMessage: false)
       lastError = nil
+    } catch is CancellationError {
+      return
     } catch {
-      if !(error is CancellationError) { lastError = coreError(error) }
+      lastError = coreError(error)
     }
   }
 
@@ -304,7 +274,6 @@ public final class ComposerStore {
     refreshBlocked()
   }
 
-  /// Shows the core's composer text; quotes stay while it is the draft's own message.
   func setText(fromCore value: String) {
     guard value != draftMessage else { return }
     applyingCoreText = true
@@ -323,9 +292,15 @@ public final class ComposerStore {
 
   @discardableResult
   func recordingError<Value>(_ body: () throws -> Value) -> Value? {
-    do {
-      return try body()
-    } catch {
+    do { return try body() } catch {
+      lastError = coreError(error)
+      return nil
+    }
+  }
+
+  @discardableResult
+  func recordingAsyncError<Value>(_ body: () async throws -> Value) async -> Value? {
+    do { return try await body() } catch {
       lastError = coreError(error)
       return nil
     }
@@ -334,18 +309,21 @@ public final class ComposerStore {
 
 /// What the caller still has to do after ``ComposerStore/send()``.
 public enum ComposerSendOutcome: Sendable, Equatable {
-  /// Nothing: the store sent, applied or showed it.
   case handled
-  /// `/new`: open a blank session in the same project.
   case newSession
-  /// `/side`: fork a side chat and open it with `question` as its draft.
   case sideChat(question: String)
-  /// `/goal`: open the Goal sheet.
   case goal
-  /// `/rewind`: show ``ComposerStore/rewindPicker``.
   case rewind
-  /// The work continues in another session, which the view opens (a claude-sdk `/clear`).
   case openSession(String)
+}
+
+struct ConversationFacts: Equatable {
+  var tokensUsed: UInt64?
+  var contextWindow: UInt64?
+  var items: Int
+  var isRunning: Bool
+  var hostOnline: Bool
+  var permissionLevel: Int64?
 }
 
 extension ComposerStore {
@@ -355,7 +333,7 @@ extension ComposerStore {
       != nil
   }
 
-  /// Returns the staged ID immediately so the editor can bind a reference before the upload finishes.
+  /// Returns the staged ID immediately so the editor can bind a reference before upload finishes.
   public func stagePastedFile(filename: String, mediaType: String?, data: Data, isTextPaste: Bool)
     -> UInt64?
   {
@@ -366,57 +344,23 @@ extension ComposerStore {
     Task { await upload(id) }
     return id
   }
-}
 
-// MARK: - Commands
-
-/// What the composer reads from its conversation for `/context` and held sends.
-struct ConversationFacts: Equatable {
-  /// Tokens in context, once a turn reported them.
-  var tokensUsed: UInt64?
-  /// The model's context window, when known.
-  var contextWindow: UInt64?
-  /// Transcript items.
-  var items: Int
-  /// A turn is running.
-  var isRunning: Bool
-  /// The session's host reads connected.
-  var hostOnline: Bool
-  /// The viewer's permission level on the session; `nil` when unknown.
-  var permissionLevel: Int64?
-}
-
-/// Sending: a message, or the slash command the core recognizes in the draft.
-extension ComposerStore {
-  /// Sends the draft and the uploaded attachments. A slash command does what the core says: a
-  /// skill runs on the server, `/compact` and `/clear` use their controls, `/model` and
-  /// `/effort` change the configuration, `/context` and `/help` show text, `/mcp` keeps its
-  /// panel open,
-  /// `/permissions` opens the approval-mode picker, `/rewind` opens ``rewindPicker``,
-  /// `/goal <objective>` goes out as a message, and `/new`, `/side`, a bare `/goal` and the
-  /// session a claude-sdk `/clear` continues in are left to the caller.
+  // MARK: - Commands
+  /// Sends the draft and the uploaded attachments.
   @discardableResult
   public func send() async -> ComposerSendOutcome {
-    // A refused shell command stays in the draft; the composer's hint says why.
     let level = conversationFacts?()?.permissionLevel
-    if shellInput(text: text, permissionLevel: level)?.refusal != nil {
-      return .handled
-    }
+    if shellInput(text: text, permissionLevel: level)?.refusal != nil { return .handled }
     switch slashAction() {
-    case nil, .sendText:
-      await deliverMessage()
+    case nil, .sendText: await deliverMessage()
     case .sendGoal(let message):
-      // The objective goes out in its canonical `/goal …` form.
       text = message
       await deliverMessage()
     case .runSkill(let name, let arguments):
-      await deliverCommand { core, session, text in
-        try await core.runSkill(sessionId: session, text: text, name: name, arguments: arguments)
+      await deliverCommand {
+        try await $0.runSkill(sessionId: $1, text: $2, name: name, arguments: arguments)
       }
-    case .compact:
-      await deliverCommand { core, session, text in
-        try await core.compact(sessionId: session, text: text)
-      }
+    case .compact: await deliverCommand { try await $0.compact(sessionId: $1, text: $2) }
     case .setModel(let model):
       text = ""
       await selectModel(model)
@@ -425,20 +369,16 @@ extension ComposerStore {
       await selectEffort(effort)
     case .clear:
       if let successor = await clearContext() { return .openSession(successor) }
-    case .some(let action):
-      return runLocally(action)
+    case .some(let action): return runLocally(action)
     }
     return .handled
   }
 
-  /// `text` as a shell command (a leading `!` in Claude Code and Codex native sessions), with
-  /// why sending it with this draft's mentions, quotes and comments is refused; `nil` for any
-  /// other text.
+  /// `text` as a shell command (a leading `!` in Claude Code and Codex native sessions).
   public func shellInput(text: String, permissionLevel: Int64?) -> ShellInput? {
     composerShellInput(
       text: text, harness: configuration?.harness, permissionLevel: permissionLevel,
-      mentions: !mentions.isEmpty, quotes: !quotes.isEmpty,
-      reviewComments: !reviewComments.isEmpty)
+      mentions: !mentions.isEmpty, quotes: !quotes.isEmpty, reviewComments: !reviewComments.isEmpty)
   }
 
   /// Hides ``commandNotice``.
@@ -447,8 +387,7 @@ extension ComposerStore {
     commandNotice = nil
   }
 
-  /// Puts `text` in another session's composer, for example a new side chat's question; that
-  /// session's composer shows it when it opens.
+  /// Puts `text` in another session's composer, for example a new side chat's question.
   public func seedDraft(_ text: String, forSession sessionID: String) {
     recordingError { try core.updateComposer(sessionId: sessionID, text: text) }
   }
@@ -462,23 +401,16 @@ extension ComposerStore {
     await drainQueue(isRunning: conversationFacts?()?.isRunning ?? false)
   }
 
-  /// Runs a command that sends nothing, or leaves it to the caller.
   private func runLocally(_ action: SlashAction) -> ComposerSendOutcome {
     switch action {
     case .newSession:
       text = ""
       return .newSession
-    case .sideChat(let question):
-      return .sideChat(question: question)
-    case .context:
-      commandNotice = contextReport()
-    case .mcp:
-      // The draft stays, so its panel (``mcp``) stays open, as on the web.
-      commandNotice = nil
-    case .permissions:
-      openApprovalPicker()
-    case .show(let output):
-      commandNotice = output
+    case .sideChat(let question): return .sideChat(question: question)
+    case .context: commandNotice = contextReport()
+    case .mcp: commandNotice = nil
+    case .permissions: openApprovalPicker()
+    case .show(let output): commandNotice = output
     case .goal:
       text = ""
       commandNotice = nil
@@ -486,16 +418,13 @@ extension ComposerStore {
     case .rewind:
       text = ""
       commandNotice = nil
-      // The picker reads the prompts once it shows (``RewindPicker/load()``).
       rewindPicker = RewindPicker(sessionID: sessionID, core: core)
       return .rewind
-    case .sendText, .sendGoal, .runSkill, .compact, .setModel, .setEffort, .clear:
-      break
+    case .sendText, .sendGoal, .runSkill, .compact, .setModel, .setEffort, .clear: break
     }
     return .handled
   }
 
-  /// What sending the draft would do, when it is a command this session knows.
   func slashAction() -> SlashAction? {
     let message = draftMessage
     let trimmed = message.drop { $0.isWhitespace }
@@ -507,15 +436,12 @@ extension ComposerStore {
       skills: skills, options: commandOptions)
   }
 
-  /// The server's command options with this session's own: its Goal control.
   var commandOptions: SlashOptions {
     var options = slashOptions
     options.goal = offersGoal
     return options
   }
 
-  /// Reads which server-backed commands to offer. A failure keeps them hidden and says why in
-  /// ``skillsProblem`` (unless skills already failed).
   private func loadSlashOptions() async {
     do {
       let options = try await core.slashOptions()
@@ -527,30 +453,21 @@ extension ComposerStore {
     }
   }
 
-  /// The session's header says its host came online.
   func hostCameOnline() {
     guard queue.isHoldingForHost else { return }
     Task { await releaseHeldMessages() }
   }
 
-  /// Retries held messages after ``hostRecheckDelay`` when the host already reads online;
-  /// otherwise the header's next online report releases them.
   func scheduleHostRecheck() {
     guard conversationFacts?()?.hostOnline ?? false, hostRecheck == nil else { return }
     let delay = hostRecheckDelay
     hostRecheck = Task { [weak self] in
-      do {
-        try await Task.sleep(for: delay)
-      } catch {
-        // Released or replaced meanwhile.
-        return
-      }
-      self?.hostRecheck = nil
-      await self?.releaseHeldMessages()
+      guard await sleepIfNotCancelled(for: delay), let self else { return }
+      hostRecheck = nil
+      await releaseHeldMessages()
     }
   }
 
-  /// Runs `/clear`; returns the session a claude-sdk clear continues in.
   private func clearContext() async -> String? {
     guard !refusesDuringSend() else { return nil }
     let command = text
@@ -572,62 +489,34 @@ extension ComposerStore {
       contextWindow: facts?.contextWindow, items: UInt64(facts?.items ?? 0))
   }
 
-  /// The core offers this command only to a session whose menu has modes to switch to.
   private func openApprovalPicker() {
     text = ""
     commandNotice = nil
     approvalPickerRequests += 1
   }
-}
 
-// MARK: - Mentions
+  // MARK: - Mentions
 
-extension ComposerStore {
-  /// The query of the `@` mention being typed at the end of `draft`: an `@` at the start or
-  /// after whitespace, with no whitespace after it. `nil` when none is being typed.
+  /// The query of the `@` mention being typed at the end of `draft`.
   public static func mentionQuery(in draft: String) -> String? {
-    guard let sign = WorkspacePaths.mentionStart(in: draft) else { return nil }
-    return String(draft[draft.index(after: sign)...])
+    WorkspacePaths.mentionStart(in: draft).map { String(draft[draft.index(after: $0)...]) }
   }
 
   /// Tags `path` (a workspace file, or a folder ending in `/`) to go with the next message.
-  public func addMention(_ path: String) {
-    guard !path.isEmpty, !mentions.contains(path) else { return }
-    mentions.append(path)
-  }
+  public func addMention(_ path: String) { addUniqueMention(path) }
 
   /// Untags `path`.
   public func removeMention(_ path: String, undoManager: UndoManager? = nil) {
     mentionHistory.remove(path, from: self, using: undoManager)
   }
 
-  /// Searches the workspace when the typed mention changes, after a short pause, and clears
-  /// the results when no mention is being typed.
   private func mentionTextChanged() {
     guard let search = searchMentions else { return }
-    let query = Self.mentionQuery(in: text)
-    guard query != mentionQuery else { return }
-    mentionQuery = query
-    mentionTask?.cancel()
-    guard let query else {
-      if !mentionCandidates.isEmpty { mentionCandidates = [] }
-      if mentionProblem != nil { mentionProblem = nil }
-      return
-    }
-    mentionTask = Task { [weak self] in
-      do {
-        try await Task.sleep(for: .milliseconds(150))
-      } catch {
-        // Superseded by a newer query, which searches for itself.
-        return
-      }
-      await self?.runMentionSearch(query, search: search)
-    }
+    updateMentionSearch(
+      query: Self.mentionQuery(in: text), errorPrefix: "Workspace search failed", search: search)
   }
 
-  /// The `@` menu's rows for `query`, as on the web: the browsed folder's entries whose name
-  /// contains the typed filter, folders first and then by name, followed by deeper `matches`
-  /// under the folder; no repeats, at most `limit`. Folders end in `/`.
+  /// The `@` menu's rows for `query`, as on the web.
   public static func mentionRows(
     query: String, listing: [MentionEntry], matches: [MentionEntry] = [], limit: Int = 50
   ) -> [String] {
@@ -645,21 +534,6 @@ extension ComposerStore {
     var seen = Set<String>()
     return (browsed + deeper).map(\.row).filter { seen.insert($0).inserted }.prefix(limit)
       .map(\.self)
-  }
-
-  private func runMentionSearch(
-    _ query: String, search: @MainActor (String) async throws -> [String]
-  ) async {
-    do {
-      let paths = try await search(query)
-      guard mentionQuery == query else { return }
-      if mentionCandidates != paths { mentionCandidates = paths }
-      if mentionProblem != nil { mentionProblem = nil }
-    } catch {
-      guard mentionQuery == query else { return }
-      mentionCandidates = []
-      mentionProblem = "Workspace search failed: \(coreError(error).message)"
-    }
   }
 }
 
@@ -680,23 +554,18 @@ public struct MentionEntry: Hashable, Sendable {
     self.isDirectory = isDirectory
   }
 
-  /// The menu row: the path, with `/` after a folder.
   var row: String { isDirectory ? path + "/" : path }
 }
 
 extension ComposerStore {
   // MARK: - Quotes
 
-  // Reply quotes, as the web's composer keeps them: each quoted selection is a block with the
-  // text typed before it, and the draft sends them as Markdown block quotes (the core's
-  // `ReplyDraft`).
   /// What sending the draft sends: the quotes, a blank line apart, then ``text``.
   public var draftMessage: String {
     quotes.isEmpty ? text : replyDraftMessage(draft: ReplyDraft(quotes: quotes, text: text))
   }
 
-  /// Quotes `selection` after the draft; the text typed so far moves before the quote and the
-  /// reply starts empty. A blank selection changes nothing.
+  /// Quotes `selection` after the draft.
   public func quote(_ selection: String) {
     apply(replyDraftQuoting(draft: ReplyDraft(quotes: quotes, text: text), selection: selection))
   }
@@ -713,20 +582,16 @@ extension ComposerStore {
     quotes[index].before = text
   }
 
-  /// What the field holds: text, quotes and `@` paths.
   var fieldDraft: SavedDraft {
     SavedDraft(
       text: text, quotes: quotes.map { SavedDraft.Quote(before: $0.before, text: $0.text) },
       mentions: mentions)
   }
 
-  /// The draft to keep across launches: the field, then the messages that left it and were not
-  /// accepted, so quitting while one is out loses nothing.
   var savedDraft: SavedDraft {
     (unsentOffers + [inFlight].compactMap(\.self)).reduce(fieldDraft) { $0.appending($1.draft) }
   }
 
-  /// Puts a kept draft back, recording it once (the core's text, the sidebar marker, the file).
   func restore(_ draft: SavedDraft) {
     isRestoring = true
     quotes = draft.replyQuotes
@@ -737,7 +602,6 @@ extension ComposerStore {
     draftDidChange()
   }
 
-  /// Empties the draft: text, quotes and `@` paths.
   func clearDraft() {
     quotes = []
     text = ""
@@ -752,26 +616,15 @@ extension ComposerStore {
 
   // MARK: - Edit Sent
 
-  // Edit and resend (the web's `useEditSentMessage`): a sent message's text and `@` paths go
-  // back into the composer to revise and send as a new message. The transcript is unchanged, the
-  // original keeps its attachments, and a draft in progress is replaced only once the user agrees.
-  /// Whether the composer holds something a loaded message would replace: text, quotes, `@`
-  /// paths or staged files.
+  /// Whether the composer holds something a loaded message would replace.
   public var hasDraft: Bool {
-    !draftMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !mentions.isEmpty
-      || (!isSending && !attachments.items.isEmpty)
+    !draftMessage.trimmed.isEmpty || !mentions.isEmpty || (!isSending && !attachments.items.isEmpty)
   }
 
-  /// Puts `text`, a sent message as the transcript shows it, in the composer. With a draft
-  /// there, it waits in ``pendingEdit`` for ``replaceDraftWithEdit()`` or
-  /// ``keepDraftOverEdit()``.
+  /// Puts `text`, a sent message as the transcript shows it, in the composer.
   public func editSentMessage(_ text: String) {
-    guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-    if hasDraft {
-      pendingEdit = text
-    } else {
-      loadSentMessage(text)
-    }
+    guard !text.trimmed.isEmpty else { return }
+    if hasDraft { pendingEdit = text } else { loadSentMessage(text) }
   }
 
   /// Replaces the draft, attachments included, with the waiting sent message.
@@ -782,49 +635,37 @@ extension ComposerStore {
   }
 
   /// Keeps the draft; the waiting sent message is dropped.
-  public func keepDraftOverEdit() {
-    pendingEdit = nil
-  }
+  public func keepDraftOverEdit() { pendingEdit = nil }
 
   private func loadSentMessage(_ sent: String) {
     let recalled = recallSentMessage(text: sent)
-    // Files staged for the draft go; one already sending belongs to that message.
-    if !isSending {
-      for item in attachments.items { removeAttachment(item.id) }
-    }
+    if !isSending { for item in attachments.items { removeAttachment(item.id) } }
     commandNotice = nil
-    isRestoring = true
-    quotes = []
-    mentionHistory.reset()
-    mentions = recalled.mentions
-    text = recalled.text
-    isRestoring = false
-    draftDidChange()
+    restore(SavedDraft(text: recalled.text, mentions: recalled.mentions))
     editLoads += 1
   }
 
   // MARK: - Tasks
 
-  // What the Tasks tab sends: a task's Run, Continue or Retry, and the plan's controls.
-  /// Sends `message` as the user's next message, leaving the draft alone, as the web's Tasks
-  /// tab does (`sendWorkflowMessage`). A message the server refuses shows in ``lastError``.
+  /// Sends `message` as the user's next message, leaving the draft alone.
   @discardableResult
   public func sendTaskMessage(_ message: String) async -> Bool {
     let row = transcript?.showSending(message)
-    do {
-      let sent = try await core.sendQueuedMessage(
-        sessionId: sessionID, text: message, hold: nil, harness: configuration?.harness, paths: [])
-      transcript?.messageAccepted(row, sent)
-      return true
-    } catch {
+    guard
+      let sent = await recordingAsyncError({
+        try await core.sendQueuedMessage(
+          sessionId: sessionID, text: message, hold: nil, harness: configuration?.harness,
+          paths: [])
+      })
+    else {
       transcript?.messageNotSent(row)
-      lastError = coreError(error)
       return false
     }
+    transcript?.messageAccepted(row, sent)
+    return true
   }
 
-  /// Sends a workflow's request ("/workflow …", "/save-workflow …") as the web's dialogs do,
-  /// leaving the draft alone: a skill the server runs goes as one, anything else as a message.
+  /// Sends a workflow's request as the web's dialogs do, leaving the draft alone.
   @discardableResult
   public func sendWorkflowMessage(_ message: String) async -> Bool {
     guard let configuration else { return await sendTaskMessage(message) }
@@ -834,20 +675,14 @@ extension ComposerStore {
     guard case .runSkill(let name, let arguments) = action else {
       return await sendTaskMessage(message)
     }
-    do {
+    return await recordingAsyncError {
       _ = try await core.runSkill(
         sessionId: sessionID, text: message, name: name, arguments: arguments)
-      return true
-    } catch {
-      lastError = coreError(error)
-      return false
-    }
+    } != nil
   }
 
   // MARK: - Review Comments
 
-  // Local review comments attached to the draft, as the web's composer chips: each goes after the
-  // message's text as the snapshot the agent reads (`formatLocalReviewComments`).
   /// Attaches a comment, once.
   public func attachReviewComment(_ comment: LocalReviewComment) {
     guard !reviewComments.contains(where: { $0.id == comment.id }) else { return }
@@ -855,32 +690,24 @@ extension ComposerStore {
   }
 
   /// Takes a comment off the draft.
-  public func detachReviewComment(_ id: String) {
-    reviewComments.removeAll { $0.id == id }
-  }
+  public func detachReviewComment(_ id: String) { reviewComments.removeAll { $0.id == id } }
 
-  /// `message` with the attached comments after it; the instruction leads only when the draft
-  /// has no text of its own.
   func withReviewComments(_ message: String) -> String {
     guard !reviewComments.isEmpty else { return message }
-    let blank = { (text: String) in text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    let authored = !blank(text) || quotes.contains { !blank($0.before) }
+    let authored = !text.trimmed.isEmpty || quotes.contains { !$0.before.trimmed.isEmpty }
     let context = formatLocalReviewComments(
       comments: reviewComments, includeInstruction: !authored)
-    return blank(message) ? context : "\(message)\n\n\(context)"
+    return message.trimmed.isEmpty ? context : "\(message)\n\n\(context)"
   }
 
   // MARK: - Quick Answer
 
-  // The `/btw` answer over the composer: closed here, it stays closed until another arrives,
-  // and the session's terminal is told to close its own.
   /// What tells one answer from the next.
   public static func quickAnswerKey(question: String, answer: String) -> String {
     "\(question)\u{0}\(answer)"
   }
 
-  /// Closes the answer `key` names and tells the terminal; its overlay also closes on the next
-  /// message, so a failed post changes nothing the user sees.
+  /// Closes the answer `key` names and tells the terminal.
   public func dismissQuickAnswer(_ key: String) {
     dismissedQuickAnswer = key
     let core = core
@@ -894,9 +721,46 @@ extension ComposerStore {
 @MainActor
 protocol DraftMentionEditing: AnyObject {
   var mentions: [String] { get set }
+  var mentionCandidates: [String] { get set }
+  var mentionProblem: String? { get set }
+  var mentionQuery: String? { get set }
+  var mentionTask: Task<Void, Never>? { get set }
 }
 
-/// Registers chip edits in the window's ordinary Undo history and forgets them when a draft ends.
+extension DraftMentionEditing {
+  func addUniqueMention(_ path: String) {
+    guard !path.isEmpty, !mentions.contains(path) else { return }
+    mentions.append(path)
+  }
+
+  func updateMentionSearch(
+    query: String?, errorPrefix: String,
+    search: @escaping @MainActor (String) async throws -> [String]
+  ) {
+    guard query != mentionQuery else { return }
+    mentionQuery = query
+    mentionTask?.cancel()
+    guard let query else {
+      if !mentionCandidates.isEmpty { mentionCandidates = [] }
+      if mentionProblem != nil { mentionProblem = nil }
+      return
+    }
+    mentionTask = Task { [weak self] in
+      guard await sleepIfNotCancelled(for: .milliseconds(150)), let self else { return }
+      do {
+        let paths = try await search(query)
+        guard mentionQuery == query else { return }
+        if mentionCandidates != paths { mentionCandidates = paths }
+        if mentionProblem != nil { mentionProblem = nil }
+      } catch {
+        guard mentionQuery == query else { return }
+        mentionCandidates = []
+        mentionProblem = "\(errorPrefix): \(coreError(error).message)"
+      }
+    }
+  }
+}
+
 @MainActor
 final class DraftMentionHistory {
   private let managers = NSHashTable<UndoManager>.weakObjects()

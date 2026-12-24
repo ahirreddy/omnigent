@@ -8,65 +8,74 @@ use crate::content::AttachmentKind;
 use crate::display::safe_display_text;
 use crate::page::Page;
 use crate::sessions::{ItemPage, SessionSnapshot, SessionStatus};
-use crate::test_support::{all_fixtures, fixture, fixture_lines, response};
+use crate::test_support::{all_fixtures, fixture, fixture_lines, parse_json, response};
+
+const LSC: &str = "LocalServerSessionClient--";
+
+macro_rules! chk {
+    ($e:expr => $p:pat if $g:expr) => {
+        assert!(matches!($e, $p if $g));
+    };
+}
 
 fn decode(value: Value) -> ConversationItem {
     let text = value.to_string();
-    ConversationItem::from_value(value).unwrap_or_else(|error| panic!("{text}: {error}"))
+    ConversationItem::from_value(value).unwrap_or_else(|e| panic!("{text}: {e}"))
 }
-
+fn decode_str(raw: &str) -> ConversationItem {
+    decode(parse_json(raw))
+}
 fn decode_all(path: &str) -> Vec<ConversationItem> {
     match fixture(path) {
         Value::Array(values) => values.into_iter().map(decode).collect(),
         value => vec![decode(value)],
     }
 }
-
+fn ep(name: &str) -> Vec<ConversationItem> {
+    decode_all(&format!("items/EventParity--{name}.json"))
+}
+fn pres(name: &str) -> Vec<ConversationItem> {
+    decode_all(&format!("items/ConversationItemPresentation--{name}.json"))
+}
 fn page(path: &str) -> ItemPage {
     ItemPage::from_value(response(&fixture(path))).unwrap()
 }
-
 fn encoded(item: &ConversationItem) -> String {
     serde_json::to_string(item).unwrap()
 }
 
 fn visible(item: &ConversationItem) -> String {
-    let parts: Vec<String> = match &item.data {
-        ItemData::Message(m) => vec![m.visible_text()],
-        ItemData::FunctionCall(c) => vec![c.name.clone(), c.safe_arguments()],
-        ItemData::FunctionCallOutput(o) => vec![o.output.safe_text()],
-        ItemData::Error(e) => vec![e.code.clone(), e.message.clone()],
-        ItemData::Reasoning(r) => vec![r.public_summary()],
-        ItemData::Compaction(c) => vec![c.summary.clone()],
-        ItemData::NativeTool(n) => vec![
-            n.item.safe_summary().unwrap_or_default(),
-            n.item.safe_detail(),
-        ],
-        ItemData::ResourceEvent(r) => vec![
-            r.resource_name().unwrap_or_default().to_owned(),
-            r.resource_id.clone(),
-        ],
-        ItemData::RoutingDecision(r) => vec![
-            r.model.clone(),
-            r.rationale.clone(),
-            r.agent.clone().unwrap_or_default(),
-        ],
-        ItemData::SlashCommand(s) => vec![s.invocation(), s.output.clone().unwrap_or_default()],
-        ItemData::TerminalCommand(t) => [&t.input, &t.stdout, &t.stderr]
-            .into_iter()
-            .flatten()
-            .cloned()
-            .collect(),
-        ItemData::Unknown { raw, .. } => vec![safe_display_text(raw)],
-    };
-    parts.join("\n")
+    use ItemData as D;
+    fn or(value: Option<&str>) -> &str {
+        value.unwrap_or_default()
+    }
+    match &item.data {
+        D::Message(m) => m.visible_text(),
+        D::FunctionCall(c) => format!("{}\n{}", c.name, c.safe_arguments()),
+        D::FunctionCallOutput(o) => o.output.safe_text(),
+        D::Error(e) => format!("{}\n{}", e.code, e.message),
+        D::Reasoning(r) => r.public_summary(),
+        D::Compaction(c) => c.summary.clone(),
+        D::NativeTool(n) => {
+            let s = n.item.safe_summary().unwrap_or_default();
+            format!("{s}\n{}", n.item.safe_detail())
+        }
+        D::ResourceEvent(r) => format!("{}\n{}", or(r.resource_name()), r.resource_id),
+        D::RoutingDecision(r) => {
+            format!("{}\n{}\n{}", r.model, r.rationale, or(r.agent.as_deref()))
+        }
+        D::SlashCommand(s) => format!("{}\n{}", s.invocation(), or(s.output.as_deref())),
+        D::TerminalCommand(t) => {
+            let (i, o) = (or(t.input.as_deref()), or(t.stdout.as_deref()));
+            format!("{i}\n{o}\n{}", or(t.stderr.as_deref()))
+        }
+        D::Unknown { raw, .. } => safe_display_text(raw),
+    }
 }
 
 #[test]
 fn persisted_families_and_native_tool_wrappers_decode_typed() {
-    let items = decode_all(
-        "items/EventParity--AllSixteenPersistedFamiliesHaveMeaningfulTypedPresentation.json",
-    );
+    let items = ep("AllSixteenPersistedFamiliesHaveMeaningfulTypedPresentation");
     let expected = [
         ("message", "Visible reply"),
         ("function_call", "typed query"),
@@ -86,324 +95,189 @@ fn persisted_families_and_native_tool_wrappers_decode_typed() {
         ("mcp_list_tools", "fixture-discovery"),
     ];
     assert_eq!(items.len(), 16);
-    for (item, (family, content)) in items.iter().zip(expected) {
-        assert!(!matches!(item.data, ItemData::Unknown { .. }), "{family}");
-        let wire = if BARE_NATIVE_TOOL_TYPES.contains(&family) {
+    for (item, (fam, content)) in items.iter().zip(expected) {
+        let wire = if BARE_NATIVE_TOOL_TYPES.contains(&fam) {
             "native_tool"
         } else {
-            family
+            fam
         };
-        assert_eq!(item.item_type(), wire, "{family}");
-        let text = visible(item);
+        let txt = visible(item);
+        assert!(!matches!(item.data, ItemData::Unknown { .. }) && item.item_type() == wire);
         assert!(
-            text.contains(content) && !text.contains("EMBEDDED_IMAGE_BYTES"),
-            "{family}: {text}"
+            txt.contains(content) && !txt.contains("EMBEDDED_IMAGE_BYTES"),
+            "{fam}"
         );
     }
-    let ItemData::NativeTool(img) = &items[13].data else {
-        panic!()
-    };
-    assert!(img.item.has_generated_image());
-
-    let wrapped =
-        decode_all("items/EventParity--EveryNativeToolSurvivesWrapperWithoutBecomingUnknown.json");
+    chk!(&items[13].data => ItemData::NativeTool(i) if i.item.has_generated_image());
+    let wrapped = ep("EveryNativeToolSurvivesWrapperWithoutBecomingUnknown");
     for (item, kind) in wrapped.iter().zip(BARE_NATIVE_TOOL_TYPES) {
-        let ItemData::NativeTool(native) = &item.data else {
-            panic!()
-        };
-        assert_eq!(native.item.kind.as_str(), *kind);
+        chk!(&item.data => ItemData::NativeTool(n) if n.item.kind.as_str() == *kind);
         assert_eq!(item.data.call_id(), Some("call"));
     }
 }
 
 #[test]
-fn typed_variants_context_filtering_attribution_and_legacy_defaults() {
-    let routing = decode_all("items/EventParity--RoutingDistinguishesAppliedFromSuggestion.json");
-    let (ItemData::RoutingDecision(a), ItemData::RoutingDecision(s)) =
-        (&routing[0].data, &routing[1].data)
-    else {
-        panic!()
+fn typed_variants_and_context_filtering() {
+    use ItemData as D;
+    use SlashCommandKind as SK;
+    let r = ep("RoutingDistinguishesAppliedFromSuggestion");
+    chk!(&r[0].data => D::RoutingDecision(a) if a.applied);
+    chk!(&r[1].data => D::RoutingDecision(s) if !s.applied && s.agent.as_deref() == Some("child-agent"));
+    let sl = ep("SlashReceiptDefaultsToSkillAndPreservesInvocationAndOutput");
+    let kind_of = |i: ConversationItem| match i.data {
+        D::SlashCommand(x) => x.kind,
+        _ => panic!(),
     };
-    assert!(a.applied && !s.applied && s.agent.as_deref() == Some("child-agent"));
-
-    let slash = decode_all(
-        "items/EventParity--SlashReceiptDefaultsToSkillAndPreservesInvocationAndOutput.json",
-    );
-    let kinds: Vec<_> = slash
-        .iter()
-        .map(|i| match &i.data {
-            ItemData::SlashCommand(s) => &s.kind,
-            _ => panic!(),
-        })
-        .collect();
-    assert_eq!(
-        kinds,
-        [
-            &SlashCommandKind::Skill,
-            &SlashCommandKind::Skill,
-            &SlashCommandKind::Command
-        ]
-    );
-
-    let term =
-        decode_all("items/EventParity--TerminalInputAndOutputStayDistinctAndKeepBothStreams.json");
-    let (ItemData::TerminalCommand(inp), ItemData::TerminalCommand(out)) =
-        (&term[0].data, &term[1].data)
-    else {
-        panic!()
-    };
-    assert_eq!(
-        (&inp.kind, &out.kind, out.stderr.as_deref()),
-        (
-            &TerminalCommandKind::Input,
-            &TerminalCommandKind::Output,
-            Some("stderr fixture")
-        )
-    );
-
-    let res = decode_all(
-        "items/EventParity--ResourceReceiptsDistinguishCreateAndDeleteWithoutLosingIdentity.json",
-    );
-    let (ItemData::ResourceEvent(cr), ItemData::ResourceEvent(dl)) = (&res[0].data, &res[1].data)
-    else {
-        panic!()
-    };
-    assert_eq!(
-        (cr.action(), dl.action()),
-        (ResourceAction::Created, ResourceAction::Deleted)
-    );
-
-    let ctx = decode_all(
-        "items/EventParity--ContextFilteringMatchesWholeLegacyNotificationNotLooseMarkers.json",
-    );
+    let kinds: Vec<_> = sl.into_iter().map(kind_of).collect();
+    assert_eq!(kinds, [SK::Skill, SK::Skill, SK::Command]);
+    let t = ep("TerminalInputAndOutputStayDistinctAndKeepBothStreams");
+    chk!(&t[0].data => D::TerminalCommand(i) if i.kind == TerminalCommandKind::Input);
+    chk!(&t[1].data => D::TerminalCommand(o) if o.kind == TerminalCommandKind::Output && o.stderr.as_deref() == Some("stderr fixture"));
+    let res = ep("ResourceReceiptsDistinguishCreateAndDeleteWithoutLosingIdentity");
+    chk!(&res[0].data => D::ResourceEvent(c) if c.action() == ResourceAction::Created);
+    chk!(&res[1].data => D::ResourceEvent(d) if d.action() == ResourceAction::Deleted);
+    let ctx = ep("ContextFilteringMatchesWholeLegacyNotificationNotLooseMarkers");
     let hidden: Vec<bool> = ctx
         .iter()
         .map(ConversationItem::is_hidden_context)
         .collect();
     assert_eq!(hidden, [true, true, false, false, false, true]);
+}
 
-    let attrib = decode_all(
-        "items/ConversationItemPresentation--MessageAttributionPreservesHumanAndAgentIdentity.json",
-    );
+#[test]
+fn attribution_attachments_and_reasoning_stay_redacted() {
+    use AttachmentKind as A;
+    use ItemData as D;
+    let attrib = pres("MessageAttributionPreservesHumanAndAgentIdentity");
     assert_eq!(attrib[0].created_by.as_deref(), Some("person@example.test"));
-    let ItemData::Message(agent_msg) = &attrib[1].data else {
-        panic!()
-    };
-    assert_eq!(agent_msg.agent.as_deref(), Some("child-agent"));
-
-    let refusal = decode(fixture(
-        "items/ConversationItemPresentation--RefusalsAndInterruptedMessagesRemainVisible.json",
-    ));
-    let ItemData::Message(ref_msg) = &refusal.data else {
-        panic!()
-    };
-    assert!(ref_msg.interrupted && ref_msg.visible_text().contains("I cannot provide that."));
-
-    let legacy = decode(
-        json!({"id": "m1", "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Hello"}]}),
-    );
+    chk!(&attrib[1].data => D::Message(m) if m.agent.as_deref() == Some("child-agent"));
+    let ref_item = &pres("RefusalsAndInterruptedMessagesRemainVisible")[0].data;
+    chk!(ref_item => D::Message(m) if m.interrupted && m.visible_text().contains("I cannot provide that."));
+    let raw = r#"{"id":"m1","type":"message","role":"assistant","content":[{"type":"output_text","text":"Hello"}]}"#;
+    let legacy = decode_str(raw);
     assert_eq!(decode(serde_json::to_value(&legacy).unwrap()), legacy);
-}
-
-#[test]
-fn attachments_reasoning_and_tool_outputs_redact_secrets() {
-    let att_item = decode(fixture(
-        "items/ConversationItemPresentation--AttachmentDescriptorsPreserveTextWithoutEmbeddingOrFetchingContent.json",
-    ));
-    let ItemData::Message(m) = &att_item.data else {
-        panic!()
-    };
-    let atts: Vec<_> = m.attachments().collect();
+    let att = &pres("AttachmentDescriptorsPreserveTextWithoutEmbeddingOrFetchingContent")[0];
+    let D::Message(msg) = &att.data else { panic!() };
+    let atts: Vec<_> = msg.attachments().collect();
     let kinds: Vec<_> = atts.iter().map(|a| a.kind).collect();
-    assert_eq!(
-        kinds,
-        [
-            AttachmentKind::Image,
-            AttachmentKind::File,
-            AttachmentKind::Image,
-            AttachmentKind::Audio
-        ]
-    );
-    assert!(atts[2].embedded && !encoded(&att_item).contains("PRIVATE_"));
-
-    let reasoning = decode_all(
-        "items/ConversationItemPresentation--ReasoningNeverFallsBackToRawOrEncryptedContent.json",
-    );
-    for item in &reasoning {
-        let s = encoded(item);
-        assert!(
-            !s.contains("HIDDEN_") && !s.contains("ENCRYPTED_SECRET") && !s.contains("PRIVATE")
-        );
+    assert_eq!(kinds, [A::Image, A::File, A::Image, A::Audio]);
+    assert!(atts[2].embedded && !encoded(att).contains("PRIVATE_"));
+    for item in pres("ReasoningNeverFallsBackToRawOrEncryptedContent") {
+        let s = encoded(&item);
+        assert!(!s.contains("HIDDEN_") && !s.contains("ENCRYPTED_SECRET"));
+        assert!(!s.contains("PRIVATE"));
     }
-
-    let tools = decode_all(
-        "items/ConversationItemPresentation--JSONEncodedToolArgumentsAndOutputAreSanitized.json",
-    );
-    let (ItemData::FunctionCall(call), ItemData::FunctionCallOutput(out)) =
-        (&tools[0].data, &tools[1].data)
-    else {
-        panic!()
-    };
-    assert_eq!(call.safe_arguments(), "query: weather");
-    assert!(
-        out.output.safe_text().contains("Clear skies")
-            && !out.output.safe_text().contains("PRIVATE_TOKEN")
-    );
-
-    let cut = decode(
-        json!({"id": "c", "type": "function_call", "name": "req", "arguments": "{\"encrypted_content\":\"PRIVATE"}),
-    );
-    let ItemData::FunctionCall(cut_call) = &cut.data else {
-        panic!()
-    };
-    assert_eq!(cut_call.safe_arguments(), display::INCOMPLETE_PAYLOAD);
 }
 
 #[test]
-fn unknown_items_and_blocks_stay_bounded_and_safe() {
-    let nested_unknown = decode(fixture(
-        "items/ConversationItemPresentation--NestedUnknownPayloadSanitizesCredentialsAndPrivateReasoning.json",
-    ));
-    let ItemData::Unknown { raw, .. } = &nested_unknown.data else {
-        panic!()
-    };
-    let text = safe_display_text(raw);
-    assert!(text.contains("Useful future activity") && !text.contains("PRIVATE_"));
-
+fn tools_and_unknown_items_stay_redacted_and_bounded() {
+    use ItemData as D;
+    let tools = pres("JSONEncodedToolArgumentsAndOutputAreSanitized");
+    chk!(&tools[0].data => D::FunctionCall(fc) if fc.safe_arguments() == "query: weather");
+    let out = visible(&tools[1]);
+    assert!(out.contains("Clear skies") && !out.contains("PRIVATE_TOKEN"));
+    let cut_raw = r#"{"id":"c","type":"function_call","name":"req","arguments":"{\"encrypted_content\":\"PRIVATE"}"#;
+    chk!(&decode_str(cut_raw).data => D::FunctionCall(c) if c.safe_arguments() == display::INCOMPLETE_PAYLOAD);
+    let nested = &pres("NestedUnknownPayloadSanitizesCredentialsAndPrivateReasoning")[0];
+    let txt = visible(nested);
+    assert!(matches!(nested.data, D::Unknown { .. }) && txt.contains("Useful future activity"));
+    assert!(!txt.contains("PRIVATE_"));
     let mut deep = json!("UNREACHABLE_DEPTH");
     for _ in 0..20 {
         deep = json!({"next": deep});
     }
-    let big = decode(
-        json!({"id": "big", "type": "future_item", "body": "x ".repeat(10_000), "nested": deep}),
-    );
-    let ItemData::Unknown { raw, .. } = &big.data else {
-        panic!()
-    };
-    let bounded = safe_display_text(raw);
-    assert!(bounded.chars().count() <= 16_012 && !bounded.contains("UNREACHABLE_DEPTH"));
-
-    let priv_msg = decode(fixture(
-        "items/ConversationItemPresentation--MessagePrivateBlocksDoNotBecomeUnknownContentCards.json",
-    ));
-    assert!(!encoded(&priv_msg).contains("PRIVATE"));
-    let new_block = decode(fixture(
-        "items/ConversationItemPresentation--NewContentBlocksHaveUsefulSafeDetails.json",
-    ));
-    let ItemData::Message(bm) = &new_block.data else {
-        panic!()
-    };
-    assert!(
-        matches!(bm.content.as_slice(), [ContentPart::Unknown { part_type, detail }] if part_type == "future_chart" && detail.contains("Quarterly totals"))
-    );
+    let big_val =
+        json!({"id": "big", "type": "future_item", "body": "x ".repeat(10_000), "nested": deep});
+    let big = decode(big_val);
+    let b = visible(&big);
+    assert!(matches!(big.data, D::Unknown { .. }) && b.chars().count() <= 16_012);
+    assert!(!b.contains("UNREACHABLE_DEPTH"));
+    let priv_msg = &pres("MessagePrivateBlocksDoNotBecomeUnknownContentCards")[0];
+    assert!(!encoded(priv_msg).contains("PRIVATE"));
+    let bm = &pres("NewContentBlocksHaveUsefulSafeDetails")[0].data;
+    chk!(bm => D::Message(m) if matches!(m.content.as_slice(), [ContentPart::Unknown { part_type, detail }] if part_type == "future_chart" && detail.contains("Quarterly totals")));
 }
 
 #[test]
 fn history_pages_flat_nested_normalization_and_strict_decode_errors() {
-    let snap = SessionSnapshot::from_value(response(&fixture(
-        "sessions/LocalServerSessionClient--PersistedRunnerFailureRemainsReadableAfterReopeningWithoutLastTaskError--session.json",
-    )))
-    .unwrap();
-    assert_eq!(
-        (&snap.status, snap.failure_message()),
-        (
-            &SessionStatus::Failed,
-            Some(crate::sessions::DEFAULT_FAILURE_MESSAGE)
-        )
+    let lsc = |dir, s| format!("{dir}/{LSC}{s}");
+    let f = lsc(
+        "sessions",
+        "PersistedRunnerFailureRemainsReadableAfterReopeningWithoutLastTaskError--session.json",
     );
-
-    let history = page(
-        "items/LocalServerSessionClient--HistoryPagesUseStoredOrderAndPreserveTypedContent.json",
-    );
-    assert_eq!(
-        history.next_cursor(Some("cursor +&?")),
-        Ok(Some("reason_1"))
-    );
-    let meta = page(
-        "items/LocalServerSessionClient--HiddenMetaMessagesDoNotLeakAndAnAllMetaPageKeepsItsCursor--meta-page.json",
-    );
-    assert!(
-        meta.data.iter().all(ConversationItem::is_hidden_context)
-            && meta.next_cursor(None) == Ok(Some("meta_1"))
-    );
-
-    // Flat and nested decode identically; bare provider items normalize to native_tool.
-    let flat = decode(
-        json!({"id": "e1", "type": "error", "status": "completed", "source": "execution", "code": "boom", "message": "Broke"}),
-    );
-    let nested = decode(
-        json!({"id": "e1", "type": "error", "status": "completed", "data": {"source": "execution", "code": "boom", "message": "Broke"}}),
-    );
-    assert_eq!(flat, nested);
-    let bare = decode(
-        json!({"id": "w", "type": "web_search_call", "status": "completed", "action": {"type": "search", "query": "q"}}),
-    );
+    let snap = SessionSnapshot::from_value(response(&fixture(&f))).unwrap();
+    assert_eq!(snap.status, SessionStatus::Failed);
+    let def = crate::sessions::DEFAULT_FAILURE_MESSAGE;
+    assert_eq!(snap.failure_message(), Some(def));
+    let hist = page(&lsc(
+        "items",
+        "HistoryPagesUseStoredOrderAndPreserveTypedContent.json",
+    ));
+    assert_eq!(hist.next_cursor(Some("cursor +&?")), Ok(Some("reason_1")));
+    let meta = page(&lsc(
+        "items",
+        "HiddenMetaMessagesDoNotLeakAndAnAllMetaPageKeepsItsCursor--meta-page.json",
+    ));
+    assert!(meta.data.iter().all(ConversationItem::is_hidden_context));
+    assert_eq!(meta.next_cursor(None), Ok(Some("meta_1")));
+    let f_raw = r#"{"id":"e1","type":"error","status":"completed","source":"execution","code":"boom","message":"Broke"}"#;
+    let n_raw = r#"{"id":"e1","type":"error","status":"completed","data":{"source":"execution","code":"boom","message":"Broke"}}"#;
+    let b_raw = r#"{"id":"w","type":"web_search_call","status":"completed","action":{"type":"search","query":"q"}}"#;
+    let bare = decode_str(b_raw);
+    assert_eq!(decode_str(f_raw), decode_str(n_raw));
     assert_eq!(bare.item_type(), "native_tool");
     assert_eq!(decode(serde_json::to_value(&bare).unwrap()), bare);
-
-    // Malformed items/pages fail strictly instead of falling back to Unknown or empty.
-    for ex in fixture_lines("items/LocalServerSessionClient--MalformedPersistedErrorsDoNotHideMissingCauseBehindUnsupportedPreview.jsonl")
-        .into_iter()
-        .chain(fixture_lines("items/LocalServerSessionClient--MalformedResponsesAndHistoryAreNotReportedAsEmptySuccess--items.jsonl"))
-    {
-        assert!(ItemPage::from_value(response(&ex)).is_err());
-    }
-    for bad in [
-        json!({"id": "m", "type": "message", "content": "missing role"}),
-        json!({"id": "f", "type": "function_call", "name": 3, "arguments": "{}"}),
-        json!({"id": "n", "type": "native_tool", "item": 7}),
-        json!({"id": "e", "type": "error", "code": "x", "message": " "}),
-        json!({"id": "r", "type": "reasoning", "summary": [{"type": "summary_text"}]}),
-        json!({"id": "x"}),
+    for sfx in [
+        "MalformedPersistedErrorsDoNotHideMissingCauseBehindUnsupportedPreview.jsonl",
+        "MalformedResponsesAndHistoryAreNotReportedAsEmptySuccess--items.jsonl",
     ] {
-        assert!(ConversationItem::from_value(bad.clone()).is_err(), "{bad}");
+        for ex in fixture_lines(&lsc("items", sfx)) {
+            assert!(ItemPage::from_value(response(&ex)).is_err());
+        }
+    }
+    for raw in [
+        r#"{"id":"m","type":"message","content":"missing role"}"#,
+        r#"{"id":"f","type":"function_call","name":3,"arguments":"{}"}"#,
+        r#"{"id":"n","type":"native_tool","item":7}"#,
+        r#"{"id":"e","type":"error","code":"x","message":" "}"#,
+        r#"{"id":"r","type":"reasoning","summary":[{"type":"summary_text"}]}"#,
+        r#"{"id":"x"}"#,
+    ] {
+        assert!(ConversationItem::from_value(parse_json(raw)).is_err());
     }
 }
 
 #[test]
-fn every_item_in_every_fixture_decodes() {
-    let malformed = [
+fn every_item_in_every_fixture_decodes_and_recorded_pages_snapshot() {
+    let skip = [
         "MalformedPersistedErrorsDoNotHideMissingCauseBehindUnsupportedPreview",
         "MalformedResponsesAndHistoryAreNotReportedAsEmptySuccess",
     ];
     let mut count = 0;
     for (path, values) in all_fixtures() {
-        if malformed.iter().any(|name| path.contains(name)) || path.starts_with("manifest/") {
+        if skip.iter().any(|n| path.contains(n)) || path.starts_with("manifest/") {
             continue;
         }
         for value in values {
-            let is_items = value
-                .pointer("/request/path")
-                .and_then(Value::as_str)
-                .is_some_and(|p| p.ends_with("/items"));
-            if is_items && let Some(body @ Value::Object(_)) = value.get("response") {
-                let decoded = Page::<ConversationItem>::from_value(body.clone())
-                    .unwrap_or_else(|e| panic!("{path}: {e}"));
-                count += decoded.data.len();
+            let p = value.pointer("/request/path").and_then(Value::as_str);
+            if p.is_some_and(|s| s.ends_with("/items"))
+                && let Some(body @ Value::Object(_)) = value.get("response")
+            {
+                let dec = Page::<ConversationItem>::from_value(body.clone()).unwrap();
+                count += dec.data.len();
             }
         }
     }
     assert!(count >= 25, "{count}");
-}
-
-#[test]
-fn recorded_item_pages_snapshot_and_match_nested_snapshot() {
-    for name in [
-        "recorded-items-page-1",
-        "recorded-items-page-2",
-        "recorded-items-page-3",
-        "recorded-items-desc-page-1",
-    ] {
+    let snaps = "recorded-items-page-1 recorded-items-page-2 recorded-items-page-3 recorded-items-desc-page-1";
+    for name in snaps.split(' ') {
         insta::assert_json_snapshot!(name, page(&format!("items/{name}.json")));
     }
-    let snapshot = SessionSnapshot::from_value(response(&fixture(
-        "items/recorded-session-snapshot-after-turn.json",
-    )))
-    .unwrap();
-    let flat: Vec<ConversationItem> = (1..=3)
-        .flat_map(|i| page(&format!("items/recorded-items-page-{i}.json")).data)
-        .collect();
-    for (nested, flat_item) in snapshot.items.iter().zip(&flat) {
-        assert_eq!(nested.data, flat_item.data, "{}", nested.id);
+    let body = response(&fixture("items/recorded-session-snapshot-after-turn.json"));
+    let snap = SessionSnapshot::from_value(body).unwrap();
+    let p_items = |i| page(&format!("items/recorded-items-page-{i}.json")).data;
+    let flat: Vec<_> = (1..=3).flat_map(p_items).collect();
+    for (nested, item) in snap.items.iter().zip(&flat) {
+        assert_eq!(nested.data, item.data, "{}", nested.id);
     }
 }

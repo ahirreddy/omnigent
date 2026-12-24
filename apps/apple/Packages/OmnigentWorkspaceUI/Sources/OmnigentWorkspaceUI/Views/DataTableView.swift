@@ -6,21 +6,15 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-/// Query state is local to a file or sheet. Both platforms use the core's ranks and source row ids.
 struct DataTableView: WorkspaceScreen {
   let table: DataTablePreview
   var query = DataTableQuery()
   var find = DataTableFind()
 
-  func makeView() -> NativeView {
-    let view = DataTablePane(frame: .zero)
-    update(view)
-    return view
-  }
+  func makeView() -> NativeView { makeBoundView(DataTablePane(frame: .zero)) }
 
   func update(_ view: NativeView, context: NativeViewContext?) {
-    guard let pane = view as? DataTablePane else { return }
-    pane.bind(context) { [weak pane] in pane?.show(self) }
+    updateBoundView(view, as: DataTablePane.self, context: context) { $0.show(self) }
   }
 }
 
@@ -31,9 +25,7 @@ struct DataTableRows {
   let find: DataTableFind
   let compact: Bool
 
-  func header(_ column: DataTableColumn) -> String {
-    "\(column.name)  \(column.type.rawValue)"
-  }
+  func header(_ column: DataTableColumn) -> String { "\(column.name)  \(column.type.rawValue)" }
 
   func highlight(_ row: Int, _ column: Int) -> DataTableFindHighlight {
     DataTableFindHighlight(find, row: row, column: column)
@@ -93,18 +85,8 @@ final class DataTablePane: WorkspaceSurface {
       self?.search()
     }
     findBar.step = { [weak self] forward in self?.step(forward) }
-    #if os(macOS)
-      findBar.close = { [weak self] in
-        guard let self else { return }
-        unsafe self.window?.makeFirstResponder(self.grid.table)
-        find.close()
-        present()
-      }
-    #endif
+    configurePlatformFind()
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   var findActions: DataTableFindActions {
     DataTableFindActions(
@@ -113,21 +95,13 @@ final class DataTablePane: WorkspaceSurface {
       previous: { [weak self] in self?.step(false) })
   }
 
-  private var compact: Bool {
-    #if os(macOS)
-      false
-    #else
-      traitCollection.horizontalSizeClass == .compact
-    #endif
-  }
+  private var compact: Bool { isCompactSizeClass }
 
   func show(_ model: DataTableView) {
     if table?.columns.map(\.name) != model.table.columns.map(\.name) {
       query = model.query
       find = model.find
-      #if os(iOS)
-        find.isShown = true
-      #endif
+      if platformValue(mac: false, touch: true) { find.isShown = true }
     }
     let changed = table != model.table
     table = model.table
@@ -205,7 +179,17 @@ final class DataTablePane: WorkspaceSurface {
     present()
   }
 
-  #if os(iOS)
+  #if os(macOS)
+    private func configurePlatformFind() {
+      findBar.close = { [weak self] in
+        guard let self else { return }
+        unsafe self.window?.makeFirstResponder(self.grid.table)
+        find.close()
+        present()
+      }
+    }
+  #else
+    private func configurePlatformFind() {}
     override var canBecomeFirstResponder: Bool { true }
     override var keyCommands: [UIKeyCommand] {
       [
@@ -242,7 +226,6 @@ final class DataTablePane: WorkspaceSurface {
 }
 
 extension DataColumnType {
-  /// The symbol before a column's name.
   var symbol: String {
     switch self {
     case .number: "number"
@@ -251,8 +234,6 @@ extension DataColumnType {
     }
   }
 }
-
-// MARK: - Bar & Filters
 
 private final class DataTableBar: WorkspaceSurface {
   private let summary = WorkspaceLabel(style: .small, secondary: true)
@@ -277,9 +258,6 @@ private final class DataTableBar: WorkspaceSurface {
     addSubview(summary)
     addSubview(menus)
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   func show(
     _ table: DataTablePreview, query: DataTableQuery, count: Int, compact: Bool,
@@ -390,8 +368,7 @@ private final class DataTableFilterRow: WorkspaceSurface {
     for child in [label, contains, field, button] as [NativeView] { addSubview(child) }
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+  @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
   func show(_ name: String, text: String, context: NativeViewContext) {
     use(context)
@@ -423,8 +400,6 @@ private final class DataTableFilterRow: WorkspaceSurface {
     position(button, leading: 28 + title + word + input, top: 0, width: buttonWidth, height: height)
   }
 }
-
-// MARK: - Find Bar
 
 /// Forward table commands only while its grid or a field within it owns keyboard focus.
 @MainActor
@@ -466,20 +441,14 @@ enum DataTableFindHighlight {
   }
 
   var fill: NativeColor {
-    #if os(macOS)
-      let color = NSColor.findHighlightColor
-    #else
-      let color = UIColor.systemYellow
-    #endif
     switch self {
-    case .none: return .clear
-    case .match: return color.withAlphaComponent(0.3)
-    case .current: return color
+    case .none: .clear
+    case .match: NativeColor.findHighlight.withAlphaComponent(0.3)
+    case .current: .findHighlight
     }
   }
 }
 
-/// The preview and the Markdown editor share one field, match status and navigation strip.
 final class WorkspaceFindBar: WorkspaceSurface {
   let field: WorkspaceInput
   private let status = WorkspaceLabel(style: .caption, secondary: true, lines: 1)
@@ -513,19 +482,13 @@ final class WorkspaceFindBar: WorkspaceSurface {
     field.shiftSubmitted = { [weak self] in self?.step?(false) }
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+  @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
-  #if os(macOS)
-    func shortcuts() {
-      previous.keyEquivalent = "g"
-      previous.keyEquivalentModifierMask = [.command, .shift]
-      following.keyEquivalent = "g"
-      following.keyEquivalentModifierMask = .command
-      done.keyEquivalent = "\u{1B}"
-      done.keyEquivalentModifierMask = []
-    }
-  #endif
+  func configureShortcuts() {
+    previous.setMacKey("g", command: true, shift: true)
+    following.setMacKey("g", command: true)
+    done.setMacKey("\u{1B}")
+  }
 
   func show(_ summary: String?, hasMatches: Bool, context: NativeViewContext) {
     use(context)
@@ -572,21 +535,16 @@ final class WorkspaceFindBar: WorkspaceSurface {
   }
 }
 
-// MARK: - Spreadsheet View
-
 struct SpreadsheetView: WorkspaceScreen {
   let preview: SpreadsheetPreview
   let download: (() -> Void)?
 
-  func makeView() -> NativeView {
-    let pane = SpreadsheetPane(frame: .zero)
-    update(pane)
-    return pane
-  }
+  func makeView() -> NativeView { makeBoundView(SpreadsheetPane(frame: .zero)) }
 
   func update(_ view: NativeView, context: NativeViewContext?) {
-    guard let pane = view as? SpreadsheetPane else { return }
-    pane.bind(context) { [weak pane] in pane?.show(preview, download: download) }
+    updateBoundView(view, as: SpreadsheetPane.self, context: context) {
+      $0.show(preview, download: download)
+    }
   }
 }
 
@@ -613,9 +571,6 @@ private final class SpreadsheetPane: WorkspaceSurface {
       }
     }
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   func show(_ preview: SpreadsheetPreview, download: (() -> Void)?) {
     self.download = download
@@ -675,12 +630,8 @@ private final class SpreadsheetPane: WorkspaceSurface {
 
   override func placeContents() {
     let available = max(0, bounds.width - 20)
-    #if os(macOS)
-      let compact = false
-    #else
-      let compact = traitCollection.horizontalSizeClass == .compact
-    #endif
-    let menu = compact || sheets.count > 6 || segments.intrinsicContentSize.width > available
+    let menu =
+      isCompactSizeClass || sheets.count > 6 || segments.intrinsicContentSize.width > available
     display(segments, when: sheets.count > 1 && !menu)
     display(picker, when: sheets.count > 1 && menu)
     var top: CGFloat = 0

@@ -258,6 +258,7 @@ mod tests {
     #[test]
     fn normalization_security_and_navigation() {
         use PathError as E;
+
         let wp = |s: &str| WorkspacePath::parse(s).unwrap();
         for (raw, exp) in [
             ("./", ""),
@@ -300,10 +301,8 @@ mod tests {
         assert_eq!(src.join("../x"), Err(E::Traversal));
         assert!(path.is_within(&src) && !sib.is_within(&src));
         assert_eq!(path.strip_ancestor(&src), Some("util/mod.rs"));
-        assert_eq!(
-            (path.strip_ancestor(&path), sib.strip_ancestor(&src)),
-            (Some(""), None)
-        );
+        assert_eq!(path.strip_ancestor(&path), Some(""));
+        assert_eq!(sib.strip_ancestor(&src), None);
         assert_eq!(absolute_location("/ws/", &path), "/ws/src/util/mod.rs");
         assert_eq!(absolute_location("/", &WorkspacePath::root()), "/");
     }

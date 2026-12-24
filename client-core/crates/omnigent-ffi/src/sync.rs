@@ -1,11 +1,4 @@
-//! `ConversationSync` as an object.
-//!
-//! It holds the live reducer of one watched conversation and the history-vs-live handoff around
-//! it (`omnigent_core::reconcile`). [`crate::client::ClientCore`]
-//! drives one per open session; hosts and tests may also drive one directly with JSON.
-//!
-//! [`HydrationRequest`], [`ConfigurationRead`] and [`ListRead`] are opaque tokens: pass them back
-//! unchanged.
+//! `ConversationSync` object managing the live reducer and history-vs-live handoff.
 
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -18,6 +11,8 @@ use serde_json::Value;
 use crate::decisions::DecisionCard;
 use crate::engine::lock;
 use crate::errors::{CoreError, core_error};
+use crate::macros::{debug_name, ffi_records, map_struct, map_vec};
+use crate::remote_browser::BrowserActionRequest;
 use crate::transcript::{EventSection, Row, SessionHeader, TranscriptChange};
 
 fn decode_error(context: &str, error: &impl fmt::Display) -> CoreError {
@@ -26,8 +21,7 @@ fn decode_error(context: &str, error: &impl fmt::Display) -> CoreError {
     }
 }
 
-/// A history read to perform: `GET /v1/sessions/{id}?include_items=false` plus the newest
-/// `/items` page, then [`ConversationSync::finish_hydration`] with this token.
+/// An in-flight history hydration token.
 #[derive(uniffi::Object)]
 pub struct HydrationRequest {
     pub(crate) inner: core::HydrationRequest,
@@ -49,7 +43,7 @@ impl HydrationRequest {
     }
 }
 
-/// A configuration read in flight.
+/// A configuration read token in flight.
 #[derive(uniffi::Object)]
 pub struct ConfigurationRead {
     inner: core::ConfigurationRead,
@@ -63,56 +57,32 @@ impl fmt::Debug for ConfigurationRead {
     }
 }
 
-/// A session-list read in flight.
+/// A session-list read token in flight.
 #[derive(uniffi::Object)]
 pub struct ListRead {
     inner: core::ListRead,
 }
 
-impl fmt::Debug for ListRead {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("ListRead")
+debug_name!(ListRead);
+
+ffi_records! {
+    /// Host side effects of an applied sync event.
+    [Clone, PartialEq, Eq]
+    pub struct SyncEffects {
+        changed: bool, reconcile: bool, consumed_item_id: Option<String>,
+        consumed_pending_id: Option<String>, error: Option<String>,
+        changed_files_environment: Option<String>,
+        #[uniffi(default)] browser_action: Option<BrowserActionRequest>,
+    }
+    /// What one sync input changed and requests next.
+    []
+    pub struct SyncUpdate {
+        change: Option<TranscriptChange>, decisions: Option<Vec<DecisionCard>>,
+        effects: SyncEffects, hydrate: Option<Arc<HydrationRequest>>,
+        headers: Vec<SessionHeader>, revision: u64,
     }
 }
 
-/// Host effects of an applied event.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct SyncEffects {
-    /// The conversation changed.
-    pub changed: bool,
-    /// Authoritative state should be re-read.
-    pub reconcile: bool,
-    /// `session.input.consumed`: the persisted item id.
-    pub consumed_item_id: Option<String>,
-    /// `session.input.consumed`: the cleared pending id.
-    pub consumed_pending_id: Option<String>,
-    /// A readable failure to surface.
-    pub error: Option<String>,
-    /// Refetch changed files for this environment.
-    pub changed_files_environment: Option<String>,
-    /// An agent browser action to claim and run (once per action id).
-    #[uniffi(default)]
-    pub browser_action: Option<crate::browser::BrowserActionRequest>,
-}
-
-/// What one sync input changed and asks for.
-#[derive(Debug, uniffi::Record)]
-pub struct SyncUpdate {
-    /// Transcript changes, when any.
-    pub change: Option<TranscriptChange>,
-    /// The new decision cards, when they changed.
-    pub decisions: Option<Vec<DecisionCard>>,
-    /// Host effects.
-    pub effects: SyncEffects,
-    /// A history read to start.
-    pub hydrate: Option<Arc<HydrationRequest>>,
-    /// Headers learned from a list read or frame, in row order.
-    pub headers: Vec<SessionHeader>,
-    /// The conversation's revision after this update.
-    pub revision: u64,
-}
-
-/// What the engine needs from one update: the FFI parts plus the raw hydration token.
 pub(crate) struct Applied {
     pub(crate) change: Option<TranscriptChange>,
     pub(crate) decisions: Option<Vec<DecisionCard>>,
@@ -144,20 +114,16 @@ impl Applied {
 
 impl SyncUpdate {
     fn new(update: core::SyncUpdate, session_id: &str) -> Self {
-        let headers = update.headers.clone().into_iter().map(Into::into).collect();
+        let headers = map_vec(update.headers.clone());
         let applied = Applied::new(update, session_id);
+        let effects = applied.effects;
         Self {
             change: applied.change,
             decisions: applied.decisions,
-            effects: SyncEffects {
-                changed: applied.effects.changed,
-                reconcile: applied.effects.reconcile,
-                consumed_item_id: applied.effects.consumed_item_id,
-                consumed_pending_id: applied.effects.consumed_pending_id,
-                error: applied.effects.error,
-                changed_files_environment: applied.effects.changed_files_environment,
-                browser_action: applied.effects.browser_action.map(Into::into),
-            },
+            effects: map_struct!(effects => SyncEffects {
+                same: [changed, reconcile, consumed_item_id, consumed_pending_id, error, changed_files_environment],
+                opt_into: [browser_action],
+            }),
             hydrate: applied
                 .hydrate
                 .map(|inner| Arc::new(HydrationRequest { inner })),
@@ -167,7 +133,7 @@ impl SyncUpdate {
     }
 }
 
-/// The live state of one watched conversation.
+/// Live state of one watched conversation.
 #[derive(uniffi::Object)]
 pub struct ConversationSync {
     session_id: String,
@@ -182,34 +148,20 @@ impl fmt::Debug for ConversationSync {
     }
 }
 
-fn decode_items(items_json: &str) -> Result<Vec<ConversationItem>, CoreError> {
-    let value: Value =
-        serde_json::from_str(items_json).map_err(|error| decode_error("items", &error))?;
+fn decode_array<T: FromWire>(
+    json: &str,
+    plural: &str,
+    singular: &str,
+) -> Result<Vec<T>, CoreError> {
+    let value: Value = serde_json::from_str(json).map_err(|error| decode_error(plural, &error))?;
     let Value::Array(items) = value else {
         return Err(CoreError::Decode {
-            message: "items: not a JSON array".to_owned(),
+            message: format!("{plural}: not a JSON array"),
         });
     };
     items
         .into_iter()
-        .map(|item| {
-            ConversationItem::from_value(item).map_err(|error| decode_error("item", &error))
-        })
-        .collect()
-}
-
-fn decode_rows(rows_json: &str) -> Result<Vec<SessionListItem>, CoreError> {
-    let value: Value =
-        serde_json::from_str(rows_json).map_err(|error| decode_error("session rows", &error))?;
-    let Value::Array(rows) = value else {
-        return Err(CoreError::Decode {
-            message: "session rows: not a JSON array".to_owned(),
-        });
-    };
-    rows.into_iter()
-        .map(|row| {
-            SessionListItem::from_value(row).map_err(|error| decode_error("session row", &error))
-        })
+        .map(|item| T::from_value(item).map_err(|error| decode_error(singular, &error)))
         .collect()
 }
 
@@ -234,8 +186,10 @@ impl ConversationSync {
     }
 
     pub(crate) fn handle_event_raw(&self, value: Value) -> Result<Applied, core::SyncError> {
-        let update = lock(&self.inner).handle_event(value)?;
-        Ok(Applied::new(update, &self.session_id))
+        Ok(Applied::new(
+            lock(&self.inner).handle_event(value)?,
+            &self.session_id,
+        ))
     }
 
     pub(crate) fn close_stream_raw(&self) {
@@ -243,13 +197,14 @@ impl ConversationSync {
     }
 
     pub(crate) fn expect_turn_raw(&self, expectation: u64) -> Applied {
-        let update = lock(&self.inner).expect_turn(expectation);
-        Applied::new(update, &self.session_id)
+        Applied::new(lock(&self.inner).expect_turn(expectation), &self.session_id)
     }
 
     pub(crate) fn end_turn_expectation_raw(&self, expectation: u64) -> Applied {
-        let update = lock(&self.inner).end_turn_expectation(expectation);
-        Applied::new(update, &self.session_id)
+        Applied::new(
+            lock(&self.inner).end_turn_expectation(expectation),
+            &self.session_id,
+        )
     }
 
     pub(crate) fn stop_raw(&self) {
@@ -277,12 +232,10 @@ impl ConversationSync {
         lock(&self.inner).history_paging()
     }
 
-    /// Whether any rows are shown.
     pub(crate) fn has_published_raw(&self) -> bool {
         lock(&self.inner).published().is_some()
     }
 
-    /// Captures one consistent snapshot for this device's saved copy.
     pub(crate) fn saved_conversation_raw(
         &self,
         now: u64,
@@ -292,7 +245,6 @@ impl ConversationSync {
         lock(&self.inner).saved_conversation(now, session, streamed)
     }
 
-    /// Shows this device's saved copy before the first hydration.
     pub(crate) fn restore_saved_raw(
         &self,
         saved: &omnigent_core::message_cache::SavedConversation,
@@ -301,7 +253,6 @@ impl ConversationSync {
         Ok(Applied::new(update, &self.session_id))
     }
 
-    /// How many published rows belong in the transcript rather than the activity drawer.
     pub(crate) fn transcript_row_count_raw(&self) -> usize {
         lock(&self.inner)
             .published()
@@ -342,7 +293,6 @@ impl ConversationSync {
         Ok(Applied::new(update, &self.session_id))
     }
 
-    /// Whether the runner reported that it is creating the session's terminal pane.
     pub(crate) fn terminal_pending_raw(&self) -> bool {
         lock(&self.inner)
             .published()
@@ -355,58 +305,59 @@ impl ConversationSync {
         environment: &str,
         files: reducer::ChangedFiles,
     ) -> Applied {
-        let update = lock(&self.inner).set_changed_files(environment, files);
-        Applied::new(update, &self.session_id)
+        Applied::new(
+            lock(&self.inner).set_changed_files(environment, files),
+            &self.session_id,
+        )
     }
 }
 
 #[uniffi::export]
 impl ConversationSync {
-    /// Starts watching `session_id` (no stream yet).
+    /// Starts watching `session_id`.
     #[uniffi::constructor]
     pub fn new(session_id: String) -> Arc<Self> {
         Self::create(&session_id)
     }
 
-    /// The watched session.
+    /// Returns the watched session id.
     pub fn session_id(&self) -> String {
         self.session_id.clone()
     }
 
-    /// The stream (re)connected: a fresh reducer, and a history read to perform.
+    /// Opens a fresh reducer and returns a hydration request token.
     pub fn open_stream(&self) -> Arc<HydrationRequest> {
         Arc::new(HydrationRequest {
             inner: self.open_stream_raw(),
         })
     }
 
-    /// The stream ended or failed; the in-flight history read is abandoned.
+    /// Ends the stream and abandons any in-flight hydration.
     pub fn close_stream(&self) {
         lock(&self.inner).close_stream();
     }
 
-    /// Stops watching; later inputs for this generation are dropped.
+    /// Stops watching this conversation.
     pub fn stop(&self) {
         lock(&self.inner).stop();
     }
 
-    /// Asks for a history read; `None` while one is in flight (it is queued instead).
+    /// Requests a history read if none is currently in flight.
     pub fn request_hydration(&self) -> Option<Arc<HydrationRequest>> {
         self.request_hydration_raw()
             .map(|inner| Arc::new(HydrationRequest { inner }))
     }
 
-    /// The read for `request` failed. Returns whether it was current; reconnect the stream if so.
+    /// Marks `request` failed and returns whether it was current.
     pub fn hydration_failed(&self, request: Arc<HydrationRequest>) -> bool {
         self.hydration_failed_raw(&request.inner)
     }
 
-    /// Applies one stream event payload (the SSE `data:` JSON).
+    /// Applies one SSE event payload JSON string.
     ///
     /// # Errors
     ///
-    /// [`CoreError::Decode`] for text that is not JSON, [`CoreError::Sync`] when the event does
-    /// not decode or apply. Nothing changes on error.
+    /// Returns [`CoreError::Decode`] or [`CoreError::Sync`].
     pub fn handle_event(&self, json: String) -> Result<SyncUpdate, CoreError> {
         let value: Value =
             serde_json::from_str(&json).map_err(|error| decode_error("event", &error))?;
@@ -414,13 +365,11 @@ impl ConversationSync {
         Ok(SyncUpdate::new(update, &self.session_id))
     }
 
-    /// The history read for `request` finished: the session snapshot JSON and its items as a
-    /// JSON array, oldest first.
+    /// Completes `request` with the session snapshot and oldest-first items JSON.
     ///
     /// # Errors
     ///
-    /// [`CoreError::Decode`] for undecodable JSON, [`CoreError::Sync`] when the read cannot be
-    /// shown. The sync is unchanged; call [`Self::hydration_failed`] and reconnect.
+    /// Returns [`CoreError::Decode`] or [`CoreError::Sync`].
     pub fn finish_hydration(
         &self,
         request: Arc<HydrationRequest>,
@@ -429,27 +378,25 @@ impl ConversationSync {
     ) -> Result<SyncUpdate, CoreError> {
         let session = SessionSnapshot::from_json(session_json.as_bytes())
             .map_err(|error| decode_error("session", &error))?;
-        let items = decode_items(&items_json)?;
+        let items: Vec<ConversationItem> = decode_array(&items_json, "items", "item")?;
         let update = lock(&self.inner)
             .finish_hydration(&request.inner, &session, &items)
             .map_err(core_error)?;
         Ok(SyncUpdate::new(update, &self.session_id))
     }
 
-    /// Starts a configuration read of `session_id`.
+    /// Starts a configuration read for `session_id`.
     pub fn begin_configuration_read(&self, session_id: String) -> Arc<ConfigurationRead> {
         Arc::new(ConfigurationRead {
             inner: lock(&self.inner).begin_configuration_read(&session_id),
         })
     }
 
-    /// Accepts a configuration read (session snapshot JSON) unless the configuration changed
-    /// while it was in flight.
+    /// Finishes `read` with a session snapshot JSON string.
     ///
     /// # Errors
     ///
-    /// [`CoreError::ConfigurationRead`] when it changed elsewhere, the stream restarted or the
-    /// session differs; [`CoreError::Decode`] for undecodable JSON.
+    /// Returns [`CoreError::ConfigurationRead`] or [`CoreError::Decode`].
     pub fn finish_configuration_read(
         &self,
         read: Arc<ConfigurationRead>,
@@ -470,60 +417,60 @@ impl ConversationSync {
         })
     }
 
-    /// The rows (JSON array of list items) of a finished list read.
+    /// Applies list rows from a finished list read.
     ///
     /// # Errors
     ///
-    /// [`CoreError::Decode`] for undecodable rows, [`CoreError::Sync`] for an unknown status.
+    /// Returns [`CoreError::Decode`] or [`CoreError::Sync`].
     pub fn finish_list_read(
         &self,
         read: Arc<ListRead>,
         rows_json: String,
     ) -> Result<SyncUpdate, CoreError> {
-        let rows = decode_rows(&rows_json)?;
+        let rows: Vec<SessionListItem> = decode_array(&rows_json, "session rows", "session row")?;
         let update = lock(&self.inner)
             .finish_list_read(&read.inner, &rows)
             .map_err(|error| core_error(core::SyncError::from(error)))?;
         Ok(SyncUpdate::new(update, &self.session_id))
     }
 
-    /// A `snapshot` or `changed` frame's rows (JSON array).
+    /// Applies a `snapshot` or `changed` frame's rows JSON array.
     ///
     /// # Errors
     ///
-    /// As [`Self::finish_list_read`].
+    /// Returns [`CoreError::Decode`] or [`CoreError::Sync`].
     pub fn handle_list_rows(&self, rows_json: String) -> Result<SyncUpdate, CoreError> {
-        let rows = decode_rows(&rows_json)?;
+        let rows: Vec<SessionListItem> = decode_array(&rows_json, "session rows", "session row")?;
         let update = lock(&self.inner)
             .handle_list_rows(&rows)
             .map_err(|error| core_error(core::SyncError::from(error)))?;
         Ok(SyncUpdate::new(update, &self.session_id))
     }
 
-    /// A `removed` frame. Returns whether the watched session was among `ids` (watching stops).
+    /// Handles a `removed` frame and returns whether the watched session was removed.
     pub fn handle_removed(&self, ids: Vec<String>) -> bool {
         lock(&self.inner).handle_removed(&ids)
     }
 
-    /// Whether a history read is in flight.
+    /// Returns whether a history read is in flight.
     pub fn is_hydrating(&self) -> bool {
         lock(&self.inner).is_hydrating()
     }
 
-    /// The published rows.
+    /// Returns the published transcript rows.
     pub fn rows(&self) -> Vec<Row> {
         lock(&self.inner)
             .published()
-            .map(|snapshot| snapshot.rows.iter().cloned().map(Into::into).collect())
+            .map(|snapshot| map_vec(snapshot.rows.clone()))
             .unwrap_or_default()
     }
 
-    /// The published header, working while a sent message's turn is expected.
+    /// Returns the published session header.
     pub fn header(&self) -> Option<SessionHeader> {
         lock(&self.inner).shown_header().map(Into::into)
     }
 
-    /// The published decision cards.
+    /// Returns the published decision cards.
     pub fn decisions(&self) -> Vec<DecisionCard> {
         lock(&self.inner)
             .published()
@@ -537,7 +484,7 @@ impl ConversationSync {
             .unwrap_or_default()
     }
 
-    /// The published session sections.
+    /// Returns the published event sections.
     pub fn sections(&self) -> Vec<EventSection> {
         lock(&self.inner)
             .reducer()

@@ -236,110 +236,81 @@ mod tests {
     use super::*;
 
     fn terminal(id: &str, running: Option<bool>) -> TerminalResource {
-        let mut metadata = serde_json::Map::new();
-        if let Some(running) = running {
-            metadata.insert("running".into(), json!(running));
+        let mut meta = serde_json::Map::new();
+        if let Some(r) = running {
+            meta.insert("running".into(), json!(r));
         }
-        TerminalResource::decode(json!({"id": id, "type": "terminal", "session_id": "conv_1",
-            "metadata": metadata}))
-        .unwrap()
+        let v = json!({"id": id, "type": "terminal", "session_id": "conv_1", "metadata": meta});
+        TerminalResource::decode(v).unwrap()
     }
 
-    fn event(value: serde_json::Value) -> ServerStreamEvent {
-        serde_json::from_value(value).unwrap()
+    fn ev(raw: &str) -> ServerStreamEvent {
+        serde_json::from_str(raw).unwrap()
     }
 
     #[test]
-    fn an_inventory_knows_its_session() {
+    fn events_pulses_filtering_and_snapshot_badges() {
         assert_eq!(TerminalInventory::new("conv_a").session_id(), "conv_a");
-    }
+        let mut inv = TerminalInventory::new("conv_1");
+        inv.apply_snapshot(vec![terminal("terminal_claude_main", Some(true))]);
+        let created = ev(
+            r#"{"type":"session.resource.created","resource":{"id":"terminal_zsh_u-1","type":"terminal","session_id":"conv_1","name":"zsh:u-1","metadata":{"running":true}}}"#,
+        );
+        assert_eq!(inv.apply_event(&created, 0), Ok(true));
+        assert_eq!(inv.apply_event(&created, 0), Ok(true));
+        assert_eq!((inv.terminals().len(), inv.user_shells(0).len()), (2, 1));
 
-    #[test]
-    fn events_add_remove_and_pulse_terminals() {
-        let mut inventory = TerminalInventory::new("conv_1");
-        inventory.apply_snapshot(vec![terminal("terminal_claude_main", Some(true))]);
-        let created = event(json!({"type": "session.resource.created", "resource": {
-            "id": "terminal_zsh_u-1", "type": "terminal", "session_id": "conv_1",
-            "name": "zsh:u-1", "metadata": {"running": true}}}));
-        assert_eq!(inventory.apply_event(&created, 0), Ok(true));
+        let pulse = ev(
+            r#"{"type":"session.terminal.activity","session_id":"conv_1","terminal_id":"terminal_zsh_u-1"}"#,
+        );
+        assert_eq!(inv.apply_event(&pulse, 10_000), Ok(true));
+        let shell = inv.get("terminal_zsh_u-1").unwrap().clone();
+        assert_eq!(inv.status(&shell, 10_000), TerminalStatus::Active);
+        assert_eq!(inv.next_activity_expiry(10_000), Some(11_500));
+        assert_eq!(inv.status(&shell, 11_500), TerminalStatus::Idle);
+        assert_eq!(inv.next_activity_expiry(11_500), None);
+
+        let del = ev(
+            r#"{"type":"session.resource.deleted","resource_id":"terminal_zsh_u-1","resource_type":"terminal","session_id":"conv_1"}"#,
+        );
+        assert_eq!(inv.apply_event(&del, 0), Ok(true));
         assert_eq!(
-            inventory.apply_event(&created, 0),
-            Ok(true),
-            "idempotent upsert"
+            (inv.terminals().len(), inv.apply_event(&del, 0)),
+            (1, Ok(false))
         );
-        assert_eq!(inventory.terminals().len(), 2);
-        assert_eq!(inventory.user_shells(0).len(), 1);
 
-        let pulse = event(
-            json!({"type": "session.terminal.activity", "session_id": "conv_1",
-            "terminal_id": "terminal_zsh_u-1"}),
-        );
-        assert_eq!(inventory.apply_event(&pulse, 10_000), Ok(true));
-        let shell = inventory.get("terminal_zsh_u-1").unwrap().clone();
-        assert_eq!(inventory.status(&shell, 10_000), TerminalStatus::Active);
-        assert_eq!(inventory.next_activity_expiry(10_000), Some(11_500));
-        assert_eq!(inventory.status(&shell, 11_500), TerminalStatus::Idle);
-        assert_eq!(inventory.next_activity_expiry(11_500), None);
-
-        let deleted = event(json!({"type": "session.resource.deleted",
-            "resource_id": "terminal_zsh_u-1", "resource_type": "terminal",
-            "session_id": "conv_1"}));
-        assert_eq!(inventory.apply_event(&deleted, 0), Ok(true));
-        assert_eq!(inventory.terminals().len(), 1);
-        assert_eq!(inventory.apply_event(&deleted, 0), Ok(false));
-    }
-
-    #[test]
-    fn other_sessions_and_types_are_ignored() {
-        let mut inventory = TerminalInventory::new("conv_1");
-        for value in [
-            json!({"type": "session.resource.created", "resource": {"id": "f1", "type": "file"}}),
-            json!({"type": "session.resource.created", "resource": {"id": "t1", "type": "terminal",
-                "session_id": "conv_2"}}),
-            json!({"type": "session.resource.deleted", "resource_id": "t1",
-                "resource_type": "environment"}),
-            json!({"type": "session.terminal.activity", "session_id": "conv_2", "terminal_id": "t1"}),
-            json!({"type": "session.heartbeat"}),
+        let mut filt = TerminalInventory::new("conv_1");
+        for raw in [
+            r#"{"type":"session.resource.created","resource":{"id":"f1","type":"file"}}"#,
+            r#"{"type":"session.resource.created","resource":{"id":"t1","type":"terminal","session_id":"conv_2"}}"#,
+            r#"{"type":"session.resource.deleted","resource_id":"t1","resource_type":"environment"}"#,
+            r#"{"type":"session.terminal.activity","session_id":"conv_2","terminal_id":"t1"}"#,
+            r#"{"type":"session.heartbeat"}"#,
         ] {
-            assert_eq!(
-                inventory.apply_event(&event(value.clone()), 0),
-                Ok(false),
-                "{value}"
-            );
+            assert_eq!(filt.apply_event(&ev(raw), 0), Ok(false));
         }
-        assert_eq!(inventory.terminals(), []);
-        let bad = event(
-            json!({"type": "session.resource.created", "resource": {"id": "a/b",
-            "type": "terminal"}}),
-        );
-        assert!(inventory.apply_event(&bad, 0).is_err());
-    }
+        assert_eq!(filt.terminals(), []);
+        let bad =
+            ev(r#"{"type":"session.resource.created","resource":{"id":"a/b","type":"terminal"}}"#);
+        assert!(filt.apply_event(&bad, 0).is_err());
 
-    #[test]
-    fn badges_and_snapshots() {
-        let mut inventory = TerminalInventory::new("conv_1");
-        inventory.apply_snapshot(vec![
+        filt.apply_snapshot(vec![
             terminal("t1", Some(false)),
             terminal("t2", None),
             terminal("t2", Some(true)),
         ]);
-        let rows = inventory.rows(0);
-        assert_eq!(rows.len(), 2, "duplicate ids collapse");
-        assert_eq!(rows[0].status, TerminalStatus::Exited);
-        assert_eq!(rows[1].status, TerminalStatus::Idle);
-        let pulse = event(json!({"type": "session.terminal.activity", "terminal_id": "t1"}));
-        inventory.apply_event(&pulse, 0).unwrap();
+        let rows = filt.rows(0);
         assert_eq!(
-            inventory.rows(0)[0].status,
-            TerminalStatus::Exited,
-            "exit wins"
+            (rows.len(), rows[0].status, rows[1].status),
+            (2, TerminalStatus::Exited, TerminalStatus::Idle)
         );
-        inventory.apply_snapshot(vec![terminal("t2", None)]);
-        assert_eq!(inventory.rows(0)[0].status, TerminalStatus::Unknown);
+        let act = ev(r#"{"type":"session.terminal.activity","terminal_id":"t1"}"#);
+        filt.apply_event(&act, 0).unwrap();
+        assert_eq!(filt.rows(0)[0].status, TerminalStatus::Exited);
+        filt.apply_snapshot(vec![terminal("t2", None)]);
         assert_eq!(
-            inventory.next_activity_expiry(0),
-            None,
-            "pulses for gone rows drop"
+            (filt.rows(0)[0].status, filt.next_activity_expiry(0)),
+            (TerminalStatus::Unknown, None)
         );
     }
 }

@@ -5,9 +5,6 @@ import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
 
-/// An automation's page over ``PagesStore``: its settings and run history, read again every
-/// half minute while shown so a started run appears, with each run's PRs and plan where the
-/// server keeps them. One shared with the caller is read-only.
 struct AutomationDetailAdapter: PageAdapter {
   let pages: PagesStore
   let automation: Automation
@@ -15,23 +12,17 @@ struct AutomationDetailAdapter: PageAdapter {
   let back: @MainActor () -> Void
   let edit: @MainActor () -> Void
   var share: (@MainActor () -> Void)?
-  /// Shows one of the web's toasts.
   var notify: @MainActor (String) -> Void = { _ in }
-  /// The server, for a run plan's session activity and its Stop and Continue.
   var connection: ConnectionStore?
-  /// Opens a saved workflow's page.
   var openWorkflow: (@MainActor (String) -> Void)?
   var readsRunsEvery: Duration = .seconds(30)
-  /// The run Run now started, lit up once it lists.
   var local = Fields()
   var identity: AnyHashable { automation.id }
-
   @Observable final class Fields {
     var highlighted: String?
     let time = NativeValue<Date>.local(.now)
     @ObservationIgnored var openURL = NativeViewContext().openURL
   }
-
   func render(in page: PageAdapterContent<Self>) {
     local.openURL = page.context.openURL
     let state = AutomationDetailMapping.state(
@@ -45,17 +36,9 @@ struct AutomationDetailAdapter: PageAdapter {
     if let pending = pages.startedRuns[automation.id] ?? local.highlighted {
       page.load("started", key: pending) { await awaitStartedRun() }
     }
-    page.load("runs", key: automation.id) {
-      while !Task.isCancelled {
-        await reloadRuns()
-        do { try await Task.sleep(for: readsRunsEvery) } catch { return }
-      }
-    }
+    page.poll("runs", key: automation.id, every: readsRunsEvery) { await reloadRuns() }
   }
-
   func stop() { local.highlighted = nil }
-
-  /// Reads the runs every few seconds until the run Run now started lists, then lights it.
   private func awaitStartedRun() async {
     guard let runID = pages.startedRuns[automation.id] else { return }
     let clock = ContinuousClock()
@@ -64,8 +47,7 @@ struct AutomationDetailAdapter: PageAdapter {
       while clock.now < deadline {
         await reloadRuns()
         guard !Task.isCancelled, pages.startedRuns[automation.id] == runID else { return }
-        let runs = pages.automationRuns[automation.id]?.value ?? []
-        if runs.contains(where: { $0.id == runID }) {
+        if (pages.automationRuns[automation.id]?.value ?? []).contains(where: { $0.id == runID }) {
           pages.startedRuns[automation.id] = nil
           local.highlighted = runID
           try await Task.sleep(for: AutomationDetailMapping.highlightTime)
@@ -74,49 +56,102 @@ struct AutomationDetailAdapter: PageAdapter {
         }
         try await Task.sleep(for: AutomationDetailMapping.startedRunPoll)
       }
-    } catch {
-      return  // The page closed.
-    }
+    } catch { return }
     pages.startedRuns[automation.id] = nil
   }
-
   var actions: AutomationDetailActions {
     var actions = AutomationDetailActions()
     let id = automation.id
-    actions.back = back
-    actions.edit = edit
-    actions.delete = {
-      Task {
-        if await pages.deleteAutomation(id) { back() }
-      }
+    (actions.back, actions.edit) = (back, edit)
+    actions.delete = asyncAction {
+      if await pages.deleteAutomation(id) { back() }
     }
     let notify = notify
-    actions.runNow = {
-      Task {
-        let started = await AutomationsAdapter.runNow(
-          pages, id: id, started: "Run triggered, it will start shortly", notify: notify)
-        if started { await pages.loadAutomationRuns(id) }
-      }
+    actions.runNow = asyncAction {
+      let started = await AutomationsAdapter.runNow(
+        pages, id: id, started: "Run triggered, it will start shortly", notify: notify)
+      if started { await pages.loadAutomationRuns(id) }
     }
-    actions.setPaused = { paused in Task { await pages.setAutomationPaused(id, paused) } }
+    actions.setPaused = asyncAction { await pages.setAutomationPaused(id, $0) }
     actions.share = share
     actions.openSession = { open($0) }
     actions.openPullRequest = { local.openURL($0) }
     actions.runTasks = runTaskActions()
-    actions.retry = { Task { await pages.loadAutomationRuns(id) } }
-    actions.dismissError = { pages.dismissAutomationError() }
+    actions.retry = asyncAction { await pages.loadAutomationRuns(id) }
+    actions.dismissError = pages.dismissAutomationError
     return actions
   }
+  func runTaskActions() -> WorkflowDetailActions {
+    var actions = WorkflowDetailActions()
+    actions.openSession = { open($0) }
+    guard let connection else { return actions }
+    actions.openTask = { sessionID, stepID in
+      connection.tasks(sessionID)?.taskToShow = stepID
+      open(sessionID)
+    }
+    actions.openWorkflow = openWorkflow
+    guard let workflows = connection.workflows else { return actions }
+    actions.runControl = { planID, control in
+      guard let (steps, run) = plan(planID) else { return }
+      Task {
+        await connection.applyWorkflowControl(
+          control, run: run, planName: steps.planName, workflowID: nil)
+        await reloadRuns()
+      }
+    }
+    actions.taskAction = { planID, stepID, action in
+      guard let (_, run) = plan(planID), let step = run.steps.first(where: { $0.id == stepID })
+      else { return }
+      Task {
+        await workflows.perform(action, task: step.name, in: run, workflowID: nil)
+        await reloadRuns()
+      }
+    }
+    return actions
+  }
+  private func plan(_ planID: String) -> (AutomationRunSteps, WorkflowRun)? {
+    guard let connection else { return nil }
+    let runs = pages.automationRuns[automation.id]?.value ?? []
+    let context = runTasksContext(connection)
+    for (runID, steps) in pages.automationRunSteps[automation.id] ?? [:] {
+      guard let run = runs.first(where: { $0.id == runID }),
+        let workflowRun = AutomationDetailMapping.workflowRun(steps, of: run, context: context),
+        workflowRun.id == planID
+      else { continue }
+      return (steps, workflowRun)
+    }
+    return nil
+  }
+  func runTasksContext(_ connection: ConnectionStore) -> AutomationDetailMapping.RunTasksContext {
+    var context = AutomationDetailMapping.RunTasksContext()
+    context.sessionWorking = { AutomationDetailMapping.sessionWorking($0, connection: connection) }
+    context.stopping = { connection.stoppingRuns($0) }
+    context.acting = connection.workflows?.runActions ?? []
+    return context
+  }
+  func reloadRuns() async {
+    await pages.loadAutomationRuns(automation.id)
+    if AutomationDetailMapping.showsPullRequests(automation, pages: pages) {
+      await pages.loadAutomationRunPullRequests(automation.id)
+    }
+    if AutomationDetailMapping.showsRunSteps(automation, pages: pages) {
+      await pages.loadAutomationRunSteps(automation.id)
+    }
+  }
 }
-
-/// Maps an automation and its runs to its page.
 enum AutomationDetailMapping {
+  static let startedRunPoll: Duration = .seconds(4)
+  static let startedRunWait: Duration = .seconds(120)
+  static let highlightTime: Duration = .seconds(3)
+  struct RunTasksContext {
+    var sessionWorking: (AutomationRun) -> Bool = { _ in false }
+    var stopping: ([WorkflowRun]) -> Set<String> = { _ in [] }
+    var acting: Set<String> = []
+  }
   static func state(
     _ automation: Automation, pages: PagesStore, now: Date, calendar: Calendar,
     tasks: RunTasksContext? = nil
-  )
-    -> AutomationDetailState
-  {
+  ) -> AutomationDetailState {
     let catalog = pages.automationCatalog.value
     var schedule = automation.scheduleText
     if automation.isTrigger {
@@ -147,8 +182,7 @@ enum AutomationDetailMapping {
       if automation.sharedWithMe {
         state.startsFrom = "Each run starts with a copy of a session the owner chose."
       } else {
-        state.startsFrom = "Source session"
-        state.startsFromSessionID = source
+        (state.startsFrom, state.startsFromSessionID) = ("Source session", source)
       }
     }
     state.configuration = configuration(automation, pages: pages, host: state.host)
@@ -159,25 +193,19 @@ enum AutomationDetailMapping {
     state.isBusy = pages.busyAutomationIDs.contains(automation.id)
     state.actionError = pages.automationError?.message
     let runs = pages.automationRuns[automation.id]
-    state.isLoadingRuns = runs?.isLoading == true
-    state.runsError = runs?.errorMessage
+    (state.isLoadingRuns, state.runsError) = (runs?.isLoading == true, runs?.errorMessage)
     state.runs = rows(automation, pages: pages, now: now, calendar: calendar, tasks: tasks)
     return state
   }
-
-  /// Each run's PRs show where the server keeps them; a viewer gets no session content.
   static func showsPullRequests(_ automation: Automation, pages: PagesStore) -> Bool {
     pages.offered?.automationRunPullRequests == true && !automation.sharedWithMe
   }
-
-  /// The saved launch settings, in the web's order.
   static func configuration(_ automation: Automation, pages: PagesStore, host: String)
     -> [AutomationConfigField]
   {
     let agent = pages.automationCatalog.value?.agents.first { $0.id == automation.agentId }
     var fields = [
-      AutomationConfigField(
-        label: "Agent", value: agent?.name ?? automation.agentId),
+      AutomationConfigField(label: "Agent", value: agent?.name ?? automation.agentId),
       AutomationConfigField(label: "Host", value: host),
       AutomationConfigField(label: "Model", value: modelLabel(automation.modelOverride)),
       AutomationConfigField(label: "Effort", value: effortLabel(automation.reasoningEffort)),
@@ -192,7 +220,6 @@ enum AutomationDetailMapping {
         value: automation.workspace
           ?? (automation.runsInSandbox ? "Sandbox default" : "Host home directory")),
     ]
-    // The project is the owner's, so a viewer has no name for it.
     if !automation.sharedWithMe,
       automation.projectId != nil || pages.offered?.automationProjects == true
     {
@@ -208,19 +235,15 @@ enum AutomationDetailMapping {
         label: "Cost limit per run", value: describeCostLimit(maxCostUsd: automation.maxCostUsd)))
     return fields
   }
-
   private static func modelLabel(_ model: String?) -> String {
     guard let model, !model.isEmpty else { return "Agent default" }
     return AutomationEditorMapping.claudeModels.first { $0.id == model }?.name ?? model
   }
-
   private static func effortLabel(_ effort: String?) -> String {
     guard let effort, !effort.isEmpty else { return "Agent default" }
     return AutomationEditorMapping.claudeEfforts.first { $0.id == effort }?.name
       ?? effort.capitalized
   }
-
-  /// The mode's label; outside Claude Code its default choice leaves the CLI as configured.
   private static func permissionLabel(_ mode: String?, agent: OmnigentCoreFFI.CreationAgent?)
     -> String
   {
@@ -229,17 +252,12 @@ enum AutomationDetailMapping {
     let options = agent.flatMap { creationApprovalModeMenu(agent: $0)?.options } ?? []
     return options.first { $0.value == mode }?.title ?? mode
   }
-
-  /// Where it runs, in the web's words; a viewer can't see the owner's hosts.
   static func host(_ automation: Automation, catalog: OmnigentCoreFFI.CreationCatalog?) -> String {
     if automation.runsInSandbox { return "New Sandbox" }
     guard let id = automation.hostId else { return "Most recently active host" }
     if let name = catalog?.hosts.first(where: { $0.hostId == id })?.name { return name }
     return automation.sharedWithMe ? "The owner\u{2019}s host" : id
   }
-
-  /// One run's row; its session's activity shows unless its plan is no longer the session's
-  /// current one, since a continued session has moved on to a later run.
   static func row(
     _ run: AutomationRun, now: Date, calendar: Calendar, pullRequests: RunPullRequests? = nil,
     steps: AutomationRunSteps? = nil
@@ -247,23 +265,19 @@ enum AutomationDetailMapping {
     let showsActivity = steps?.isCurrent ?? true
     var row = AutomationRunRow(
       id: run.id, indicator: indicator(run, showsActivity: showsActivity),
-      timestamp: timestamp(
-        Date(timeIntervalSince1970: TimeInterval(run.startedAt)), now: now, calendar: calendar))
+      timestamp: timestamp(run.startedAt.unixDate, now: now, calendar: calendar))
     row.duration = run.duration
     row.statusLabel =
       run.inFlightLabel ?? (showsActivity && run.sessionRunning ? "Session running" : nil)
-    row.failureStage = run.failureStage
-    row.failureReason = run.failureReason
-    row.errorDetail = run.errorDetail
-    row.sessionCost = run.sessionCost
-    row.needsApproval = showsActivity && run.needsApproval
-    row.sessionID = run.sessionId
+    (row.failureStage, row.failureReason) = (run.failureStage, run.failureReason)
+    (row.errorDetail, row.sessionCost) = (run.errorDetail, run.sessionCost)
+    (row.needsApproval, row.sessionID) = (showsActivity && run.needsApproval, run.sessionId)
     if let pullRequests, !pullRequests.pullRequests.isEmpty {
       row.pullRequestSummary = pullRequests.summary
       row.pullRequests = pullRequests.pullRequests.compactMap { pullRequest in
-        URL(string: pullRequest.url).map { url in
+        URL(string: pullRequest.url).map {
           AutomationRunPullRequest(
-            url: url, number: pullRequest.number,
+            url: $0, number: pullRequest.number,
             title: pullRequest.title ?? pullRequest.repository,
             status: pullRequest.statusLabel, repository: pullRequest.repository,
             origin: pullRequest.createdByRun ? "Opened by this run" : "Worked on by this run")
@@ -272,7 +286,6 @@ enum AutomationDetailMapping {
     }
     return row
   }
-
   private static func indicator(_ run: AutomationRun, showsActivity: Bool)
     -> AutomationRunRow.Indicator
   {
@@ -285,8 +298,6 @@ enum AutomationDetailMapping {
     case .scheduled, .unknown: .queued
     }
   }
-
-  /// "Today, 8:00 AM", "Yesterday, 2:30 PM", "Jul 26, 8:00 AM", with the year when it differs.
   static func timestamp(_ date: Date, now: Date, calendar: Calendar) -> String {
     let time = date.formatted(date: .omitted, time: .shortened)
     if calendar.isDate(date, inSameDayAs: now) { return "Today, \(time)" }
@@ -302,25 +313,8 @@ enum AutomationDetailMapping {
       : date.formatted(.dateTime.month(.abbreviated).day().year())
     return "\(day), \(time)"
   }
-}
 
-// MARK: - Tasks
-
-/// Each run's plan in an automation's history (web `RunRow` with `useScheduledTaskRunSteps`): a
-/// segment per task, what the agent last wrote, the plan's Stop or Continue, the workflow it
-/// follows and its graph.
-extension AutomationDetailMapping {
-  /// What a run's plan needs beyond the run.
-  struct RunTasksContext {
-    /// Whether a run's session works now: its live state, else the run's own record.
-    var sessionWorking: (AutomationRun) -> Bool = { _ in false }
-    /// The plans whose Stop is winding down, by plan id.
-    var stopping: ([WorkflowRun]) -> Set<String> = { _ in [] }
-    /// The plans with a message in flight, by plan id.
-    var acting: Set<String> = []
-  }
-
-  /// The runs' rows, each with its PRs and, with `tasks`, its plan.
+  // MARK: Tasks & Highlighting
   static func rows(
     _ automation: Automation, pages: PagesStore, now: Date, calendar: Calendar,
     tasks: RunTasksContext?
@@ -346,13 +340,9 @@ extension AutomationDetailMapping {
       return shown
     }
   }
-
-  /// The run's plans show where the server keeps workflows; a viewer gets no session content.
   static func showsRunSteps(_ automation: Automation, pages: PagesStore) -> Bool {
     pages.offered?.workflows == true && !automation.sharedWithMe
   }
-
-  /// `steps` as a workflow run of `run`'s session, with the activity the row shows.
   static func workflowRun(
     _ steps: AutomationRunSteps, of run: AutomationRun, context: RunTasksContext
   ) -> WorkflowRun? {
@@ -361,24 +351,18 @@ extension AutomationDetailMapping {
       steps: steps, sessionId: sessionID, startedAt: run.startedAt,
       sessionWorking: steps.isCurrent && context.sessionWorking(run))
   }
-
-  /// Adds `steps`'s status line and tasks to `row`.
   static func addTasks(
     _ steps: AutomationRunSteps, of run: AutomationRun, to row: inout AutomationRunRow,
     context: RunTasksContext, stopping: Set<String>
   ) {
-    if let status = automationRunStatusText(steps: steps) {
-      row.statusText = AutomationRunStatusText(
-        label: status.label, text: status.text, isFailure: status.status == .failed)
-    }
+    row.statusText = automationRunStatusText(steps: steps)
     guard let workflowRun = workflowRun(steps, of: run, context: context) else { return }
     let working = workflowRun.sessionStatus == .running
     let acts = automationRunTakesActions(steps: steps)
     let isStopping = stopping.contains(workflowRun.id)
     var tasks = WorkflowRunRowState(
       id: workflowRun.id, sessionID: workflowRun.sessionId, title: steps.planName ?? "Workflow",
-      startedAt: Date(timeIntervalSince1970: TimeInterval(run.startedAt)), glyph: .waiting,
-      stateLabel: "")
+      startedAt: run.startedAt.unixDate, glyph: .waiting, stateLabel: "")
     if acts {
       tasks.control = workflowRunControl(
         run: workflowRun, sessionWorking: working, stopping: isStopping, owned: true)
@@ -387,14 +371,9 @@ extension AutomationDetailMapping {
     let runSteps = workflowRunSteps(
       run: workflowRun, sessionWorking: working, stopping: isStopping, owned: acts)
     let graph = WorkflowGraphState(steps: steps.steps, runSteps: runSteps)
-    tasks.steps = graph.steps
-    tasks.graph = graph
-    tasks.workflowLinkID = steps.workflowId
+    (tasks.steps, tasks.graph, tasks.workflowLinkID) = (graph.steps, graph, steps.workflowId)
     row.tasks = tasks
   }
-
-  /// A run's session works now: its open conversation or the session list say so, else the
-  /// run's record (web `useSessionWorking`).
   @MainActor
   static func sessionWorking(_ run: AutomationRun, connection: ConnectionStore) -> Bool {
     guard let sessionID = run.sessionId else { return false }
@@ -406,21 +385,7 @@ extension AutomationDetailMapping {
     }
     return live == true || (listed ?? (run.status == .running || run.sessionRunning))
   }
-}
-
-/// The run Run now started: read the runs until it lists, then light it up briefly (the web's
-/// `pendingRunHighlightRef`).
-extension AutomationDetailMapping {
-  /// How often the runs are read while a started run hasn't listed.
-  static let startedRunPoll: Duration = .seconds(4)
-  /// How long the page waits for a started run to list.
-  static let startedRunWait: Duration = .seconds(120)
-  /// How long a started run stays lit.
-  static let highlightTime: Duration = .seconds(3)
-
-  /// `state` with run `id` lit.
-  static func highlighting(_ id: String?, in state: AutomationDetailState)
-    -> AutomationDetailState
+  static func highlighting(_ id: String?, in state: AutomationDetailState) -> AutomationDetailState
   {
     guard let id else { return state }
     var lit = state
@@ -430,80 +395,5 @@ extension AutomationDetailMapping {
       return row
     }
     return lit
-  }
-}
-
-/// The run plans' actions on an automation's page.
-extension AutomationDetailAdapter {
-  /// What a run's tasks do: open a task or the workflow, stop or continue the plan, act on a
-  /// task. Each message reads the runs again.
-  func runTaskActions() -> WorkflowDetailActions {
-    var actions = WorkflowDetailActions()
-    let open = open
-    actions.openSession = { open($0) }
-    guard let connection else { return actions }
-    actions.openTask = { sessionID, stepID in
-      connection.tasks(sessionID)?.taskToShow = stepID
-      open(sessionID)
-    }
-    actions.openWorkflow = openWorkflow
-    guard let workflows = connection.workflows else { return actions }
-    actions.runControl = { planID, control in
-      guard let (steps, run) = plan(planID) else { return }
-      Task {
-        switch control {
-        case .stop:
-          await connection.stopWorkflowRun(run, planName: steps.planName, workflowID: nil)
-        case .play:
-          await workflows.continuePlan(run, planName: steps.planName, workflowID: nil)
-        case .stopping: break
-        }
-        await reloadRuns()
-      }
-    }
-    actions.taskAction = { planID, stepID, action in
-      guard let (_, run) = plan(planID), let step = run.steps.first(where: { $0.id == stepID })
-      else { return }
-      Task {
-        await workflows.perform(action, task: step.name, in: run, workflowID: nil)
-        await reloadRuns()
-      }
-    }
-    return actions
-  }
-
-  /// The run plan whose entry is `planID`, as a workflow run of its session.
-  private func plan(_ planID: String) -> (AutomationRunSteps, WorkflowRun)? {
-    guard let connection else { return nil }
-    let runs = pages.automationRuns[automation.id]?.value ?? []
-    let context = runTasksContext(connection)
-    for (runID, steps) in pages.automationRunSteps[automation.id] ?? [:] {
-      guard let run = runs.first(where: { $0.id == runID }),
-        let workflowRun = AutomationDetailMapping.workflowRun(steps, of: run, context: context),
-        workflowRun.id == planID
-      else { continue }
-      return (steps, workflowRun)
-    }
-    return nil
-  }
-
-  /// The live facts a run's plan reads.
-  func runTasksContext(_ connection: ConnectionStore) -> AutomationDetailMapping.RunTasksContext {
-    var context = AutomationDetailMapping.RunTasksContext()
-    context.sessionWorking = { AutomationDetailMapping.sessionWorking($0, connection: connection) }
-    context.stopping = { connection.stoppingRuns($0) }
-    context.acting = connection.workflows?.runActions ?? []
-    return context
-  }
-
-  /// Reads the runs, their PRs and their plans.
-  func reloadRuns() async {
-    await pages.loadAutomationRuns(automation.id)
-    if AutomationDetailMapping.showsPullRequests(automation, pages: pages) {
-      await pages.loadAutomationRunPullRequests(automation.id)
-    }
-    if AutomationDetailMapping.showsRunSteps(automation, pages: pages) {
-      await pages.loadAutomationRunSteps(automation.id)
-    }
   }
 }

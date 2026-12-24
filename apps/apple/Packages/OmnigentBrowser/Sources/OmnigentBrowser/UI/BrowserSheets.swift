@@ -6,7 +6,6 @@ internal import OmnigentPlatform
   internal import UIKit
 #endif
 
-/// Presentation belongs to the page's window, including when a settings sheet opens another editor.
 enum BrowserSheets {
   private static var sheets: [ObjectIdentifier: NativeSheet] = [:]
   private static var completions: [ObjectIdentifier: () -> Void] = [:]
@@ -33,13 +32,7 @@ enum BrowserSheets {
       panel.closed = { [weak panel] in if let panel { dismiss(from: panel) } }
     }
     if let focus = (initialFocus as? NativeTextField)?.textField ?? initialFocus {
-      Task { @MainActor in
-        #if os(macOS)
-          focus.window?.makeFirstResponder(focus)
-        #else
-          focus.becomeFirstResponder()
-        #endif
-      }
+      Task { @MainActor in focus.focusKeyboard() }
     }
   }
 
@@ -77,7 +70,6 @@ enum BrowserSheets {
   }
 }
 
-/// Common sizing and default/cancel shortcuts for browser sheets.
 class BrowserSheetPanel: NativeLayoutView {
   let heading: NativeLabel
   let done: NativeButton
@@ -107,21 +99,11 @@ class BrowserSheetPanel: NativeLayoutView {
     requestLayout()
   }
 
-  var controlHeight: CGFloat {
-    #if os(macOS)
-      30
-    #else
-      44
-    #endif
-  }
+  var controlHeight: CGFloat { browserValue(mac: 30, touch: 44) }
 
-  /// Space between the heading and the row of actions.
   func placeSheet(in rect: CGRect, leading: NativeView? = nil) -> CGRect {
-    #if os(macOS)
-      let frame = rect.insetBy(dx: 20, dy: 20)
-    #else
-      let frame = rect.inset(by: safeAreaInsets).insetBy(dx: 16, dy: 16)
-    #endif
+    let pad: CGFloat = browserValue(mac: 20, touch: 16)
+    let frame = safeContentRect(in: rect).insetBy(dx: pad, dy: pad)
     let width = max(1, frame.width)
     let height = heading.isHidden ? 0 : heading.height(for: width)
     heading.place(x: frame.minX, y: frame.minY, width: width, height: height)
@@ -151,7 +133,6 @@ class BrowserSheetPanel: NativeLayoutView {
   }
 }
 
-/// Compact controls for standalone windows. Workspace tabs have an omnibox and profile tools.
 final class BrowserToolbar: NativeLayoutView {
   private let controller: BrowserController
   private let back = NativeButton.plain("Back", symbol: "chevron.backward")
@@ -162,13 +143,8 @@ final class BrowserToolbar: NativeLayoutView {
   private let row: NativeStack
   private let navigation = NativeObservation()
   private let url = NativeObservation()
-  #if os(macOS)
-    private let progress = NSProgressIndicator()
-    private let step: CGFloat = 30
-  #else
-    private let progress = UIProgressView(progressViewStyle: .default)
-    private let step: CGFloat = 44
-  #endif
+  private let progress = BrowserProgressBar(frame: .zero)
+  private let step: CGFloat = browserValue(mac: 30, touch: 44)
 
   init(controller: BrowserController) {
     self.controller = controller
@@ -180,13 +156,7 @@ final class BrowserToolbar: NativeLayoutView {
     super.init(frame: .zero)
     issue.textColor = .systemRed
     issue.isHidden = true
-    #if os(macOS)
-      progress.style = .bar
-      progress.maxValue = 1
-      progress.isIndeterminate = false
-    #else
-      address.textField.returnKeyType = .go
-    #endif
+    address.setReturnKey(go: true)
     for button in [back, forward, load] { row.append(button, fixed: step) }
     row.append(address, share: 1)
     row.append(downloads, fixed: step)
@@ -214,13 +184,7 @@ final class BrowserToolbar: NativeLayoutView {
     forward.isEnabled = state?.canGoForward == true
     load.isEnabled = state != nil
     load.update(title: loading ? "Stop" : "Reload", symbol: loading ? "xmark" : "arrow.clockwise")
-    progress.isHidden = !loading
-    let value = state?.estimatedProgress ?? 0
-    #if os(macOS)
-      progress.doubleValue = value.isFinite ? value : 0
-    #else
-      progress.progress = value.isFinite ? Float(value) : 0
-    #endif
+    progress.update(visible: loading, value: state?.estimatedProgress ?? 0)
   }
 
   private func submitAddress() {
@@ -249,7 +213,6 @@ final class BrowserToolbar: NativeLayoutView {
   }
 }
 
-/// Engine commands are backed by the controller's offered engines, even before activation.
 final class BrowserEnginePicker: NativeLayoutView {
   private let controller: BrowserController
   private let observation = NativeObservation()

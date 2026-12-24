@@ -13,7 +13,6 @@ import OmnigentUIComponents
   import UIKit
 #endif
 
-/// The tab keeps its editor and viewport. Background work belongs to the visible conversation.
 final class ConversationHost: NativeLayoutView {
   private(set) var input: ConversationContainer
   private let body = NativeSlot(frame: .zero)
@@ -72,12 +71,7 @@ final class ConversationHost: NativeLayoutView {
     apply(input, in: context)
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
-  deinit {
-    settings?.cancel()
-  }
+  deinit { settings?.cancel() }
 
   override func arrange(in rect: CGRect) { body.place(in: rect) }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
@@ -92,18 +86,13 @@ final class ConversationHost: NativeLayoutView {
   }
 
   private func refresh() {
-    let chat = input
-    let context = chat.context
+    let (chat, context) = (input, input.context)
     if context.isTabContentHidden {
       stop()
-      if let view = body.content {
-        let screen = chat.state
-        chat.screen(screen).update(view, in: context)
-      }
+      if let view = body.content { chat.screen(chat.state).update(view, in: context) }
       return
     }
-    let store = chat.conversation
-    let composer = store.composer
+    let (store, composer) = (chat.conversation, chat.conversation.composer)
     if !active {
       active = true
       if chat.local.shareStore == nil { chat.local.shareStore = chat.makeShareStore?() }
@@ -114,18 +103,21 @@ final class ConversationHost: NativeLayoutView {
       sharing.update(ObjectIdentifier(share)) { _ in await share.load() }
     }
     taskList.update(chat.tasks.map(ObjectIdentifier.init)) { _ in await chat.tasks?.load() }
-    composer.searchMentions = chat.workspace.map(ConversationContainer.mentionSearch)
+    if let workspace = chat.workspace {
+      composer.searchMentions = ConversationContainer.mentionSearch(workspace)
+    } else {
+      composer.searchMentions = nil
+    }
     SessionToolsAdapter.watchForks(store, routes: chat.toolRoutes)
     tasks.update(chat, in: context)
     submission.bind {
       store.isRunning
     } update: { [weak self] running in
-      guard let self else { return }
       if running {
-        modes.update(
+        self?.modes.update(
           { _ in await composer.watchRunningSubmissionModes() }, attached: true, in: context)
       } else {
-        modes.update(nil, attached: false, in: context)
+        self?.modes.update(nil, attached: false, in: context)
       }
     }
     terminal.bind {
@@ -189,8 +181,7 @@ final class ConversationHost: NativeLayoutView {
   }
 
   private func observeSession() {
-    let store = input.conversation
-    let composer = store.composer
+    let (store, composer) = (input.conversation, input.conversation.composer)
     var initial = true
     // Client-queued drafts must advance even if another tab is selected.
     running.bind {
@@ -217,14 +208,12 @@ final class ConversationHost: NativeLayoutView {
   private func stop() {
     guard active else { return }
     active = false
-    display.cancel()
-    terminal.cancel()
-    submission.cancel()
+    for observation in [display, terminal, submission] { observation.cancel() }
     modes.update(nil, attached: false, in: input.context)
+    watch.update(nil, attached: false, in: input.context)
     tasks.stop()
     links.stop()
     media.stop()
-    watch.update(nil, attached: false, in: input.context)
     queue.stop()
     goal.stop()
     rewind.stop()
@@ -238,21 +227,13 @@ final class ConversationHost: NativeLayoutView {
 
 // MARK: - Harness Terminal
 
-/// The harness TUI when the core reports it ready, else the package's placeholder. Where the
-/// owner split the Terminal view, the shells they split off show beside it, and keep showing
-/// while the agent's terminal is down, as the web's.
 struct ConversationHarnessTerminal: PageContent {
   let surface: TerminalSurfaceController?
   let harness: String?
-  /// Why the surface couldn't start.
   let error: GhosttyError?
-  /// The session's terminals, for the split's shell panes.
   var terminals: TerminalStore?
-  /// The session's split; `nil` shows the agent's pane alone.
   var split: TerminalSplitPanes?
-  /// Attaches a shell pane's terminal.
   var attachShell: @MainActor (String) -> TerminalSurfaceController? = { _ in nil }
-  /// Shows a failure.
   var report: @MainActor (String) -> Void = { _ in }
 
   var opener: TerminalLinkOpener?
@@ -314,9 +295,6 @@ private final class HarnessTerminalHost: NativeSlot {
       }
     }
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   func apply(_ input: ConversationHarnessTerminal, in context: NativeViewContext) {
     self.input = input
@@ -382,8 +360,8 @@ private final class HarnessTerminalHost: NativeSlot {
   private func focus(_ key: TerminalPaneKey) {
     focusTask?.cancel()
     focusTask = Task { [weak self] in
-      do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
-      guard let self, contentIsAttached, context.isActiveTabPane, !context.isTabContentHidden,
+      guard (try? await Task.sleep(for: .milliseconds(100))) != nil,
+        let self, contentIsAttached, context.isActiveTabPane, !context.isTabContentHidden,
         let input
       else { return }
       let controller = key.shellID.flatMap { input.terminals?.controllers[$0] } ?? input.surface
@@ -433,7 +411,6 @@ private final class HarnessPane: NativeSlot {
 
 // MARK: - Claude Terminal Queue
 
-/// Older hosts expose pending receipts and Claude's live terminal separately.
 struct ClaudeTerminalQueue: Equatable {
   let ids: [String]
   let canSubmit: Bool
@@ -470,7 +447,6 @@ struct ClaudeTerminalQueue: Equatable {
     canSubmit = empty && !ids.isEmpty && ids == pending.map(\.id)
   }
 
-  /// Ghostty prefixes the first row with the palette, then emits links and styled text.
   private struct ScreenLine {
     var text = ""
     var regular = ""
@@ -523,7 +499,6 @@ struct ClaudeTerminalQueue: Equatable {
     displayEnd(of: text, in: lines) == lines.endIndex
   }
 
-  /// A terminal row can end at whitespace or partway through a long filename.
   private static func displayEnd<Lines: Collection>(
     of text: String, in lines: Lines
   ) -> Lines.Index? where Lines.Element == String {
@@ -539,7 +514,6 @@ struct ClaudeTerminalQueue: Equatable {
     return nil
   }
 
-  /// A wider attached pane can wrap each border across several local screen rows.
   private static func lastRule(in lines: ArraySlice<String>) -> Range<Int>? {
     func isSegment(_ line: String) -> Bool {
       !line.isEmpty && line.allSatisfy { $0 == "─" }
@@ -619,15 +593,13 @@ extension ConversationContainer {
         presentation.pressedIDs = []
       }
       let waiting = composer.nativeQueue?.items.isEmpty == false
-      guard conversation.isRunning || waiting else { return }
-      do {
-        try await Task.sleep(for: .seconds(waiting ? 1 : 3))
-      } catch { return }
+      guard conversation.isRunning || waiting,
+        (try? await Task.sleep(for: .seconds(waiting ? 1 : 3))) != nil
+      else { return }
       await composer.refreshNativeQueue()
     }
   }
 
-  /// Both entry points advance the same harness input, never the contents of the draft.
   func pendingSubmission(for rowID: String) -> PendingSubmission? {
     let composer = conversation.composer
     guard isSessionOwner, !ComposerAdapter.isReadOnly(conversation),
@@ -635,12 +607,9 @@ extension ConversationContainer {
       let input = conversation.pendingMessages.input(for: rowID, in: queue)
     else { return nil }
     let all = queue.scope == "all" || queue.scope == "pending"
-    let action: String?
-    if queue.scope == "pending" {
-      action = terminalSubmission(local.legacyQueue)
-    } else {
-      action = all ? queue.items.first?.action : input.action
-    }
+    let action =
+      queue.scope == "pending"
+      ? terminalSubmission(local.legacyQueue) : (all ? queue.items.first?.action : input.action)
     let reason = submissionBlocker(queue, input: input, action: action)
     return PendingSubmission(startsAll: all && queue.items.count > 1, unavailableReason: reason) {
       guard reason == nil, let action, isSessionOwner, composer.nativeQueue == queue,
@@ -662,8 +631,8 @@ extension ConversationContainer {
     if queue.scope == "first", input.id != queue.items.first?.id {
       return "Only the first queued message can start now"
     }
-    guard queue.scope == "pending" else { return "Waiting for the agent to allow Submit now" }
-    return terminalBlocker(queue)
+    return queue.scope == "pending"
+      ? terminalBlocker(queue) : "Waiting for the agent to allow Submit now"
   }
 
   private func terminalBlocker(_ queue: HarnessQueue) -> String? {
@@ -674,10 +643,8 @@ extension ConversationContainer {
       case .attached(let readOnly) = connection.state
     else { return "Waiting for Claude’s terminal to connect" }
     if readOnly { return "The terminal is read-only" }
-    if presentation.visible?.ids == queue.items.map(\.id) {
-      return "Waiting for an empty terminal prompt"
-    }
-    return "Waiting for Claude to confirm the queue"
+    return presentation.visible?.ids == queue.items.map(\.id)
+      ? "Waiting for an empty terminal prompt" : "Waiting for Claude to confirm the queue"
   }
 
   private func terminalSubmission(_ presentation: ClaudeQueuePresentation) -> String? {
@@ -713,9 +680,9 @@ extension ConversationContainer {
 
   private var usesClaudeTerminal: Bool {
     let settings = conversation.header?.settings
-    let configuration = conversation.composer.configuration
-    return settings?.harness == "claude-native" || settings?.wrapper == "claude-native"
-      || configuration?.harness == "claude-native" || configuration?.wrapper == "claude-native"
+    let config = conversation.composer.configuration
+    return [settings?.harness, settings?.wrapper, config?.harness, config?.wrapper].contains(
+      "claude-native")
   }
 
   func legacyClaudeQueue() -> ClaudeTerminalQueue? {

@@ -3,48 +3,27 @@ public import Foundation
 public import Observation
 public import OmnigentUIComponents
 
-/// One session's tabs, like a browser's: open or focus, close and reopen, pin, duplicate,
-/// reorder, select by position or cycle, and split into two panes.
-///
-/// A window keeps one store per session (``SessionTabGroups``), so tabs are scoped per session:
-/// its primary chat (``AppTabContent/chat``), side chats, terminals and the browser tabs opened
-/// from it. The primary chat cannot be closed, replaced or duplicated: it leaves only
-/// with its session (``removeSessions(_:)``, when the session is archived or deleted). It is
-/// selected and moved like any other tab, so another tab can be the session's selected one, but
-/// it stays first among its session's tabs in the same pane and pin group, and moving it carries
-/// them along.
-///
-/// Pinned tabs always come first. In a split window each pane has its own tabs (the left pane's
-/// first in ``tabs``) and its own selected tab; ``selectedID`` is the focused pane's. A tab's
-/// content is built the first time it is shown (``materialized``), so a restored window costs
-/// nothing until its tabs are shown. Every change calls ``onChange`` so the window can save.
+/// One session's tabs, like a browser's.
 @Observable
 public final class TabStore {
   /// Where a new tab goes.
   public enum Placement: Sendable {
-    /// Right after the selected tab (after the pinned tabs when a pinned tab is selected).
     case afterSelected
-    /// At the end of the strip (of the focused pane, when split).
     case end
-    /// After all existing tabs, in the trailing pane when the strip is split.
     case endOfStrip
   }
 
   /// How many closed tabs Reopen Closed Tab remembers.
   public static let closedLimit = 25
 
-  #if os(iOS)
-    @ObservationIgnored weak var previews: TabPreviewCapture?
-  #endif
+  @ObservationIgnored weak var previews: TabPreviewCapture?
 
   /// Tabs in strip order: per pane (left first), pinned first.
   public internal(set) var tabs: [AppTab]
   /// The selected tab: the focused pane's, when split.
   public internal(set) var selectedID: String? {
     willSet {
-      #if os(iOS)
-        if newValue != selectedID, let selectedID { previews?.capture(selectedID) }
-      #endif
+      if newValue != selectedID, let selectedID { previews?.capture(selectedID) }
     }
     didSet { if let selectedID, selectedID != oldValue { noteShown(selectedID) } }
   }
@@ -61,23 +40,19 @@ public final class TabStore {
 
   /// A workspace divided into rows and columns, keyed by visible tab.
   public internal(set) var layout: PaneLayout<String>?
-  /// Tabs whose work settled while they were out of view, as Warp's unread dot; showing a tab
-  /// clears it. Not saved: a restored window starts read.
+  /// Tabs whose work settled while they were out of view, as Warp's unread dot.
   public private(set) var unread: Set<String> = []
   /// A shell tab whose close waits for "Close shell?": closing it ends the shell.
   public var closingShell: String? {
     didSet { if closingShell == nil { pendingCloseTabs = [] } }
   }
-  /// In-flight host launches keyed by the local tab that requested the stream.
   var openingRemoteBrowsers: [String: UUID] = [:]
-  /// An explicit launch failure belongs to the New Tab page that can retry it.
   var remoteBrowserLaunchErrors: [String: String] = [:]
   var pendingCloseTabs: [String] = []
   var dismissedSideChats: Set<String> = []
   @ObservationIgnored var stoppingSideChats: Set<String> = []
   @ObservationIgnored var stopSideChat: (@MainActor (String) async -> Bool)?
 
-  /// The tabs that were busy at the last ``noteBusy(_:)``.
   @ObservationIgnored private var busy: Set<String> = []
 
   /// A split window: which tabs are in the right pane, the other pane's tab and the divider.
@@ -94,12 +69,9 @@ public final class TabStore {
 
   /// Called after every change to the tabs, the selection, the split or the closed stack.
   @ObservationIgnored public var onChange: (@MainActor () -> Void)?
-  /// When the tabs last changed; `nil` while they are as they were made or restored, so an
-  /// untouched store never overwrites tabs another window saved since.
+  /// When the tabs last changed.
   @ObservationIgnored public internal(set) var changedAt: Date?
-  /// Called with each tab that leaves the window (closed or replaced, not torn off), so its live
-  /// content (a browser page) can be released. Returns the tab to remember for Reopen Closed
-  /// Tab, for example with the page's final restore state.
+  /// Called with each tab that leaves the window, so its live content can be released.
   @ObservationIgnored public var willClose: (@MainActor (AppTab) -> AppTab)?
 
   /// Creates a store.
@@ -157,20 +129,14 @@ public final class TabStore {
   }
 
   /// The tab with `id`.
-  public func tab(_ id: String) -> AppTab? {
-    tabs.first { $0.id == id }
-  }
+  public func tab(_ id: String) -> AppTab? { tabs.first { $0.id == id } }
 
   /// Whether a tab can be closed, torn off or replaced: every tab but a session's primary chat.
-  public func canClose(_ id: String) -> Bool {
-    guard let tab = tab(id) else { return false }
-    return !tab.content.isPrimaryChat
-  }
+  public func canClose(_ id: String) -> Bool { tab(id).map { !$0.content.isPrimaryChat } ?? false }
 
   /// The pane showing a tab, when the window is split.
   public func pane(of id: String) -> TabPane? {
-    guard let split else { return nil }
-    return split.trailing.contains(id) ? .trailing : .leading
+    split.map { $0.trailing.contains(id) ? .trailing : .leading }
   }
 
   /// Replaces every tab with a restored window, for example once the window learns its server.
@@ -183,8 +149,7 @@ public final class TabStore {
 
   // MARK: Opening
 
-  /// Opens `content`, or focuses the tab already showing it when the content is one per
-  /// window (a session's chat, a terminal). A new tab opens in the focused pane.
+  /// Opens `content`, or focuses the tab already showing it when the content is one per window.
   @discardableResult
   public func open(
     _ content: AppTabContent, placement: Placement = .afterSelected, select: Bool = true,
@@ -205,7 +170,6 @@ public final class TabStore {
     return tab
   }
 
-  /// Uses the requested tab when it is still open; otherwise adds a tab.
   @discardableResult
   func open(_ content: AppTabContent, replacing id: String?, browserState: Data?) -> AppTab {
     if let id, let tab = replace(id, with: content, browserState: browserState) { return tab }
@@ -213,8 +177,7 @@ public final class TabStore {
   }
 
   /// Shows `content` in the selected tab when it is the new-tab page or `replaceable` allows its
-  /// kind, focuses an existing tab for one-per-window content, and otherwise opens a tab. A
-  /// primary chat is never replaced, so another session's chat opens beside it.
+  /// kind, focuses an existing tab for one-per-window content, and otherwise opens a tab.
   @discardableResult
   public func navigate(
     to content: AppTabContent, replacing replaceable: (AppTabContent) -> Bool = { _ in false }
@@ -227,9 +190,7 @@ public final class TabStore {
     return open(content)
   }
 
-  /// Changes what a tab shows, keeping its place and pinning. A one-per-window content that is
-  /// already open elsewhere is focused instead, and this tab closes when it was a new-tab page.
-  /// A primary chat keeps its content: `content` opens in a tab of its own instead.
+  /// Changes what a tab shows, keeping its place and pinning.
   @discardableResult
   public func replace(
     _ id: String, with content: AppTabContent, title: String? = nil, browserState: Data? = nil
@@ -271,18 +232,14 @@ public final class TabStore {
   }
 
   /// A tab's live content changed in a way worth saving (a page navigated).
-  public func contentChanged() {
-    changed()
-  }
+  public func contentChanged() { changed() }
 
-  /// Records which tabs are busy (a turn running, a page loading, a terminal printing). A tab
-  /// out of view whose work stopped since the last call becomes unread.
+  /// Records which tabs are busy (a turn running, a page loading, a terminal printing).
   public func noteBusy(_ current: Set<String>) {
     guard current != busy else { return }
     let settled = busy.subtracting(current).subtracting(visibleIDs)
     busy = current
-    let open = Set(tabs.map(\.id))
-    let newlyUnread = settled.intersection(open).subtracting(unread)
+    let newlyUnread = settled.intersection(Set(tabs.map(\.id))).subtracting(unread)
     if !newlyUnread.isEmpty { unread.formUnion(newlyUnread) }
   }
 
@@ -317,10 +274,8 @@ public final class TabStore {
 
   /// Selects by position, 0-based; 8 or more selects the last tab (Command-9).
   public func select(position: Int) {
-    guard !tabs.isEmpty else { return }
     let index = position >= 8 ? tabs.count - 1 : position
-    guard tabs.indices.contains(index) else { return }
-    select(tabs[index].id)
+    if tabs.indices.contains(index) { select(tabs[index].id) }
   }
 
   /// Selects the next tab, wrapping around.
@@ -332,25 +287,21 @@ public final class TabStore {
   private func cycle(by step: Int) {
     guard !tabs.isEmpty else { return }
     let current = tabs.firstIndex { $0.id == selectedID } ?? 0
-    let next = (current + step + tabs.count) % tabs.count
-    select(tabs[next].id)
+    select(tabs[(current + step + tabs.count) % tabs.count].id)
   }
 
   // MARK: Internals
 
   func insert(_ tab: AppTab, placement: Placement) {
     if let id = tab.content.discoverableChildID { dismissedSideChats.remove(id) }
-    if placement == .endOfStrip || split?.focused == .trailing {
-      split?.trailing.insert(tab.id)
-    }
+    if placement == .endOfStrip || split?.focused == .trailing { split?.trailing.insert(tab.id) }
     let bounds = segment(of: tab, in: tabs)
-    var index: Int
-    switch placement {
-    case .end, .endOfStrip:
-      index = bounds.upperBound
-    case .afterSelected:
-      index = (tabs.firstIndex { $0.id == selectedID }).map { $0 + 1 } ?? bounds.upperBound
-    }
+    let index: Int =
+      switch placement {
+      case .end, .endOfStrip: bounds.upperBound
+      case .afterSelected:
+        (tabs.firstIndex { $0.id == selectedID }).map { $0 + 1 } ?? bounds.upperBound
+      }
     tabs.insert(tab, at: min(max(index, bounds.lowerBound), bounds.upperBound))
     tabs = arranged(tabs)
   }
@@ -362,24 +313,17 @@ public final class TabStore {
     if locally { changedAt = .now }
     onChange?()
   }
-}
 
-// MARK: - Closing
-
-// Closing, reopening and arranging tabs.
-extension TabStore {
   // MARK: Closing
 
-  /// Closes a tab, remembering it for Reopen Closed Tab. The tab to its right is selected, or
-  /// the one to its left when it was last. A primary chat stays open.
+  /// Closes a tab, remembering it for Reopen Closed Tab.
   public func close(_ id: String) {
     guard canClose(id), let index = tabs.firstIndex(where: { $0.id == id }) else { return }
     if let child = tabs[index].content.discoverableChildID { dismissedSideChats.insert(child) }
     remove(at: index, remember: tabs[index].content != .newTab)
   }
 
-  /// Closes a tab the user asked to close. A shell tab asks first (``closingShell``), since
-  /// closing it ends the shell, as the web's "Close shell?".
+  /// Closes a tab the user asked to close.
   public func requestClose(_ id: String) {
     if case .terminal = tab(id)?.content {
       if closingShell == nil { closingShell = id }
@@ -387,9 +331,9 @@ extension TabStore {
       guard stoppingSideChats.insert(id).inserted else { return }
       Task {
         defer { stoppingSideChats.remove(id) }
-        guard await stopSideChat(childID),
-          tab(id)?.content.conversationID == childID
-        else { return }
+        guard await stopSideChat(childID), tab(id)?.content.conversationID == childID else {
+          return
+        }
         close(id)
       }
     } else {
@@ -416,17 +360,15 @@ extension TabStore {
   }
 
   /// Requests closure of all unpinned tabs in this session, keeping its primary chat.
-  public func closeAll() {
-    requestCloseGroup(tabs)
-  }
+  public func closeAll() { requestCloseGroup(tabs) }
 
   /// Closes the unpinned tabs to the right of `id`, except the primary chats.
   public func closeToRight(_ id: String) {
-    guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
-    requestCloseGroup(Array(tabs[(index + 1)...]))
+    if let index = tabs.firstIndex(where: { $0.id == id }) {
+      requestCloseGroup(Array(tabs[(index + 1)...]))
+    }
   }
 
-  /// The primary chat and pinned tabs stay in the session after a bulk close.
   var bulkClosableIDs: Set<String> {
     Set(tabs.filter { !$0.isPinned && !$0.content.isPrimaryChat }.map(\.id))
   }
@@ -435,20 +377,15 @@ extension TabStore {
     let closable = bulkClosableIDs
     var shells: [String] = []
     for tab in candidates where closable.contains(tab.id) {
-      if case .terminal = tab.content {
-        shells.append(tab.id)
-      } else {
-        requestClose(tab.id)
-      }
+      if case .terminal = tab.content { shells.append(tab.id) } else { requestClose(tab.id) }
     }
     guard closingShell == nil, let first = shells.first else { return }
     pendingCloseTabs = shells
     closingShell = first
   }
 
-  /// The tabs to close together if the current check or confirmation succeeds.
   func requestedTabs(_ id: String) -> [AppTab] {
-    (pendingCloseTabs.isEmpty ? [id] : pendingCloseTabs).compactMap { tab($0) }
+    (pendingCloseTabs.isEmpty ? [id] : pendingCloseTabs).compactMap(tab)
   }
 
   /// Closes every closable tab whose content matches, for example a deleted terminal.
@@ -456,8 +393,7 @@ extension TabStore {
     for tab in tabs where matches(tab.content) { close(tab.id) }
   }
 
-  /// Removes the sessions' tabs, their primary chats among them, without remembering them:
-  /// the sessions were archived or deleted.
+  /// Removes the sessions' tabs, their primary chats among them, without remembering them.
   public func removeSessions(_ sessionIDs: Set<String>) {
     let before = closed.count
     closed.removeAll { $0.content.sessionID.map(sessionIDs.contains) ?? false }
@@ -488,8 +424,7 @@ extension TabStore {
     return tab
   }
 
-  /// Removes a tab without remembering it, for a tear-off; the other window adopts it. A
-  /// primary chat cannot leave.
+  /// Removes a tab without remembering it, for a tear-off; the other window adopts it.
   public func detach(_ id: String) -> AppTab? {
     guard canClose(id), let index = tabs.firstIndex(where: { $0.id == id }) else { return nil }
     let tab = tabs[index]
@@ -499,8 +434,7 @@ extension TabStore {
 
   // MARK: Arranging
 
-  /// Pins or unpins a tab. Pinning moves it to the end of its pane's pinned tabs; unpinning to
-  /// the start of the others.
+  /// Pins or unpins a tab.
   public func setPinned(_ id: String, _ pinned: Bool) {
     guard let index = tabs.firstIndex(where: { $0.id == id }), tabs[index].isPinned != pinned
     else { return }
@@ -512,9 +446,7 @@ extension TabStore {
     changed()
   }
 
-  /// Moves a tab to `index` in the strip (its final position), kept within its pane and pin
-  /// group. A primary chat brings its session's tabs in that group along; a session's other
-  /// tabs never pass its primary chat.
+  /// Moves a tab to `index` in the strip (its final position), kept within its pane and pin group.
   public func move(_ id: String, to index: Int) {
     guard let tab = tab(id) else { return }
     let before = tabs.map(\.id)
@@ -527,8 +459,7 @@ extension TabStore {
     let ids = Set(block.map(\.id))
     var remaining = tabs.filter { !ids.contains($0.id) }
     let bounds = segment(of: tab, in: remaining)
-    let target = min(max(index, bounds.lowerBound), bounds.upperBound)
-    remaining.insert(contentsOf: block, at: target)
+    remaining.insert(contentsOf: block, at: min(max(index, bounds.lowerBound), bounds.upperBound))
     tabs = arranged(remaining)
     if tabs.map(\.id) != before { changed() }
   }
@@ -553,30 +484,22 @@ extension TabStore {
     select(copy.id)
     return copy
   }
-}
 
-extension TabStore {
-  func remove(
-    at index: Int, remember: Bool, retiring: Bool = true, notify: Bool = true
-  ) {
+  func remove(at index: Int, remember: Bool, retiring: Bool = true, notify: Bool = true) {
     var tab = tabs.remove(at: index)
     finishRemoteBrowserLaunch(tab.id)
     if retiring {
       tab = retire(tab)
     } else {
       clearRemoteBrowserLaunchError(tab.id)
-      #if os(iOS)
-        previews?.forget(tab.id)
-      #endif
+      previews?.forget(tab.id)
     }
     materialized.remove(tab.id)
     if let layout {
       let remaining = layout.removing(tab.id)
-      if case .split = remaining { self.layout = remaining } else { self.layout = nil }
+      self.layout = if case .split = remaining { remaining } else { nil }
       if selectedID == tab.id {
-        selectedID =
-          remaining.map { $0.focus(retaining: tab.id, from: layout) }
-          ?? tabs.first?.id
+        selectedID = remaining.map { $0.focus(retaining: tab.id, from: layout) } ?? tabs.first?.id
       }
     } else if let split {
       leaveSplit(tab.id, at: index, split: split)
@@ -592,35 +515,28 @@ extension TabStore {
   }
 
   func retire(_ tab: AppTab) -> AppTab {
-    #if os(iOS)
-      previews?.forget(tab.id)
-    #endif
+    previews?.forget(tab.id)
     clearRemoteBrowserLaunchError(tab.id)
     return willClose?(tab) ?? tab
   }
-}
 
-// MARK: - Pane Layout
+  // MARK: Pane Layout
 
-extension TabStore {
-  /// The numbered panes, independent of the tab selected in an unsplit workspace.
   var splitLayout: PaneLayout<String>? {
     guard tilingEnabled else { return nil }
     if let layout { return layout }
-    if let state = splitState, let left = state.leadingID, let right = state.trailingID {
-      return .split(
-        axis: .columns, ratio: PaneLayout<String>.clamped(state.fraction),
-        first: .pane(left), second: .pane(right))
+    guard let state = splitState, let left = state.leadingID, let right = state.trailingID else {
+      return nil
     }
-    return nil
+    return .split(
+      axis: .columns, ratio: PaneLayout<String>.clamped(state.fraction),
+      first: .pane(left), second: .pane(right))
   }
 
-  /// Promote the original two-pane view when the user starts tiling its tabs.
   var currentLayout: PaneLayout<String>? {
     tilingEnabled ? (splitLayout ?? selectedID.map { .pane($0) }) : nil
   }
 
-  /// Apply an arrangement only while its panes still belong to this view.
   func arrangePanes(_ tree: PaneLayout<String>, focus: String) {
     guard tilingEnabled, tree.isValid, Set(tree.keys) == visibleIDs, visibleIDs.contains(focus)
     else { return }
@@ -644,30 +560,25 @@ extension TabStore {
     setLayout(rest.splitting(anchor, with: id, axis: edge.axis, before: edge.isBefore), focus: id)
   }
 
-  /// Drop a tab into a pane. Two visible tabs exchange places.
   func showTab(_ id: String, inPane target: String) {
-    guard id != target, tab(id) != nil, let tree = currentLayout,
-      tree.keys.contains(target)
-    else { return }
+    guard id != target, tab(id) != nil, let tree = currentLayout, tree.keys.contains(target) else {
+      return
+    }
     let next = tree.keys.contains(id) ? tree.swapping(id, target) : tree.replacing(target, with: id)
     setLayout(next, focus: id)
   }
 
-  /// Remove a pane while keeping its tab open.
   func hidePane(_ id: String) {
     guard let tree = currentLayout, tree.keys.contains(id), let remaining = tree.removing(id)
     else { return }
     setLayout(remaining, focus: remaining.focus(retaining: selectedID ?? id, from: tree))
   }
 
-  /// The adjacent visible tab in pane-number order, wrapping at either end.
   func adjacentPane(to id: String, toward direction: TabPane) -> String? {
     guard let keys = layout?.keys, let index = keys.firstIndex(of: id) else { return nil }
-    let step = direction == .trailing ? 1 : -1
-    return keys[(index + step + keys.count) % keys.count]
+    return keys[(index + (direction == .trailing ? 1 : -1) + keys.count) % keys.count]
   }
 
-  /// Close the visible tab, or just its pane when the session owns the tab.
   func requestClosePane(_ id: String) {
     guard let tree = currentLayout, tree.keys.count > 1, tree.keys.contains(id) else { return }
     if canClose(id) { requestClose(id) } else { hidePane(id) }
@@ -690,7 +601,6 @@ extension TabStore {
 }
 
 extension PaneLayout where Key == String {
-  /// Keep the focused pane, or focus the pane that expanded under its old center.
   func focus(retaining key: String, from previous: Self) -> String {
     if case .pane(let only) = self { return only }
     let survivors = keys

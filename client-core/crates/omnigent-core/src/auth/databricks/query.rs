@@ -76,18 +76,16 @@ mod tests {
             .iter()
             .map(|i| (i.name.as_str(), i.value.as_deref()))
             .collect();
-        assert_eq!(
-            pairs,
-            vec![
-                ("code", Some("code+value")),
-                ("up", Some("a+b")),
-                ("plus", Some("a+b")),
-                ("bare", None),
-                ("empty", Some("")),
-                ("o", Some("1=2"))
-            ]
-        );
-        assert_eq!(values(&parsed, "bare"), vec![None]);
+        let want = [
+            ("code", Some("code+value")),
+            ("up", Some("a+b")),
+            ("plus", Some("a+b")),
+            ("bare", None),
+            ("empty", Some("")),
+            ("o", Some("1=2")),
+        ];
+        assert_eq!(pairs, want);
+        assert_eq!(values(&parsed, "bare"), [None]);
         for bad in ["a=%ZZ", "a=%C3", "a=%"] {
             assert_eq!(items(bad), None, "{bad}");
         }

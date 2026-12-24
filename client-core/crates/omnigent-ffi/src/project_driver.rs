@@ -1,10 +1,4 @@
-//! The sidebar's projects and the pages of its open folders, read by the engine as soon as the
-//! connection is up rather than after the app draws its first frame.
-//!
-//! The projects and their sort order come at once, beside the list's first page, then the first
-//! page of each folder the sidebar shows open (the web's `?project=` read). A list reload reads
-//! the open folders again; their rows stay shown meanwhile, and folders that are closed by then
-//! are forgotten.
+//! Sidebar projects and open folder pagination.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -21,23 +15,17 @@ use crate::engine::{Engine, Msg};
 use crate::errors::CoreError;
 use crate::events::CoreEvent;
 use crate::list_driver::ListMsg;
+use crate::macros::{export_fns, ffi_records};
 use crate::runtime::post;
 use crate::sessions::ProjectSummary;
 
-/// How many sessions one folder page reads, as the web's folder.
 const PROJECT_PAGE_LIMIT: u32 = 20;
-/// Project discovery pushes reach only the server replica handling the write.
 const PROJECT_POLL_INTERVAL_MS: u64 = 60_000;
-/// How many sessions a folder's later pages read: Show more lists ten at a time from the loaded
-/// rows, and Show All Sessions reads every page one after another, so each takes more.
 const PROJECT_NEXT_PAGE_LIMIT: u32 = 100;
 
-/// The id of `project`'s sidebar folder: its first-class id, else its name for a label-only
-/// project.
-#[must_use]
-#[uniffi::export]
-pub fn project_folder_id(project: ProjectSummary) -> String {
-    folder_id(&project)
+export_fns! {
+    /// The id of `project`'s sidebar folder (its id, else `label:<name>`).
+    fn project_folder_id(project: ProjectSummary) -> String => folder_id(&project);
 }
 
 fn folder_id(project: &ProjectSummary) -> String {
@@ -47,45 +35,31 @@ fn folder_id(project: &ProjectSummary) -> String {
         .unwrap_or_else(|| format!("label:{}", project.name))
 }
 
-/// One folder's pages, as the app is told them.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ProjectFolderPaging {
-    /// The folder ([`project_folder_id`]).
-    pub folder_id: String,
-    /// Its first page was read.
-    pub is_loaded: bool,
-    /// Members exist after the loaded pages.
-    pub has_more_after: bool,
-    /// A page the app asked for is loading.
-    pub is_loading: bool,
+ffi_records! {
+    /// One folder's pages, as the app is told them.
+    [Clone, PartialEq, Eq]
+    pub struct ProjectFolderPaging {
+        folder_id: String,
+        is_loaded: bool,
+        has_more_after: bool,
+        is_loading: bool,
+    }
 }
 
-/// What the engine knows of the projects and their folders.
 #[derive(Default)]
 pub(crate) struct Folders {
-    /// The projects read on this connection; `None` before the first read lands.
     projects: Option<Vec<ProjectSummary>>,
-    /// The projects last read on any connection, or saved: they name the open folders' first
-    /// reads until this connection's projects land, so those reads need not wait for them.
     known: Vec<ProjectSummary>,
     known_scope: Option<CacheScope>,
     changed_scope: bool,
-    /// The first read owns these folder pages until it answers or a newer read supersedes it.
     snapshot_ids: Option<BTreeSet<String>>,
-    /// This connection's projects read answered.
     projects_answered: bool,
-    /// Bumped by each projects read; older answers are dropped.
     projects_read: u64,
-    /// Armed only after a project read answers, independently of the sessions list.
     poll: Option<AbortHandle>,
-    /// Cleared on an explicit read failure so recovery can clear its visible error.
     reported_sort: Option<CoreSortMode>,
-    /// The folders the sidebar shows open; kept across connections, as the sidebar keeps them.
     open: BTreeSet<String>,
     pages: BTreeMap<String, FolderPages>,
-    /// Bumped by every read; a folder's answer counts only when it is its latest read.
     next_read: u64,
-    /// What the app was last told.
     reported: Vec<ProjectFolderPaging>,
 }
 
@@ -94,17 +68,12 @@ struct FolderPages {
     project: Option<ProjectSummary>,
     loaded: bool,
     next_cursor: Option<String>,
-    /// The read in flight, if any, and whether the app waits on it (a reload's does not show).
     reading: Option<(u64, bool)>,
-    /// Every loaded page's rows; a reload's page keeps showing them.
     rows: Vec<SessionSummary>,
-    /// The same pages' rows as the server sent them, for the saved list.
     saved: Vec<SessionListItem>,
 }
 
 impl Folders {
-    /// A new connection: the open folders and the known projects stay, nothing read on the old
-    /// one does.
     pub(crate) fn for_new_connection(&mut self) -> Self {
         self.cancel_poll();
         Self {
@@ -125,12 +94,10 @@ impl Folders {
         }
     }
 
-    /// The loaded folders' rows, which a list reload keeps showing.
     pub(crate) fn rows(&self) -> impl Iterator<Item = &SessionSummary> {
         self.pages.values().flat_map(|pages| pages.rows.iter())
     }
 
-    /// The loaded folders' rows as the server sent them.
     pub(crate) fn saved_rows(&self) -> impl Iterator<Item = &SessionListItem> {
         self.pages.values().flat_map(|pages| pages.saved.iter())
     }
@@ -152,7 +119,6 @@ impl Folders {
 
     pub(crate) fn reserve_snapshot(&mut self) -> (u64, Vec<String>) {
         self.projects_read = self.projects_read.wrapping_add(1);
-        // Names in the device's expansion preference may belong to another server.
         let ids: Vec<_> = self
             .open
             .iter()
@@ -207,20 +173,16 @@ impl Folders {
         }
     }
 
-    /// Takes the saved projects as known, when no read has made any known.
     pub(crate) fn know(&mut self, saved: &[ProjectSummary]) {
         if self.known.is_empty() {
             self.known = saved.to_vec();
         }
     }
 
-    /// Another account connected: the projects known were the last one's.
     pub(crate) fn forget_known(&mut self) {
         self.known.clear();
     }
 
-    /// Whether this connection's projects read, and the first read of each open folder it or
-    /// the known projects name, have answered.
     pub(crate) fn first_reads_answered(&self) -> bool {
         self.projects_answered
             && self.open.iter().all(|folder| {
@@ -252,19 +214,14 @@ impl Folders {
     }
 }
 
-/// What a folder read is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FolderRead {
-    /// The first page, which the app waits on.
     First,
-    /// The page after the loaded ones.
     Next,
-    /// The first page again, for a list reload: its rows replace the folder's without a wait.
     Again,
 }
 
 impl Engine {
-    /// Reads the projects and their sort order at once.
     pub(crate) fn read_projects(&mut self) {
         self.start_project_read(false);
     }
@@ -344,13 +301,11 @@ impl Engine {
                 let known: BTreeSet<String> = projects.iter().map(folder_id).collect();
                 let folders = &mut self.list.folders;
                 folders.pages.retain(|folder, _| known.contains(folder));
-                // A folder read by a name its project no longer has reads its first page again.
                 for (folder, pages) in &mut folders.pages {
                     let fresh = projects
                         .iter()
                         .find(|project| folder_id(project) == *folder);
-                    let read = pages.project.as_ref();
-                    if let (Some(fresh), Some(read)) = (fresh, read)
+                    if let (Some(fresh), Some(read)) = (fresh, pages.project.as_ref())
                         && fresh.name != read.name
                     {
                         pages.project = Some(fresh.clone());
@@ -383,16 +338,12 @@ impl Engine {
         self.release_held_page(false);
     }
 
-    /// The sidebar shows `open` expanded: read each one's first page that is not loaded yet.
     pub(crate) fn set_open_folders(&mut self, open: BTreeSet<String>) {
         self.list.folders.open = open;
         self.read_open_folders();
         self.report_folders();
     }
 
-    /// Reads `project`'s first page, or with `next` the page after the loaded ones (its first
-    /// while none is loaded); nothing while one loads, once that page is loaded, or once every
-    /// member is. A first page the core read already answers a view that asks for it.
     pub(crate) fn load_folder(&mut self, project: ProjectSummary, next: bool) {
         let folder = folder_id(&project);
         if self.list.folders.snapshot_includes(&folder) {
@@ -410,8 +361,6 @@ impl Engine {
         self.report_folders();
     }
 
-    /// Reads the first page of each open folder that is neither loaded nor loading, by the
-    /// projects of this connection or, before they land, the known ones.
     pub(crate) fn read_open_folders(&mut self) {
         let open: Vec<String> = self.list.folders.open.iter().cloned().collect();
         for folder in open {
@@ -427,8 +376,6 @@ impl Engine {
         }
     }
 
-    /// A list reload: the open loaded folders read their first page again, closed ones are
-    /// forgotten.
     pub(crate) fn refresh_folders(&mut self) {
         let folders = &mut self.list.folders;
         let open = &folders.open;
@@ -447,12 +394,12 @@ impl Engine {
             return;
         }
         let folders = &mut self.list.folders;
-        let project = folders
+        let Some(project) = folders
             .pages
             .get(folder)
             .and_then(|pages| pages.project.clone())
-            .or_else(|| folders.project(folder));
-        let Some(project) = project else {
+            .or_else(|| folders.project(folder))
+        else {
             return;
         };
         folders.next_read = folders.next_read.wrapping_add(1);
@@ -532,7 +479,6 @@ impl Engine {
         self.release_held_page(false);
     }
 
-    /// Tells the app every folder's pages, when any changed.
     pub(crate) fn report_folders(&mut self) {
         let paging = self.list.folders.paging();
         if paging == self.list.folders.reported {
@@ -542,7 +488,3 @@ impl Engine {
         self.emit(CoreEvent::ProjectFoldersChanged { folders: paging });
     }
 }
-
-#[cfg(test)]
-#[path = "project_driver_tests.rs"]
-mod tests;

@@ -1,76 +1,71 @@
 public import Foundation
 public import OmnigentCoreFFI
 
-/// Everything the conversation surface renders for one session: the core's
-/// `ConversationSnapshot` plus the sections and decision cards the store publishes.
+/// Conversation surface view state for one session.
 nonisolated public struct ConversationViewState: Hashable, Sendable {
-  /// Increases with every published change.
+  /// Monotonic published change revision.
   public var revision: UInt64
-  /// Session metadata.
+  /// Session metadata header.
   public var header: SessionHeader
-  /// Rows in chronological order, ids unique. Rows with `isActivityOnly` go to the inspector.
+  /// Chronological rows (transcript and activity-only).
   public var rows: [Row]
-  /// Decision cards, pending or locally answered.
+  /// Pending or locally answered decision cards.
   public var decisions: [DecisionCard]
-  /// Where each card stands, by card id. A missing entry means ``DecisionPhase/pending`` (or
-  /// answered when the card says so).
+  /// Per-card UI decision phase keyed by card id.
   public var decisionPhases: [String: DecisionPhase]
-  /// Session sections (usage, plan, viewers, children, changed files, ...).
+  /// Session metadata sections (usage, plan, children, etc.).
   public var sections: [EventSection]
-  /// Older history can be loaded.
+  /// Whether older history pages exist.
   public var hasMoreHistory: Bool
-  /// A page of older history is loading.
+  /// Whether an older history page is loading.
   public var isLoadingHistory: Bool
-  /// Counts the reads of older history that ended; one can start and end between two renders.
+  /// Completed older-history reads counter.
   public var historyReads = 0
-  /// The first read of the conversation is in flight.
+  /// Whether the first hydration read is in flight.
   public var isHydrating = false
-  /// Number of local sends. A send scrolls to the newest row and follows until the reader scrolls away.
+  /// Local send counter triggering scroll-to-bottom.
   public var sendCount = 0
-  /// A session-level error to show (load, stream or send failure). Never swallowed.
+  /// Session-level error message.
   public var errorMessage: String?
-  /// Live stream status, for example `Connected` or `Reconnecting in 4 s`.
+  /// Live stream status line when not live.
   public var connectionStatus: String?
-  /// The terminal mode's state; `.none` hides the Chat/Terminal switch.
+  /// Terminal mode status; `.none` hides the switch.
   public var terminal: TerminalStatus
-  /// The split Terminal view keeps its shell panes while the agent's terminal is down.
+  /// Whether split Terminal keeps shell panes while the agent terminal is down.
   public var terminalKeepsPanes = false
-  /// When rows were written, by row id, overriding each row's own ``Row/createdAt``.
+  /// Per-row timestamp overrides keyed by row id.
   public var timestamps: [String: Date]
-  /// How long each assistant turn worked, by response id ("Worked for 2m").
+  /// Assistant turn durations keyed by response id.
   public var turnDurations: [String: TimeInterval]
-  /// When the running turn started, when it is known; the live turn shows "Working · 12s".
+  /// Start time of the running turn, when known.
   public var turnStartedAt: Date?
-  /// The session as the sidebar lists it, for the title menu (pin, archive, unread).
+  /// Sidebar session summary for title menu actions.
   public var summary: SessionSummary?
-  /// The project the session belongs to, shown under the title.
+  /// Project name displayed under the title.
   public var projectName: String?
-  /// Shared with other people: user messages show author avatars.
+  /// Whether the session is shared with other users.
   public var isShared: Bool
-  /// The signed-in user's name, so their own messages show no avatar.
+  /// Signed-in viewer display name.
   public var viewerName: String?
-  /// Pull requests created or linked in this session.
+  /// Linked or created pull requests.
   public var pullRequests: [PullRequestSummary]
-  /// References this session can link in transcript prose.
+  /// Pull request references linkable in transcript prose.
   public var chatPullRequestReferences = ChatPullRequestReferences()
-  /// The agent's tools and policies, for the Info popover; `nil` hides it.
+  /// Agent tools and policies for the Info popover.
   public var agentInfo: AgentInfo?
-  /// Why sharing is unavailable ("Sharing is unavailable from a local server."), or `nil`.
+  /// Reason sharing is unavailable, if any.
   public var shareUnavailableReason: String?
-  /// The status line's transcript facts when ``rows`` are read live instead; `nil` derives them
-  /// from ``rows``.
+  /// Precomputed transcript status when rows are read live.
   public var transcriptStatus: TranscriptStatus?
-  /// The name the composer's approval chip gives the session's mode, for the inspector to match.
+  /// Active approval mode label matching the composer chip.
   public var approvalModeTitle: String?
-  /// The effort the composer's chip names, for the inspector to match.
+  /// Active effort label matching the composer chip.
   public var effortTitle: String?
-  /// The session's managed sandbox, for the titlebar's status control; `nil` without one.
+  /// Managed sandbox status for the titlebar control.
   public var sandbox: SandboxStatusState?
-  /// Which browser the agent drives, for the Mac toolbar's chip and the iOS title menu; `nil`
-  /// where the server offers no agent browser.
+  /// Agent browser target chip state.
   public var browserTarget: BrowserTargetState?
-
-  /// Creates conversation state.
+  /// Creates conversation view state.
   public init(
     revision: UInt64 = 0, header: SessionHeader, rows: [Row] = [],
     decisions: [DecisionCard] = [], decisionPhases: [String: DecisionPhase] = [:],
@@ -79,236 +74,184 @@ nonisolated public struct ConversationViewState: Hashable, Sendable {
     timestamps: [String: Date] = [:], turnDurations: [String: TimeInterval] = [:],
     summary: SessionSummary? = nil, projectName: String? = nil, isShared: Bool = false,
     viewerName: String? = nil, pullRequests: [PullRequestSummary] = [],
-    agentInfo: AgentInfo? = nil, shareUnavailableReason: String? = nil,
-    turnStartedAt: Date? = nil
+    agentInfo: AgentInfo? = nil, shareUnavailableReason: String? = nil, turnStartedAt: Date? = nil
   ) {
-    self.revision = revision
-    self.header = header
-    self.rows = rows
-    self.decisions = decisions
-    self.decisionPhases = decisionPhases
-    self.sections = sections
-    self.hasMoreHistory = hasMoreHistory
-    self.isLoadingHistory = isLoadingHistory
-    self.errorMessage = errorMessage
-    self.connectionStatus = connectionStatus
-    self.terminal = terminal
-    self.timestamps = timestamps
-    self.turnDurations = turnDurations
-    self.summary = summary
-    self.projectName = projectName
-    self.isShared = isShared
-    self.viewerName = viewerName
-    self.pullRequests = pullRequests
-    self.agentInfo = agentInfo
-    self.shareUnavailableReason = shareUnavailableReason
-    self.turnStartedAt = turnStartedAt
+    (self.revision, self.header, self.rows, self.decisions) = (revision, header, rows, decisions)
+    (self.decisionPhases, self.sections) = (decisionPhases, sections)
+    (self.hasMoreHistory, self.isLoadingHistory) = (hasMoreHistory, isLoadingHistory)
+    (self.errorMessage, self.connectionStatus) = (errorMessage, connectionStatus)
+    (self.terminal, self.timestamps, self.turnDurations) = (terminal, timestamps, turnDurations)
+    (self.summary, self.projectName, self.isShared) = (summary, projectName, isShared)
+    (self.viewerName, self.pullRequests, self.agentInfo) = (viewerName, pullRequests, agentInfo)
+    (self.shareUnavailableReason, self.turnStartedAt) = (shareUnavailableReason, turnStartedAt)
   }
-
-  /// The session has a terminal mode (any state but `.none`).
+  /// Whether terminal mode is available.
   public var terminalAvailable: Bool { terminal != .none }
-
+  /// Current UI phase for `card`.
   public func phase(of card: DecisionCard) -> DecisionPhase {
-    if let phase = decisionPhases[card.id] { return phase }
-    return card.answered ? .answered(summary: "Response sent") : .pending
+    decisionPhases[card.id] ?? (card.answered ? .answered(summary: "Response sent") : .pending)
   }
-
-  /// Cards the user has not answered, in order. A card showing its answer while the server
-  /// confirms is answered.
+  /// Unanswered decision cards in order.
   public var pendingDecisions: [DecisionCard] {
     decisions.filter { card in
       if case .answered = phase(of: card) { return false }
       return !card.answered
     }
   }
-
-  /// Pending cards the agent is waiting on: all of them except non-blocking questions, which it
-  /// keeps working through.
-  public var blockingDecisions: [DecisionCard] {
+  var blockingDecisions: [DecisionCard] {
     pendingDecisions.filter { !$0.agentKeepsWorking }
   }
-
-  /// Rows that belong in the transcript.
+  /// Rows shown in the main transcript.
   public var transcriptRows: [Row] { rows.filter { !$0.isActivityOnly } }
-
-  /// Routine lifecycle rows that belong in the activity drawer.
-  public var lifecycleRows: [Row] { rows.filter(\.isActivityOnly) }
-
-  /// The section with `id`.
-  public func section(_ id: String) -> EventSection? {
-    sections.first { $0.id == id }
-  }
+  var lifecycleRows: [Row] { rows.filter(\.isActivityOnly) }
+  /// Finds the section with `id`.
+  public func section(_ id: String) -> EventSection? { sections.first { $0.id == id } }
 }
-
-/// The Terminal mode's state, with the web's offline and resume states.
+/// Terminal mode state for a session.
 nonisolated public enum TerminalStatus: Hashable, Sendable {
-  /// The session has no terminal mode.
   case none
-  /// The sandbox or terminal is starting; `stage` is, for example, "Provisioning sandbox".
   case startingUp(stage: String?)
-  /// The terminal is live.
   case ready
-  /// "The sandbox is offline." with Resume sandbox.
   case sandboxOffline
-  /// "The harness is not running." with Resume session.
   case harnessNotRunning
-  /// A resume is in flight.
   case resuming
 }
-
-/// One pull request in the right panel.
+/// Summary row for one pull request in the right panel.
 nonisolated public struct PullRequestSummary: Hashable, Sendable, Identifiable {
-  /// The web's status words.
+  /// Pull request status badge case.
   public enum Status: String, Hashable, Sendable, CaseIterable {
-    /// Merge conflicts.
     case conflicts
-    /// Checks failing.
     case failing
-    /// Ready to merge.
     case ready
-    /// Checks running.
     case running
-    /// Open.
     case open
-    /// Draft.
     case draft
-    /// Merged.
     case merged
-    /// Closed.
     case closed
-    /// The host has not fetched the state yet.
     case unknown
-
-    /// Sort order, as the web ranks statuses: what needs the user first.
-    public var priority: Int {
+    /// Urgency sort priority (`0` needs user first).
+    public var priority: Int { metadata.priority }
+    /// Display title.
+    public var title: String { metadata.title }
+    private var metadata: (priority: Int, title: String) {
       switch self {
-      case .conflicts: 0
-      case .failing: 1
-      case .ready: 2
-      case .running: 3
-      case .open: 4
-      case .draft: 5
-      case .unknown: 6
-      case .merged: 7
-      case .closed: 8
-      }
-    }
-
-    /// The label.
-    public var title: String {
-      switch self {
-      case .conflicts: "Merge conflicts"
-      case .failing: "Checks failing"
-      case .ready: "Ready to merge"
-      case .running: "Checks running"
-      case .open: "Open"
-      case .draft: "Draft"
-      case .merged: "Merged"
-      case .closed: "Closed"
-      case .unknown: "Not checked yet"
+      case .conflicts: (0, "Merge conflicts")
+      case .failing: (1, "Checks failing")
+      case .ready: (2, "Ready to merge")
+      case .running: (3, "Checks running")
+      case .open: (4, "Open")
+      case .draft: (5, "Draft")
+      case .unknown: (6, "Not checked yet")
+      case .merged: (7, "Merged")
+      case .closed: (8, "Closed")
       }
     }
   }
-
-  /// Stable id.
+  /// Stable identifier.
   public var id: String
-  /// The PR number.
+  /// PR number.
   public var number: Int
-  /// Title.
+  /// PR title.
   public var title: String
-  /// Repository, `owner/name`.
+  /// Repository (`owner/name`).
   public var repo: String
-  /// The PR page.
+  /// PR page URL.
   public var url: String
-  /// Status.
+  /// Status badge case.
   public var status: Status
-  /// A second line, for example how the PR joined the session.
+  /// Optional secondary detail line.
   public var detail: String?
-  /// What precedes the number: `#`, or `!` for a GitLab merge request.
+  /// Number prefix (`#` or `!`).
   public var numberPrefix = "#"
-
-  /// The number as its provider writes it: `#12`, or `!12`.
+  /// Formatted PR number (e.g. `#12`).
   public var numberLabel: String { "\(numberPrefix)\(number)" }
-
   /// Creates a pull request summary.
   public init(
     id: String, number: Int, title: String, repo: String, url: String, status: Status,
     detail: String? = nil
   ) {
-    self.id = id
-    self.number = number
-    self.title = title
-    self.repo = repo
-    self.url = url
-    self.status = status
-    self.detail = detail
+    (self.id, self.number, self.title, self.repo, self.url) = (id, number, title, repo, url)
+    (self.status, self.detail) = (status, detail)
   }
 }
-
-/// The agent's tools and policies, shown by the header's Info popover.
+/// Agent tools and policies shown in the header Info popover.
 public typealias AgentInfo = OmnigentCoreFFI.AgentInfo
-
-/// What the conversation surface can ask the host to do. Every closure runs on the main actor;
-/// a host that cannot do something passes `nil`, and the control is hidden or disabled.
+/// Session turn status.
+public typealias TurnStatus = OmnigentCoreFFI.TurnStatus
+/// Configuration value distinguishing not-reported from explicit harness default.
+public typealias ReportedValue = OmnigentCoreFFI.ReportedValue
+/// Session harness, model, and execution settings.
+public typealias SessionSettings = OmnigentCoreFFI.SessionSettings
+/// Session metadata header.
+public typealias SessionHeader = OmnigentCoreFFI.SessionHeader
+/// Session metadata section.
+public typealias EventSection = OmnigentCoreFFI.EventSection
+/// Host-reported harness readiness entry.
+public typealias HarnessReadiness = OmnigentCoreFFI.HarnessReadiness
+/// Host row for session creation.
+public typealias CreationHost = OmnigentCoreFFI.CreationHost
+/// Agent row for session creation.
+public typealias CreationAgent = OmnigentCoreFFI.CreationAgent
+/// Workspace folder offered during session creation.
+public typealias CreationWorkspace = OmnigentCoreFFI.CreationWorkspace
+/// Selected host, agent, workspace, and model for session creation.
+public typealias CreationSelection = OmnigentCoreFFI.CreationSelection
+/// Hosts and agents catalog for session creation.
+public typealias CreationCatalog = OmnigentCoreFFI.CreationCatalog
+/// Actions for the conversation surface; `nil` hides or disables the corresponding control.
 public struct ConversationActions {
-  /// Load the previous page of history.
+  /// Load an older page of transcript history.
   public var loadOlder: (@MainActor () -> Void)?
-  /// Open another session (a child, the superseding session, a sidechat origin).
+  /// Open another session by id.
   public var openSession: (@MainActor (String) -> Void)?
-  /// Preview an attachment explicitly (QuickLook or the web app). Never called automatically.
+  /// Explicitly preview an attachment.
   public var openAttachment: (@MainActor (Attachment) -> Void)?
-  /// Open an external `http(s)` link the user clicked.
+  /// Open an external web URL.
   public var openURL: (@MainActor (URL) -> Void)?
   /// Answer a decision card.
   public var respond: (@MainActor (DecisionCard, DecisionResponse) -> Void)?
-  /// Validates form answers with the core (`validate_form`); returns the first problem and the
-  /// field it is about.
+  /// Validate form answers with the core.
   public var validateForm:
     (@MainActor (DecisionCard, [String: ElicitationValue]) -> DecisionFormProblem?)?
-  /// Clear ``ConversationViewState/errorMessage``.
+  /// Dismiss ``ConversationViewState/errorMessage``.
   public var dismissError: (@MainActor () -> Void)?
-  /// Retry loading after a failure.
+  /// Retry loading after failure.
   public var retry: (@MainActor () -> Void)?
-  /// Fork the conversation after a settled assistant message ("Fork from here").
+  /// Fork the session after a settled assistant row.
   public var forkFrom: (@MainActor (Row) -> Void)?
-  /// Why the session can't be forked; "Fork from here" then shows disabled with the reason.
+  /// Reason forking is disabled, if any.
   public var forkUnavailableReason: String?
-  /// A message's deep link (`?message=<id>`), for Copy Link.
+  /// Deep link URL for a message row.
   public var messageURL: (@MainActor (Row) -> URL?)?
-  /// Resume the sandbox or the harness (terminal and offline states).
+  /// Resume an offline sandbox or harness.
   public var resume: (@MainActor () -> Void)?
   /// Open the Share sheet.
   public var share: (@MainActor () -> Void)?
-  /// Open a side question (a `sidechat` row) in its own tab; `nil` hides Open in Tab.
+  /// Open a side-chat row in its own tab.
   public var openSideChat: (@MainActor (Row) -> Void)?
-  /// Retry a failed turn from its error row, as ``Activity/recovery`` says; `nil` hides Retry.
+  /// Retry a failed turn from its error row.
   public var retryFailedTurn: (@MainActor (Row) -> Void)?
-  /// Open a sub-agent's transcript; `nil` falls back to ``openSession``. The one route for
-  /// children, so a host can send them somewhere else (a tab) without touching the views.
+  /// Open a sub-agent transcript; falls back to ``openSession``.
   public var openChild: (@MainActor (String) -> Void)?
-  /// Quote text selected in the transcript in the composer ("Reply"); `nil` hides the
-  /// selection popup.
+  /// Quote selected transcript text in the composer.
   public var replyWithSelection: (@MainActor (String) -> Void)?
-  /// Typing in the transcript starts a message: the composer takes the characters and focus.
+  /// Forward typing in the transcript into the composer.
   public var typeIntoComposer: (@MainActor (String) -> Void)?
-  /// Ask about text selected in the transcript in a new side chat; `nil` hides that choice.
+  /// Ask about selected transcript text in a new side chat.
   public var askInSideChat: (@MainActor (String) -> Void)?
-  /// Fork the whole session past a failure only a new session gets past, in another directory
-  /// when `true` ("Continue in Another Directory…"); `nil` hides the error card's fork.
+  /// Fork the session to recover, optionally in another directory.
   public var forkToRecover: (@MainActor (_ inAnotherDirectory: Bool) -> Void)?
-  /// Opens the sign-in link the session's terminal is waiting for.
+  /// Open the sign-in link requested by the session terminal.
   public var openSignIn: (@MainActor () async -> SignInOutcome)?
-  /// A session's title, for the "From @title" line on a message another session sent; `nil`
-  /// while unknown, when the line reads "From another session".
+  /// Look up a session title by id for cross-session message headers.
   public var sessionTitle: (@MainActor (String) -> String?)?
-  /// Resolves the current action by local pending row ID.
+  /// Resolve pending submission action by local row id.
   public var pendingSubmission: (@MainActor (String) -> PendingSubmission?)?
-  /// Copies a sent message into the composer when editing is allowed.
+  /// Copy a sent user message into the composer for editing.
   public var editSentMessage: (@MainActor (Row) -> Void)?
-  /// The signed-in viewer's id: only a message they wrote (or one with no author) can be edited.
+  /// Signed-in viewer id used to gate message editing.
   public var viewerID: String?
-
-  /// Creates actions.
+  /// Creates conversation actions.
   public init(
     loadOlder: (@MainActor () -> Void)? = nil, openSession: (@MainActor (String) -> Void)? = nil,
     openAttachment: (@MainActor (Attachment) -> Void)? = nil,
@@ -320,35 +263,20 @@ public struct ConversationActions {
     forkFrom: (@MainActor (Row) -> Void)? = nil, messageURL: (@MainActor (Row) -> URL?)? = nil,
     resume: (@MainActor () -> Void)? = nil, share: (@MainActor () -> Void)? = nil
   ) {
-    self.loadOlder = loadOlder
-    self.openSession = openSession
-    self.openAttachment = openAttachment
-    self.openURL = openURL
-    self.respond = respond
-    self.validateForm = validateForm
-    self.dismissError = dismissError
-    self.retry = retry
-    self.forkFrom = forkFrom
-    self.messageURL = messageURL
-    self.resume = resume
+    (self.loadOlder, self.openSession) = (loadOlder, openSession)
+    (self.openAttachment, self.openURL, self.respond) = (openAttachment, openURL, respond)
+    (self.validateForm, self.dismissError, self.retry) = (validateForm, dismissError, retry)
+    (self.forkFrom, self.messageURL, self.resume) = (forkFrom, messageURL, resume)
     self.share = share
   }
 }
 
 // MARK: - SessionState
-
-// Optional booleans mirror the core's `Option<bool>`: `nil` means the server has not reported
-// the value, which the UI shows as "Unknown", never as false.
 // swiftlint:disable discouraged_optional_boolean
-
-/// The session's turn status.
-public typealias TurnStatus = OmnigentCoreFFI.TurnStatus
-
 nonisolated extension OmnigentCoreFFI.TurnStatus: @retroactive CaseIterable {
   /// All turn statuses.
   public static let allCases: [Self] = [.idle, .running, .needsResponse]
-
-  /// Stable string key matching the wire status name.
+  /// Stable wire status name.
   public var rawValue: String {
     switch self {
     case .idle: "idle"
@@ -357,81 +285,44 @@ nonisolated extension OmnigentCoreFFI.TurnStatus: @retroactive CaseIterable {
     }
   }
 }
-
-/// A configuration value that tells "not reported" from an explicit harness default.
-public typealias ReportedValue = OmnigentCoreFFI.ReportedValue
-
 nonisolated extension OmnigentCoreFFI.ReportedValue {
   /// Identity initializer for callers converting from the core record.
-  public init(_ value: Self) {
-    self = value
-  }
-
-  /// The value, when one was reported.
-  public var reportedValue: String? {
+  public init(_ value: Self) { self = value }
+  var reportedValue: String? {
     if case .value(let value) = self { return value }
     return nil
   }
 }
-
 nonisolated extension OmnigentCoreFFI.ModelOption: @retroactive Identifiable {
-  /// The label a picker shows.
+  /// Display label for pickers.
   public var label: String { displayName ?? model ?? id }
 }
-
 nonisolated extension Array where Element == OmnigentCoreFFI.ModelOption {
-  /// Resolves a harness-reported model string against the picker rows.
+  /// Resolves a harness-reported model string against picker rows.
   public func option(reported model: String?) -> Element? {
-    guard let model, !isEmpty,
-      let index = reportedModelOptionIndex(
-        report: model, ids: map(\.id), models: map(\.model)),
-      let position = Int(exactly: index), indices.contains(position)
-    else { return nil }
-    return self[position]
+    reportedOption(model, ids: map(\.id), models: map(\.model))
   }
 }
-
-/// One native model-picker row, backed by the core's ``OmnigentCoreFFI/ModelOption`` plus the
-/// catalog id used when the picker submits the provider-facing value.
+/// Native model-picker row backed by ``OmnigentCoreFFI/ModelOption`` plus an optional catalog id.
 @dynamicMemberLookup
-nonisolated public struct ModelOption: Hashable, Sendable, Identifiable {
-  /// The core model option record.
+nonisolated public struct ModelOption: Hashable, Sendable, Identifiable, CoreRecordWrapping {
+  /// Core model option record.
   public var core: OmnigentCoreFFI.ModelOption
-  /// The catalog id, when the picker submits the provider-facing value.
+  /// Catalog id when the picker submits the provider-facing value.
   public var catalogID: String?
-
+  /// Core key path for dynamic member lookup.
+  public static var coreKeyPath: WritableKeyPath<Self, OmnigentCoreFFI.ModelOption> { \.core }
   /// Model id.
   public var id: String {
     get { core.id }
     set { core.id = newValue }
   }
-
-  /// Forwards mutable core model option properties.
-  public subscript<Value>(
-    dynamicMember keyPath: WritableKeyPath<OmnigentCoreFFI.ModelOption, Value>
-  ) -> Value {
-    get { core[keyPath: keyPath] }
-    set { core[keyPath: keyPath] = newValue }
-  }
-
-  /// Forwards read-only core model option properties, including ``OmnigentCoreFFI/ModelOption/label``.
-  public subscript<Value>(dynamicMember keyPath: KeyPath<OmnigentCoreFFI.ModelOption, Value>)
-    -> Value
-  {
-    core[keyPath: keyPath]
-  }
-
   /// Wraps a core model option directly.
-  public init(_ core: OmnigentCoreFFI.ModelOption) {
-    self.core = core
-  }
-
+  public init(_ core: OmnigentCoreFFI.ModelOption) { self.core = core }
   /// Wraps a core model option with its catalog id.
   public init(_ core: OmnigentCoreFFI.ModelOption, catalogID: String?) {
-    self.core = core
-    self.catalogID = catalogID
+    (self.core, self.catalogID) = (core, catalogID)
   }
-
   /// Creates a model option.
   public init(
     id: String, model: String? = nil, displayName: String? = nil,
@@ -444,28 +335,24 @@ nonisolated public struct ModelOption: Hashable, Sendable, Identifiable {
       supportedReasoningEfforts: supportedReasoningEfforts, isDefault: isDefault, hidden: hidden)
   }
 }
-
 nonisolated extension Array where Element == OmnigentUIComponents.ModelOption {
-  /// Resolves a harness-reported model string against the picker rows.
+  /// Resolves a harness-reported model string against picker rows.
   public func option(reported model: String?) -> Element? {
+    reportedOption(model, ids: map { $0.catalogID ?? $0.id }, models: map(\.model))
+  }
+}
+nonisolated extension Array {
+  fileprivate func reportedOption(_ model: String?, ids: [String], models: [String?]) -> Element? {
     guard let model, !isEmpty,
-      let index = reportedModelOptionIndex(
-        report: model, ids: map { $0.catalogID ?? $0.id }, models: map(\.model)),
+      let index = reportedModelOptionIndex(report: model, ids: ids, models: models),
       let position = Int(exactly: index), indices.contains(position)
     else { return nil }
     return self[position]
   }
 }
-
-/// The session's harness, model and execution settings, as last reported.
-public typealias SessionSettings = OmnigentCoreFFI.SessionSettings
-
 nonisolated extension OmnigentCoreFFI.SessionSettings {
   /// Identity initializer for callers converting from the core record.
-  public init(_ settings: Self) {
-    self = settings
-  }
-
+  public init(_ settings: Self) { self = settings }
   /// Creates settings with UI defaults.
   public init(
     agentId: String? = nil, harness: String? = nil, wrapper: String? = nil,
@@ -484,15 +371,11 @@ nonisolated extension OmnigentCoreFFI.SessionSettings {
       parentId: parentId, sideChatSourceId: sideChatSourceId, routingMode: routingMode,
       sideChatAllowed: nil, sandboxProfile: nil, isSideChat: false, closed: false)
   }
-
-  /// The terminal model's picker label, or its raw report if it has no matching row.
-  public var terminalModelLabel: String? {
+  var terminalModelLabel: String? {
     guard usesHarnessModelReport(harness: harness, wrapper: wrapper) else { return nil }
     return modelOptions.option(reported: baseModel)?.label ?? baseModel ?? "Model not reported"
   }
-
-  /// The model label: the terminal report when active, else the override, else the base model,
-  /// else "Default model".
+  /// Display model label preferring terminal report, override, base model, or default.
   public var modelLabel: String {
     if let terminalModelLabel { return terminalModelLabel }
     if let value = modelOverride.reportedValue {
@@ -501,21 +384,13 @@ nonisolated extension OmnigentCoreFFI.SessionSettings {
     return baseModel ?? "Default model"
   }
 }
-
-/// Session metadata shown with the conversation.
-public typealias SessionHeader = OmnigentCoreFFI.SessionHeader
-
 nonisolated extension OmnigentCoreFFI.SessionHeader: @retroactive Identifiable {
   /// Identity initializer for callers converting from the core record.
-  public init(_ header: Self) {
-    self = header
-  }
-
+  public init(_ header: Self) { self = header }
   /// Creates an unarchived header with UI defaults.
   public init(
     id: String, title: String, status: TurnStatus = .idle, readOnly: Bool = false,
-    permissionLevel: Int64? = nil, failureMessage: String? = nil,
-    settings: SessionSettings? = nil
+    permissionLevel: Int64? = nil, failureMessage: String? = nil, settings: SessionSettings? = nil
   ) {
     self.init(
       goalObservation: nil, id: id, title: title, status: status, readOnly: readOnly,
@@ -523,121 +398,61 @@ nonisolated extension OmnigentCoreFFI.SessionHeader: @retroactive Identifiable {
       failureMessage: failureMessage, settings: settings, isPlaceholder: false, sandboxLaunch: nil)
   }
 }
-
-/// One session-metadata section (usage, plan, children, changed files, ...).
-public typealias EventSection = OmnigentCoreFFI.EventSection
-
 nonisolated extension OmnigentCoreFFI.EventSection: @retroactive Identifiable {
   /// Creates a section without a linked session.
   public init(id: String, title: String, summary: String, details: [DetailSection] = []) {
     self.init(id: id, title: title, summary: summary, details: details, sessionId: nil)
   }
 }
-
 // swiftlint:enable discouraged_optional_boolean
 
 // MARK: - CreationState
-
-/// What a host reports for one harness in `configured_harnesses` (the core's `HarnessReadiness`).
-public typealias HarnessReadiness = OmnigentCoreFFI.HarnessReadiness
-
-/// One `GET /v1/hosts` row (the core's `CreationHost`).
-public typealias CreationHost = OmnigentCoreFFI.CreationHost
-
-/// One `GET /v1/agents` row (the core's `CreationAgent`).
-public typealias CreationAgent = OmnigentCoreFFI.CreationAgent
-
-/// A directory offered as a session workspace (the core's `CreationWorkspace`).
-public typealias CreationWorkspace = OmnigentCoreFFI.CreationWorkspace
-
-/// What the user chose in the new-session form (the core's `CreationSelection`).
-public typealias CreationSelection = OmnigentCoreFFI.CreationSelection
-
-/// The hosts and agents a session can be created with (the core's `CreationCatalog`).
-public typealias CreationCatalog = OmnigentCoreFFI.CreationCatalog
-
 nonisolated extension CreationHost: @retroactive Identifiable {
-  /// The host id.
+  /// Host id.
   public var id: String { hostId }
 }
-
 nonisolated extension CreationAgent: @retroactive Identifiable {}
-
 nonisolated extension CreationWorkspace: @retroactive Identifiable {
-  /// The path.
+  /// Workspace path.
   public var id: String { path }
 }
-
 nonisolated extension CreationSelection {
   /// Creates an empty selection.
-  public init() {
-    self.init(hostId: "", agentId: "", workspace: "", model: nil)
-  }
+  public init() { self.init(hostId: "", agentId: "", workspace: "", model: nil) }
 }
-
-/// A load that may be in flight or failed.
 nonisolated enum LoadPhase<Value: Hashable & Sendable>: Hashable, Sendable {
-  /// Not requested yet.
   case idle
-  /// Loading.
   case loading
-  /// Loaded.
   case loaded(Value)
-  /// Failed; the message says why.
   case failed(message: String)
-
-  /// The loaded value.
   var value: Value? {
     if case .loaded(let value) = self { return value }
     return nil
   }
-
-  /// Loading is in flight.
   var isLoading: Bool { self == .loading }
-
-  /// The failure message.
   var errorMessage: String? {
     if case .failed(let message) = self { return message }
     return nil
   }
 }
-
-/// Where a creation request stands.
+/// Phase of a session creation request.
 nonisolated public enum CreationPhase: Hashable, Sendable {
-  /// Editing.
   case editing
-  /// The request is in flight.
   case creating
-  /// The server rejected it and created nothing.
   case failed(message: String)
-  /// The server may have created it, but confirmation was lost. Never retried automatically.
   case uncertain(message: String)
 }
-
-/// What the new-session sheet renders.
 nonisolated struct NewSessionViewState: Hashable, Sendable {
-  /// Hosts and agents.
   var catalog: LoadPhase<CreationCatalog> = .idle
-  /// Folders offered on the selected host.
   var workspaces: LoadPhase<[CreationWorkspace]> = .idle
-  /// Models the selected host advertises for the selected agent.
   var models: LoadPhase<[ModelOption]> = .idle
-  /// The request state.
   var phase: CreationPhase = .editing
 }
-
-/// New-session sheet actions.
 struct NewSessionActions {
-  /// Why `selection` cannot be created (the core's `CreationCatalog::validate`), or `nil`.
   var unavailableReason: @MainActor (CreationSelection) -> String?
-  /// The host or agent changed: load folders and models for it.
   var selectionChanged: (@MainActor (CreationSelection) -> Void)?
-  /// Create the session. `title` and `firstMessage` may be empty.
   var create: @MainActor (CreationSelection, _ title: String, _ firstMessage: String) -> Void
-  /// Reload the catalog after a failure.
   var reload: (@MainActor () -> Void)?
-  /// The user checked Sessions after an uncertain creation; allow another.
   var acknowledgeUncertain: (@MainActor () -> Void)?
-  /// Close the sheet.
   var cancel: @MainActor () -> Void
 }

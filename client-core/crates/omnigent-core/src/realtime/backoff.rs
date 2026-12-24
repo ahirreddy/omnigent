@@ -190,82 +190,59 @@ mod tests {
     use crate::realtime::test_support::FixedJitter;
 
     #[test]
-    fn backoff_caps_jitter_and_splitmix_stay_in_bounds() {
-        let config = BackoffConfig::default();
-        let caps: Vec<u64> = (0..=8).map(|n| config.cap_ms(n)).collect();
+    fn backoff_jitter_splitmix_and_retry_policy() {
+        use RetryDecision as D;
+
+        let cfg = BackoffConfig::default();
+        let caps: Vec<u64> = (0..=8).map(|n| cfg.cap_ms(n)).collect();
         assert_eq!(
             caps,
             [0, 250, 500, 1_000, 2_000, 4_000, 5_000, 5_000, 5_000]
         );
-        assert_eq!(config.cap_ms(u32::MAX), 5_000);
-        assert_eq!(config.delay_ms(1, &mut FixedJitter(0)), 125);
-        assert_eq!(config.delay_ms(1, &mut FixedJitter(u32::MAX)), 249);
-        assert_eq!(config.delay_ms(9, &mut FixedJitter(0)), 2_500);
-        assert_eq!(config.delay_ms(9, &mut FixedJitter(u32::MAX)), 4_999);
-
-        let mut a = SplitMix64::new(42);
-        let mut b = SplitMix64::new(42);
-        for failures in 1..32 {
-            let delay = config.delay_ms(failures, &mut a);
-            assert_eq!(delay, config.delay_ms(failures, &mut b));
-            let cap = config.cap_ms(failures);
-            assert!((cap / 2..cap).contains(&delay));
+        assert_eq!(cfg.cap_ms(u32::MAX), 5_000);
+        for (n, seed, want) in [
+            (1, 0, 125),
+            (1, u32::MAX, 249),
+            (9, 0, 2_500),
+            (9, u32::MAX, 4_999),
+        ] {
+            assert_eq!(cfg.delay_ms(n, &mut FixedJitter(seed)), want);
+        }
+        let (mut a, mut b) = (SplitMix64::new(42), SplitMix64::new(42));
+        for n in 1..32 {
+            let d = cfg.delay_ms(n, &mut a);
+            let cap = cfg.cap_ms(n);
+            assert!(d == cfg.delay_ms(n, &mut b) && (cap / 2..cap).contains(&d));
         }
         assert_ne!(SplitMix64::new(1).next_u32(), SplitMix64::new(2).next_u32());
-    }
 
-    #[test]
-    fn retry_resets_after_healthy_session_and_bounds_consecutive_404s() {
         let mut retry = Retry::new(RetryConfig {
             max_not_found_retries: 2,
             ..RetryConfig::default()
         });
-        let mut jitter = FixedJitter(0);
+        let mut j = FixedJitter(0);
         let eof = LinkError::EndOfStream;
-        assert_eq!(
-            retry.after_loss(&eof, None, &mut jitter),
-            RetryDecision::Reconnect {
-                delay_ms: 125,
-                failures: 1
-            }
-        );
-        assert_eq!(
-            retry.after_loss(&eof, Some(4_999), &mut jitter),
-            RetryDecision::Reconnect {
-                delay_ms: 250,
-                failures: 2
-            }
-        );
-        assert_eq!(
-            retry.after_loss(&eof, Some(5_000), &mut jitter),
-            RetryDecision::Reconnect {
-                delay_ms: 0,
-                failures: 0
-            }
-        );
-
-        let not_found = LinkError::HttpStatus { status: 404 };
-        assert!(matches!(
-            retry.after_loss(&not_found, None, &mut jitter),
-            RetryDecision::Reconnect { .. }
-        ));
-        assert!(matches!(
-            retry.after_loss(&not_found, None, &mut jitter),
-            RetryDecision::Reconnect { .. }
-        ));
-        // A non-404 outcome resets the consecutive 404 run.
-        retry.after_loss(&eof, None, &mut jitter);
-        assert!(matches!(
-            retry.after_loss(&not_found, None, &mut jitter),
-            RetryDecision::Reconnect { .. }
-        ));
-        assert!(matches!(
-            retry.after_loss(&not_found, None, &mut jitter),
-            RetryDecision::Reconnect { .. }
-        ));
-        assert_eq!(
-            retry.after_loss(&not_found, None, &mut jitter),
-            RetryDecision::GiveUp
-        );
+        for (up, delay_ms, failures) in [(None, 125, 1), (Some(4_999), 250, 2), (Some(5_000), 0, 0)]
+        {
+            assert_eq!(
+                retry.after_loss(&eof, up, &mut j),
+                D::Reconnect { delay_ms, failures }
+            );
+        }
+        let nf = LinkError::HttpStatus { status: 404 };
+        for _ in 0..2 {
+            assert!(matches!(
+                retry.after_loss(&nf, None, &mut j),
+                D::Reconnect { .. }
+            ));
+        }
+        retry.after_loss(&eof, None, &mut j);
+        for _ in 0..2 {
+            assert!(matches!(
+                retry.after_loss(&nf, None, &mut j),
+                D::Reconnect { .. }
+            ));
+        }
+        assert_eq!(retry.after_loss(&nf, None, &mut j), D::GiveUp);
     }
 }

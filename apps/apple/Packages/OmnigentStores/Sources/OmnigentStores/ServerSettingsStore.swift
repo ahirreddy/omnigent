@@ -2,9 +2,7 @@ import Foundation
 public import Observation
 public import OmnigentCoreFFI
 
-/// One server's settings for the Settings window: what the caller may manage, members, default
-/// policies, sharing, the MCP registry, provider connections, import and archived sessions.
-/// Writes are never retried; a failure stays in ``error`` until the next write.
+/// One server's settings for the Settings window.
 @Observable
 public final class ServerSettingsStore {
   /// What the server offers and the caller may manage.
@@ -43,7 +41,6 @@ public final class ServerSettingsStore {
   private let core: ClientCore
   private var archivedCursor: String?
 
-  /// Archived sessions per page.
   static let archivedPageSize: UInt32 = 50
 
   init(core: ClientCore) {
@@ -64,12 +61,13 @@ public final class ServerSettingsStore {
   /// Saves the caller's title instructions; `nil` or blank clears them.
   @discardableResult
   public func saveTitleInstructions(_ instructions: String?) async -> Bool {
-    var saved: SessionTitleInstructionsRecord?
-    let succeeded = await write {
-      saved = try await $0.saveSessionTitleInstructions(instructions: instructions)
-    }
-    if let saved { titleInstructions = .loaded(saved) }
-    return succeeded
+    guard
+      let saved = await write({
+        try await $0.saveSessionTitleInstructions(instructions: instructions)
+      })
+    else { return false }
+    titleInstructions = .loaded(saved)
+    return true
   }
 
   /// Reads the accounts.
@@ -94,18 +92,14 @@ public final class ServerSettingsStore {
   public func addPolicy(_ entry: PolicyRegistryEntry, name: String, values: [String: String])
     async -> Bool
   {
-    let added = await write {
+    await writeAndReload(loadPolicies) {
       _ = try await $0.addDefaultPolicy(entry: entry, name: name, values: values)
     }
-    if added { await loadPolicies() }
-    return added
   }
 
   /// Mints a single-use invite link for a new account.
   public func invite(isAdmin: Bool) async -> MemberInvite? {
-    var invite: MemberInvite?
-    await write { invite = try await $0.inviteMember(isAdmin: isAdmin) }
-    return invite
+    await write { try await $0.inviteMember(isAdmin: isAdmin) }
   }
 
   /// Reads sharing.
@@ -136,60 +130,54 @@ public final class ServerSettingsStore {
 
   /// Removes an account, then reloads the list.
   public func removeMember(_ userID: String) async {
-    if await write({ try await $0.removeServerMember(userId: userID) }) { await loadMembers() }
+    await writeAndReload(loadMembers) { try await $0.removeServerMember(userId: userID) }
   }
 
   /// Resets an account's password.
   public func resetPassword(_ userID: String) async -> String? {
-    var password: String?
-    await write { password = try await $0.resetServerMemberPassword(userId: userID) }
-    return password
+    await write { try await $0.resetServerMemberPassword(userId: userID) }
   }
 
   /// Changes the caller's password.
   @discardableResult
   public func changePassword(current: String, new: String) async -> Bool {
-    await write { try await $0.changePassword(current: current, new: new) }
+    await write { try await $0.changePassword(current: current, new: new) } != nil
   }
 
   /// Turns a default policy on or off.
   public func setPolicyEnabled(_ policyID: String, _ enabled: Bool) async {
-    var updated: DefaultPolicyRecord?
-    await write {
-      updated = try await $0.setDefaultPolicyEnabled(policyId: policyID, enabled: enabled)
-    }
-    guard let updated, let rows = policies.value else { return }
+    guard
+      let updated = await write({
+        try await $0.setDefaultPolicyEnabled(policyId: policyID, enabled: enabled)
+      }), let rows = policies.value
+    else { return }
     policies = .loaded(rows.map { $0.id == policyID ? updated : $0 })
   }
 
   /// Deletes a default policy, then reloads the list.
   public func deletePolicy(_ policyID: String) async {
-    if await write({ try await $0.deleteDefaultPolicy(policyId: policyID) }) {
-      await loadPolicies()
-    }
+    await writeAndReload(loadPolicies) { try await $0.deleteDefaultPolicy(policyId: policyID) }
   }
 
   /// Changes sharing; the server's answer replaces the shown settings.
   public func updateSharing(_ update: SharingUpdateRecord) async {
-    var updated: SharingSettingsRecord?
-    await write { updated = try await $0.updateSharing(update: update) }
-    if let updated { sharing = .loaded(updated) }
+    if let updated = await write({ try await $0.updateSharing(update: update) }) {
+      sharing = .loaded(updated)
+    }
   }
 
   /// Connects an MCP service with a personal token, then reloads the registry.
   @discardableResult
   public func connectMCPService(_ serviceID: String, token: String) async -> Bool {
-    let connected = await write {
+    await writeAndReload(loadMCPServices) {
       try await $0.connectMcpService(serviceId: serviceID, token: token)
     }
-    if connected { await loadMCPServices() }
-    return connected
   }
 
   /// Disconnects the caller's account from an MCP service, then reloads the registry.
   public func disconnectMCPService(_ serviceID: String) async {
-    if await write({ try await $0.disconnectMcpService(serviceId: serviceID) }) {
-      await loadMCPServices()
+    await writeAndReload(loadMCPServices) {
+      try await $0.disconnectMcpService(serviceId: serviceID)
     }
   }
 
@@ -200,7 +188,9 @@ public final class ServerSettingsStore {
 
   /// Removes the caller's account connection to `provider`, then reloads the connections.
   public func disconnectProvider(_ provider: String) async {
-    guard await write({ try await $0.disconnectProvider(provider: provider) }) else { return }
+    guard await write({ try await $0.disconnectProvider(provider: provider) }) != nil else {
+      return
+    }
     await loadConnections(connections.value?.map(\.provider) ?? [provider])
   }
 
@@ -208,12 +198,10 @@ public final class ServerSettingsStore {
   public func importSessions(
     hostID: String, source: String, limit: UInt32, sessionID: String? = nil
   ) async -> ImportResultRecord? {
-    var result: ImportResultRecord?
     await write {
-      result = try await $0.importLocalSessions(
+      try await $0.importLocalSessions(
         hostId: hostID, source: source, limit: limit, sessionId: sessionID)
     }
-    return result
   }
 
   /// Unarchives sessions one at a time; they leave the list.
@@ -231,8 +219,6 @@ public final class ServerSettingsStore {
     }
   }
 
-  /// Runs `operation` on each session, dropping the ones that succeed from ``archived``. The
-  /// first failure is kept in ``error``, with how many failed.
   private func bulk(
     _ sessionIDs: [String], verb: String,
     _ operation: (ClientCore, String) async throws -> Void
@@ -271,21 +257,35 @@ public final class ServerSettingsStore {
   }
 
   @discardableResult
-  private func write(_ operation: (ClientCore) async throws -> Void) async -> Bool {
-    isSaving = true
-    error = nil
-    defer { isSaving = false }
-    do {
-      try await operation(core)
-      return true
-    } catch {
-      self.error = coreError(error)
-      return false
-    }
+  private func write<Value>(_ operation: (ClientCore) async throws -> Value) async -> Value? {
+    await performSaving(on: self, busy: \.isSaving, error: \.error) { try await operation(core) }
   }
-}
 
-extension ServerSettingsStore {
+  @discardableResult
+  private func writeAndReload(
+    _ reload: () async -> Void, _ operation: (ClientCore) async throws -> Void
+  ) async -> Bool {
+    guard await write(operation) != nil else { return false }
+    await reload()
+    return true
+  }
+
+  /// Reads the first page of the current archive filter.
+  public func loadArchived() async { await loadArchived(project: archivedProject) }
+
+  /// Changes the filter and replaces the list with the first server page for this project.
+  public func selectArchiveProject(_ project: ProjectSummary?) async {
+    if project != archivedProject { await loadArchived(project: project) }
+  }
+
+  /// Discovers the options independently from the displayed pages, resetting a vanished selection.
+  public func discoverArchivedProjects() async {
+    guard await archiveProjects.refresh(), let project = archivedProject,
+      archiveProjects.choices.value?.contains(where: { $0.name == project.name }) == false
+    else { return }
+    await selectArchiveProject(nil)
+  }
+
   func loadArchived(project: ProjectSummary?) async {
     archivedProject = project
     archivedRequest = UUID()
@@ -309,22 +309,19 @@ extension ServerSettingsStore {
     readingArchivedPage = true
     defer { if request == archivedRequest { readingArchivedPage = false } }
     do {
-      let page: ArchivedSessionPage
-      if let project = archivedProject {
-        page = try await core.archivedSessionsInProject(
-          project: project,
-          after: cursor, limit: Self.archivedPageSize)
-      } else {
-        page = try await core.archivedSessions(after: cursor, limit: Self.archivedPageSize)
-      }
+      let page =
+        if let project = archivedProject {
+          try await core.archivedSessionsInProject(
+            project: project, after: cursor, limit: Self.archivedPageSize)
+        } else {
+          try await core.archivedSessions(after: cursor, limit: Self.archivedPageSize)
+        }
       guard request == archivedRequest, !Task.isCancelled else { return }
-      let known = Set(loaded.map(\.id))
-      archived = .loaded(loaded + page.sessions.filter { !known.contains($0.id) })
+      archived = .loaded(loaded.appendingUnseen(page.sessions, by: \.id))
       archivedCursor = page.nextCursor
       hasMoreArchived = page.nextCursor != nil
     } catch {
       guard request == archivedRequest, !Task.isCancelled else { return }
-      // A later page failing leaves the sessions already shown, and the cursor to retry from.
       if cursor == nil {
         archived = .failed(coreError(error))
       } else {
@@ -357,7 +354,6 @@ public final class ArchivedProjectsStore {
     revision += 1
   }
 
-  /// Reads pages only while the archive is displayed. Each page contributes distinct names and IDs.
   func refresh() async -> Bool {
     if let completed, completed.duration(to: .now) < .seconds(60) { return true }
     let request = UUID()
@@ -392,24 +388,5 @@ public final class ArchivedProjectsStore {
       if scan == request, !Task.isCancelled { self.error = coreError(error) }
       return false
     }
-  }
-}
-
-extension ServerSettingsStore {
-  /// Reads the first page of the current archive filter.
-  public func loadArchived() async { await loadArchived(project: archivedProject) }
-
-  /// Changes the filter and replaces the list with the first server page for this project.
-  public func selectArchiveProject(_ project: ProjectSummary?) async {
-    guard project != archivedProject else { return }
-    await loadArchived(project: project)
-  }
-
-  /// Discovers the options independently from the displayed pages, resetting a vanished selection.
-  public func discoverArchivedProjects() async {
-    guard await archiveProjects.refresh(), let project = archivedProject,
-      archiveProjects.choices.value?.contains(where: { $0.name == project.name }) == false
-    else { return }
-    await selectArchiveProject(nil)
   }
 }

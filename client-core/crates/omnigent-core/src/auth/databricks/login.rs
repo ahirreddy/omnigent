@@ -296,227 +296,155 @@ mod tests {
     };
     use crate::auth::testing::{FixedEntropy, ScriptedTransport, WORKSPACE_DOMAIN};
 
-    fn workspace() -> String {
+    fn ws() -> String {
         format!("https://test-workspace.cloud.{WORKSPACE_DOMAIN}")
     }
 
     struct Login {
         harness: TokenHarness,
-        manager: LoginManager,
+        mgr: LoginManager,
         entropy: FixedEntropy,
-        transport: ScriptedTransport,
-        configuration: OAuthConfiguration,
+        tx: ScriptedTransport,
+        cfg: OAuthConfiguration,
     }
 
     impl Login {
         fn new() -> Self {
             Self {
                 harness: TokenHarness::new(1_000_000),
-                manager: LoginManager::new(),
+                mgr: LoginManager::new(),
                 entropy: FixedEntropy::counting(),
-                transport: ScriptedTransport::new(),
-                configuration: config(),
+                tx: ScriptedTransport::new(),
+                cfg: config(),
             }
         }
-
-        fn start(&mut self, workspace: &str) -> Result<LoginStart, DatabricksError> {
-            self.manager.start(
-                &mut self.harness.manager,
-                &url(workspace),
-                &self.configuration,
-                &self.entropy,
-            )
+        fn start(&mut self, w: &str) -> Result<LoginStart, DatabricksError> {
+            self.mgr
+                .start(&mut self.harness.manager, &url(w), &self.cfg, &self.entropy)
         }
-
-        fn callback(&self, start: &LoginStart, issuer: Option<&str>) -> BrowserOutcome {
-            let authorize = url(&start.authorization_url);
-            let state = authorize
-                .query_pairs()
-                .find(|(k, _)| k == "state")
-                .unwrap()
-                .1;
-            let mut cb = format!(
-                "{}?state={state}&code=code",
-                self.configuration.redirect_uri()
-            );
-            if let Some(issuer) = issuer {
-                cb.push_str("&iss=");
-                cb.push_str(issuer);
+        fn cb(&self, st: &LoginStart, iss: Option<&str>) -> BrowserOutcome {
+            let u = url(&st.authorization_url);
+            let state = u.query_pairs().find(|(k, _)| k == "state").unwrap().1;
+            let mut raw = format!("{}?state={state}&code=code", self.cfg.redirect_uri());
+            if let Some(i) = iss {
+                raw.push_str("&iss=");
+                raw.push_str(i);
             }
-            BrowserOutcome::Callback(url(&cb))
+            BrowserOutcome::Callback(url(&raw))
         }
-
         fn browser(
             &mut self,
             id: LoginId,
-            outcome: BrowserOutcome,
+            out: BrowserOutcome,
         ) -> Result<PendingExchange, DatabricksError> {
-            self.manager
-                .browser_finished(&mut self.harness.manager, id, outcome)
+            self.mgr
+                .browser_finished(&mut self.harness.manager, id, out)
         }
-
-        fn exchange(
-            &mut self,
-            pending: &PendingExchange,
-        ) -> Result<DatabricksTokens, DatabricksError> {
-            let result = block_on(OAuthClient::new(&self.transport).exchange(
-                &pending.attempt,
-                &pending.authorization,
-                self.harness.now_ms,
-            ));
-            self.finish(pending.id, result)
+        fn exchange(&mut self, p: &PendingExchange) -> Result<DatabricksTokens, DatabricksError> {
+            let client = OAuthClient::new(&self.tx);
+            let res = block_on(client.exchange(&p.attempt, &p.authorization, self.harness.now_ms));
+            self.finish(p.id, res)
         }
-
         fn finish(
             &mut self,
             id: LoginId,
-            result: Result<DatabricksTokens, DatabricksError>,
+            res: Result<DatabricksTokens, DatabricksError>,
         ) -> Result<DatabricksTokens, DatabricksError> {
-            let commit = self
-                .manager
-                .exchange_finished(&mut self.harness.manager, id, result)?;
-            let written = self.harness.perform(&commit.mutation.write);
-            let outcome = self
-                .harness
-                .manager
-                .write_finished(commit.mutation.write.id, written);
-            self.manager
-                .commit_finished(&mut self.harness.manager, commit.id, outcome.result)
+            let c = self
+                .mgr
+                .exchange_finished(&mut self.harness.manager, id, res)?;
+            let w = self.harness.perform(&c.mutation.write);
+            let out = self.harness.manager.write_finished(c.mutation.write.id, w);
+            self.mgr
+                .commit_finished(&mut self.harness.manager, c.id, out.result)
         }
-
-        fn scope(&self, workspace: &str) -> CredentialScope {
-            CredentialScope::new(&url(workspace), &self.configuration).unwrap()
+        fn scope(&self, w: &str) -> CredentialScope {
+            CredentialScope::new(&url(w), &self.cfg).unwrap()
         }
-
-        fn script_success(&self, issuer: &str) {
-            self.transport
-                .json(200, &discovery_body(issuer))
+        fn ok(&self, iss: &str) {
+            self.tx
+                .json(200, &discovery_body(iss))
                 .json(200, TOKEN_BODY);
         }
     }
 
     #[test]
-    fn login_completes_once_and_keeps_workspace_scope_with_discovered_issuer() {
-        let mut login = Login::new();
-        let authority_origin = format!("https://authority-workspace.cloud.{WORKSPACE_DOMAIN}");
-        let authority = format!("{authority_origin}/oidc");
-        login.script_success(&authority);
-        let selected = format!("{}/omnigent?o=123", workspace());
-        let start = login.start(&selected).unwrap();
-        assert!(
-            login.manager.is_in_flight()
-                && !format!("{start:?}").contains(&start.authorization_url)
-        );
-        let callback = login.callback(&start, Some(&authority));
-        let pending = login.browser(start.id, callback.clone()).unwrap();
-        // Duplicate completion is rejected.
+    fn login_completes_once_and_cancellation_preserves_saved_tokens() {
+        use DatabricksError as E;
+
+        let mut l = Login::new();
+        let auth_origin = format!("https://authority-workspace.cloud.{WORKSPACE_DOMAIN}");
+        let auth = format!("{auth_origin}/oidc");
+        l.ok(&auth);
+        let sel = format!("{}/omnigent?o=123", ws());
+        let st = l.start(&sel).unwrap();
+        assert!(l.mgr.is_in_flight() && !format!("{st:?}").contains(&st.authorization_url));
+        let cb = l.cb(&st, Some(&auth));
+        let pending = l.browser(st.id, cb.clone()).unwrap();
+        assert_eq!(l.browser(st.id, cb), Err(E::Cancelled));
+        let signed = l.exchange(&pending).unwrap();
         assert_eq!(
-            login.browser(start.id, callback),
-            Err(DatabricksError::Cancelled)
+            signed.issuer.as_ref().map(OAuthIssuer::as_str),
+            Some(auth.as_str())
         );
-        let signed_in = login.exchange(&pending).unwrap();
-        assert_eq!(
-            signed_in.issuer.as_ref().map(OAuthIssuer::as_str),
-            Some(authority.as_str())
-        );
-        assert_eq!(
-            login.harness.stored(&login.scope(&selected)),
-            Some(signed_in)
-        );
-        assert_eq!(login.harness.stored(&scope(&authority_origin)), None);
-        assert!(!login.manager.is_in_flight());
+        assert_eq!(l.harness.stored(&l.scope(&sel)), Some(signed));
+        assert_eq!(l.harness.stored(&scope(&auth_origin)), None);
+        assert!(!l.mgr.is_in_flight());
+
+        let sc = l.scope(&ws());
+        let orig = tokens("orig", "r", 3_000_000, None);
+        l.harness.save(&sc, &orig).unwrap();
+        let first = l.start(&ws()).unwrap();
+        assert_eq!(l.start(&ws()), Err(E::LoginInProgress));
+        assert_eq!(l.mgr.cancel(&mut l.harness.manager), Some(first.id));
+        assert_eq!(l.harness.stored(&sc), Some(orig));
+        let second = l.start(&ws()).unwrap();
+        let stale = l.cb(&first, None);
+        assert_eq!(l.browser(first.id, stale), Err(E::Cancelled));
+        let cb = l.cb(&second, None);
+        let p2 = l.browser(second.id, cb).unwrap();
+        assert_eq!(l.mgr.cancel(&mut l.harness.manager), Some(second.id));
+        let late = tokens("late", "late", 9_000_000, None);
+        assert_eq!(l.finish(p2.id, Ok(late)), Err(E::Cancelled));
     }
 
     #[test]
-    fn concurrent_and_cancelled_logins_ignore_stale_results_and_keep_saved_tokens() {
-        let mut login = Login::new();
-        let sc = login.scope(&workspace());
-        let original = tokens("orig", "r", 3_000_000, None);
-        login.harness.save(&sc, &original).unwrap();
+    fn invalid_callbacks_issuer_storage_and_newer_commit_guard() {
+        use DatabricksError as E;
 
-        let first = login.start(&workspace()).unwrap();
-        assert_eq!(
-            login.start(&workspace()),
-            Err(DatabricksError::LoginInProgress)
-        );
-        assert_eq!(
-            login.manager.cancel(&mut login.harness.manager),
-            Some(first.id)
-        );
-        assert_eq!(login.harness.stored(&sc), Some(original));
-
-        // Cancel during exchange discards late success.
-        let second = login.start(&workspace()).unwrap();
-        let stale_cb = login.callback(&first, None);
-        assert_eq!(
-            login.browser(first.id, stale_cb),
-            Err(DatabricksError::Cancelled)
-        );
-        let cb = login.callback(&second, None);
-        let pending = login.browser(second.id, cb).unwrap();
-        assert_eq!(
-            login.manager.cancel(&mut login.harness.manager),
-            Some(second.id)
-        );
-        assert_eq!(
-            login.finish(pending.id, Ok(tokens("late", "late", 9_000_000, None))),
-            Err(DatabricksError::Cancelled)
-        );
-    }
-
-    #[test]
-    fn invalid_callbacks_unsupported_issuer_save_failure_and_newer_commit_guard() {
-        let mut login = Login::new();
-        for (outcome, expected) in [
-            (
-                BrowserOutcome::Callback(url(
-                    "https://login.databricks.com/mobile-redirect?code=v&state=wrong",
-                )),
-                DatabricksError::InvalidCallback,
-            ),
-            (
-                BrowserOutcome::Failed,
-                DatabricksError::AuthenticationFailed,
-            ),
-            (
-                BrowserOutcome::Unavailable,
-                DatabricksError::BrowserUnavailable,
-            ),
-            (BrowserOutcome::Cancelled, DatabricksError::Cancelled),
+        let mut l = Login::new();
+        let bad_cb = url("https://login.databricks.com/mobile-redirect?code=v&state=wrong");
+        for (out, err) in [
+            (BrowserOutcome::Callback(bad_cb), E::InvalidCallback),
+            (BrowserOutcome::Failed, E::AuthenticationFailed),
+            (BrowserOutcome::Unavailable, E::BrowserUnavailable),
+            (BrowserOutcome::Cancelled, E::Cancelled),
         ] {
-            let start = login.start(&workspace()).unwrap();
-            assert_eq!(login.browser(start.id, outcome), Err(expected));
+            let st = l.start(&ws()).unwrap();
+            assert_eq!(l.browser(st.id, out), Err(err));
         }
-        let start = login.start(&workspace()).unwrap();
-        let bad_iss = login.callback(&start, Some("https://example.org/oidc"));
-        assert_eq!(
-            login.browser(start.id, bad_iss),
-            Err(DatabricksError::InvalidIssuer)
-        );
-        assert_eq!(login.transport.take(), []);
+        let st = l.start(&ws()).unwrap();
+        let bad_iss = l.cb(&st, Some("https://example.org/oidc"));
+        assert_eq!(l.browser(st.id, bad_iss), Err(E::InvalidIssuer));
+        assert_eq!(l.tx.take(), []);
 
-        // Storage write failure is not reported as success.
-        login.harness.store.fail_set.set(true);
-        login.script_success(&format!("{}/oidc", workspace()));
-        let start = login.start(&workspace()).unwrap();
-        let cb = login.callback(&start, None);
-        let pending = login.browser(start.id, cb).unwrap();
-        assert!(matches!(
-            login.exchange(&pending),
-            Err(DatabricksError::Storage(_))
-        ));
+        l.harness.store.fail_set.set(true);
+        l.ok(&format!("{}/oidc", ws()));
+        let st = l.start(&ws()).unwrap();
+        let cb = l.cb(&st, None);
+        let p = l.browser(st.id, cb).unwrap();
+        assert!(matches!(l.exchange(&p), Err(E::Storage(_))));
 
-        // Clear or newer login rejects an earlier login's commit.
-        login.harness.store.fail_set.set(false);
-        login.script_success(&format!("{}/oidc", workspace()));
-        let sc = login.scope(&workspace());
-        let start = login.start(&workspace()).unwrap();
+        l.harness.store.fail_set.set(false);
+        l.ok(&format!("{}/oidc", ws()));
+        let sc = l.scope(&ws());
+        let st = l.start(&ws()).unwrap();
         let newer = tokens("new", "new-r", 9_000_000, None);
-        let sign_in = login.harness.manager.begin_sign_in(&sc);
-        login.harness.save_signed_in(&sign_in, &newer).unwrap();
-        let cb = login.callback(&start, None);
-        let pending = login.browser(start.id, cb).unwrap();
-        assert_eq!(login.exchange(&pending), Err(DatabricksError::Cancelled));
-        assert_eq!(login.harness.stored(&sc), Some(newer));
+        let sign_in = l.harness.manager.begin_sign_in(&sc);
+        l.harness.save_signed_in(&sign_in, &newer).unwrap();
+        let cb = l.cb(&st, None);
+        let p = l.browser(st.id, cb).unwrap();
+        assert_eq!(l.exchange(&p), Err(E::Cancelled));
+        assert_eq!(l.harness.stored(&sc), Some(newer));
     }
 }

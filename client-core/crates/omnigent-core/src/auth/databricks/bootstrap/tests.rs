@@ -11,21 +11,25 @@ use crate::auth::databricks::token_manager::{LookupMode, is_usable};
 use crate::auth::databricks::web_context::SESSION_COOKIE_NAME;
 use crate::auth::testing::{ScriptedTransport, WORKSPACE_DOMAIN};
 
+type Res<T> = Result<T, DatabricksError>;
+type DbxErr = DatabricksError;
+type Flow = WorkspaceBootstrap;
+type Step = BootstrapStep;
+type Fault = DebugFault;
+
 const NOW: u64 = 1_000_000;
+const CONNECT: ConnectionIntent = ConnectionIntent::Connect;
+const RECOVER: ConnectionIntent = ConnectionIntent::Recover;
 
-fn web_context(raw: &str) -> WebContext {
-    WebContext::new(&url(raw), &config()).unwrap()
-}
-
-fn workspace(path: &str) -> String {
+fn ws(path: &str) -> String {
     format!("https://workspace.{WORKSPACE_DOMAIN}{path}")
 }
 
-fn saved_tokens() -> DatabricksTokens {
+fn saved() -> DatabricksTokens {
     tokens("test-access", "test-refresh", 3_000_000, None)
 }
 
-fn session_cookie(page: &Url, value: &str) -> SessionCookie {
+fn cookie(page: &Url, value: &str) -> SessionCookie {
     SessionCookie {
         name: SESSION_COOKIE_NAME.into(),
         value: value.into(),
@@ -37,457 +41,296 @@ fn session_cookie(page: &Url, value: &str) -> SessionCookie {
     }
 }
 
-#[derive(Debug)]
-struct FakeWebStore {
-    identifier: StoreIdentifier,
-    cookies: Vec<SessionCookie>,
-    events: Vec<String>,
-}
-
-impl FakeWebStore {
-    const fn new(identifier: StoreIdentifier) -> Self {
-        Self {
-            identifier,
-            cookies: Vec::new(),
-            events: Vec::new(),
-        }
-    }
-
-    fn clear(&mut self) {
-        self.events.push("clear".into());
-        self.cookies.clear();
-    }
-
-    fn install(&mut self, cookies: &[SessionCookie]) {
-        for cookie in cookies {
-            self.events.push(format!("write:{}", cookie.value));
-            self.cookies.retain(|existing| !existing.same_slot(cookie));
-            self.cookies.push(cookie.clone());
-        }
-    }
-
-    fn values(&self) -> Vec<String> {
-        self.cookies.iter().map(|c| c.value.clone()).collect()
-    }
-}
-
 struct Env {
+    ctx: WebContext,
+    web_id: StoreIdentifier,
+    cookies: Vec<SessionCookie>,
+    cleared: bool,
     tokens: TokenHarness,
     sign_outs: SignOutTracker,
     transport: ScriptedTransport,
     login_calls: usize,
     session_calls: usize,
-    session_failures: VecDeque<DatabricksError>,
-    session_failure: Option<DatabricksError>,
+    fail_sessions: VecDeque<DbxErr>,
 }
 
 impl Env {
-    fn new() -> Self {
+    fn new(raw: &str) -> Self {
+        let ctx = WebContext::new(&url(raw), &config()).unwrap();
+        let web_id = ctx.store_identifier();
         Self {
+            ctx,
+            web_id,
+            cookies: Vec::new(),
+            cleared: false,
             tokens: TokenHarness::new(NOW),
             sign_outs: SignOutTracker::new(),
             transport: ScriptedTransport::new(),
             login_calls: 0,
             session_calls: 0,
-            session_failures: VecDeque::new(),
-            session_failure: None,
+            fail_sessions: VecDeque::new(),
         }
     }
 
-    fn lookup(
-        &mut self,
-        scope: &CredentialScope,
-        mode: &LookupMode,
-    ) -> Result<Option<DatabricksTokens>, DatabricksError> {
-        let transport = &self.transport;
-        let now = self.tokens.now_ms;
-        self.tokens.complete_with(scope, mode, |ticket| {
-            block_on(OAuthClient::new(transport).refresh(
-                &ticket.scope,
-                &ticket.refresh_token,
-                ticket.issuer.as_ref(),
-                now,
-            ))
+    fn put_saved(&self) {
+        self.tokens.put(self.ctx.scope(), &saved());
+    }
+
+    fn stored(&self) -> Option<DatabricksTokens> {
+        self.tokens.stored(self.ctx.scope())
+    }
+
+    fn fail(&mut self, status: u16) {
+        self.fail_sessions.push_back(DbxErr::Rejected { status });
+    }
+
+    fn values(&self) -> Vec<&str> {
+        self.cookies.iter().map(|ck| ck.value.as_str()).collect()
+    }
+
+    fn lookup(&mut self, sc: &CredentialScope, mode: &LookupMode) -> Res<Option<DatabricksTokens>> {
+        let (tr, now) = (&self.transport, self.tokens.now_ms);
+        self.tokens.complete_with(sc, mode, |tk| {
+            let iss = tk.issuer.as_ref();
+            block_on(OAuthClient::new(tr).refresh(&tk.scope, &tk.refresh_token, iss, now))
         })
     }
 
-    fn sign_out(
-        &mut self,
-        context: &WebContext,
-        web: &mut FakeWebStore,
-    ) -> Result<(), DatabricksError> {
-        match self.sign_outs.begin(context, web.identifier)? {
+    fn sign_out(&mut self) -> Res<()> {
+        match self.sign_outs.begin(&self.ctx, self.web_id)? {
             SignOutStart::AlreadyRunning => Ok(()),
             SignOutStart::Run { scope } => {
-                let cleanup = self.tokens.clear(&scope).map(|()| web.clear());
-                self.sign_outs.finished(web.identifier, cleanup)
+                let done = self.tokens.clear(&scope).map(|()| {
+                    self.cleared = true;
+                    self.cookies.clear();
+                });
+                self.sign_outs.finished(self.web_id, done)
             }
         }
     }
 
-    fn advance(
-        &mut self,
-        flow: &mut WorkspaceBootstrap,
-        web: &mut FakeWebStore,
-        step: BootstrapStep,
-    ) -> Result<BootstrapStep, DatabricksError> {
+    fn advance(&mut self, flow: &mut Flow, step: Step) -> Res<Step> {
         match step {
-            BootstrapStep::FinishPendingSignOut => {
-                let result = self.sign_out(&flow.context.clone(), web);
-                flow.sign_out_finished(&self.sign_outs, result)
+            Step::FinishPendingSignOut => {
+                let res = self.sign_out();
+                flow.sign_out_finished(&self.sign_outs, res)
             }
-            BootstrapStep::LoadTokens { scope } => {
-                let result = self.lookup(&scope, &LookupMode::Cached);
-                flow.tokens_loaded(&self.sign_outs, result)
+            Step::LoadTokens { scope } => {
+                let res = self.lookup(&scope, &LookupMode::Cached);
+                flow.tokens_loaded(&self.sign_outs, res)
             }
-            BootstrapStep::ResetWebStore => {
+            Step::ResetWebStore => {
                 flow.check_active(&self.sign_outs)?;
-                web.clear();
+                self.cleared = true;
+                self.cookies.clear();
                 flow.web_store_reset(&self.sign_outs, Ok(()))
             }
-            BootstrapStep::SignIn {
-                workspace_url,
-                configuration,
+            Step::SignIn {
+                workspace_url: ws_url,
+                configuration: cfg,
             } => {
                 self.login_calls += 1;
-                assert!(
-                    web.cookies.is_empty(),
-                    "old account data cleared before login"
+                assert_eq!(self.cookies, [], "old account data cleared before login");
+                let tok = saved();
+                let scope = CredentialScope::new(&ws_url, &cfg).unwrap();
+                flow.signed_in(
+                    &self.sign_outs,
+                    self.tokens.save(&scope, &tok).map(|()| tok),
+                )
+            }
+            Step::CreateSession { context, tokens } => {
+                self.session_calls += 1;
+                assert!(tokens.is_valid());
+                let res = self.fail_sessions.pop_front().map_or_else(
+                    || {
+                        let ck = cookie(context.page_url(), "synthetic-session");
+                        Ok(WorkspaceSession::for_context(&context, vec![ck]))
+                    },
+                    Err,
                 );
-                let signed_in = saved_tokens();
-                let scope = CredentialScope::new(&workspace_url, &configuration).unwrap();
-                let result = self.tokens.save(&scope, &signed_in).map(|()| signed_in);
-                flow.signed_in(&self.sign_outs, result)
+                flow.session_created(&self.sign_outs, res)
             }
-            BootstrapStep::CreateSession { context, tokens } => {
-                let result = self.create_session(&context, &tokens);
-                flow.session_created(&self.sign_outs, result)
+            Step::RefreshRejected { scope, tokens } => {
+                let res = self.lookup(&scope, &LookupMode::Rejected(tokens));
+                flow.refreshed(&self.sign_outs, res)
             }
-            BootstrapStep::RefreshRejected { scope, tokens } => {
-                let result = self.lookup(&scope, &LookupMode::Rejected(tokens));
-                flow.refreshed(&self.sign_outs, result)
+            Step::CheckCredential { scope, tokens } => {
+                let cur = self.tokens.is_current(&scope, &tokens);
+                flow.credential_checked(&self.sign_outs, cur)
             }
-            BootstrapStep::CheckCredential { scope, tokens } => {
-                let current = self.tokens.is_current(&scope, &tokens);
-                flow.credential_checked(&self.sign_outs, current)
+            Step::InstallCookies { cookies, tokens } => {
+                let cur = self.tokens.is_current(flow.context.scope(), &tokens);
+                flow.install_allowed(&self.sign_outs, cur)?;
+                for ck in &cookies {
+                    self.cookies.retain(|old| !old.same_slot(ck));
+                    self.cookies.push(ck.clone());
+                }
+                flow.cookies_installed(&self.sign_outs, Ok(self.cookies.clone()), NOW)
             }
-            BootstrapStep::InstallCookies { cookies, tokens } => {
-                let current = self.tokens.is_current(flow.context.scope(), &tokens);
-                flow.install_allowed(&self.sign_outs, current)?;
-                web.install(&cookies);
-                flow.cookies_installed(&self.sign_outs, Ok(web.cookies.clone()), NOW)
-            }
-            BootstrapStep::Ready(session) => Ok(BootstrapStep::Ready(session)),
+            Step::Ready(session) => Ok(Step::Ready(session)),
         }
     }
 
-    fn create_session(
-        &mut self,
-        context: &WebContext,
-        tokens: &DatabricksTokens,
-    ) -> Result<WorkspaceSession, DatabricksError> {
-        self.session_calls += 1;
-        assert!(tokens.is_valid());
-        if let Some(failure) = self
-            .session_failures
-            .pop_front()
-            .or_else(|| self.session_failure.clone())
-        {
-            return Err(failure);
-        }
-        Ok(WorkspaceSession::for_context(
-            context,
-            vec![session_cookie(context.page_url(), "synthetic-session")],
-        ))
+    fn run(&mut self, intent: ConnectionIntent, page: Option<&Url>) -> Res<WorkspaceSession> {
+        let (mut flow, step) = Flow::start(&self.ctx, self.web_id, intent, page, &self.sign_outs)?;
+        self.resume(&mut flow, step)
     }
 
-    fn prepare(
-        &mut self,
-        context: &WebContext,
-        web: &mut FakeWebStore,
-        intent: ConnectionIntent,
-        page: Option<&Url>,
-    ) -> Result<WorkspaceSession, DatabricksError> {
-        let (mut flow, step) =
-            WorkspaceBootstrap::start(context, web.identifier, intent, page, &self.sign_outs)?;
-        self.resume(&mut flow, web, step)
-    }
-
-    fn until_session(
-        &mut self,
-        context: &WebContext,
-        web: &mut FakeWebStore,
-    ) -> (WorkspaceBootstrap, BootstrapStep) {
-        let (mut flow, mut step) = WorkspaceBootstrap::start(
-            context,
-            web.identifier,
-            ConnectionIntent::Connect,
-            None,
-            &self.sign_outs,
-        )
-        .unwrap();
-        while !matches!(step, BootstrapStep::CreateSession { .. }) {
-            step = self.advance(&mut flow, web, step).unwrap();
+    fn until_session(&mut self) -> (Flow, Step) {
+        let (mut flow, mut step) =
+            Flow::start(&self.ctx, self.web_id, CONNECT, None, &self.sign_outs).unwrap();
+        while !matches!(step, Step::CreateSession { .. }) {
+            step = self.advance(&mut flow, step).unwrap();
         }
         (flow, step)
     }
 
-    fn resume(
-        &mut self,
-        flow: &mut WorkspaceBootstrap,
-        web: &mut FakeWebStore,
-        mut step: BootstrapStep,
-    ) -> Result<WorkspaceSession, DatabricksError> {
+    fn resume(&mut self, flow: &mut Flow, mut step: Step) -> Res<WorkspaceSession> {
         loop {
-            step = match self.advance(flow, web, step)? {
-                BootstrapStep::Ready(session) => return Ok(session),
-                next => next,
-            };
+            match self.advance(flow, step)? {
+                Step::Ready(session) => return Ok(session),
+                next => step = next,
+            }
         }
     }
 
-    fn inject(
-        &mut self,
-        fault: DebugFault,
-        context: &WebContext,
-        web: &mut FakeWebStore,
-    ) -> Result<bool, DatabricksError> {
-        if let DebugFaultPlan::Credentials(fault) = fault.plan(context, web.identifier)? {
-            let Some(saved) = self.tokens.stored(context.scope()) else {
+    fn inject(&mut self, fault: Fault) -> Res<bool> {
+        if let DebugFaultPlan::Credentials(cred) = fault.plan(&self.ctx, self.web_id)? {
+            let Some(cur) = self.stored() else {
                 return Ok(false);
             };
             self.tokens
-                .save(context.scope(), &fault.apply(&saved, self.tokens.now_ms))?;
+                .save(self.ctx.scope(), &cred.apply(&cur, self.tokens.now_ms))?;
         } else {
-            web.cookies.retain(|c| c.name != SESSION_COOKIE_NAME);
+            self.cookies.retain(|ck| ck.name != SESSION_COOKIE_NAME);
         }
         Ok(true)
     }
 }
 
 #[test]
-fn cached_grant_skips_login_and_interactive_login_isolates_store() {
-    let context = web_context(&workspace("/omnigent?o=123"));
-    let mut env = Env::new();
-    env.tokens.put(context.scope(), &saved_tokens());
-    let mut web = FakeWebStore::new(context.store_identifier());
-    web.cookies = vec![session_cookie(context.page_url(), "old")];
-    let session = env
-        .prepare(&context, &mut web, ConnectionIntent::Connect, None)
-        .unwrap();
-    assert_eq!((env.login_calls, env.session_calls), (0, 1));
-    assert_eq!(&session.page_url, context.page_url());
-    assert_eq!(web.values(), vec!["synthetic-session".to_owned()]);
-    assert!(!web.events.contains(&"clear".to_owned()));
-
-    // Interactive login resets only the selected store, even when session creation fails first.
-    let mut env = Env::new();
-    env.session_failure = Some(DatabricksError::Rejected { status: 500 });
-    let mut web = FakeWebStore::new(context.store_identifier());
-    web.cookies = vec![session_cookie(context.page_url(), "old-account")];
-    let other_ctx = web_context(&workspace("/omnigent?o=456"));
-    let mut other = FakeWebStore::new(other_ctx.store_identifier());
-    other.cookies = vec![session_cookie(other_ctx.page_url(), "other")];
+fn connect_store_isolation_and_fail_closed_guards() {
+    let url_123 = ws("/omnigent?o=123");
+    let mut env = Env::new(&url_123);
+    env.put_saved();
+    env.cookies = vec![cookie(env.ctx.page_url(), "old")];
+    let sess = env.run(CONNECT, None).unwrap();
+    assert!(env.login_calls == 0 && env.session_calls == 1 && !env.cleared);
+    assert!(sess.page_url == *env.ctx.page_url() && env.values() == ["synthetic-session"]);
+    let mut env = Env::new(&url_123);
+    env.fail(500);
+    env.cookies = vec![cookie(env.ctx.page_url(), "old-account")];
+    let mut other = Env::new(&ws("/omnigent?o=456"));
+    other.cookies = vec![cookie(other.ctx.page_url(), "other")];
     assert_eq!(
-        env.prepare(&context, &mut web, ConnectionIntent::Connect, None),
-        Err(DatabricksError::Rejected { status: 500 })
+        env.run(CONNECT, None),
+        Err(DbxErr::Rejected { status: 500 })
     );
-    assert!(web.cookies.is_empty() && other.values() == ["other"]);
-    env.session_failure = None;
-    env.prepare(&context, &mut web, ConnectionIntent::Connect, None)
-        .unwrap();
+    assert!(env.cookies.is_empty() && other.values() == ["other"]);
+    env.run(CONNECT, None).unwrap();
     assert_eq!(env.login_calls, 1);
-}
-
-#[test]
-fn storage_wrong_store_cancel_cleared_grant_and_missing_cookie_fail_closed() {
-    let context = web_context(&workspace("/omnigent?o=123"));
-    let other = web_context(&workspace("/omnigent?o=456"));
-    let mut env = Env::new();
-    let mut web = FakeWebStore::new(context.store_identifier());
-
-    // Storage error and wrong store never fall back to interactive login.
+    let mut env = Env::new(&url_123);
     env.tokens.store.fail_get.set(true);
-    assert!(matches!(
-        env.prepare(&context, &mut web, ConnectionIntent::Connect, None),
-        Err(DatabricksError::Storage(_))
-    ));
+    assert!(matches!(env.run(CONNECT, None), Err(DbxErr::Storage(_))));
     env.tokens.store.fail_get.set(false);
-    let mut wrong = FakeWebStore::new(other.store_identifier());
-    assert_eq!(
-        env.prepare(&context, &mut wrong, ConnectionIntent::Connect, None),
-        Err(DatabricksError::WorkspaceChanged)
-    );
-    assert_eq!((env.login_calls, env.session_calls), (0, 0));
-
-    // Cancel or cleared grant mid-session discards late results and refuses cookie install.
-    env.tokens.put(context.scope(), &saved_tokens());
-    let (mut flow, step) = env.until_session(&context, &mut web);
+    let saved_id = env.web_id;
+    env.web_id = other.ctx.store_identifier();
+    assert_eq!(env.run(CONNECT, None), Err(DbxErr::WorkspaceChanged));
+    assert!(env.login_calls == 0 && env.session_calls == 0);
+    env.web_id = saved_id;
+    env.put_saved();
+    let (mut flow, step) = env.until_session();
     flow.cancel();
-    assert_eq!(
-        env.resume(&mut flow, &mut web, step),
-        Err(DatabricksError::Cancelled)
-    );
-
-    let (mut flow, step) = env.until_session(&context, &mut web);
+    assert_eq!(env.resume(&mut flow, step), Err(DbxErr::Cancelled));
+    let (mut flow, step) = env.until_session();
     env.tokens.store.items.borrow_mut().clear();
-    assert_eq!(
-        env.resume(&mut flow, &mut web, step),
-        Err(DatabricksError::CredentialsChanged)
-    );
-
-    // Missing cookie after host installation fails closed.
-    env.tokens.put(context.scope(), &saved_tokens());
-    let (mut flow, mut step) = env.until_session(&context, &mut web);
-    step = env.advance(&mut flow, &mut web, step).unwrap();
-    step = env.advance(&mut flow, &mut web, step).unwrap();
-    assert!(matches!(step, BootstrapStep::InstallCookies { .. }));
-    assert_eq!(
-        flow.cookies_installed(&env.sign_outs, Ok(Vec::new()), NOW),
-        Err(DatabricksError::MissingCookie)
-    );
+    assert_eq!(env.resume(&mut flow, step), Err(DbxErr::CredentialsChanged));
+    env.put_saved();
+    let (mut flow, mut step) = env.until_session();
+    step = env.advance(&mut flow, step).unwrap();
+    step = env.advance(&mut flow, step).unwrap();
+    assert!(matches!(step, Step::InstallCookies { .. }));
+    let missing = flow.cookies_installed(&env.sign_outs, Ok(Vec::new()), NOW);
+    assert_eq!(missing, Err(DbxErr::MissingCookie));
 }
 
 #[test]
-fn recover_preserves_page_refreshes_401_once_and_bounds_repeated_401() {
-    let context = web_context(&format!(
+fn recover_401_bounds_and_debug_faults() {
+    let mut env = Env::new(&format!(
         "https://workspace.cloud.{WORKSPACE_DOMAIN}/omnigent"
     ));
-    let mut env = Env::new();
-    let mut web = FakeWebStore::new(context.store_identifier());
     assert_eq!(
-        env.prepare(&context, &mut web, ConnectionIntent::Recover, None),
-        Err(DatabricksError::ReauthenticationRequired)
+        env.run(RECOVER, None),
+        Err(DbxErr::ReauthenticationRequired)
     );
-
-    let page = url(&workspace("/omnigent/c/abc?o=123#message"));
-    env.tokens.put(context.scope(), &saved_tokens());
-    let recovered = env
-        .prepare(&context, &mut web, ConnectionIntent::Recover, Some(&page))
-        .unwrap();
-    assert_eq!(recovered.page_url, page);
-
-    // Single 401 refreshes once and retries; persistent 401 stops after 1 refresh and keeps grant.
-    let selected = web_context(&format!(
-        "https://test-workspace.cloud.{WORKSPACE_DOMAIN}/omnigent?o=123"
-    ));
-    let mut env = Env::new();
-    env.tokens.put(selected.scope(), &saved_tokens());
+    let page = url(&ws("/omnigent/c/abc?o=123#message"));
+    env.put_saved();
+    assert_eq!(env.run(RECOVER, Some(&page)).unwrap().page_url, page);
+    let sel = format!("https://test-workspace.cloud.{WORKSPACE_DOMAIN}/omnigent?o=123");
+    let mut env = Env::new(&sel);
+    assert_eq!(env.inject(Fault::AccessToken), Ok(false));
+    env.put_saved();
     env.transport.json(200, TOKEN_BODY);
-    env.session_failures
-        .push_back(DatabricksError::Rejected { status: 401 });
-    let mut web = FakeWebStore::new(selected.store_identifier());
-    env.prepare(&selected, &mut web, ConnectionIntent::Recover, None)
-        .unwrap();
-    assert_eq!(
-        (
-            env.session_calls,
-            env.login_calls,
-            env.transport.take().len()
-        ),
-        (2, 0, 1)
-    );
-
+    env.fail(401);
+    env.run(RECOVER, None).unwrap();
+    assert!(env.session_calls == 2 && env.login_calls == 0 && env.transport.take().len() == 1);
     env.transport.json(200, TOKEN_BODY);
-    env.session_failure = Some(DatabricksError::Rejected { status: 401 });
+    env.fail(401);
+    env.fail(401);
     assert_eq!(
-        env.prepare(&selected, &mut web, ConnectionIntent::Recover, None),
-        Err(DatabricksError::Rejected { status: 401 })
+        env.run(RECOVER, None),
+        Err(DbxErr::Rejected { status: 401 })
     );
-    assert_eq!(env.transport.take().len(), 1);
-    assert!(env.tokens.stored(selected.scope()).is_some());
-}
-
-#[test]
-fn debug_faults_isolate_target_field_and_drive_recovery_or_reauth() {
-    let context = web_context(&format!(
-        "https://test-workspace.cloud.{WORKSPACE_DOMAIN}/omnigent?o=123"
-    ));
-    let mut env = Env::new();
-    let mut web = FakeWebStore::new(context.store_identifier());
-    assert_eq!(
-        env.inject(DebugFault::AccessToken, &context, &mut web),
-        Ok(false)
-    );
-
-    env.tokens.put(context.scope(), &saved_tokens());
-    assert_eq!(
-        env.inject(DebugFault::RejectedAccessToken, &context, &mut web),
-        Ok(true)
-    );
-    assert!(is_usable(&env.tokens.stored(context.scope()).unwrap(), NOW));
-
-    // Access token fault recovers silently via refresh.
-    env.tokens.put(context.scope(), &saved_tokens());
+    assert!(env.transport.take().len() == 1 && env.stored().is_some());
+    env.put_saved();
+    assert_eq!(env.inject(Fault::RejectedAccessToken), Ok(true));
+    assert!(is_usable(&env.stored().unwrap(), NOW));
+    env.put_saved();
     env.transport.json(200, TOKEN_BODY);
-    assert_eq!(
-        env.inject(DebugFault::AccessToken, &context, &mut web),
-        Ok(true)
-    );
-    env.prepare(&context, &mut web, ConnectionIntent::Recover, None)
-        .unwrap();
+    assert_eq!(env.inject(Fault::AccessToken), Ok(true));
+    env.run(RECOVER, None).unwrap();
     assert_eq!(env.login_calls, 0);
-
-    // Refresh token fault with invalid_grant clears grant and requires reauth.
     env.transport.json(400, r#"{"error":"invalid_grant"}"#);
+    assert_eq!(env.inject(Fault::RefreshToken), Ok(true));
     assert_eq!(
-        env.inject(DebugFault::RefreshToken, &context, &mut web),
-        Ok(true)
+        env.run(RECOVER, None),
+        Err(DbxErr::ReauthenticationRequired)
     );
-    assert_eq!(
-        env.prepare(&context, &mut web, ConnectionIntent::Recover, None),
-        Err(DatabricksError::ReauthenticationRequired)
-    );
-    assert_eq!(env.tokens.stored(context.scope()), None);
-
-    // Session cookie fault strips only the session cookie.
-    web.cookies = vec![session_cookie(context.page_url(), "live")];
-    let mut theme = session_cookie(context.page_url(), "dark");
+    assert_eq!(env.stored(), None);
+    let page = env.ctx.page_url();
+    let mut theme = cookie(page, "dark");
     theme.name = "omnigent-theme".into();
-    web.cookies.push(theme);
-    assert_eq!(
-        env.inject(DebugFault::SessionCookie, &context, &mut web),
-        Ok(true)
-    );
-    assert_eq!(web.values(), vec!["dark".to_owned()]);
+    env.cookies = vec![cookie(page, "live"), theme];
+    assert!(env.inject(Fault::SessionCookie) == Ok(true) && env.values() == ["dark"]);
 }
 
 #[test]
-fn sign_out_isolates_context_retries_failed_delete_and_blocks_late_bootstrap() {
-    let context = web_context(&workspace("/omnigent?o=123"));
-    let other = web_context(&workspace("/omnigent?o=456"));
-    let mut env = Env::new();
-    env.tokens.put(context.scope(), &saved_tokens());
+fn sign_out_isolation_retry_and_recovery_policy() {
+    let mut env = Env::new(&ws("/omnigent?o=123"));
+    let other = WebContext::new(&url(&ws("/omnigent?o=456")), &config()).unwrap();
+    env.put_saved();
     env.tokens
         .put(other.scope(), &tokens("other", "r", 3_000_000, None));
-    let mut web = FakeWebStore::new(context.store_identifier());
-    assert!(matches!(
-        env.sign_outs.begin(&context, other.store_identifier()),
-        Err(DatabricksError::WorkspaceChanged)
-    ));
-
-    // Pending sign-out rejects late cookie bootstrap; failed delete persists marker across restart.
-    let (mut flow, step) = env.until_session(&context, &mut web);
+    assert_eq!(
+        env.sign_outs.begin(&env.ctx, other.store_identifier()),
+        Err(DbxErr::WorkspaceChanged)
+    );
+    let (mut flow, step) = env.until_session();
     env.tokens.store.fail_delete.set(true);
     assert!(matches!(
-        env.sign_out(&context, &mut web),
-        Err(DatabricksError::SignOutIncomplete { .. })
+        env.sign_out(),
+        Err(DbxErr::SignOutIncomplete { .. })
     ));
-    assert_eq!(
-        env.resume(&mut flow, &mut web, step),
-        Err(DatabricksError::CredentialsChanged)
-    );
-
+    assert_eq!(env.resume(&mut flow, step), Err(DbxErr::CredentialsChanged));
     env.tokens.store.fail_delete.set(false);
     let markers = env.sign_outs.pending_markers();
     env.tokens = env.tokens.with_new_manager();
     env.sign_outs = SignOutTracker::restore(markers);
     assert_eq!(
-        env.prepare(&context, &mut web, ConnectionIntent::Recover, None),
-        Err(DatabricksError::ReauthenticationRequired)
+        env.run(RECOVER, None),
+        Err(DbxErr::ReauthenticationRequired)
     );
-    assert!(!env.sign_outs.is_pending(web.identifier));
-    assert_eq!(env.tokens.stored(context.scope()), None);
+    assert!(!env.sign_outs.is_pending(env.web_id) && env.stored().is_none());
     assert_eq!(
         env.tokens
             .stored(other.scope())
@@ -496,39 +339,22 @@ fn sign_out_isolates_context_retries_failed_delete_and_blocks_late_bootstrap() {
             .expose(),
         "other"
     );
-    assert!(stops_auto_opening(context.page_url().as_str(), &context));
-    assert!(!stops_auto_opening(other.page_url().as_str(), &context));
-
-    // Completed sign-out generation rejects late bootstrap even if credentials reappear.
-    let original = saved_tokens();
-    env.tokens.put(context.scope(), &original);
-    let (mut flow, step) = env.until_session(&context, &mut web);
-    env.sign_out(&context, &mut web).unwrap();
-    env.tokens.put(context.scope(), &original);
-    assert_eq!(
-        env.resume(&mut flow, &mut web, step),
-        Err(DatabricksError::CredentialsChanged)
-    );
-}
-
-#[test]
-fn recovery_policy_cooldown_and_workspace_http_status_actions() {
+    assert!(stops_auto_opening(env.ctx.page_url().as_str(), &env.ctx));
+    assert!(!stops_auto_opening(other.page_url().as_str(), &env.ctx));
+    env.put_saved();
+    let (mut flow, step) = env.until_session();
+    env.sign_out().unwrap();
+    env.put_saved();
+    assert_eq!(env.resume(&mut flow, step), Err(DbxErr::CredentialsChanged));
     let mut policy = RecoveryPolicy::new();
-    assert!(policy.begin(NOW));
-    assert!(!policy.begin(NOW + 120_000));
+    assert!(policy.begin(NOW) && !policy.begin(NOW + 120_000));
     policy.mark_ready();
-    assert!(!policy.begin(NOW + 59_000));
-    assert!(policy.begin(NOW + 60_000));
-
+    assert!(!policy.begin(NOW + 59_000) && policy.begin(NOW + 60_000));
+    let rej = WorkspaceStatusAction::Fail(DbxErr::Rejected { status: 403 });
     assert_eq!(
         workspace_http_status_action(401),
         Some(WorkspaceStatusAction::Recover)
     );
-    assert_eq!(
-        workspace_http_status_action(403),
-        Some(WorkspaceStatusAction::Fail(DatabricksError::Rejected {
-            status: 403
-        }))
-    );
-    assert_eq!(workspace_http_status_action(500), None);
+    assert_eq!(workspace_http_status_action(403), Some(rej));
+    assert!(workspace_http_status_action(500).is_none());
 }

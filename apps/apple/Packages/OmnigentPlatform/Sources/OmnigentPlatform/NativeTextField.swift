@@ -104,6 +104,14 @@ public final class NativeTextField: NativeLayoutView {
     applyVerbatim()
     applyContentType()
     textField.identify(id, label: label ?? placeholder)
+    attachmentDidChange = { [weak self] attached in
+      guard !attached, let self, self.clearOnDetach else { return }
+      #if os(macOS)
+        self.textField.stringValue = ""
+      #else
+        self.textField.text = ""
+      #endif
+    }
   }
 
   /// Placeholder prompt displayed when the field is empty.
@@ -175,11 +183,7 @@ public final class NativeTextField: NativeLayoutView {
 
   /// Moves keyboard focus into the underlying text field.
   public func focus() {
-    #if os(macOS)
-      unsafe window?.makeFirstResponder(textField)
-    #else
-      textField.becomeFirstResponder()
-    #endif
+    textField.focusKeyboard()
   }
 
   /// Unmarks any active composition and replaces the field value and optional selection range.
@@ -213,18 +217,6 @@ public final class NativeTextField: NativeLayoutView {
   public override func arrange(in rect: CGRect) {
     textField.place(in: rect)
   }
-
-  #if os(macOS)
-    public override func viewDidMoveToWindow() {
-      super.viewDidMoveToWindow()
-      if unsafe window == nil && clearOnDetach { textField.stringValue = "" }
-    }
-  #else
-    public override func didMoveToWindow() {
-      super.didMoveToWindow()
-      if window == nil && clearOnDetach { textField.text = "" }
-    }
-  #endif
 
   private func applyVerbatim() {
     #if os(macOS)
@@ -427,7 +419,7 @@ public final class NativeTextField: NativeLayoutView {
 
 // MARK: - NativeSearchField
 
-/// Cross-platform search field with IME composition guards, submit/escape hooks, and arrow navigation.
+/// Cross-platform search field with IME composition guards, submit/escape hooks.
 @MainActor
 public final class NativeSearchField: NativeLayoutView {
   #if os(macOS)
@@ -545,11 +537,7 @@ public final class NativeSearchField: NativeLayoutView {
 
   /// Moves keyboard focus into the underlying search field.
   public func focus() {
-    #if os(macOS)
-      unsafe window?.makeFirstResponder(searchField)
-    #else
-      searchField.becomeFirstResponder()
-    #endif
+    searchField.focusKeyboard()
   }
 
   public override func preferredSize(in limit: ControlSizeLimit) -> CGSize {

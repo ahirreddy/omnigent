@@ -30,63 +30,106 @@ public struct OmnigentSettingsView {
 
   /// Built-in and app-supplied Settings tabs in display order.
   public var tabs: [SettingsTabItem] {
-    let leading = [
-      SettingsTabItem(SettingsTabID.general, systemImage: "gearshape") { context in
-        GeneralSettingsTab(
-          preferences: desktop.preferences, managed: desktop.managedPreferences,
-          recentServers: recentServers, browserSettings: browserSettings,
-          floatingPanel: desktop.floatingPanelShortcut
-        ).makeView(in: context)
-      },
-      SettingsTabItem(SettingsTabID.notifications, systemImage: "bell.badge") { context in
+    [
+      SettingsTabItem(SettingsTabID.general, systemImage: "gearshape") { generalForm(in: $0) },
+      SettingsTabItem(SettingsTabID.notifications, systemImage: "bell.badge") {
         NotificationSettingsTab(
           preferences: desktop.preferences, notifications: desktop.notifications
-        ).makeView(in: context)
+        ).makeView(in: $0)
       },
-    ]
-    let trailing = [
-      SettingsTabItem(SettingsTabID.localServer, systemImage: "server.rack") { context in
+    ] + extraTabs + [
+      SettingsTabItem(SettingsTabID.localServer, systemImage: "server.rack") {
         LocalServerSettingsTab(
           manager: desktop.localServer, preferences: desktop.localServerPreferences,
           showLogs: desktop.showServerLogs
-        ).makeView(in: context)
+        ).makeView(in: $0)
       },
-      SettingsTabItem(SettingsTabID.advanced, systemImage: "gearshape.2") { context in
-        AdvancedSettingsTab(managed: desktop.managedPreferences).makeView(in: context)
-      },
+      SettingsTabItem(SettingsTabID.advanced, systemImage: "gearshape.2") { advancedForm(in: $0) },
     ]
-    return leading + extraTabs + trailing
   }
-}
 
-struct GeneralSettingsTab {
-  let preferences: DesktopPreferences
-  let managed: ManagedPreferences
-  let recentServers: [URL]
-  var browserSettings: @MainActor () -> [DesktopSettingsSection] = { [] }
-  var floatingPanel: FloatingPanelShortcut?
-
-  func makeView(in context: NativeViewContext = .init()) -> MacGeneralSettingsForm {
-    let servers = Result { () throws(ManagedPreferencesError) in try managed.servers().servers }
-    let selection = NativeValue(
-      get: { preferences.defaultServerURL },
-      set: { preferences.defaultServerURL = $0 })
-    let row: DefaultServerSetting
-    switch servers {
-    case .success(let values):
-      row = DefaultServerSetting(
-        selection: selection, managed: values, recents: recentServers, error: nil)
-    case .failure(let error):
-      row = DefaultServerSetting(
-        selection: selection, managed: [], recents: recentServers, error: error)
+  private func generalForm(in context: NativeViewContext) -> MacGeneralSettingsForm {
+    var managedServers: [ManagedServer] = []
+    var managedError: ManagedPreferencesError?
+    do { managedServers = try desktop.managedPreferences.servers().servers } catch {
+      managedError = error
     }
+    let preferences = desktop.preferences
+    let row = DefaultServerRow.content(
+      selection: NativeValue(
+        get: { preferences.defaultServerURL }, set: { preferences.defaultServerURL = $0 }),
+      managed: managedServers, recents: recentServers, error: managedError)
+    let shortcut = desktop.floatingPanelShortcut
     return MacGeneralSettingsForm(in: context, retainsControls: true) { _ in
-      var sections = [DesktopSettingsSection("Servers", rows: [row.formContent])]
-      if let floatingPanel, floatingPanel.isAvailable {
-        sections.append(FloatingPanelShortcutSection(shortcut: floatingPanel).section)
+      var sections = [DesktopSettingsSection("Servers", rows: [row])]
+      if shortcut.isAvailable {
+        sections.append(
+          DesktopSettingsSection("Desktop app", rows: [FloatingShortcutControls.content(shortcut)]))
       }
       return sections + browserSettings()
     }
+  }
+
+  private func advancedForm(in context: NativeViewContext) -> MacGeneralSettingsForm {
+    let managed = desktop.managedPreferences
+    let snapshot = Result { () throws(ManagedPreferencesError) in try managed.servers() }
+    let internalFeatures: String
+    do { internalFeatures = try managed.internalFeaturesEnabled() ? "On" : "Off" } catch {
+      internalFeatures = "Off (\(error.localizedSummary))"
+    }
+    let domainsFootnote =
+      switch managed.domains.count {
+      case 0: "No managed preference domain is read."
+      case 1: "Read from the \(managed.domains[0]) preference domain."
+      default:
+        "Read from the \(managed.domains.formatted(.list(type: .and))) preference domains."
+      }
+    return MacGeneralSettingsForm(in: context) { context in
+      let locale = context.locale
+      var rows: [NativeSettingsContent] = []
+      @MainActor func add(_ title: String, value: String? = nil, error: Bool = false) {
+        rows.append(SettingsValueRow.content(title, value: value, error: error))
+      }
+      switch snapshot {
+      case .success(let snapshot) where snapshot.servers.isEmpty:
+        add(String(localized: "No organization servers are configured.", locale: locale))
+      case .success(let snapshot):
+        for server in snapshot.servers { add(server.displayName, value: server.url.absoluteString) }
+        if let domain = snapshot.serversDomain {
+          add(
+            String(localized: "Source", locale: locale),
+            value: snapshot.serversAreForced ? "\(domain) (profile)" : domain)
+        }
+      case .failure(let error):
+        add(String(localized: "Ignored: \(error.localizedSummary)", locale: locale), error: true)
+      }
+      add(String(localized: "Internal features", locale: locale), value: internalFeatures)
+      let reset = LocalSettingsActions.content([
+        .init("Reset Window Position") {
+          NSWindow.removeFrame(usingName: ServerWindowMetrics.frameAutosaveName)
+        }
+      ])
+      return [
+        DesktopSettingsSection(
+          "Managed by your organization", footer: "\(domainsFootnote)", rows: rows),
+        DesktopSettingsSection("Troubleshooting", rows: [reset]),
+      ]
+    }
+  }
+}
+
+extension URL {
+  nonisolated var displayHost: String { host(percentEncoded: false) ?? absoluteString }
+}
+
+extension NativeSettingsContent {
+  static func row<Content: NativeView>(
+    reuseID: String? = nil, make: @escaping @MainActor @Sendable () -> Content,
+    update: @escaping @MainActor @Sendable (Content, NativeViewContext) -> Void
+  ) -> Self {
+    Self(
+      reuseID: reuseID, makeView: make, update: update,
+      height: { view, width in view.contentSizeThatFits(width: width).height })
   }
 }
 
@@ -137,11 +180,7 @@ public struct SettingsTabItem: Identifiable {
     self.systemImage = systemImage
     self.isWide = isWide
     make = content
-    refresh =
-      update ?? { view, context in
-        (view as? MacGeneralSettingsForm)?.update(in: context)
-        (view as? NotificationSettingsForm.Form)?.update(in: context)
-      }
+    refresh = update ?? { view, context in (view as? MacGeneralSettingsForm)?.update(in: context) }
   }
 
   /// Stable identifier equal to ``title``.
@@ -180,8 +219,8 @@ public final class SettingsTabWindow: NativeLayoutView {
     selector.show(tabs.map(\.title), selected: 0)
     for (index, tab) in tabs.enumerated() {
       selector.setImage(
-        NSImage(systemSymbolName: tab.systemImage, accessibilityDescription: nil), forSegment: index
-      )
+        NSImage(systemSymbolName: tab.systemImage, accessibilityDescription: nil),
+        forSegment: index)
     }
     selector.onSelect = { [weak self] index in
       guard let self, self.tabs.indices.contains(index) else { return }
@@ -260,146 +299,141 @@ public struct DesktopSettingsSection {
   }
 }
 
-/// Destination picker for newly opened Mac windows.
-struct DefaultServerSetting {
-  @NativeValue var selection: URL?
-  let managed: [ManagedServer]
-  let recents: [URL]
-  let error: ManagedPreferencesError?
-
-  var formContent: NativeSettingsContent {
-    NativeSettingsContent(
-      reuseID: "settings.default-server",
-      makeView: { Row() },
-      update: { view, environment in view.apply(self, environment: environment) },
-      height: { view, width in view.contentSizeThatFits(width: width).height })
+private final class DefaultServerRow: NativeLayoutView {
+  struct Model {
+    @NativeValue var selection: URL?
+    let managed: [ManagedServer]
+    let recents: [URL]
+    let error: ManagedPreferencesError?
   }
 
-  final class Row: NativeLayoutView {
-    private let stack = NativeStack(.vertical, spacing: 4)
-    private let controls = NativeStack(.horizontal, spacing: 12, alignment: .center)
-    private let label = NativeLabel()
-    private let popup = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let problem = NativeLabel("", font: .preferredFont(forTextStyle: .callout), secondary: true)
-    private var model: DefaultServerSetting?
-    private var locale = Locale.current
-    private var needsMenu = true
-    private var selectedURL: URL?
+  static func content(
+    selection: NativeValue<URL?>, managed: [ManagedServer], recents: [URL],
+    error: ManagedPreferencesError?
+  ) -> NativeSettingsContent {
+    let model = Model(selection: selection, managed: managed, recents: recents, error: error)
+    return NativeSettingsContent.row(
+      reuseID: "settings.default-server", make: { DefaultServerRow() },
+      update: { $0.apply(model, environment: $1) })
+  }
 
-    override init(frame: CGRect) {
-      super.init(frame: frame)
-      popup.lineBreakMode = .byTruncatingMiddle
-      popup.identify("settings.default-server")
-      controls.append(label, share: 1)
-      controls.append(popup)
-      stack.append(controls)
-      stack.append(problem)
-      addSubview(stack)
-      NotificationCenter.default.addObserver(
-        self, selector: #selector(prepareMenu), name: NSPopUpButton.willPopUpNotification,
-        object: popup)
+  private let stack = NativeStack(.vertical, spacing: 4)
+  private let controls = NativeStack(.horizontal, spacing: 12, alignment: .center)
+  private let label = NativeLabel()
+  private let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+  private let problem = NativeLabel(
+    "", font: .preferredFont(forTextStyle: .callout), secondary: true)
+  private var model: Model?
+  private var locale = Locale.current
+  private var needsMenu = true
+  private var selectedURL: URL?
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    popup.lineBreakMode = .byTruncatingMiddle
+    popup.identify("settings.default-server")
+    controls.append(label, share: 1)
+    controls.append(popup)
+    stack.append(controls)
+    stack.append(problem)
+    addSubview(stack)
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(prepareMenu), name: NSPopUpButton.willPopUpNotification,
+      object: popup)
+  }
+
+  func apply(_ next: Model, environment: NativeViewContext) {
+    let localeChanged = locale != environment.locale
+    locale = environment.locale
+    let labelText = String(localized: "New windows open on", locale: locale)
+    if label.value != labelText {
+      label.value = labelText
+      popup.configureAccessibility(label: labelText)
     }
-
-    func apply(_ next: DefaultServerSetting, environment: NativeViewContext) {
-      let localeChanged = locale != environment.locale
-      locale = environment.locale
-      let labelText = String(localized: "New windows open on", locale: locale)
-      if label.value != labelText {
-        label.value = labelText
-        popup.configureAccessibility(label: labelText)
-      }
-      popup.isEnabled = environment.isEnabled
-      let newProblem =
-        next.error.map {
-          String(
-            localized: "Your organization's server list was ignored: \($0.localizedSummary)",
-            locale: locale)
-        } ?? ""
-      problem.value = newProblem
-      problem.isHidden = newProblem.isEmpty
-      let changed =
-        model == nil || localeChanged || model?.managed != next.managed
-        || model?.recents != next.recents || selectedURL != next.selection
-      model = next
-      guard changed else { return }
-      selectedURL = next.selection
-      needsMenu = true
-      if let menu = popup.menu {
-        menu.removeAllItems()
-        let item = menuEntry(next.selection, title: closedTitle(next)).makeNSMenuItem()
-        menu.addItem(item)
-        popup.select(item)
-      }
-      invalidateMeasurement()
+    popup.isEnabled = environment.isEnabled
+    let newProblem =
+      next.error.map {
+        String(
+          localized: "Your organization's server list was ignored: \($0.localizedSummary)",
+          locale: locale)
+      } ?? ""
+    problem.value = newProblem
+    problem.isHidden = newProblem.isEmpty
+    let changed =
+      model == nil || localeChanged || model?.managed != next.managed
+      || model?.recents != next.recents || selectedURL != next.selection
+    model = next
+    guard changed else { return }
+    selectedURL = next.selection
+    needsMenu = true
+    if let menu = popup.menu {
+      menu.removeAllItems()
+      let item = menuEntry(next.selection, title: closedTitle(next)).makeNSMenuItem()
+      menu.addItem(item)
+      popup.select(item)
     }
+    invalidateMeasurement()
+  }
 
-    override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-      stack.preferredSize(in: limit)
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    stack.preferredSize(in: limit)
+  }
+
+  private var pickerTitle: String { String(localized: "Server picker", locale: locale) }
+
+  private func closedTitle(_ model: Model) -> String {
+    guard let url = model.selection else { return pickerTitle }
+    if let server = model.managed.first(where: { $0.url == url }) { return server.displayName }
+    if model.recents.contains(url),
+      !ManagedPreferences.excludingManaged([url], managed: model.managed).isEmpty
+    {
+      return url.displayHost
     }
+    return url.absoluteString
+  }
 
-    private var pickerTitle: String { String(localized: "Server picker", locale: locale) }
-
-    private func closedTitle(_ model: DefaultServerSetting) -> String {
-      guard let url = model.selection else { return pickerTitle }
-      if let server = model.managed.first(where: { $0.url == url }) { return server.displayName }
-      if model.recents.contains(url),
-        !ManagedPreferences.excludingManaged([url], managed: model.managed).isEmpty
-      {
-        return recentTitle(url)
-      }
-      return url.absoluteString
+  @objc private func prepareMenu() {
+    guard needsMenu, let model else { return }
+    needsMenu = false
+    var entries: [NativeMenuItem] = []
+    var urls: [URL?] = []
+    func append(_ url: URL?, _ title: String, group: String? = nil) {
+      entries.append(menuEntry(url, title: title, group: group))
+      urls.append(url)
     }
-
-    private func recentTitle(_ url: URL) -> String {
-      url.host(percentEncoded: false) ?? url.absoluteString
+    append(nil, pickerTitle)
+    if !model.managed.isEmpty {
+      let group = String(localized: "Provided by your organization", locale: locale)
+      for server in model.managed { append(server.url, server.displayName, group: group) }
     }
-
-    @objc private func prepareMenu() {
-      guard needsMenu, let model else { return }
-      needsMenu = false
-      var entries = [menuEntry(nil, title: pickerTitle)]
-      var urls: [URL?] = [nil]
-      if !model.managed.isEmpty {
-        let group = String(localized: "Provided by your organization", locale: locale)
-        for server in model.managed {
-          entries.append(menuEntry(server.url, title: server.displayName, group: group))
-          urls.append(server.url)
-        }
-      }
-      let recents = ManagedPreferences.excludingManaged(model.recents, managed: model.managed)
-      if !recents.isEmpty {
-        let group = String(localized: "Recent", locale: locale)
-        for url in recents {
-          entries.append(menuEntry(url, title: recentTitle(url), group: group))
-          urls.append(url)
-        }
-      }
-      if let current = model.selection, !urls.contains(current) {
-        entries.append(menuEntry(current, title: current.absoluteString))
-        urls.append(current)
-      }
-      let menu = NativeMenu.makeNSMenu(entries)
-      let selectable = menu.items.filter { !$0.isSeparatorItem && $0.isEnabled }
-      popup.menu = menu
-      if let current = model.selection, let index = urls.firstIndex(of: current),
-        selectable.indices.contains(index)
-      {
-        popup.select(selectable[index])
-      } else {
-        popup.selectItem(at: 0)
-      }
+    let recents = ManagedPreferences.excludingManaged(model.recents, managed: model.managed)
+    if !recents.isEmpty {
+      let group = String(localized: "Recent", locale: locale)
+      for url in recents { append(url, url.displayHost, group: group) }
     }
+    if let current = model.selection, !urls.contains(current) {
+      append(current, current.absoluteString)
+    }
+    let menu = NativeMenu.makeNSMenu(entries)
+    let selectable = menu.items.filter { !$0.isSeparatorItem && $0.isEnabled }
+    popup.menu = menu
+    if let current = model.selection, let index = urls.firstIndex(of: current),
+      selectable.indices.contains(index)
+    {
+      popup.select(selectable[index])
+    } else {
+      popup.selectItem(at: 0)
+    }
+  }
 
-    private func menuEntry(_ url: URL?, title: String, group: String? = nil) -> NativeMenuItem {
-      NativeMenuItem(title: title, group: group) { [weak self] in
-        guard let self, self.popup.isEnabled else { return }
-        self.model?.selection = url
-      }
+  private func menuEntry(_ url: URL?, title: String, group: String? = nil) -> NativeMenuItem {
+    NativeMenuItem(title: title, group: group) { [weak self] in
+      guard let self, self.popup.isEnabled else { return }
+      self.model?.selection = url
     }
   }
 }
 
-/// Scrolling document that retains controls and field editors across model updates.
 final class MacGeneralSettingsForm: NSScrollView {
   private let observation = NativeObservation()
   private let sections: (NativeViewContext) -> [DesktopSettingsSection]
@@ -425,7 +459,7 @@ final class MacGeneralSettingsForm: NSScrollView {
 
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
-    if unsafe window != nil {
+    if isAttachedToWindow {
       if documentView == nil { update(in: context) }
     } else if let document = documentView as? SettingsDocument, let retention = owner.value,
       retention.scope == owner.window
@@ -508,8 +542,8 @@ final class SettingsDocument: NSView {
     cards.removeAll()
     cardFrames.removeAll()
     separators.removeAll()
-    retained = retained.filter { key, _ in
-      if case .control(_, 0) = key { return true }
+    retained = retained.filter {
+      if case .control(_, 0) = $0.key { return true }
       return false
     }
     subviews = []
@@ -581,15 +615,14 @@ final class SettingsDocument: NSView {
 
   override func layout() {
     super.layout()
-    guard !placing, let clip = unsafe superview, clip.bounds.width > 1 else { return }
+    guard !placing, let clip = parentView, clip.bounds.width > 1 else { return }
     placing = true
     defer { placing = false }
-    let inset: CGFloat = 20
     let width = clip.bounds.width
     var top: CGFloat = 0
     for entry in entries {
       top += entry.gap
-      let left = inset + entry.margin
+      let left = 20 + entry.margin
       let available = max(1, width - 2 * left)
       let rect = CGRect(
         x: left, y: top, width: available, height: ceil(max(0, entry.height(available))))
@@ -646,80 +679,18 @@ struct GeneralSettingsOwner: NativeContextKey {
   static var defaultValue: Self { Self() }
 }
 
-struct AdvancedSettingsTab {
-  let managed: ManagedPreferences
-
-  func makeView(in context: NativeViewContext = .init()) -> MacGeneralSettingsForm {
-    let snapshot = Result { () throws(ManagedPreferencesError) in try managed.servers() }
-    let internalFeatures: String
-    do {
-      internalFeatures = try managed.internalFeaturesEnabled() ? "On" : "Off"
-    } catch {
-      internalFeatures = "Off (\(error.localizedSummary))"
-    }
-    return MacGeneralSettingsForm(in: context) { context in
-      let locale = context.locale
-      var rows: [NativeSettingsContent] = []
-      switch snapshot {
-      case .success(let snapshot) where snapshot.servers.isEmpty:
-        rows.append(
-          SettingsValueRow.content(
-            String(localized: "No organization servers are configured.", locale: locale)))
-      case .success(let snapshot):
-        for server in snapshot.servers {
-          rows.append(
-            SettingsValueRow.content(server.displayName, value: server.url.absoluteString))
-        }
-        if let domain = snapshot.serversDomain {
-          rows.append(
-            SettingsValueRow.content(
-              String(localized: "Source", locale: locale),
-              value: snapshot.serversAreForced ? "\(domain) (profile)" : domain))
-        }
-      case .failure(let error):
-        rows.append(
-          SettingsValueRow.content(
-            String(localized: "Ignored: \(error.localizedSummary)", locale: locale), error: true))
-      }
-      rows.append(
-        SettingsValueRow.content(
-          String(localized: "Internal features", locale: locale), value: internalFeatures))
-      let reset = NativeSettingsContent(
-        makeView: { ResetPositionRow() },
-        update: { row, environment in row.apply(environment) },
-        height: { row, width in row.contentSizeThatFits(width: width).height })
-      return [
-        DesktopSettingsSection(
-          "Managed by your organization", footer: "\(domainsFootnote)", rows: rows),
-        DesktopSettingsSection("Troubleshooting", rows: [reset]),
-      ]
-    }
-  }
-
-  private var domainsFootnote: String {
-    switch managed.domains.count {
-    case 0: "No managed preference domain is read."
-    case 1: "Read from the \(managed.domains[0]) preference domain."
-    default: "Read from the \(managed.domains.formatted(.list(type: .and))) preference domains."
-    }
-  }
-}
-
-/// Label-value row that stacks vertically at narrow widths without dropping either value.
 final class SettingsValueRow: NativeLayoutView {
   static func content(
     _ title: String, value: String? = nil, error: Bool = false, selectable: Bool = false,
     lineBreakMode: NSLineBreakMode = .byWordWrapping
   ) -> NativeSettingsContent {
-    NativeSettingsContent(
-      makeView: { SettingsValueRow() },
+    NativeSettingsContent.row(
+      make: { SettingsValueRow() },
       update: { row, environment in
         row.apply(title, value: value, error: error, selectable: selectable, in: environment)
         row.value.maximumNumberOfLines = lineBreakMode == .byTruncatingMiddle ? 1 : 0
         row.value.lineBreakMode = lineBreakMode
-      },
-      height: { row, width in row.height(at: width) }
-    )
+      })
   }
 
   private let title = NativeLabel("", font: .preferredFont(forTextStyle: .body))
@@ -742,14 +713,14 @@ final class SettingsValueRow: NativeLayoutView {
     rtl = environment.isRightToLeft
     title.value = name
     title.align(rtl ? .right : .left)
-    title.textColor = (error && content == nil) ? .systemRed : (content == nil ? .secondaryLabel : .primaryLabel)
+    title.textColor =
+      (error && content == nil) ? .systemRed : (content == nil ? .secondaryLabel : .primaryLabel)
     value.textColor = error ? .systemRed : (selectable ? .primaryLabel : .secondaryLabel)
     value.isSelectable = selectable
     value.value = content ?? ""
     value.configureAccessibility(isElement: selectable)
     value.isHidden = content == nil
-    configureAccessibility(
-      label: name, value: content, role: selectable ? .group : .staticText)
+    configureAccessibility(label: name, value: content, role: selectable ? .group : .staticText)
     requestLayout()
   }
 
@@ -758,7 +729,6 @@ final class SettingsValueRow: NativeLayoutView {
     let labelWidth = title.lineWidth
     let stacked = !value.isHidden && labelWidth + 12 + value.lineWidth > width
     let valueHeight = value.isHidden ? 0 : value.height(for: width)
-    let total = stacked ? labelHeight + 4 + valueHeight : max(labelHeight, valueHeight)
     if place {
       let firstWidth = stacked || value.isHidden ? width : labelWidth
       title.place(x: rtl ? width - firstWidth : 0, y: 0, width: firstWidth, height: labelHeight)
@@ -770,7 +740,7 @@ final class SettingsValueRow: NativeLayoutView {
           width: remaining, height: valueHeight)
       }
     }
-    return total
+    return stacked ? labelHeight + 4 + valueHeight : max(labelHeight, valueHeight)
   }
 
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
@@ -778,36 +748,5 @@ final class SettingsValueRow: NativeLayoutView {
     return CGSize(width: width, height: height(at: width))
   }
 
-  override func arrange(in rect: CGRect) {
-    _ = height(at: rect.width, place: true)
-  }
-}
-
-private final class ResetPositionRow: NativeLayoutView {
-  private let button = NativeButton("") {
-    NSWindow.removeFrame(usingName: ServerWindowMetrics.frameAutosaveName)
-  }
-  private var rtl = false
-
-  override init(frame: CGRect) {
-    super.init(frame: frame)
-    addSubview(button)
-  }
-
-  func apply(_ environment: NativeViewContext) {
-    rtl = environment.isRightToLeft
-    button.setTitle(String(localized: "Reset Window Position", locale: environment.locale))
-    button.isEnabled = environment.isEnabled
-    invalidateMeasurement()
-  }
-
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    let size = button.contentSizeThatFits(width: limit.width)
-    return CGSize(width: limit.width ?? size.width, height: size.height)
-  }
-
-  override func arrange(in rect: CGRect) {
-    let size = button.contentSizeThatFits(width: rect.width)
-    button.place(x: rtl ? rect.width - size.width : 0, y: 0, width: size.width, height: size.height)
-  }
+  override func arrange(in rect: CGRect) { _ = height(at: rect.width, place: true) }
 }

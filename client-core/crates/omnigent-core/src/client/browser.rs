@@ -150,135 +150,113 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::client::test_support::{Reply, RouteTransport, body_json, connected};
+    use crate::client::test_support::{Reply, RouteTransport, connected};
 
     const CLAIM: &str = "/v1/sessions/conv_a/browser/action_claim/baction_1";
     const RESULT: &str = "/v1/sessions/conv_a/browser/action_result/baction_1";
 
     #[test]
-    fn an_unreadable_result_acknowledgement_is_uncertain() {
-        let transport = RouteTransport::local();
-        transport.respond(
-            Some("POST"),
-            RESULT,
-            None,
-            Reply::json(200, r#"{"resolved":5}"#),
-        );
-        let core = connected(transport);
-        assert!(matches!(
-            block_on(core.post_browser_action_result("conv_a", "baction_1", "t", json!({}))),
-            Err(SessionError::DeliveryUncertain { detail }) if detail.contains("acknowledgement")
-        ));
-    }
-
-    #[test]
-    fn one_claim_wins_and_its_token_carries_the_result() {
-        let transport = RouteTransport::local();
-        transport.respond(
-            Some("POST"),
+    fn claim_and_result_delivery() {
+        let t = RouteTransport::local();
+        t.enqueue(
+            "POST",
             CLAIM,
-            None,
-            Reply::json(200, r#"{"claimed":true,"claim_token":"tok_1"}"#),
+            vec![
+                Reply::json(200, r#"{"claimed":true,"claim_token":"tok_1"}"#),
+                Reply::json(200, r#"{"claimed":false}"#),
+            ],
         );
-        transport.respond(
-            Some("POST"),
+        t.enqueue(
+            "POST",
             RESULT,
-            None,
-            Reply::json(202, r#"{"resolved":true}"#),
+            vec![
+                Reply::json(202, r#"{"resolved":true}"#),
+                Reply::json(202, r#"{"resolved":false}"#),
+            ],
         );
-        let core = connected(transport);
+        let c = connected(t);
+        let claim = || block_on(c.claim_browser_action("conv_a", "baction_1"));
+        let post =
+            |tok, val| block_on(c.post_browser_action_result("conv_a", "baction_1", tok, val));
         assert_eq!(
-            block_on(core.claim_browser_action("conv_a", "baction_1")),
+            claim(),
             Ok(BrowserActionClaim::Claimed {
                 claim_token: "tok_1".into()
             })
         );
+        let payload = json!({"ok": true, "data": {"final_url": "https://example.com/"}});
         assert_eq!(
-            block_on(core.post_browser_action_result(
-                "conv_a",
-                "baction_1",
-                "tok_1",
-                json!({"ok": true, "data": {"final_url": "https://example.com/"}})
-            )),
+            post("tok_1", payload.clone()),
             Ok(BrowserActionDelivery::Resolved)
         );
-        let bodies = core.transport().write_bodies();
-        assert_eq!(bodies[0], json!({}));
         assert_eq!(
-            bodies[1],
-            json!({"result": {"ok": true, "data": {"final_url": "https://example.com/"}}, "claim_token": "tok_1"})
+            c.transport().write_bodies(),
+            [
+                json!({}),
+                json!({"result": payload, "claim_token": "tok_1"})
+            ]
         );
-        let writes = core.transport().writes();
-        assert_eq!(body_json(&writes[1])["claim_token"], "tok_1");
+        assert_eq!(claim(), Ok(BrowserActionClaim::NotClaimed));
+        assert_eq!(
+            post("x", json!({"ok": true})),
+            Ok(BrowserActionDelivery::Expired)
+        );
     }
 
     #[test]
-    fn losing_unclear_and_rejected_outcomes_are_typed() {
-        let transport = RouteTransport::local();
-        transport.enqueue(
+    fn error_typing_and_validation() {
+        use BrowserActionError as BE;
+        use SessionError as E;
+
+        let t = RouteTransport::local();
+        t.enqueue(
             "POST",
             CLAIM,
             vec![
-                Reply::json(200, r#"{"claimed":false}"#),
                 Reply::json(200, r#"{"claimed":true}"#),
                 Reply::json(200, "<html>"),
                 Reply::json(404, r#"{"detail":"Session not found"}"#),
             ],
         );
-        transport.enqueue(
+        t.enqueue(
             "POST",
             RESULT,
             vec![
-                Reply::json(403, r#"{"error":{"message":"browser action result requires a matching claim_token"}}"#),
-                Reply::json(202, r#"{"resolved":false}"#),
+                Reply::json(200, r#"{"resolved":5}"#),
+                Reply::json(
+                    403,
+                    r#"{"error":{"message":"requires a matching claim_token"}}"#,
+                ),
             ],
         );
-        let core = connected(transport);
-        assert_eq!(
-            block_on(core.claim_browser_action("conv_a", "baction_1")),
-            Ok(BrowserActionClaim::NotClaimed)
-        );
+        let c = connected(t);
+        let claim = |id| block_on(c.claim_browser_action("conv_a", id));
+        let post =
+            |tok, val| block_on(c.post_browser_action_result("conv_a", "baction_1", tok, val));
         for _ in 0..2 {
             assert!(matches!(
-                block_on(core.claim_browser_action("conv_a", "baction_1")),
-                Err(SessionError::DeliveryUncertain { .. })
+                claim("baction_1"),
+                Err(E::DeliveryUncertain { .. })
             ));
         }
         assert!(matches!(
-            block_on(core.claim_browser_action("conv_a", "baction_1")),
-            Err(SessionError::Rejected { status: 404, .. })
+            claim("baction_1"),
+            Err(E::Rejected { status: 404, .. })
         ));
-        assert_eq!(
-            block_on(core.post_browser_action_result(
-                "conv_a",
-                "baction_1",
-                "x",
-                json!({"ok": true})
-            )),
-            Err(SessionError::BrowserAction(
-                BrowserActionError::ClaimRejected
-            ))
+        assert!(
+            matches!(post("t", json!({})), Err(E::DeliveryUncertain { detail }) if detail.contains("acknowledgement"))
         );
         assert_eq!(
-            block_on(core.post_browser_action_result(
-                "conv_a",
-                "baction_1",
-                "x",
-                json!({"ok": true})
-            )),
-            Ok(BrowserActionDelivery::Expired)
+            post("x", json!({"ok": true})),
+            Err(E::BrowserAction(BE::ClaimRejected))
         );
-        let writes = core.transport().writes().len();
+
+        let sent = c.transport().writes().len();
         assert_eq!(
-            block_on(core.post_browser_action_result("conv_a", "baction_1", "", json!({}))),
-            Err(SessionError::BrowserAction(
-                BrowserActionError::MissingClaimToken
-            ))
+            post("", json!({})),
+            Err(E::BrowserAction(BE::MissingClaimToken))
         );
-        assert!(matches!(
-            block_on(core.claim_browser_action("conv_a", "../x")),
-            Err(SessionError::InvalidIdentifier { .. })
-        ));
-        assert_eq!(core.transport().writes().len(), writes, "nothing sent");
+        assert!(matches!(claim("../x"), Err(E::InvalidIdentifier { .. })));
+        assert_eq!(c.transport().writes().len(), sent);
     }
 }

@@ -2,8 +2,7 @@ public import CoreGraphics
 internal import Foundation
 public import Observation
 
-/// The element Annotate picked, and where: the point it was picked at, as a fraction of the
-/// viewport, finds it again before its screenshot is taken.
+/// Element picked by Annotate along with its viewport fraction for re-location.
 nonisolated public struct BrowserDesignPick: Hashable, Sendable {
   /// The element as picked.
   public var hit: BrowserDesignHit
@@ -11,18 +10,13 @@ nonisolated public struct BrowserDesignPick: Hashable, Sendable {
   public var point: CGPoint
 }
 
-/// What the tools need from the tab's page; the tab model supplies its live tab's.
 struct BrowserDesignPageAccess {
-  /// The element at a point given as a fraction of the viewport, or `nil`.
   var hitTest: (CGPoint) async throws(BrowserError) -> BrowserDesignHit?
-  /// A snapshot of the page alone.
   var snapshot: () async throws(BrowserError) -> CGImage
-  /// Where the visible page sits in its document now.
   var viewport: () async throws(BrowserError) -> BrowserDesignViewport
 }
 
-/// One browser tab's design tools: which tool is open, its drafts, and its notices. Every open
-/// and close starts a new opening, so work started in one never lands in a tool opened since.
+/// One browser tab's design tools: which tool is open, its drafts, and its notices.
 @Observable
 public final class BrowserDesignTools {
   /// Sending's notice once the request is handed to the app.
@@ -67,13 +61,11 @@ public final class BrowserDesignTools {
   @ObservationIgnored var page: BrowserDesignPageAccess?
   @ObservationIgnored var send: ((BrowserDesignRequest) throws(BrowserError) -> Void)?
   @ObservationIgnored var pageURL: () -> URL? = { nil }
-  /// The page the tool opened on, to close it when the page changes.
   @ObservationIgnored private(set) var openedURL: URL?
   @ObservationIgnored private var hoverPoint: CGPoint?
   @ObservationIgnored private var isHovering = false
   @ObservationIgnored private var isReadingViewport = false
   @ObservationIgnored private var viewportFailed = false
-  /// The stand-in marks were placed under before the page's viewport was read.
   @ObservationIgnored private var provisionalViewport: BrowserDesignViewport?
 
   /// Creates closed tools.
@@ -87,8 +79,6 @@ public final class BrowserDesignTools {
     get { colors[shape] ?? .red }
     set { colors[shape] = newValue }
   }
-
-  // MARK: Opening and closing
 
   /// Opens `tool`, or closes it when it's the open one.
   public func toggle(_ tool: BrowserDesignTool) {
@@ -139,8 +129,6 @@ public final class BrowserDesignTools {
     viewportFailed = false
   }
 
-  // MARK: Notices
-
   /// Shows `message` over the page.
   public func show(_ message: String, isError: Bool) {
     notice = BrowserDesignNotice(message, isError: isError)
@@ -151,7 +139,6 @@ public final class BrowserDesignTools {
     if self.notice?.id == notice.id { self.notice = nil }
   }
 
-  /// A failure in the page: the tool closes and says why.
   func fail(_ error: BrowserError, opening: Int) {
     guard opening == self.opening else { return }
     let tool = self.tool
@@ -159,10 +146,7 @@ public final class BrowserDesignTools {
     show("\(tool?.title ?? "The tool") stopped: \(error.localizedDescription)", isError: true)
   }
 
-  // MARK: Annotate
-
-  /// Outlines the element at `point` (a fraction of the viewport). Hit tests run one at a
-  /// time, each at the latest point the pointer moved to.
+  /// Outlines the element at `point` (a fraction of the viewport).
   public func hover(at point: CGPoint) async {
     guard tool == .annotate, picked == nil, !isPreparing, let page else { return }
     hoverPoint = point
@@ -183,8 +167,7 @@ public final class BrowserDesignTools {
     }
   }
 
-  /// Picks the element at `point` (a fraction of the viewport), asked again rather than taken
-  /// from the outline, which can lag.
+  /// Re-queries and picks the element at viewport fraction `point`.
   public func pick(at point: CGPoint) async {
     guard tool == .annotate, picked == nil, !isPreparing, let page else { return }
     let opening = self.opening
@@ -214,10 +197,7 @@ public final class BrowserDesignTools {
     return nil
   }
 
-  // MARK: Draw
-
-  /// The viewport marks show under in a view `viewWidth` points wide: the page's, or until it
-  /// is read, the unscrolled page that marks placed meanwhile move from once it is.
+  /// Active viewport for rendering marks at `viewWidth`, falling back until loaded.
   public func shownViewport(viewWidth: CGFloat) -> BrowserDesignViewport {
     if let viewport { return viewport }
     if let provisionalViewport { return provisionalViewport }
@@ -231,8 +211,7 @@ public final class BrowserDesignTools {
     shownViewport(viewWidth: viewWidth).pagePoint(point, viewWidth: viewWidth)
   }
 
-  /// Reads where the visible page sits, so Draw's marks follow its scroll and zoom. A read
-  /// already in flight answers for this one.
+  /// Reads where the visible page sits, so Draw's marks follow its scroll and zoom.
   public func refreshViewport() async {
     guard tool == .draw, !isReadingViewport, let page else { return }
     isReadingViewport = true
@@ -256,8 +235,6 @@ public final class BrowserDesignTools {
     }
   }
 
-  /// The marks under the page's viewport `read`: those placed before the page's viewport was
-  /// first read move to where they were drawn on screen.
   func marks(under read: BrowserDesignViewport) -> [BrowserDesignMark] {
     guard viewport == nil, let provisionalViewport else { return marks }
     return marks.map { $0.mapped { read.rebased($0, from: provisionalViewport) } }
@@ -318,14 +295,12 @@ public final class BrowserDesignTools {
     return marks.isEmpty ? "Draw on the page first." : nil
   }
 
-  /// Freezes the drafts for a send; `false` when the tool can't send now.
   func beginSend(_ tool: BrowserDesignTool) -> Bool {
     guard self.tool == tool, !isPreparing else { return false }
     isPreparing = true
     return true
   }
 
-  /// Back to editing after a failed send, saying why, if the opening is still current.
   func sendFailed(_ error: BrowserError, opening: Int) {
     guard opening == self.opening else { return }
     isPreparing = false
@@ -333,11 +308,8 @@ public final class BrowserDesignTools {
   }
 }
 
-/// Sending: each tool freezes its drafts, takes its screenshot, and hands the request to the
-/// app, which sends it to the tab's session; then the tool closes.
 extension BrowserDesignTools {
-  /// Hands Annotate's request to the app with a screenshot of the element, where it can still
-  /// be found where it was picked; without one (saying why) when it can't.
+  /// Sends the Annotate request with a fresh element screenshot when still locatable.
   public func sendAnnotation() async {
     guard annotationBlocked == nil, let picked, let send, beginSend(.annotate) else { return }
     let opening = self.opening
@@ -355,15 +327,12 @@ extension BrowserDesignTools {
     }
     close()
     switch screenshot {
-    case .success:
-      show(Self.sendingNotice, isError: false)
+    case .success: show(Self.sendingNotice, isError: false)
     case .failure(let error):
       show("\(Self.withoutScreenshotNotice) \(error.localizedDescription)", isError: false)
     }
   }
 
-  /// The picked element's screenshot, or why there is none: it's gone from where it was
-  /// picked, or the page can't be captured.
   private func elementScreenshot(_ picked: BrowserDesignPick) async -> Result<Data, BrowserError> {
     guard let page else { return .failure(.tabNotReady) }
     do throws(BrowserError) {
@@ -376,8 +345,7 @@ extension BrowserDesignTools {
     }
   }
 
-  /// Hands Draw's request to the app: the page's snapshot with the marks drawn on where the
-  /// page shows their CSS pixels now.
+  /// Sends the Draw request with marks rendered onto the current page snapshot.
   public func sendDrawing() async {
     guard drawingBlocked == nil, let page, let send, beginSend(.draw) else { return }
     let opening = self.opening

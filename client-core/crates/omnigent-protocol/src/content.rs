@@ -339,17 +339,13 @@ mod tests {
         ] {
             assert!(ContentPart::from_value(bad).is_err());
         }
-        let vid = part(json!({"type": "input_video"}));
-        assert!(matches!(
-            vid,
-            ContentPart::Attachment(AttachmentPart {
-                kind: AttachmentKind::Video,
-                ..
-            })
-        ));
+        let ContentPart::Attachment(vid) = part(json!({"type": "input_video"})) else {
+            panic!("vid")
+        };
+        assert_eq!(vid.kind, AttachmentKind::Video);
         let raw_img = json!({"type": "image_url", "image_url": {"url": "https://x.test/a.png"}});
         let ContentPart::Attachment(img) = part(raw_img) else {
-            panic!("expected image");
+            panic!("img")
         };
         assert_eq!(img.reference(), Some("https://x.test/a.png"));
         assert!(!img.embedded);

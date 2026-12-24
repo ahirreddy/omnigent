@@ -2,19 +2,14 @@ import Foundation
 import OmnigentCoreFFI
 public import OmnigentWorkspaceUI
 
-/// What the Changes tab shows: the pull request's changed files, its commit list, or one
-/// commit's patch.
+/// What the Changes tab shows.
 nonisolated public enum PullRequestChangesMode: Hashable, Sendable {
-  /// The changed files.
   case changes
-  /// The commit list.
   case commits
-  /// One commit's patch.
   case commit(String)
 }
 
-/// The Changes tab's view of one pull request, kept while the app runs, as the web's
-/// `useChangesViewState`.
+/// The Changes tab's view of one pull request, kept while the app runs.
 nonisolated public struct PullRequestChangesTabState: Equatable, Sendable {
   /// What it shows.
   public var mode = PullRequestChangesMode.changes
@@ -61,7 +56,6 @@ nonisolated public struct PullRequestChangesTabState: Equatable, Sendable {
   public init() {}
 }
 
-/// The Changes tab's state and actions, as the web's `PullRequestChangesTab` keeps them.
 extension SessionPanelStore {
   static let diffLayoutKey = "omnigent.pullRequestDiffLayout"
   static let commentDestinationKey = "omnigent.pullRequestCommentDestination"
@@ -71,7 +65,6 @@ extension SessionPanelStore {
     openPullRequest.flatMap { changesViews[$0] } ?? PullRequestChangesTabState()
   }
 
-  /// Changes the open pull request's view.
   func updateChangesView(_ change: (inout PullRequestChangesTabState) -> Void) {
     guard let url = openPullRequest else { return }
     var view = changesViews[url] ?? PullRequestChangesTabState()
@@ -81,8 +74,7 @@ extension SessionPanelStore {
 
   // MARK: - What shows
 
-  /// Whether the Commits view is offered: the host lists commits, the list is pinned to a
-  /// head, and the server has the routes.
+  /// Whether the Commits view is offered.
   public var commitsSupported: Bool {
     guard let url = openPullRequest, detail.value?.capabilities.commitHistory == true,
       changes.value?.headSha != nil
@@ -91,9 +83,7 @@ extension SessionPanelStore {
   }
 
   /// What the tab shows; Changes without the Commits view.
-  public var changesMode: PullRequestChangesMode {
-    commitsSupported ? changesView.mode : .changes
-  }
+  public var changesMode: PullRequestChangesMode { commitsSupported ? changesView.mode : .changes }
 
   /// The commit Changes starts after, when one is picked.
   public var sinceSha: String? {
@@ -117,8 +107,7 @@ extension SessionPanelStore {
     return head
   }
 
-  /// The files the tab lists: the PR's from the provider's list with their diffs, or the
-  /// files a commit's patch changes.
+  /// The files the tab lists.
   public var listedFiles: [StackedDiffFile] {
     if showsPatchView {
       return (activeStackPatch ?? commitPatch).value?.files.map(StackedDiffFile.init(diff:)) ?? []
@@ -157,7 +146,6 @@ extension SessionPanelStore {
     }
   }
 
-  /// Who, which pull request and which head viewed marks are read for.
   private struct ViewedKey {
     let scope: PullRequestViewedScope
     let identity: PullRequestViewedIdentity
@@ -173,7 +161,6 @@ extension SessionPanelStore {
   /// Whether viewed marks can be read and set now.
   public var viewedAvailable: Bool { viewedKey != nil }
 
-  /// Each file's fingerprint in the PR's patch at the rendered head.
   private func fingerprint(head: String) -> (String) -> String {
     let prints = Dictionary(
       (files.value?.files ?? []).compactMap { diff in
@@ -203,8 +190,6 @@ extension SessionPanelStore {
     }
   }
 
-  /// Viewed files start collapsed once per rendered head; the collapses marks made on the
-  /// previous head expand again, while the reader's own stay.
   func seedViewedCollapses() {
     guard viewedAvailable, let head = renderedHead, changesView.seededHead != head else { return }
     let viewed = viewedState.viewed
@@ -218,8 +203,7 @@ extension SessionPanelStore {
 
   /// Hides the "lost their viewed marks" notice for the rendered head.
   public func dismissViewedResetNotice() {
-    let head = renderedHead
-    updateChangesView { $0.dismissedResetHead = head }
+    updateChangesView { $0.dismissedResetHead = renderedHead }
   }
 
   // MARK: - Collapse, reveal, jump
@@ -234,7 +218,6 @@ extension SessionPanelStore {
     return view.collapsed.contains(path) && !view.revealed.contains(path)
   }
 
-  /// The key a commit view's own collapses belong to.
   var patchKey: String? {
     if case .commit(let sha) = changesMode { return sha }
     if activeStackPatch != nil, let basis = desiredStackDiff {
@@ -245,30 +228,21 @@ extension SessionPanelStore {
 
   /// Collapses or expands one file; the reader then owns its collapse.
   public func toggleCollapsed(_ path: String) {
-    let collapse = !isCollapsed(path)
-    let key = patchKey
-    updateChangesView { view in
-      if let key {
-        Self.resetCommitView(&view, key: key)
-        view.commitRevealed.remove(path)
-        if collapse { view.commitCollapsed.insert(path) } else { view.commitCollapsed.remove(path) }
-      } else {
-        view.revealed.remove(path)
-        view.markCollapsed.remove(path)
-        if collapse { view.collapsed.insert(path) } else { view.collapsed.remove(path) }
-      }
-    }
+    setCollapsed([path], collapsed: !isCollapsed(path))
   }
 
   /// Collapses every visible file, or expands them all when all are collapsed.
   public func toggleAllCollapsed(_ paths: [String]) {
-    let collapse = !paths.allSatisfy { isCollapsed($0) }
+    setCollapsed(paths, collapsed: !paths.allSatisfy { isCollapsed($0) })
+  }
+
+  private func setCollapsed(_ paths: [String], collapsed: Bool) {
     let key = patchKey
     updateChangesView { view in
       if let key {
         Self.resetCommitView(&view, key: key)
         view.commitRevealed.subtract(paths)
-        if collapse {
+        if collapsed {
           view.commitCollapsed.formUnion(paths)
         } else {
           view.commitCollapsed.subtract(paths)
@@ -276,7 +250,7 @@ extension SessionPanelStore {
       } else {
         view.revealed.subtract(paths)
         view.markCollapsed.subtract(paths)
-        if collapse { view.collapsed.formUnion(paths) } else { view.collapsed.subtract(paths) }
+        if collapsed { view.collapsed.formUnion(paths) } else { view.collapsed.subtract(paths) }
       }
     }
   }
@@ -288,7 +262,6 @@ extension SessionPanelStore {
     view.commitRevealed = []
   }
 
-  /// Shows `path` even while collapsed.
   func reveal(_ path: String) {
     let key = patchKey
     updateChangesView { view in
@@ -301,7 +274,6 @@ extension SessionPanelStore {
     }
   }
 
-  /// Scrolls the diff to `target`.
   func scroll(to target: StackedDiffScroll.Target) {
     scrollTokens += 1
     let request = StackedDiffScroll(token: scrollTokens, target: target)
@@ -327,11 +299,11 @@ extension SessionPanelStore {
 
   /// Shows or hides a file's earlier (outdated) comments.
   public func setEarlierCommentsShown(_ path: String, _ shown: Bool) {
-    updateChangesView { view in
+    updateChangesView {
       if shown {
-        view.shownEarlierComments.insert(path)
+        $0.shownEarlierComments.insert(path)
       } else {
-        view.shownEarlierComments.remove(path)
+        $0.shownEarlierComments.remove(path)
       }
     }
   }
@@ -339,14 +311,10 @@ extension SessionPanelStore {
   // MARK: - Filters and modes
 
   /// Narrows the list by path.
-  public func setPathFilter(_ query: String) {
-    updateChangesView { $0.pathFilter = query }
-  }
+  public func setPathFilter(_ query: String) { updateChangesView { $0.pathFilter = query } }
 
   /// Hides or shows viewed files.
-  public func setHideViewed(_ hide: Bool) {
-    updateChangesView { $0.hideViewed = hide }
-  }
+  public func setHideViewed(_ hide: Bool) { updateChangesView { $0.hideViewed = hide } }
 
   /// Clears the filters that hide matches: the path filter, and Hide viewed in Changes.
   public func showHiddenFiles() {
@@ -359,37 +327,31 @@ extension SessionPanelStore {
 
   /// Shows the changed files or the commit list, leaving an open commit.
   public func setCommitsShown(_ commits: Bool) {
-    updateChangesView { view in
-      view.mode = commits ? .commits : .changes
-      view.findTarget = nil
-    }
-    if commits { Task { await loadCommits() } }
+    switchChangesView(
+      { $0.mode = commits ? .commits : .changes }, then: commits ? loadCommits : nil)
   }
 
   /// Opens one commit's patch.
   public func openCommit(_ sha: String) {
-    updateChangesView { view in
-      view.mode = .commit(sha)
-      view.findTarget = nil
-    }
-    Task { await loadCommitPatch() }
+    switchChangesView({ $0.mode = .commit(sha) }, then: loadCommitPatch)
   }
 
   /// Shows only the changes after `sha` up to the head, or every change from the PR base.
   public func setSinceSha(_ sha: String?) {
-    updateChangesView { view in
-      view.sinceSha = sha
-      view.findTarget = nil
-    }
-    if sha != nil { Task { await loadCommitPatch() } }
+    switchChangesView({ $0.sinceSha = sha }, then: sha != nil ? loadCommitPatch : nil)
   }
-}
 
-// MARK: - Changes Find
+  private func switchChangesView(
+    _ mutate: (inout PullRequestChangesTabState) -> Void,
+    then work: (@MainActor () async -> Void)? = nil
+  ) {
+    updateChangesView {
+      mutate(&$0)
+      $0.findTarget = nil
+    }
+    if let work { Task { await work() } }
+  }
 
-/// The Changes tab's expanding context, find and conversation navigation, as the web's
-/// `PullRequestChangesTab` keeps them.
-extension SessionPanelStore {
   /// The diff scrolled as request `token` asked; a view shown later does not scroll again.
   public func scrollFinished(_ token: Int) {
     if changesView.scroll?.token == token { updateChangesView { $0.scroll = nil } }
@@ -399,9 +361,7 @@ extension SessionPanelStore {
 
   /// Expands a gap of unchanged lines, reading the file's text first when needed.
   public func expandContext(_ path: String, gap: DiffGap, _ expansion: DiffExpansion) async {
-    if fileContext[path]?.text == nil {
-      guard await loadFileContext(path) else { return }
-    }
+    if fileContext[path]?.text == nil { guard await loadFileContext(path) else { return } }
     guard let state = fileContext[path] else { return }
     let refreshed =
       gap.count == nil
@@ -413,7 +373,6 @@ extension SessionPanelStore {
     fileContext[path] = state.expanding(refreshed, expansion)
   }
 
-  /// Reads `path`'s text at the head for expanding context.
   private func loadFileContext(_ path: String) async -> Bool {
     guard let url = openPullRequest, let info = detail.value, let pullRequest = info.pullRequest
     else { return false }
@@ -446,41 +405,24 @@ extension SessionPanelStore {
   // MARK: - Find
 
   /// Opens the find bar, or with it open keeps it (the view selects the query).
-  public func openFind() {
-    updateChangesView { $0.find.isOpen = true }
-  }
+  public func openFind() { updateChangesView { $0.find.isOpen = true } }
 
   /// Closes the find bar.
-  public func closeFind() {
-    updateChangesView { view in
-      view.find.isOpen = false
-      view.findTarget = nil
-    }
-  }
+  public func closeFind() { switchChangesView { $0.find.isOpen = false } }
 
   /// Changes the query; the match at or below the top of the view becomes the active one.
-  public func setFindQuery(_ query: String) {
-    updateChangesView { view in
-      view.find.query = query
-      view.findTarget = nil
-    }
-    seedFindMatch()
-  }
+  public func setFindQuery(_ query: String) { updateFind { $0.query = query } }
 
   /// Turns match case on or off.
-  public func toggleFindMatchCase() {
-    updateChangesView { view in
-      view.find.matchCase.toggle()
-      view.findTarget = nil
-    }
-    seedFindMatch()
-  }
+  public func toggleFindMatchCase() { updateFind { $0.matchCase.toggle() } }
 
   /// Turns regular expressions on or off.
-  public func toggleFindRegex() {
-    updateChangesView { view in
-      view.find.regex.toggle()
-      view.findTarget = nil
+  public func toggleFindRegex() { updateFind { $0.regex.toggle() } }
+
+  private func updateFind(_ mutate: (inout DiffFindState) -> Void) {
+    updateChangesView {
+      mutate(&$0.find)
+      $0.findTarget = nil
     }
     seedFindMatch()
   }
@@ -539,12 +481,8 @@ extension SessionPanelStore {
       scroll(to: .file(match.target.path))
     }
   }
-}
 
-extension SessionPanelStore {
-  /// Steps to the next or previous unresolved review conversation, wrapping: its file opens,
-  /// filters hiding it clear, an outdated one's earlier comments show, and the diff scrolls to
-  /// it.
+  /// Steps to the next or previous unresolved review conversation, wrapping.
   public func navigateUnresolvedThread(forward: Bool) {
     guard isReviewing else { return }
     let unresolved = (reviewThreads.value?.threads ?? []).filter { !$0.resolved }
@@ -572,61 +510,9 @@ extension SessionPanelStore {
       scroll(to: .file(file.path))
     }
   }
-}
 
-extension CreationLoad {
-  /// Whether a read is in flight.
-  public var isLoading: Bool {
-    if case .loading = self { return true }
-    return false
-  }
-}
+  // MARK: - Stack Diff
 
-extension OmnigentWorkspaceUI.FileDiff {
-  /// A diff with nothing in it.
-  static let empty = OmnigentWorkspaceUI.FileDiff(
-    oldPath: nil, newPath: nil, change: .modified, hunks: [], splitRows: [], added: 0, removed: 0)
-}
-
-// MARK: - Stack Diff
-
-/// The reviewer's choice of base for the Changes tab of a stacked pull request.
-nonisolated public enum PullRequestStackDiffChoice: String, CaseIterable, Sendable {
-  /// Follow the connected app’s policy.
-  case automatic
-  /// Compare with the previous pull request in this stack.
-  case previous
-  /// Show the complete pull request.
-  case all
-
-  /// The label shown in the diff base picker.
-  public var title: String {
-    switch self {
-    case .automatic: "Automatic"
-    case .previous: "This PR only"
-    case .all: "All changes"
-    }
-  }
-}
-
-/// The exact provider revision on which a previous-member comparison depends.
-nonisolated public struct PullRequestStackDiffBasis: Equatable, Hashable, Sendable {
-  let scope: String
-  let url: String
-  let head: String
-  let base: String
-  let body: String
-  /// Repository and commit of the previous pull request's head.
-  public let parentRepository: String?
-  /// The previous member’s commit.
-  public let parentHead: String
-  /// The pull request shown in the base menu.
-  public let parentNumber: UInt64
-  let parentOpen: Bool
-  let baseIsParent: Bool
-}
-
-extension SessionPanelStore {
   /// The preceding provider-ordered stack member, when the order and both revisions are known.
   public var stackDiffBasis: PullRequestStackDiffBasis? {
     guard servesPullRequestMethod("ComparePullRequestRange"), let scope = stackScope,
@@ -645,7 +531,7 @@ extension SessionPanelStore {
     return PullRequestStackDiffBasis(
       scope: scope, url: pullRequest.url, head: head, base: base,
       body: pullRequest.body ?? "", parentRepository: parent.headRepository, parentHead: parentHead,
-      parentNumber: parent.number, parentOpen: parent.status == .open || parent.status == .draft,
+      parentNumber: parent.number, parentOpen: parent.status.isActive,
       baseIsParent: sameBranch && sameRepo)
   }
 
@@ -726,7 +612,7 @@ extension SessionPanelStore {
     return nil
   }
 
-  /// Reads the parent-to-child patch through the host, then checks the viewer and both revisions again.
+  /// Reads the parent-to-child patch through the host.
   public func loadStackDiff(reload: Bool = false) async {
     if reload {
       await reloadDetail()
@@ -740,17 +626,13 @@ extension SessionPanelStore {
     let generation = comparingStackGeneration
     comparedStackBasis = basis
     comparedStackPatch = .loading
-    let result: CreationLoad<PullRequestFiles>
-    do {
+    let result: CreationLoad<PullRequestFiles> = await .fetch {
       let patch = try await core.pullRequestCompareDiff(
-        sessionId: sessionID, prUrl: basis.url,
-        fromSha: basis.parentHead, headSha: basis.head)
+        sessionId: sessionID, prUrl: basis.url, fromSha: basis.parentHead, headSha: basis.head)
       if let answer = patch.headSha, answer != basis.head {
         throw CoreError.InvalidState(message: "The pull request changed during comparison.")
       }
-      result = PullRequestFiles.parsing(patch, failure: PullRequestFiles.unreadableCommit)
-    } catch {
-      result = .failed(coreError(error))
+      return try PullRequestFiles.parse(patch, failure: PullRequestFiles.unreadableCommit)
     }
     guard generation == comparingStackGeneration, comparedStackBasis == basis else { return }
     guard desiredStackDiff == basis else {
@@ -760,4 +642,42 @@ extension SessionPanelStore {
     }
     comparedStackPatch = result
   }
+}
+
+extension OmnigentWorkspaceUI.FileDiff {
+  static let empty = OmnigentWorkspaceUI.FileDiff(
+    oldPath: nil, newPath: nil, change: .modified, hunks: [], splitRows: [], added: 0, removed: 0)
+}
+
+/// The reviewer's choice of base for the Changes tab of a stacked pull request.
+nonisolated public enum PullRequestStackDiffChoice: String, CaseIterable, Sendable {
+  case automatic
+  case previous
+  case all
+
+  /// The label shown in the diff base picker.
+  public var title: String {
+    switch self {
+    case .automatic: "Automatic"
+    case .previous: "This PR only"
+    case .all: "All changes"
+    }
+  }
+}
+
+/// The exact provider revision on which a previous-member comparison depends.
+nonisolated public struct PullRequestStackDiffBasis: Equatable, Hashable, Sendable {
+  let scope: String
+  let url: String
+  let head: String
+  let base: String
+  let body: String
+  /// Repository and commit of the previous pull request's head.
+  public let parentRepository: String?
+  /// The previous member’s commit.
+  public let parentHead: String
+  /// The pull request shown in the base menu.
+  public let parentNumber: UInt64
+  let parentOpen: Bool
+  let baseIsParent: Bool
 }

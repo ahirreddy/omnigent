@@ -3,13 +3,10 @@ public import OmnigentCoreFFI
 import OmnigentServices
 
 extension HostConfig {
-  /// This build's policy: debug builds accept http to any host, release builds require https
-  /// except for loopback. macOS signs in through a loopback listener, iOS through its
-  /// registered scheme.
+  /// This build's policy.
   public static var app: HostConfig { app(databricks: nil) }
 
-  /// This build's policy, with the Databricks OAuth client read from the bundle (for servers in
-  /// a Databricks workspace). Without one, those servers offer no sign-in method.
+  /// This build's policy, with the Databricks OAuth client read from the bundle.
   public static func app(databricks: DatabricksOAuthSettings?) -> HostConfig {
     #if DEBUG
       let policy = UrlPolicy.development

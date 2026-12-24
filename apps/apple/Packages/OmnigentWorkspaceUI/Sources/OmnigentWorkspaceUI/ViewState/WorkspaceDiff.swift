@@ -2,8 +2,6 @@ import Foundation
 public import OmnigentCoreFFI
 public import OmnigentPlatform
 
-// MARK: - Core Diff & Load State
-
 /// What a diff line is (`workspace::DiffLineKind`).
 public typealias DiffLineKind = OmnigentCoreFFI.DiffLineKind
 
@@ -38,7 +36,6 @@ nonisolated extension DiffHunk {
       section: "", header: header, lines: lines)
   }
 
-  /// The four numbers of a hunk header.
   struct Ranges: Hashable {
     let oldStart: UInt64
     let oldCount: UInt64
@@ -46,7 +43,6 @@ nonisolated extension DiffHunk {
     let newCount: UInt64
   }
 
-  /// The ranges of an `@@ -a[,b] +c[,d] @@` header; `nil` when it has none.
   static func ranges(_ header: String) -> Ranges? {
     let parts = header.split(separator: " ")
     guard parts.count >= 3, parts[0] == "@@", parts[1].hasPrefix("-"), parts[2].hasPrefix("+")
@@ -61,13 +57,9 @@ nonisolated extension DiffHunk {
     return Ranges(oldStart: old.0, oldCount: old.1, newStart: new.0, newCount: new.1)
   }
 
-  /// The first old line after the hunk.
   var oldEnd: UInt64 { oldCount == 0 ? oldStart + 1 : oldStart + oldCount }
-  /// The first new line after the hunk.
   var newEnd: UInt64 { newCount == 0 ? newStart + 1 : newStart + newCount }
-  /// The hunk's first old line, or the one after where it inserts.
   var oldFirst: UInt64 { oldCount == 0 ? oldStart + 1 : oldStart }
-  /// The hunk's first new line, or the one after where it deletes.
   var newFirst: UInt64 { newCount == 0 ? newStart + 1 : newStart }
 }
 
@@ -131,8 +123,7 @@ nonisolated public struct WorkspaceFailure: Error, Hashable, Sendable {
     self.message = message
   }
 
-  /// What the panels say: an offline runner relaunches on the next message, so they say that
-  /// (the web's "Agent is asleep") instead of the server's 503 text.
+  /// User-facing panel message, turning offline runner 503s into an asleep notice.
   public var displayMessage: String {
     kind == .runnerOffline ? "Send a message in the chat to reconnect." : message
   }
@@ -186,8 +177,6 @@ nonisolated public enum LoadState<Value: Sendable>: Sendable {
 extension LoadState: Equatable where Value: Equatable {}
 extension LoadState: Hashable where Value: Hashable {}
 
-// MARK: - Context Expansion
-
 /// Which way an expansion of hidden unchanged lines grows.
 nonisolated public enum DiffExpansion: Hashable, Sendable {
   /// The lines just above the next hunk, growing upward.
@@ -222,8 +211,7 @@ nonisolated public enum DiffExpansion: Hashable, Sendable {
   }
 }
 
-/// Unchanged lines a patch leaves out before hunk ``index``, or after the last hunk when
-/// ``index`` is the hunk count.
+/// Unchanged lines omitted before hunk ``index`` (or after the last hunk).
 nonisolated public struct DiffGap: Hashable, Sendable {
   /// The hunk the gap comes before; the hunk count for the gap after the last one.
   public var index: Int
@@ -235,8 +223,7 @@ nonisolated public struct DiffGap: Hashable, Sendable {
   public var count: Int?
 }
 
-/// Lines shown in a gap: from its top (below the previous hunk) and from its bottom (above the
-/// next one).
+/// Counts of lines revealed from the top and bottom of a context gap.
 nonisolated public struct DiffGapReveal: Hashable, Sendable {
   /// Lines shown below the previous hunk.
   public var top = 0
@@ -250,8 +237,7 @@ nonisolated public struct DiffGapReveal: Hashable, Sendable {
   }
 }
 
-/// One file's expanded context: the text the unchanged lines come from, once read, and what each
-/// gap shows (the web's `expansionLineCount` steps of 10).
+/// Expanded unchanged context lines and gap reveals for a single diff file.
 nonisolated public struct DiffContextState: Hashable, Sendable {
   /// How many lines one expansion shows.
   public static let step = 10
@@ -269,14 +255,9 @@ nonisolated public struct DiffContextState: Hashable, Sendable {
   public init() {}
 
   /// Nothing expanded yet, over `lines`.
-  /// - Parameter lines: The file's lines at the head.
-  public init(lines: [String]) {
-    text = DiffContextText(lines: lines)
-  }
+  public init(lines: [String]) { text = DiffContextText(lines: lines) }
 
-  /// The file's lines, split as a diff counts them: without breaks, and no empty line after a
-  /// final break.
-  /// - Parameter text: The file's text.
+  /// Splits text into diff lines without breaks or a trailing empty line.
   public static func lines(of text: String) -> [String] {
     var lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
     if lines.last?.isEmpty == true { lines.removeLast() }
@@ -286,9 +267,7 @@ nonisolated public struct DiffContextState: Hashable, Sendable {
   /// `gap` after expanding it by `expansion`.
   public func expanding(_ gap: DiffGap, _ expansion: DiffExpansion) -> Self {
     guard let count = gap.count ?? text.map({ Self.trailingCount(gap, total: $0.lines.count) })
-    else {
-      return self
-    }
+    else { return self }
     var next = self
     var reveal = reveals[gap.index] ?? DiffGapReveal()
     let hidden = max(count - reveal.top - reveal.bottom, 0)
@@ -312,10 +291,7 @@ nonisolated public struct DiffContextText: Hashable, Sendable {
   public var lines: [String]
 
   /// Creates the text.
-  /// - Parameter lines: The lines.
-  public init(lines: [String]) {
-    self.lines = lines
-  }
+  public init(lines: [String]) { self.lines = lines }
 }
 
 /// The gaps of a file's diff and the unchanged lines expanding them shows.
@@ -342,8 +318,7 @@ nonisolated public enum DiffContext {
     return gaps
   }
 
-  /// The unchanged lines `reveal` shows of `gap`, read from `lines`: from the top, then from
-  /// the bottom. Lines past the text's end are left out.
+  /// Returns unchanged lines revealed from the top and bottom of `gap`.
   public static func revealed(_ gap: DiffGap, _ reveal: DiffGapReveal, lines: [String])
     -> (top: [DiffLine], bottom: [DiffLine])
   {
@@ -369,7 +344,6 @@ nonisolated public enum DiffContext {
   }
 }
 
-/// The diff context label and expansion directions shared by the patch views.
 nonisolated struct DiffGapPresentation: Equatable {
   let label: String
   let expansions: [DiffExpansion]
@@ -386,8 +360,6 @@ nonisolated struct DiffGapPresentation: Equatable {
     expansions = directions
   }
 }
-
-// MARK: - Find in Stacked Diff
 
 /// One searchable string of a patch: a file's path, or a line of its hunks.
 nonisolated public struct DiffFindTarget: Hashable, Sendable {
@@ -453,7 +425,6 @@ nonisolated public enum DiffFind {
   public static let limit = 10_000
 
   /// Path targets for every file, then the lines of its hunks.
-  /// - Parameter files: The files, in order.
   public static func corpus(_ files: [StackedDiffFile]) -> [DiffFindTarget] {
     var corpus: [DiffFindTarget] = []
     for file in files {
@@ -517,8 +488,7 @@ nonisolated public enum DiffFind {
     return matches.firstIndex { (order[$0.target.path] ?? 0) >= start } ?? 0
   }
 
-  /// Where `previous` is in a refreshed list: the same occurrence, else the nearest line on its
-  /// side of its file, else its file's path match, else the first.
+  /// Finds `previous` in a refreshed match list, falling back to nearest line or first.
   public static func refreshedIndex(_ matches: [DiffFindMatch], previous: DiffFindMatch) -> Int {
     let target = previous.target
     if let same = matches.firstIndex(where: {
@@ -541,16 +511,14 @@ nonisolated public enum DiffFind {
     } ?? 0
   }
 
-  /// The match a step lands on: the next or previous one, wrapping; with none active, the first
-  /// or the last.
+  /// Advances or rewinds to the next match, wrapping around the list.
   public static func step(from active: Int?, forward: Bool, count: Int) -> Int {
     guard count > 0 else { return 0 }
     guard let active else { return forward ? 0 : count - 1 }
     return (active + (forward ? 1 : -1) + count) % count
   }
 
-  /// The bar's status: blank without a query, "Invalid", "No results", "12 matches" before one
-  /// is chosen, else "3 of 12", with "+" when truncated.
+  /// Find bar status summary (blank, "Invalid", "No results", or match count/index).
   public static func status(query: String, result: DiffFindResult, position: Int) -> String {
     guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "" }
     if result.invalid { return "Invalid" }
@@ -559,8 +527,6 @@ nonisolated public enum DiffFind {
     return position == 0 ? "\(count) matches" : "\(position) of \(count)"
   }
 }
-
-// MARK: - Review Annotations & Stacked Diff State
 
 /// An inline review control. The previous control is supplied only for the same row.
 public typealias WorkspaceReviewSlot = @MainActor (_ reusable: NativeView?) -> NativeView
@@ -589,7 +555,6 @@ nonisolated public struct DiffLineAnchor: Hashable, Sendable {
     self.line = line
   }
 
-  /// Where a click on `line`'s number points: the old side for a removed line, else the new.
   static func of(_ line: DiffLine, path: String) -> Self? {
     switch line.kind {
     case .removed: line.oldNumber.map { Self(path: path, side: .old, line: $0) }
@@ -597,7 +562,6 @@ nonisolated public struct DiffLineAnchor: Hashable, Sendable {
     }
   }
 
-  /// Every anchor `line` carries: an unchanged line has a number on both sides.
   static func all(_ line: DiffLine, path: String) -> [Self] {
     var anchors: [Self] = []
     if line.kind != .added, let old = line.oldNumber {
@@ -637,8 +601,7 @@ nonisolated public struct DiffLineSelection: Hashable, Sendable {
     anchor.path == path && anchor.side == side && (start...end).contains(anchor.line)
   }
 
-  /// The selection a click on `anchor` in `hunk` makes: the line alone, or with Shift the
-  /// range from this selection's first line, when both are on one side of one hunk.
+  /// Computes the single-line or Shift-extended line selection within one hunk side.
   public func extended(to anchor: DiffLineAnchor, hunk index: Int) -> Self {
     guard anchor.path == path, anchor.side == side, index == hunk else {
       return Self(
@@ -649,8 +612,7 @@ nonisolated public struct DiffLineSelection: Hashable, Sendable {
   }
 }
 
-/// What a stacked diff shows beside its lines: views under some lines (review conversations),
-/// views under a file's header (ones no line holds), and choosing lines by their numbers.
+/// Review slots and line selection callbacks attached to a stacked diff view.
 public struct StackedDiffAnnotations {
   /// A view under a line.
   public var lines: [DiffLineAnchor: WorkspaceReviewSlot] = [:]
@@ -689,8 +651,7 @@ nonisolated public struct StackedDiffScroll: Hashable, Sendable {
   }
 }
 
-/// What a stacked diff shows: its files, their layout, what is collapsed or expanded, the find
-/// match, and the views beside lines and headers.
+/// Content state for a stacked diff: files, layout, expansion, find, and review.
 public struct StackedDiffContent {
   /// Files over this many unified lines wait for Show Diff, as the web's `LARGE_DIFF_THRESHOLD`.
   public static let largeDiffLines = 2_000
@@ -715,10 +676,7 @@ public struct StackedDiffContent {
   public var footer: WorkspaceReviewSlot?
 
   /// Creates content.
-  /// - Parameter files: The files.
-  public init(files: [StackedDiffFile]) {
-    self.files = files
-  }
+  public init(files: [StackedDiffFile]) { self.files = files }
 }
 
 /// What a stacked diff's controls do. `nil` leaves a control out.
@@ -737,8 +695,6 @@ public struct StackedDiffActions {
   /// No actions.
   public init() {}
 }
-
-// MARK: - Stacked Diff Files, Filtering & Fingerprinting
 
 /// How a file changed, as a pull request's file list says it.
 nonisolated public enum ChangedFileKind: Hashable, Sendable {
@@ -793,9 +749,7 @@ nonisolated public struct StackedDiffFile: Hashable, Sendable, Identifiable {
     self.diff = diff
   }
 
-  /// A file as its own patch describes it (the web's `changedFilesFromPatch`): the status from
-  /// the patch, the counts from its hunks.
-  /// - Parameter diff: The parsed diff.
+  /// Derives a `ChangedFile` status and line counts directly from its patch hunks.
   public init(diff: FileDiff) {
     let previous = diff.oldPath.flatMap { $0 != diff.path ? $0 : nil }
     let kind: ChangedFileKind =
@@ -850,11 +804,9 @@ nonisolated public enum ChangedPathFilter {
   }
 }
 
-/// A file's hunk fingerprint for viewed marks (the web's `patchFileHashes`): a 53-bit hash of
-/// its hunk headers and lines, so a mark survives a new head while the file's hunks are the same.
+/// Computes a 53-bit hunk fingerprint so viewed marks survive unchanged patches.
 nonisolated public enum DiffFingerprint {
   /// The fingerprint of `diff`'s hunks; `nil` without hunks (binary, a pure rename).
-  /// - Parameter diff: The diff.
   public static func of(_ diff: FileDiff) -> String? {
     guard !diff.hunks.isEmpty else { return nil }
     var lines: [String] = []
@@ -874,16 +826,13 @@ nonisolated public enum DiffFingerprint {
   }
 
   /// The fingerprint a file gets when its hunks can't be compared; it matches only on `head`.
-  /// - Parameter head: The head shown.
   public static func unverified(head: String) -> String { "unverified:\(head)" }
 
   /// Whether `fingerprint` came from a file's hunks rather than ``unverified(head:)``.
-  /// - Parameter fingerprint: A fingerprint.
   public static func isVerified(_ fingerprint: String) -> Bool {
     !fingerprint.hasPrefix("unverified:")
   }
 
-  /// cyrb53 over UTF-16 code units, as the web computes it.
   static func hash(_ text: String) -> String {
     var first: UInt32 = 0xdead_beef
     var second: UInt32 = 0x41c6_ce57

@@ -14,10 +14,6 @@ public import OmnigentUIComponents
 #endif
 
 /// The signed-in server's adaptive sidebar, detail and inspector.
-///
-/// Each selected session restores its tabs (``SessionTabGroups``). Session-less pages fill the
-/// detail without a strip. Recent sessions stay open, and the visible chat is reported to the
-/// core for notifications and the badge.
 public struct ConnectedServerView {
   let session: ServerSession
   @NativeValue private var selection: SidebarDestination?
@@ -59,7 +55,6 @@ public struct ConnectedServerView {
     self.serverSwitching = serverSwitching
   }
 
-  /// A view whose sidebar state the caller holds.
   init(
     session: ServerSession, selection: NativeValue<SidebarDestination?>, sidebar: SidebarModel,
     opener: ExternalURLOpener, openInNewWindow: (@MainActor (String) -> Void)?,
@@ -72,13 +67,10 @@ public struct ConnectedServerView {
   }
 
   var connection: ConnectionStore { session.connection }
-  /// The sidebar's display options, undo and fork sheet.
   var sidebarModel: SidebarModel { sidebar }
-  /// What the detail shows.
   var selectionBinding: NativeValue<SidebarDestination?> { $selection }
 
   /// The connected server’s sidebar and selected destination.
-  /// Creates the window's retained native workspace.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
     let mount = NativeSlot(frame: .zero)
     update(mount, in: context)
@@ -131,8 +123,6 @@ public struct ConnectedServerView {
     return state
   }
 
-  /// Links from the chat `id` in `ownerID`'s tabs: server links in the app, others in a browser
-  /// tab of that strip or outside.
   func linkOpener(from source: WindowTabs.LinkSource, in ownerID: String)
     -> ExternalURLOpener
   {
@@ -141,39 +131,30 @@ public struct ConnectedServerView {
       openSettings: context.openSettingsAt)
   }
 
-  /// A destination's content. A side chat or sub-agent shows in a tab of `ownerID`, the session
-  /// it runs under; `sideChatOf` names the session a side chat was forked from.
   private func detail(
     _ destination: SidebarDestination?, in ownerID: String? = nil,
     sideChatOf source: String? = nil
   ) -> any PageContent {
     switch destination {
     case .session(let id):
-      if let chat = chat(id, in: ownerID, sideChatOf: source) {
-        return sessionChat(chat, ownerID: ownerID ?? id, sideChatOf: source)
-      } else {
-        return WaitingPage(title: "Opening the session\u{2026}")
-      }
+      chat(id, in: ownerID, sideChatOf: source).map {
+        sessionChat($0, ownerID: ownerID ?? id, sideChatOf: source)
+      } ?? WaitingPage(title: "Opening the session\u{2026}")
     case .newSession, .nestedSession:
-      return newSessionPage(nestedBeside: destination) { tabFailure = $0 }
+      newSessionPage(nestedBeside: destination) { tabFailure = $0 }
     case .inbox:
-      return InboxTriageAdapter(
+      InboxTriageAdapter(
         connection: connection, open: { selection = .session($0) },
         startSession: { startSession(drafting: $0) }, openAutomation: { openAutomation($0) },
         openURL: { url in Task { _ = await opener.open(url) } },
         openFile: { session.openFile($0, at: $1, in: $2) })
-    case .canvas:
-      return canvasPage
-    case .automations:
-      return automationsPage
-    case .workflows:
-      return workflowsPage
-    case .usage, .extensionPage, .grid:
-      return pageOfItsOwn(destination)
-    case .project(let id):
-      return projectBoard(id)
+    case .canvas: canvasPage
+    case .automations: automationsPage
+    case .workflows: workflowsPage
+    case .usage, .extensionPage, .grid: pageOfItsOwn(destination)
+    case .project(let id): projectBoard(id)
     case nil:
-      return UnavailablePage(
+      UnavailablePage(
         title: "No Session Selected", symbol: "bubble.left.and.text.bubble.right",
         message: "Choose a session in the sidebar, or start a new one.")
     }
@@ -265,57 +246,41 @@ extension ConnectedServerView {
   }
 
   private func tabContent(_ tab: AppTab, routes: WindowTabs) -> any PageContent {
-    let tabs = session.tabs
     switch tab.content {
     case .chat, .harness, .newSession, .nestedSession, .inbox, .canvas, .automations, .workflows,
-      .usage,
-      .grid,
-      .extensionPage, .project:
-      return detail(
-        tab.content.destination ?? tab.content.sessionID.map(SidebarDestination.session))
-    case .newTab:
-      return newTabPage(tab, routes: routes)
+      .usage, .grid, .extensionPage, .project:
+      detail(tab.content.destination ?? tab.content.sessionID.map(SidebarDestination.session))
+    case .newTab: newTabPage(tab, routes: routes)
     case .terminal(let sessionID, let terminalID):
-      return terminalTab(tab.id, sessionID: sessionID, terminalID: terminalID, routes: routes)
+      terminalTab(tab.id, sessionID: sessionID, terminalID: terminalID, routes: routes)
     case .sideChat(let sessionID, let rowID):
-      return SideChatTabContainer(
+      SideChatTabContainer(
         session: session, sessionID: sessionID, rowID: rowID,
         showChat: { routes.showConversation(sessionID, fromTab: tab.id) })
     case .sideChatSession(let parentID, let childID):
-      return sideChat(tab, parentID: parentID, childID: childID, routes: routes)
-    case .subagent(let parentID, let childID):
-      return detail(.session(childID), in: parentID)
+      childID.map { detail(.session($0), in: parentID, sideChatOf: parentID) }
+        ?? PendingSideChatTab(
+          session: session, tabID: tab.id, parentID: parentID, fail: routes.fail)
+    case .subagent(let parentID, let childID): detail(.session(childID), in: parentID)
     case .browser(let browserID):
-      return localBrowser(tab, browserID: browserID, routes: routes, host: tabContext.browser)
+      localBrowser(tab, browserID: browserID, routes: routes, host: tabContext.browser)
     case .agentBrowser(let sessionID):
-      return AgentBrowserTabContainer(
-        host: tabContext.browser, sessionID: sessionID, showChat: { tabs.showChat(sessionID) })
+      AgentBrowserTabContainer(
+        host: tabContext.browser, sessionID: sessionID,
+        showChat: { session.tabs.showChat(sessionID) }
+      )
     case .pullRequest(let sessionID, let url, let commit):
-      return PullRequestTabPage(
+      PullRequestTabPage(
         session: session, sessionID: sessionID, url: url, commit: commit,
         opener: linkOpener(from: .tab(tab.id), in: sessionID),
         open: { routes.openPullRequest(in: sessionID, url: $0) },
-        openCommit: { routes.openPullRequest(in: sessionID, url: url, commit: $0) }
-      )
-
+        openCommit: { routes.openPullRequest(in: sessionID, url: url, commit: $0) })
     case .remoteBrowser(let sessionID, let tabID):
-      return remoteBrowser(tab, sessionID: sessionID, tabID: tabID, routes: routes)
-    }
-  }
-
-  private func sideChat(
-    _ tab: AppTab, parentID: String, childID: String?, routes: WindowTabs
-  ) -> any PageContent {
-    if let childID {
-      return detail(.session(childID), in: parentID, sideChatOf: parentID)
-    } else {
-      return PendingSideChatTab(
-        session: session, tabID: tab.id, parentID: parentID, fail: routes.fail)
+      remoteBrowser(tab, sessionID: sessionID, tabID: tabID, routes: routes)
     }
   }
 }
 
-/// Keep the tab strip's mounted pages while the user has no selection.
 private struct ConnectedTabs: PageContent {
   let split: TabSplitView<AppTab>
   let empty: (any PageContent)?
@@ -343,27 +308,23 @@ private final class ConnectedDetail: NativeLayoutView {
   private let issues = NativeSlot(frame: .zero)
   private let failure = NativeSlot(frame: .zero)
   private let detail = WindowPage(frame: .zero)
-  #if os(macOS)
-    private let wiring = SessionChromeWiring()
-    private var chrome: SessionChromeContainer?
-  #endif
+  private var chrome: (wiring: SessionChromeWiring, container: SessionChromeContainer)?
 
   init(_ window: ConnectedServerView, in context: NativeViewContext) {
     super.init(frame: .zero)
     let stack = NativeStack(views: [issues, failure])
-    #if os(macOS)
-      let chrome = SessionChromeContainer(session: window.session, wiring: wiring, content: detail)
-      self.chrome = chrome
-      stack.append(chrome, share: 1)
-    #else
+    if SessionChromeState.isWindowHosted {
+      let wiring = SessionChromeWiring()
+      let container = SessionChromeContainer(
+        session: window.session, wiring: wiring, content: detail)
+      chrome = (wiring, container)
+      stack.append(container, share: 1)
+    } else {
       stack.append(detail, share: 1)
-    #endif
+    }
     addSubview(stack)
     apply(window, in: context)
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   func apply(_ window: ConnectedServerView, in context: NativeViewContext) {
     let session = window.session
@@ -372,21 +333,20 @@ private final class ConnectedDetail: NativeLayoutView {
     }.makeView(in: context)
     failure.content = ObservedContent {
       window.tabFailure
-    } render: { message in
-      guard let message else { return nil }
-      return TabFailureBanner(message: message) { window.tabFailure = nil }.makeView(in: context)
+    } render: {
+      $0.map { TabFailureBanner(message: $0) { window.tabFailure = nil }.makeView(in: context) }
     }
     let render: @MainActor (NativeViewContext) -> Void = { [weak detail] values in
       var view = window
       view.context = values
       detail?.apply(in: values, page: view.tabDetail)
     }
-    #if os(macOS)
-      wiring.chat = { window.chat($0) }
-      chrome?.update(in: context, onContextChanged: render)
-    #else
+    if let chrome {
+      chrome.wiring.chat = { window.chat($0) }
+      chrome.container.update(in: context, onContextChanged: render)
+    } else {
       render(context)
-    #endif
+    }
   }
 }
 
@@ -408,8 +368,6 @@ extension ConnectedServerView {
     )
   }
 
-  /// Opens links to the connected server's web app (`…/c/<id>`, `?message=`, `/settings/<x>`,
-  /// `/usage`) in this window, and everything else with `fallback`.
   func serverLinkOpener(
     _ fallback: ExternalURLOpener, openSettings: OpenSettingsDestinationAction?
   ) -> ExternalURLOpener {
@@ -417,21 +375,19 @@ extension ConnectedServerView {
     let baseURL = connection.connectedServer?.baseUrl
     let server = baseURL.flatMap(URL.init(string:))
     // iPhone and iPad Settings show the scene's own server.
-    #if os(macOS)
-      let settingsServer = baseURL
-    #else
-      let settingsServer: String? = nil
-    #endif
+    let settingsServer = AppPlatform.isMac ? baseURL : nil
     let selection = selectionBinding
     let session = session
-    let focus = session.transcriptFocus
     return ExternalURLOpener { url in
       guard let server, let route = DeepLinkRoute(webURL: url, server: server) else {
         return await fallback.open(url)
       }
+      if let destination = session.applyImmediateRoute(route) {
+        selection.wrappedValue = destination
+        return true
+      }
       switch route {
-      case .home, .register:
-        selection.wrappedValue = nil
+      case .home, .register: selection.wrappedValue = nil
       case .conversation(let sessionID):
         selection.wrappedValue = await session.showLinkedSession(sessionID)
       case .file(let sessionID, let path, let commentID):
@@ -440,27 +396,15 @@ extension ConnectedServerView {
         else { return false }
         selection.wrappedValue = destination
       case .message(let sessionID, let messageID):
-        focus.focus(messageID, in: sessionID)
+        session.transcriptFocus.focus(messageID, in: sessionID)
         selection.wrappedValue = await session.showLinkedSession(sessionID)
-      case .page(let page):
-        selection.wrappedValue = DeepLinkDestinations.selection(for: page)
-      case .automation(let id):
-        session.connection.pages?.requestedAutomationID = id
-        selection.wrappedValue = .automations
-      case .workflow(let id):
-        session.connection.workflows?.requestedWorkflowID = id
-        selection.wrappedValue = .workflows
-      case .canvas(let board, let sessionID):
-        session.connection.canvas?.requestedLink = CanvasLinkRequest(
-          board: board, sessionID: sessionID)
-        selection.wrappedValue = .canvas
-      case .extensionPage(let extensionID, let route):
-        selection.wrappedValue = .extensionPage(extensionID: extensionID, route: route)
       case .settings(let section):
         guard let openSettings else { return await fallback.open(url) }
         openSettings(DeepLinkDestinations.settings(section: section, server: settingsServer))
       case .approval:
         session.approvalLink = ApprovalLinkRequest(route)
+      case .page, .automation, .workflow, .canvas, .extensionPage:
+        break
       }
       return true
     }
@@ -468,79 +412,54 @@ extension ConnectedServerView {
 }
 // swiftlint:enable cyclomatic_complexity
 
-// MARK: - Extensions
+// MARK: - Pages, Workflows, Board & Nest Picker
 
 extension ConnectedServerView {
-  /// Usage, or an extension's page.
   func pageOfItsOwn(_ destination: SidebarDestination?) -> any PageContent {
     switch destination {
-    case .grid(let id): return gridPage(id)
-    case .extensionPage(let extensionID, let route):
-      return extensionPage(extensionID, route: route)
-    default:
-      let selection = selectionBinding
-      return UsageAdapter(connection: connection) { selection.wrappedValue = .session($0) }
+    case .grid(let id): gridPage(id)
+    case .extensionPage(let extensionID, let route): extensionPage(extensionID, route: route)
+    default: UsageAdapter(connection: connection) { selectionBinding.wrappedValue = .session($0) }
     }
   }
 
-  /// An extension's page; its navigation opens the extension's other pages, sessions and New
-  /// session in a project.
   func extensionPage(_ extensionID: String, route: String) -> ExtensionPageAdapter {
-    let selection = selectionBinding
-    let connection = connection
+    let (selection, connection) = (selectionBinding, connection)
     return ExtensionPageAdapter(
       connection: connection, extensionID: extensionID, route: route,
       show: { selection.wrappedValue = $0 },
       newSession: { project in
         if let project { connection.creation()?.pendingProject = project }
         selection.wrappedValue = .newSession
-      }
-    )
+      })
   }
 
-  /// The window's saved page applies unless the host already chose one (a deep link, a new
-  /// window for a session).
   func restore(_ saved: SidebarDestination?) {
     let selection = selectionBinding
     session.restoreTabPage(saved, current: selection.wrappedValue) { selection.wrappedValue = $0 }
   }
-}
 
-// MARK: - Inbox
-
-/// Where the Inbox's agent-posted items and automation failures lead.
-extension ConnectedServerView {
-  /// Opens New session with `prompt` as its draft, as an agent's action does; nothing is sent.
   func startSession(drafting prompt: String) {
     connection.creation()?.composerDrafts[""] = prompt
     selectionBinding.value = .newSession
   }
 
-  /// Opens the Automations page on one automation.
   func openAutomation(_ automationID: String) {
     connection.pages?.requestedAutomationID = automationID
     selectionBinding.value = .automations
   }
 
-  /// Opens an automation's page on its share sheet, as a session's managed-sharing notice does.
   func openAutomationSharing(_ automationID: String) {
     connection.pages?.requestedAutomationShare = true
     openAutomation(automationID)
   }
-}
 
-// MARK: - Workflows
-
-extension ConnectedServerView {
-  /// The Workflows page and a workflow's page.
   var workflowsPage: WorkflowsAdapter {
     WorkflowsAdapter(connection: connection, routes: workflowRoutes)
   }
 
-  /// The Automations page; a run that follows a workflow opens it on the Workflows page.
   var automationsPage: AutomationsAdapter {
-    let selection = selectionBinding
-    let connection = connection
+    let (selection, connection) = (selectionBinding, connection)
     return AutomationsAdapter(
       connection: connection, open: { selection.wrappedValue = .session($0) },
       openWorkflow: { id in
@@ -549,19 +468,15 @@ extension ConnectedServerView {
       })
   }
 
-  /// Where the Workflows pages lead: sessions, a session's task, automations, and the
-  /// new-session page set to run or plan a workflow.
   var workflowRoutes: WorkflowRoutes {
-    let selection = selectionBinding
-    let connection = connection
-    let tabs = session.tabs
+    let (selection, connection, tabs) = (selectionBinding, connection, session.tabs)
     return WorkflowRoutes(
       openSession: { selection.wrappedValue = .session($0) },
       openTask: { sessionID, stepID in
         connection.tasks(sessionID)?.taskToShow = stepID
         selection.wrappedValue = .session(sessionID)
       },
-      openAutomation: { openAutomation($0) },
+      openAutomation: openAutomation,
       run: { workflow in
         connection.creation()?.workflowLaunch = .run(
           WorkflowLaunchTarget(
@@ -603,68 +518,44 @@ extension ConnectedServerView {
       store: store, sharing: offered?.workflowSharing == true,
       openSession: { destination.wrappedValue = .session($0) })
   }
-}
 
-// MARK: - Nest Picker
-
-/// The Nests picker's server search, opened from a row's Move session › Nests.
-extension ConnectedServerView {
-  /// Opens the picker for `session`.
   func openNestPicker(for session: OmnigentUIComponents.SessionSummary) {
     let list = connection.sessionList
     sidebarModel.nestPicker = NestPickerFlow(
       session: session,
-      search: { query, after throws(CoreError) in
-        try await list.searchTitles(query, after: after)
+      search: { query, after throws(CoreError) in try await list.searchTitles(query, after: after)
       },
-      isOwned: { list.isOwned($0) })
+      isOwned: list.isOwned)
   }
 
-  /// The picker: the loaded nests and the server's matches; choosing one moves the session.
   func nestPickerSheet(_ flow: NestPickerFlow) -> NestPickerSheet {
     let state = sidebarState
-    let rowInfo = state.rowInfo
-    let query = NativeValue(get: { flow.query }, set: { flow.query = $0 })
-    return NestPickerSheet(
-      session: flow.session, local: state.list.sessions,
-      isShared: { rowInfo[$0]?.isShared == true }, results: flow.results, query: query,
-      actions: nestPickerActions(flow))
-  }
-
-  /// Joining or leaving a nest closes the picker and moves the session.
-  private func nestPickerActions(_ flow: NestPickerFlow) -> NestPickerActions {
-    let model = sidebarModel
-    let sessionID = flow.session.id
-    let close: @MainActor () -> Void = {
+    let close: @MainActor () -> Void = { [model = sidebarModel] in
       flow.close()
       model.nestPicker = nil
     }
     let move: @MainActor (String?) -> Void = { destination in
       close()
-      moveToNest(sessionID, destination: destination)
+      moveToNest(flow.session.id, destination: destination)
     }
-    var leave: (@MainActor () -> Void)?
-    if flow.session.family != nil { leave = { move(nil) } }
-    return NestPickerActions(
-      join: { move($0.id) }, leave: leave, more: { flow.more() }, dismiss: close)
+    let leave: (@MainActor () -> Void)? =
+      flow.session.family != nil ? { @MainActor in move(nil) } : nil
+    return NestPickerSheet(
+      session: flow.session, local: state.list.sessions,
+      isShared: { state.rowInfo[$0]?.isShared == true }, results: flow.results,
+      query: NativeValue(get: { flow.query }, set: { flow.query = $0 }),
+      actions: NestPickerActions(
+        join: { move($0.id) }, leave: leave,
+        more: flow.more, dismiss: close))
   }
-}
 
-// MARK: - Board
-
-extension ConnectedServerView {
-  /// A project's board, keyed by its folder so each project starts unfiltered with its composer
-  /// closed.
   func projectBoard(_ folderID: String) -> ProjectBoardContainer {
     ProjectBoardContainer(
       session: session, folderID: folderID, sidebarActions: sidebarActions,
       details: sidebarModel.display.details, open: { selectionBinding.wrappedValue = .session($0) },
-      newSession: { newSession(in: $0) }, chat: quickViewChat
-    )
+      newSession: newSession(in:), chat: quickViewChat)
   }
 
-  /// The Canvas: a card's session opens beside the board, and New session starts in the
-  /// board's project.
   var canvasPage: CanvasAdapter {
     CanvasAdapter(
       connection: connection, open: { selectionBinding.wrappedValue = .session($0) },
@@ -678,13 +569,11 @@ extension ConnectedServerView {
       tabs: session.tabs, chat: quickViewChat, projectActions: sidebarActions)
   }
 
-  /// A session's chat in a board's or the Canvas's quick view, once its conversation is open.
   func quickViewChat(_ id: String) -> NativeView {
     QuickViewConversation(context: context) { chat(id) }
   }
 }
 
-/// The quick view stays mounted when its session opens or its conversation state changes.
 private final class QuickViewConversation: NativeSlot {
   private let observation = NativeObservation()
 
@@ -714,7 +603,4 @@ private final class QuickViewConversation: NativeSlot {
       }
     }
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 }

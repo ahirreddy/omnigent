@@ -26,11 +26,9 @@
       register(MobileSourceCell.self, forCellWithReuseIdentifier: "line")
     }
 
-    @available(*, unavailable) required init?(coder: NSCoder) {
-      fatalError("init(coder:) is unavailable")
-    }
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
-    func show(_ next: SourcePresentation, scheme: InterfaceScheme) {
+    func show(_ next: SourcePresentation, scheme: InterfaceScheme, locale: Locale = .current) {
       let old = state
       let viewer = next.viewer
       let newText = old?.viewer.preview.text != viewer.preview.text
@@ -155,28 +153,8 @@
 
     func reviewActions(for line: UInt64) -> [UIMenuElement] {
       guard let viewer = state?.viewer else { return [] }
-      var actions: [UIMenuElement] = []
-      let messages = comments[line] ?? []
-      if messages.count > 1 {
-        actions.append(
-          UIMenu(
-            title: "Show Comment",
-            children: messages.map { message in
-              UIAction(title: message.body) { _ in viewer.showComment(message.id) }
-            }))
-      }
-      guard let commands = viewer.reviewCommands(for: line) else { return actions }
-      actions += commands.actions.map { command in
-        UIAction(
-          title: String(localized: command.title), image: UIImage(systemName: command.symbol),
-          identifier: .init(command.id)
-        ) { _ in command.perform() }
-      }
-      actions.append(
-        UIAction(title: "Copy Line", image: UIImage(systemName: "doc.on.doc")) { _ in
-          Pasteboard.copy(commands.span.text)
-        })
-      return actions
+      let items = viewer.reviewMenuItems(for: line, comments: comments[line] ?? [])
+      return items.isEmpty ? [] : NativeMenu.makeUIMenu(items).children
     }
 
     func collectionView(
@@ -194,9 +172,6 @@
     }
   }
 
-  // MARK: - Selection
-
-  /// Read-only code acquires UIKit's native selection and link handling on the first touch.
   enum MobileCodeSelection {
     static func editor(
       in frame: CGRect, source: NSAttributedString, lineBreakMode: NSLineBreakMode = .byClipping
@@ -239,9 +214,7 @@
       contentView.addSubview(source)
     }
 
-    @available(*, unavailable) required init?(coder: NSCoder) {
-      fatalError("init(coder:) is unavailable")
-    }
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
     func show(
       _ value: NSAttributedString, number: UInt64, gutter: CGFloat, gutterFont: UIFont,
@@ -364,9 +337,7 @@
 
     func textView(
       _ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]
-    ) -> UIMenu? {
-      UIMenu(children: suggestedActions + (reviewActions?() ?? []))
-    }
+    ) -> UIMenu? { UIMenu(children: suggestedActions + (reviewActions?() ?? [])) }
 
     private final class SourceLabel: UILabel {
       weak var owner: MobileSourceCell?
@@ -381,9 +352,6 @@
     }
   }
 
-  // MARK: - Document
-
-  /// Two-axis document geometry. A diff supplies row edges for its taller hunk headers.
   final class MobileSourceLayout: UICollectionViewLayout {
     var rowHeight: CGFloat = 17
     var documentWidth: CGFloat = 0

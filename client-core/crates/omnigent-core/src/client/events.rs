@@ -1551,39 +1551,35 @@ mod changed_files_tests {
     use serde_json::{Value, json};
 
     #[test]
-    fn server_list_envelope_decodes() {
-        let recorded: Value = serde_json::from_str(include_str!(
+    fn changed_files_and_image_attachment_body() {
+        let rec: Value = serde_json::from_str(include_str!(
             "../../../../fixtures/workspace/recorded-changes.json"
         ))
         .unwrap();
-        let files = changed_files(&recorded["response"]).unwrap();
         assert_eq!(
-            files.first(),
+            changed_files(&rec["response"]).unwrap().first(),
             Some(&ChangedFile {
                 path: "src/new_file.rs".into(),
-                status: "created".into(),
+                status: "created".into()
             })
         );
-    }
-
-    #[test]
-    fn a_bare_array_decodes_and_a_scalar_is_an_error() {
-        let files = changed_files(&json!([{"path": "a.rs", "status": "added"}])).unwrap();
         assert_eq!(
-            files,
+            changed_files(&json!([{"path": "a.rs", "status": "added"}])).unwrap(),
             [ChangedFile {
                 path: "a.rs".into(),
-                status: "added".into(),
+                status: "added".into()
             }]
         );
         assert_eq!(
             changed_files(&json!(7)),
-            Err("changes is not an object".to_owned())
+            Err("changes is not an object".into())
         );
-    }
+        assert!(
+            changed_files(&json!({"object": "list"}))
+                .unwrap_err()
+                .contains("`data`")
+        );
 
-    #[test]
-    fn an_image_is_sent_as_an_input_image() {
         let image = UploadedAttachment {
             server_url: url::Url::parse("http://127.0.0.1:6767").unwrap(),
             user_id: None,
@@ -1596,11 +1592,5 @@ mod changed_files_tests {
             message_body("", &[image])["data"]["content"],
             json!([{"type": "input_image", "file_id": "file_1", "filename": "a.png"}])
         );
-    }
-
-    #[test]
-    fn missing_list_is_an_error() {
-        let error = changed_files(&serde_json::json!({"object": "list"})).unwrap_err();
-        assert!(error.contains("`data`"), "{error}");
     }
 }

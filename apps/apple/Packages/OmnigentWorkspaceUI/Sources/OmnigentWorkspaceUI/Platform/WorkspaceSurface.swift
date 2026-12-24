@@ -40,6 +40,31 @@ extension WorkspaceScreen {
   public func update(_ view: NativeView) { update(view, context: nil) }
 }
 
+class WorkspaceInteractiveRow: NativeLayoutView {
+  func performAccessibilityActivate() -> Bool { false }
+
+  #if os(macOS)
+    override func accessibilityPerformPress() -> Bool { performAccessibilityActivate() }
+  #else
+    override func accessibilityActivate() -> Bool { performAccessibilityActivate() }
+  #endif
+}
+
+extension WorkspaceScreen {
+  func makeBoundView<Surface: WorkspaceSurface>(_ surface: Surface) -> NativeView {
+    update(surface)
+    return surface
+  }
+
+  func updateBoundView<Surface: WorkspaceSurface>(
+    _ view: NativeView, as _: Surface.Type, context: NativeViewContext?,
+    render: @escaping @MainActor (Surface) -> Void
+  ) {
+    guard let pane = view as? Surface else { return }
+    pane.bind(context) { [weak pane] in if let pane { render(pane) } }
+  }
+}
+
 /// Retains a single native control hierarchy and follows the models its controls read.
 @MainActor
 public class WorkspaceSurface: NativeObservedSurface {
@@ -75,13 +100,9 @@ public class WorkspaceSurface: NativeObservedSurface {
 }
 
 extension NativeLayoutView {
-  /// Applies explicit layout direction overrides to non-observed layout containers.
   fileprivate func applyDirection(_ context: NativeViewContext) {
     #if os(macOS)
-      if userInterfaceLayoutDirection != context.layoutDirection {
-        userInterfaceLayoutDirection = context.layoutDirection
-        requestLayout()
-      }
+      applyLayoutDirection(context.layoutDirection)
     #else
       let direction: UISemanticContentAttribute =
         context.isRightToLeft ? .forceRightToLeft : .forceLeftToRight
@@ -101,9 +122,6 @@ extension NativeWrapRow {
   func use(_ context: NativeViewContext) { applyDirection(context) }
 }
 
-// MARK: - Page & Save Prompt
-
-/// A document, list or status message, retaining its controls when the model updates.
 final class WorkspacePage: WorkspaceSurface {
   private var identity: ObjectIdentifier?
   private var path: String?
@@ -176,9 +194,6 @@ struct WorkspaceSavePrompt {
   }
 }
 
-// MARK: - Status & Notice
-
-/// Shared placeholder for unavailable content, failures with copyable details, and progress.
 final class WorkspaceStatus: WorkspaceSurface {
   private let title = WorkspaceLabel(style: .title)
   private let message = WorkspaceLabel(style: .small, secondary: true)
@@ -199,9 +214,6 @@ final class WorkspaceStatus: WorkspaceSurface {
     selectableDetail.alignment = .center
     addSubview(title)
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   func loading(_ text: String) {
     guard progress?.title != text else { return }

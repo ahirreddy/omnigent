@@ -15,70 +15,42 @@ import UniformTypeIdentifiers
   import UIKit
 #endif
 
-/// One open conversation: `ConversationScreen` over a ``ConversationStore``, failures included.
 struct ConversationContainer: PageContent {
   let conversation: ConversationStore
   let summary: OmnigentCoreFFI.SessionSummary?
   let terminals: TerminalStore?
   let workspace: WorkspaceBrowserModel?
   let panel: SessionPanelStore?
-  /// The Tasks tab's journal.
   var tasks: SessionTasksStore?
-  /// The saved workflows Run a workflow offers, where the server keeps them.
   var workflows: TasksAdapter.Workflows?
-  /// The window's message focus, where a task's Show in the chat scrolls.
   var transcriptFocus: TranscriptFocus?
-  /// The file changes that reached this chat's workspace, read by ``ChangedFilesFollower`` and
-  /// not here.
   let changedFilesRevision: @MainActor () -> Int
   let navigation: SessionCommandActions
   let opener: ExternalURLOpener
-  /// Opens a sign-in page: always the system browser, whatever the in-app links setting says,
-  /// because identity providers refuse embedded browsers.
   var signInOpener = ExternalURLOpener.system
   let openSession: @MainActor (String) -> Void
   let retry: @MainActor () -> Void
-  /// The connected server, for the composer's execution context.
   var server: OmnigentCoreFFI.ConnectedServer?
-  /// The server connection's health: while the window's line shows an outage, the composer's
-  /// line does not repeat it.
   var connectionHealth: ConnectionHealth?
-  /// Where a session on a host runs, for the titlebar's sandbox status.
   var hostEnvironment: @MainActor (String) -> SessionEnvironment? = { _ in nil }
-  /// A session's title, for the line over a message another session sent.
   var sessionTitle: @MainActor (String) -> String? = { _ in nil }
-  /// Names of linked sub-agents from this account's open conversations and sidebar.
   var nameRequesters: ((inout [OmnigentUIComponents.DecisionCard]) -> Void)?
   var answerSessions: AnswerSessionDirectory?
   var tabRoutes: ConversationTabRoutes?
-  /// The terminals the agent declares, for New Terminal.
   var terminalNames: DeclaredTerminals = .unknown
-  /// The session menu's Pin, Archive and the other row actions, as in the sidebar.
   var sessionActions = SessionListActions()
-  /// Creates the fork sheet's store; `nil` hides Fork.
   var makeForkStore: (@MainActor () -> ForkStore?)?
   var forkRequests: ForkRequests?
   var recoverySourceStore: (@MainActor () -> CreationStore?)?
-  /// Projects and sharing, for the session menu's Move and owner-only items.
   var menuContext = SessionMenuContext()
-  /// Creates the Share sheet's store; `nil` hides Share.
   var makeShareStore: (@MainActor () -> ShareStore?)?
-  /// The server shares sessions, or turned sharing off (multi-user); `false` hides Share.
   var offersShare = true
-  /// Why Share shows disabled (sharing turned off on this server).
   var shareUnavailableReason: String?
-  /// Opens an automation's page on its share sheet.
   var openAutomationSharing: (@MainActor (String) -> Void)?
-  /// The server splits Terminal views (`splittable_terminal_view_ui`).
   var offersTerminalSplit = false
-  /// Where sessions' splits are kept.
   var terminalSplits = TerminalSplitRegistry.shared
-  /// Connects this Mac as a host, where the edition can; the reconnect sheet's one click.
   var useThisMachine: UseThisMachineAction? { context.useThisMachine }
-  /// The workspace the window's right panel shows, where a side chat's or sub-agent's file
-  /// links open; `nil` opens them in the chat's own workspace.
   var linkedWorkspace: WorkspaceBrowserModel?
-  /// The window's Browser design tool requests, listed above the composer until sent.
   var designOutbox: DesignRequestOutbox?
 
   var modeRoute = ConversationModeRoute()
@@ -139,18 +111,12 @@ struct ConversationContainer: PageContent {
       actions: routed(forkable(actions)), composerActions: composerActions,
       extras: extras(sharing: local.shareStore),
       liveRows: ConversationAdapter.liveRows(conversation, projection: local.rowProjection),
-      updateTerminal: { view, context in harnessTerminal.update(view, in: context) },
-      terminal: { context in harnessTerminal.makeView(in: context) })
+      updateTerminal: { harnessTerminal.update($0, in: $1) },
+      terminal: { harnessTerminal.makeView(in: $0) })
   }
 
-  /// The chat's own panel: whether it shows, by the chat's choice or else the default where
-  /// it is a column. The window's panel is not this one.
   var showsInspector: NativeValue<Bool> {
-    #if os(iOS)
-      let isSheet = context.layoutWidth == .compact
-    #else
-      let isSheet = false
-    #endif
+    let isSheet = !AppPlatform.isMac && context.layoutWidth == .compact
     return local.panelRoute.isShown(
       default: local.panelDefault, isSheet: isSheet, .constant(local.panelRoute))
   }
@@ -179,26 +145,32 @@ struct ConversationContainer: PageContent {
     return composer
   }
 
-  /// What the Add menu and the tray's indicators open.
-  var toolRoutes: SessionToolsAdapter.Routes {
-    let showPullRequests: @MainActor () -> Void = {
-      if !showPullRequestTab(nil) { showPullRequestInspector() }
-    }
-    return SessionToolsAdapter.Routes(
-      openSession: tabRoutes?.openSession ?? openSession,
-      openNewSideChat: tabRoutes?.openNewSideChat,
+  func makeToolRoutes(
+    open: @escaping @MainActor (String) -> Void,
+    showPullRequestsPanel: @escaping @MainActor () -> Void,
+    showGoal: @escaping @MainActor () -> Void,
+    report: @escaping @MainActor (String) -> Void
+  ) -> SessionToolsAdapter.Routes {
+    SessionToolsAdapter.Routes(
+      openSession: open, openNewSideChat: tabRoutes?.openNewSideChat,
       awaitForkedSideChat: tabRoutes?.awaitForkedSideChat,
-      showPullRequests: showPullRequests,
-      showGoal: { local.showsGoal.value = true },
-      report: { failures.append($0) },
+      showPullRequests: { if !showPullRequestTab(nil) { showPullRequestsPanel() } },
+      showGoal: showGoal, report: report,
       showPullRequest: { [panel] url in
         if showPullRequestTab(url) { return }
-        showPullRequests()
+        showPullRequestsPanel()
         Task { await panel?.showPullRequest(url) }
       })
   }
 
-  /// Shows the right panel on the Tasks tab: the window's, or this chat's own.
+  var toolRoutes: SessionToolsAdapter.Routes {
+    makeToolRoutes(
+      open: tabRoutes?.openSession ?? openSession,
+      showPullRequestsPanel: showPullRequestInspector,
+      showGoal: { local.showsGoal.value = true },
+      report: { failures.append($0) })
+  }
+
   func showTasks() { showPanel(.tasks) }
 
   func showPullRequestInspector() {
@@ -214,14 +186,10 @@ struct ConversationContainer: PageContent {
     }
   }
 
-  /// Side questions and sub-agents open in tabs beside this chat; the "Back to the parent
-  /// session" capsule shows the parent's chat.
   func routed(_ actions: ConversationActions) -> ConversationActions {
     var actions = actions
     if let tabRoutes {
-      actions.openSideChat = { row in
-        tabRoutes.openSideChat(row.id, row.activity?.detail("question"))
-      }
+      actions.openSideChat = { tabRoutes.openSideChat($0.id, $0.activity?.detail("question")) }
       actions.openChild = tabRoutes.openChild ?? tabRoutes.openSession
       actions.openSession = tabRoutes.openSession
     }
@@ -229,46 +197,34 @@ struct ConversationContainer: PageContent {
     return actions
   }
 
-}
-
-extension ConversationContainer {
   var actions: ConversationActions {
-    let conversation = conversation
-    let opener = opener
+    let (conversation, opener) = (conversation, opener)
     var actions = ConversationActions(
       openSession: openSession,
       openAttachment: { attachment in
-        guard let reference = attachment.reference, let url = URL(string: reference) else {
-          return
-        }
-        open(url, with: opener)
+        if let url = attachment.reference.flatMap(URL.init(string:)) { open(url, with: opener) }
       },
-      openURL: { url in open(url, with: opener) },
+      openURL: { open($0, with: opener) },
       respond: { card, response in
-        guard let original = conversation.decisions.cards.first(where: { $0.id == card.id })
-        else { return }
-        Task {
-          await conversation.decisions.resolve(original, with: response)
+        if let original = conversation.decisions.cards.first(where: { $0.id == card.id }) {
+          Task { await conversation.decisions.resolve(original, with: response) }
         }
       },
-      validateForm: { card, values in
-        .fromCore(cards: conversation.decisions.cards, cardID: card.id, values: values)
-      },
-      dismissError: { conversation.dismissErrors() },
-      retry: retry,
+      validateForm: { .fromCore(cards: conversation.decisions.cards, cardID: $0.id, values: $1) },
+      dismissError: conversation.dismissErrors, retry: retry,
       resume: { Task { await conversation.recoverTurn(.resume) } })
-    actions.loadOlder = { conversation.loadOlderHistory() }
+    actions.loadOlder = conversation.loadOlderHistory
     actions.openSignIn = openSignIn
     actions.sessionTitle = sessionTitle
     // Edit and resend, wherever the viewer could type the message.
     if !ComposerAdapter.isReadOnly(conversation) {
       let composer = conversation.composer
-      actions.editSentMessage = { row in composer.editSentMessage(row.text) }
+      actions.editSentMessage = { composer.editSentMessage($0.text) }
       actions.pendingSubmission = { pendingSubmission(for: $0) }
       actions.viewerID = server?.userId
     }
     let link = SidebarAdapter.webURL(server: server, sessionID: conversation.sessionID)
-    actions.messageURL = { row in Self.messageURL(row, in: link) }
+    actions.messageURL = { Self.messageURL($0, in: link) }
     actions.retryFailedTurn = { row in
       guard let recovery = row.activity?.recovery else { return }
       guard !conversation.isRunning else {
@@ -281,8 +237,7 @@ extension ConversationContainer {
   }
 
   var composerActions: ComposerActions {
-    let conversation = conversation
-    let composer = conversation.composer
+    let (conversation, composer) = (conversation, conversation.composer)
     return ComposerActions(
       send: { [livenessSheets] in if !holdsSendForResume(livenessSheets) { sendDraft() } },
       interrupt: {
@@ -295,17 +250,12 @@ extension ConversationContainer {
       addAttachments: { inputs in
         Task { failures.append(contentsOf: await ComposerAdapter.add(inputs, to: composer)) }
       },
-      removeAttachment: { attachment in
-        guard let id = UInt64(attachment.id) else { return }
-        composer.removeAttachment(id)
-      },
-      retryAttachment: { attachment in
-        if let id = UInt64(attachment.id) { Task { await composer.upload(id) } }
-      },
+      removeAttachment: { if let id = UInt64($0.id) { composer.removeAttachment(id) } },
+      retryAttachment: { if let id = UInt64($0.id) { Task { await composer.upload(id) } } },
       selectModel: { model in Task { await composer.selectModel(model) } },
       selectEffort: { effort in Task { await composer.selectEffort(effort) } },
-      selectAgent: { agentID in switchHarness(to: agentID) },
-      acknowledgeUncertainDelivery: { composer.acknowledgeUncertainSend() },
+      selectAgent: switchHarness(to:),
+      acknowledgeUncertainDelivery: composer.acknowledgeUncertainSend,
       dismissDeliveryError: {
         local.dismissedSendError = composer.lastError
         composer.dismissConfigurationError()
@@ -315,17 +265,13 @@ extension ConversationContainer {
       extras: nativeQueueActions(extras, local.legacyQueue))
   }
 
-  /// Sends the composer's draft.
   func sendDraft() {
     local.dismissedSendError = nil
     let (conversation, newSession, routes) = (conversation, sessionActions.newSession, toolRoutes)
-    Task {
-      await SessionToolsAdapter.send(conversation, newSession: newSession, routes: routes)
-    }
+    Task { await SessionToolsAdapter.send(conversation, newSession: newSession, routes: routes) }
   }
 }
 
-/// Observable state belongs to the mounted chat, independent of the parent’s snapshots.
 @Observable
 final class ConversationLocals {
   let panelRoute = ConversationPanelRoute()
@@ -343,32 +289,24 @@ final class ConversationLocals {
   var shareStore: ShareStore?
 }
 
-// MARK: - Hosts
+// MARK: - Hosts, Composer & Terminal Split
 
-/// The reconnect sheet's ways out (Switch Host, Resume on a Machine) and the error card's
-/// sign-in link and recovery fork.
 extension ConversationContainer {
-  /// Adds Switch Host for an owned session on a host, Resume on a Machine for an owned session
-  /// bound to no host, and the conversation's sheet state. As the web, a switch away from a host
-  /// that may still run the session stops it there first.
   func addHostMoves(to actions: inout SessionLivenessActions, sheets: SessionLivenessSheets) {
     actions.sheets = sheets
     guard let header = conversation.header else { return }
     let liveness = LivenessAdapter.liveness(
       header, runnerUnavailable: conversation.runnerUnavailable != nil)
-    if case .hostOffline(isOwner: true) = liveness {
+    let isOwnerOffline = if case .hostOffline(isOwner: true) = liveness { true } else { false }
+    if isOwnerOffline || (Self.switchesOnlineHost(header) && !hasSandbox) {
       actions.switchHost = HostMoveRoute(
         kind: .switchHost(currentHostID: header.settings?.hostId),
         actions: hostMoveActions(offersSandboxes: true) {
-          await switchHost($0, stoppingFirst: false)
+          await switchHost($0, stoppingFirst: !isOwnerOffline)
         })
-      actions.reconnectThisMachine = reconnectThisMachine(header.settings?.hostId)
-    } else if Self.switchesOnlineHost(header), !hasSandbox {
-      actions.switchHost = HostMoveRoute(
-        kind: .switchHost(currentHostID: header.settings?.hostId),
-        actions: hostMoveActions(offersSandboxes: true) {
-          await switchHost($0, stoppingFirst: true)
-        })
+      if isOwnerOffline {
+        actions.reconnectThisMachine = reconnectThisMachine(header.settings?.hostId)
+      }
     }
     if LivenessAdapter.resumesOnMachine(header) {
       let workspace = summary?.workspace
@@ -379,8 +317,6 @@ extension ConversationContainer {
     }
   }
 
-  /// One click starts this Mac's host again when the offline host is this Mac, as the web's
-  /// desktop app reconnects "this machine"; `nil` elsewhere or where the edition can't host.
   private func reconnectThisMachine(_ hostID: String?) -> (@MainActor () async -> String?)? {
     guard let hostID, hostEnvironment(hostID) == .thisMachine, let useThisMachine,
       let url = server.flatMap({ URL(string: $0.baseUrl) })
@@ -388,20 +324,15 @@ extension ConversationContainer {
     return { await useThisMachine(url) }
   }
 
-  /// An owned, editable session bound to a host can move to another one (the web's host badge
-  /// offers it whether the host is online or not).
   static func switchesOnlineHost(_ header: OmnigentCoreFFI.SessionHeader) -> Bool {
-    let isOwner = header.permissionLevel.map { $0 >= 4 } ?? true
-    return isOwner && !header.readOnly && !header.archived && header.settings?.hostId != nil
+    (header.permissionLevel ?? 4) >= 4 && !header.readOnly && !header.archived
+      && header.settings?.hostId != nil
   }
 
-  /// The session runs in a managed sandbox, which can't switch hosts yet.
   private var hasSandbox: Bool {
     SandboxAdapter.state(conversation, environment: hostEnvironment) != nil
   }
 
-  /// A send into a session bound to no host opens Resume on a Machine first, as the web's
-  /// does; the draft stays and is sent once the session starts.
   func holdsSendForResume(_ sheets: SessionLivenessSheets) -> Bool {
     guard let header = conversation.header, LivenessAdapter.resumesOnMachine(header),
       LivenessAdapter.liveness(header, runnerUnavailable: conversation.runnerUnavailable != nil)
@@ -412,8 +343,6 @@ extension ConversationContainer {
     return true
   }
 
-  /// The sheets' reads; Switch Host (`offersSandboxes`) also lists the new sandboxes the
-  /// server moves sessions into (`managed_sandboxes_enabled`, `move_to_managed_sandbox`).
   private func hostMoveActions(
     offersSandboxes: Bool = false,
     submit: @escaping @MainActor (HostMoveChoice) async -> HostMoveOutcome
@@ -431,22 +360,16 @@ extension ConversationContainer {
           }
           return .success(sandboxes + hosts)
         } catch {
-          return .failure(FolderBrowseError(message: error.message))
+          return .failure(FolderBrowseError(error))
         }
       },
-      home: { hostID in
-        do throws(CoreError) {
-          return try await conversation.hostDirectory(hostID: hostID, path: nil).path
-        } catch {
-          // Without the home the directory starts empty for the user to type or browse.
-          return nil
-        }
-      },
+      // Without the home the directory starts empty for the user to type or browse.
+      home: { try? await conversation.hostDirectory(hostID: $0, path: nil).path },
       browse: { hostID, path in
         do throws(CoreError) {
           return .success(try await conversation.hostDirectory(hostID: hostID, path: path))
         } catch {
-          return .failure(FolderBrowseError(message: error.message))
+          return .failure(FolderBrowseError(error))
         }
       },
       submit: submit,
@@ -457,13 +380,9 @@ extension ConversationContainer {
       })
   }
 
-  /// Moves the session to a host, or into a new sandbox, as the web's Switch Host: stops it
-  /// where it may still run, releases it, then starts it on the target.
   private func switchHost(_ choice: HostMoveChoice, stoppingFirst: Bool) async -> HostMoveOutcome {
     if stoppingFirst {
-      do throws(CoreError) {
-        try await conversation.stopForHostSwitch()
-      } catch {
+      do throws(CoreError) { try await conversation.stopForHostSwitch() } catch {
         return .failed(
           "\(error.message) Check the current host and stop the session there, then try again.")
       }
@@ -472,13 +391,12 @@ extension ConversationContainer {
       if let sandbox = choice.sandbox {
         let moved = try await conversation.moveToSandbox(
           provider: sandbox.provider, repository: sandbox.repository, branch: sandbox.branch)
-        if case .unconfirmed(let error) = moved { return .unconfirmed(error.message) }
-        return .moved
+        return if case .unconfirmed(let error) = moved { .unconfirmed(error.message) } else {
+          .moved
+        }
       }
-      let launch = try await conversation.switchHost(
-        to: choice.hostID, workspace: choice.workspace)
-      if case .failed(let error) = launch { return .stranded(error.message) }
-      return .moved
+      let launch = try await conversation.switchHost(to: choice.hostID, workspace: choice.workspace)
+      return if case .failed(let error) = launch { .stranded(error.message) } else { .moved }
     } catch {
       guard stoppingFirst else { return .failed(error.message) }
       return .stranded(
@@ -508,15 +426,11 @@ extension ConversationContainer {
     return .moved
   }
 
-  /// The error card's Open Sign-In Link: asks the host for the live prompt and opens its page
-  /// in the browser.
   var openSignIn: @MainActor () async -> SignInOutcome {
     let conversation = conversation
     return {
       let link: SessionSignInLink
-      do throws(CoreError) {
-        link = try await conversation.signInLink()
-      } catch {
+      do throws(CoreError) { link = try await conversation.signInLink() } catch {
         return .failed(error.message)
       }
       guard link.pending, let url = link.url.flatMap(URL.init(string:)) else { return .notPending }
@@ -527,14 +441,13 @@ extension ConversationContainer {
     }
   }
 
-  /// The error card's fork past a failure only a new session gets past.
   func addRecoveryFork(to actions: inout ConversationActions) {
+    func context(for source: OmnigentCoreFFI.SessionSummary, elsewhere: Bool) -> ForkContext {
+      ForkContext(
+        source: source, upToResponseID: nil, kind: elsewhere ? .anotherDirectory : .session)
+    }
     if let source = forkSource {
-      actions.forkToRecover = { elsewhere in
-        beginFork(
-          ForkContext(
-            source: source, upToResponseID: nil, kind: elsewhere ? .anotherDirectory : .session))
-      }
+      actions.forkToRecover = { beginFork(context(for: source, elsewhere: $0)) }
     } else if summary == nil, let header = conversation.header,
       !conversation.isClosed, (header.permissionLevel ?? 1) >= 1,
       makeForkStore != nil, let recoverySourceStore
@@ -548,27 +461,15 @@ extension ConversationContainer {
           await forkFlow.resolveRecoverySource(
             id, isCurrent: { !conversation.isClosed && owner == coordinator.owner() },
             load: sourceStore.nestedSource, report: { failures.append($0) },
-            use: { source in
-              await openFork(
-                ForkContext(
-                  source: source, upToResponseID: nil,
-                  kind: elsewhere ? .anotherDirectory : .session)
-              )
-            })
+            use: { await openFork(context(for: $0, elsewhere: elsewhere)) })
         }
       }
     }
   }
-}
 
-// MARK: - Composer
-
-/// The composer's session tools: side chats, goals, PR review comments and the liveness row.
-extension ConversationContainer {
-  /// Keeps the composer chip's PRs current while the chat shows.
   var composerWatch: (@MainActor (Bool) async -> Void)? {
     guard showsWorkspaceFiles, let panel else { return nil }
-    return { resumed in await panel.watch(.composer, resumed: resumed) }
+    return { await panel.watch(.composer, resumed: $0) }
   }
 
   var extras: ComposerExtraActions {
@@ -580,16 +481,14 @@ extension ConversationContainer {
       settings.sideChatSourceId == nil
     {
       let composer = conversation.composer
-      extras.pasteTarget = ComposerPasteTarget(owner: composer) { name, type, data, isTextPaste in
-        composer.stagePastedFile(
-          filename: name, mediaType: type, data: data, isTextPaste: isTextPaste
-        ).map { String($0) }
+      extras.pasteTarget = ComposerPasteTarget(owner: composer) {
+        composer.stagePastedFile(filename: $0, mediaType: $1, data: $2, isTextPaste: $3)
+          .map(String.init)
       }
     }
     SessionToolsAdapter.add(to: &extras, store: conversation, summary: summary, routes: toolRoutes)
     if let panel {
-      let composer = conversation.composer
-      let showPullRequests = showPullRequestInspector
+      let (composer, showPullRequests) = (conversation.composer, showPullRequestInspector)
       extras.openReviewComment = { id in
         guard let comment = composer.reviewComments.first(where: { $0.id == id }) else { return }
         showPullRequests()
@@ -612,55 +511,42 @@ extension ConversationContainer {
       extras.forkToContinue = fork
     }
     addHostMoves(to: &extras.liveness, sheets: livenessSheets)
-    let signInOpener = signInOpener
-    let serverURL = server?.baseUrl
-    var openSettings: (@MainActor (ServerSettingsPane) -> Void)?
-    var openHarness: (@MainActor (HarnessSettingsFocus) -> Void)?
-    if let openSettingsAt {
-      openSettings = { pane in openSettingsAt(.server(url: serverURL, pane: pane)) }
-      openHarness = { focus in openSettingsAt(.harness(url: serverURL, focus: focus)) }
-    }
+    let (signInOpener, serverURL) = (signInOpener, server?.baseUrl)
     extras.dismissQuickAnswer = ComposerAdapter.dismissQuickAnswer(conversation)
-    extras.shellHint = { draft in
+    extras.shellHint = {
       conversation.composer.shellInput(
-        text: draft, permissionLevel: conversation.header?.permissionLevel)
+        text: $0, permissionLevel: conversation.header?.permissionLevel)
     }
+    let openSettings: (@MainActor (ServerSettingsPane) -> Void)? =
+      if let open = openSettingsAt { { open(.server(url: serverURL, pane: $0)) } } else { nil }
+    let openHarness: (@MainActor (HarnessSettingsFocus) -> Void)? =
+      if let open = openSettingsAt { { open(.harness(url: serverURL, focus: $0)) } } else { nil }
     extras.mcp = ComposerAdapter.mcpActions(
-      conversation.composer.mcp, signIn: { url in await signInOpener.open(url) },
+      conversation.composer.mcp, signIn: { await signInOpener.open($0) },
       openSettings: openSettings, openHarness: openHarness)
     return extras
   }
 
-  /// The session menu's Fork copies the whole session.
   func forkable(_ actions: SessionListActions) -> SessionListActions {
     var actions = actions
     if let fork = forkSession { actions.fork = { _ in fork() } }
     return actions
   }
-}
 
-// MARK: - Terminal Split
-
-/// The session's Terminal view, split where its owner split it (`splittable_terminal_view_ui`):
-/// Split Right and Split Down with a declared shell, Close Pane, kept per session on this device.
-extension ConversationContainer {
-  /// The harness's terminal, and the shells split off beside it.
   var harnessTerminal: ConversationHarnessTerminal {
     ConversationHarnessTerminal(
       surface: harnessSurface, harness: conversation.header?.settings?.harness,
       error: terminals?.lastError, terminals: terminals,
       split: terminalSplitPanes(isRegularWidth: isRegularWidth)
         ?? keptTerminalSplit(isRegularWidth: isRegularWidth),
-      attachShell: { [terminals, conversation] id in
+      attachShell: { [terminals, conversation] in
         terminals?.controller(
-          for: id, permissionLevel: conversation.header?.permissionLevel,
+          for: $0, permissionLevel: conversation.header?.permissionLevel,
           hostID: conversation.header?.settings?.hostId)
       },
-      report: { failures.append($0) }, opener: TerminalLinkOpener(opener.open)
-    )
+      report: { failures.append($0) }, opener: TerminalLinkOpener(opener.open))
   }
 
-  /// Attaches the harness TUI once ready (the store keeps it), applying the default view.
   func attachHarness() {
     guard let terminals else { return }
     if terminals.terminals.harness != .notTerminalFirst { tabRoutes?.applyDefaultView?() }
@@ -674,40 +560,35 @@ extension ConversationContainer {
     }
   }
 
-  /// Wide enough for a split Terminal view: always on a Mac.
-  var isRegularWidth: Bool {
-    #if os(iOS)
-      context.layoutWidth != .compact
-    #else
-      true
-    #endif
+  var isRegularWidth: Bool { AppPlatform.isMac || context.layoutWidth != .compact }
+
+  private func eligibleTerminalSplit(isRegularWidth: Bool) -> (
+    terminals: TerminalStore, panes: TerminalSplitPanes
+  )? {
+    guard offersTerminalSplit, isRegularWidth, let terminals, isSessionOwner else { return nil }
+    return (terminals, terminalSplits.panes(of: conversation.sessionID))
   }
 
-  /// The session's split, where its owner may split the Terminal view: the server offers it,
-  /// the session is terminal-first with its agent's pane up, and the width is not compact.
   func terminalSplitPanes(isRegularWidth: Bool) -> TerminalSplitPanes? {
-    guard offersTerminalSplit, isRegularWidth, let terminals, isSessionOwner,
+    guard let (terminals, panes) = eligibleTerminalSplit(isRegularWidth: isRegularWidth),
       case .ready = terminals.terminals.harness
     else { return nil }
-    return terminalSplits.panes(of: conversation.sessionID)
+    return panes
   }
 
-  /// The split kept on screen while the agent's terminal is down, as the web keeps its saved
-  /// panes: one whose shell the session still lists. Its agent pane says it's unavailable.
   func keptTerminalSplit(isRegularWidth: Bool) -> TerminalSplitPanes? {
-    guard offersTerminalSplit, isRegularWidth, let terminals, isSessionOwner else { return nil }
+    guard let (terminals, panes) = eligibleTerminalSplit(isRegularWidth: isRegularWidth) else {
+      return nil
+    }
     switch terminals.terminals.harness {
     case .notTerminalFirst, .ready: return nil
     case .startingUp, .unavailable: break
     }
-    let panes = terminalSplits.panes(of: conversation.sessionID)
     let listed = Set(terminals.terminals.rows.map(\.terminal.id))
     let shells = panes.state?.layout.keys.compactMap(\.shellID) ?? []
     return shells.contains(where: listed.contains) ? panes : nil
   }
 
-  /// The toolbar's and menus' split actions; `nil` where the split isn't offered or the agent
-  /// declares no shells.
   func terminalSplitControls(
     isRegularWidth: Bool, report: @escaping @MainActor (String) -> Void
   ) -> TerminalSplitControls? {
@@ -741,35 +622,24 @@ extension ConversationContainer {
       })
   }
 
-  /// The declared shells with the remembered one first, as the web's split menus list them.
   static func splitShells(_ declared: [String], preferred: String?) -> [String] {
     guard let first = PreferredTerminal.resolve(declared, preferred: preferred) else { return [] }
     return [first] + declared.filter { $0 != first }
   }
 
-  /// The viewer owns the session, so its terminals take their typing.
-  var isSessionOwner: Bool {
-    conversation.header?.permissionLevel.map { $0 >= 4 } ?? true
-  }
-}
+  var isSessionOwner: Bool { (conversation.header?.permissionLevel ?? 4) >= 4 }
 
-// MARK: - Browser Handoff
-
-extension ConversationContainer {
   var decisionBrowserAction: DecisionBrowserAction? {
-    guard let open = tabRoutes?.openBrowserHandoff else { return nil }
-    return DecisionBrowserAction { id in
-      guard let card = conversation.decisions.cards.first(where: { $0.id == id }),
-        let page = card.browserHandoff
-      else { return }
-      open(card.targetSessionId, page.tabId, page.remote)
+    tabRoutes?.openBrowserHandoff.map { open in
+      DecisionBrowserAction { id in
+        guard let card = conversation.decisions.cards.first(where: { $0.id == id }),
+          let page = card.browserHandoff
+        else { return }
+        open(card.targetSessionId, page.tabId, page.remote)
+      }
     }
   }
-}
 
-// MARK: - Pull Request Tabs
-
-extension ConversationContainer {
   func showPullRequestTab(_ url: String?) -> Bool {
     guard panel?.usesHostPullRequests == true, let open = tabRoutes?.openPullRequest else {
       return false
@@ -781,20 +651,18 @@ extension ConversationContainer {
 
 // MARK: - Dialogs
 
-/// Both a session’s title bar and its transcript can export and report errors.
 final class ConversationDialogs {
   private let exports = NativeObservation()
   private let alerts = NativeObservation()
   private var presenting = false
 
   func update(
-    _ chat: ConversationContainer, kept: SessionChromeState? = nil,
-    in context: NativeViewContext
+    _ chat: ConversationContainer, kept: SessionChromeState? = nil, in context: NativeViewContext
   ) {
     let failures = kept?.failures ?? chat.failureList
     let sessionID = chat.conversation.sessionID
     exports.start {
-      kept.map { $0.export } ?? chat.export
+      kept.map(\.export) ?? chat.export
     } deliver: { document in
       guard let document else { return }
       if let kept { kept.export = nil } else { chat.export = nil }
@@ -828,7 +696,6 @@ final class ConversationDialogs {
 
 // MARK: - Read Tracking
 
-/// Cancels a read when its owner or inputs change. Identical updates keep the current task.
 final class ConversationRead<Key: Equatable> {
   private var key: Key?
   private var task: Task<Void, Never>?
@@ -841,8 +708,7 @@ final class ConversationRead<Key: Equatable> {
     guard let next else { return }
     key = next
     task = Task {
-      guard !Task.isCancelled else { return }
-      await read(next)
+      if !Task.isCancelled { await read(next) }
     }
   }
 
@@ -851,4 +717,8 @@ final class ConversationRead<Key: Equatable> {
     task = nil
     key = nil
   }
+}
+
+extension FolderBrowseError {
+  init(_ error: CoreError) { self.init(message: error.message) }
 }

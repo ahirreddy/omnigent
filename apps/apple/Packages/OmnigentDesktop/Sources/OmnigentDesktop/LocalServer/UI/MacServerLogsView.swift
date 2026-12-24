@@ -6,11 +6,10 @@ public import OmnigentPlatform
 public enum HostModeConfirmation {
   /// Confirmation title and message text for display and tests.
   public static func text(serverURL: URL) -> (title: String, message: String) {
-    let server = serverURL.host(percentEncoded: false) ?? serverURL.absoluteString
-    return (
+    (
       "Allow agents to run on this Mac?",
       """
-      Host mode connects this Mac to \(server) so its sessions can \
+      Host mode connects this Mac to \(serverURL.displayHost) so its sessions can \
       run agents here. Agents run commands, read and change files, and use the network with \
       your account's permissions.
 
@@ -56,23 +55,25 @@ public enum ModalLoop {
 }
 
 enum DesktopAlert {
-  static func present(
+  static func make(
     title: String, message: String, style: NSAlert.Style = .informational, buttons: [String]
-  ) async -> NSApplication.ModalResponse {
+  ) -> NSAlert {
     let alert = NSAlert()
     alert.alertStyle = style
     alert.messageText = title
     alert.informativeText = message
     for title in buttons { alert.addButton(withTitle: title) }
-    return await present(alert)
-  }
-
-  static func present(_ alert: NSAlert) async -> NSApplication.ModalResponse {
-    await present(alert, on: NSApplication.shared.mainWindow)
+    return alert
   }
 
   static func present(
-    _ alert: NSAlert, on mainWindow: NSWindow?
+    title: String, message: String, style: NSAlert.Style = .informational, buttons: [String]
+  ) async -> NSApplication.ModalResponse {
+    await present(make(title: title, message: message, style: style, buttons: buttons))
+  }
+
+  static func present(
+    _ alert: NSAlert, on mainWindow: NSWindow? = NSApplication.shared.mainWindow
   ) async -> NSApplication.ModalResponse {
     NSApplication.shared.activate()
     guard let window = mainWindow, window.isVisible, window.attachedSheet == nil else {
@@ -84,9 +85,11 @@ enum DesktopAlert {
   }
 }
 
-/// Shared process status colors for the menu bar and Local Server settings.
 enum LocalServiceTone {
-  case off, busy, good, bad
+  case off
+  case busy
+  case good
+  case bad
 
   var color: NSColor {
     switch self {
@@ -120,7 +123,6 @@ extension LocalHostStatus {
   }
 }
 
-/// Actions shared by the Server menu, Settings, and the menu bar extra.
 @MainActor
 enum LocalServerActions {
   static func startServer(_ manager: LocalServerManager) {
@@ -131,7 +133,6 @@ enum LocalServerActions {
     Task { await manager.stopServer() }
   }
 
-  /// Hosts for the local server when running, else for `fallback`.
   static func startHost(_ manager: LocalServerManager, fallback: URL?) {
     let target = manager.server.endpoint?.url ?? fallback
     Task { await manager.startHost(serverURL: target) }
@@ -141,7 +142,6 @@ enum LocalServerActions {
     Task { await manager.stopHost() }
   }
 
-  /// Opens the CLI's log folder in Finder without creating it.
   static func revealLogFolder(_ manager: LocalServerManager) -> String? {
     let folder = manager.serverLogDirectory
     guard FileManager.default.fileExists(atPath: folder.path) else {
@@ -162,7 +162,6 @@ extension DesktopController {
   }
 }
 
-/// Retains selectable process output as lines append or oldest lines trim.
 final class MacLogOutput: NSScrollView {
   let textView: NSTextView
   private let storage = NSTextStorage()
@@ -234,8 +233,7 @@ final class MacLogOutput: NSScrollView {
     log = source
 
     func translate(_ offset: Int) -> Int {
-      if resets { return 0 }
-      return replacesPrefix ? headerLength + max(0, offset - oldPrefix) : offset
+      resets ? 0 : (replacesPrefix ? headerLength + max(0, offset - oldPrefix) : offset)
     }
     let adjusted = selections.map { selection in
       let start = translate(selection.location)
@@ -244,12 +242,11 @@ final class MacLogOutput: NSScrollView {
     }
     if !adjusted.isEmpty, textView.selectedRanges != adjusted { textView.selectedRanges = adjusted }
     setFollowing(follow)
-    if !follow, let anchor {
-      let top = lineTop(at: translate(anchor.offset))
-      contentView.scroll(to: NSPoint(x: position.x, y: top + anchor.inset))
-      reflectScrolledClipView(contentView)
-    } else if !follow {
-      contentView.scroll(to: resets ? .zero : position)
+    if !follow {
+      let destination =
+        anchor.map { NSPoint(x: position.x, y: lineTop(at: translate($0.offset)) + $0.inset) }
+        ?? (resets ? .zero : position)
+      contentView.scroll(to: destination)
       reflectScrolledClipView(contentView)
     }
   }
@@ -299,8 +296,8 @@ final class MacLogOutput: NSScrollView {
   private func readingAnchor() -> (offset: Int, inset: CGFloat)? {
     guard !documentVisibleRect.isEmpty else { return nil }
     let top = documentVisibleRect.minY
-    let point = NSPoint(x: textView.textContainerOrigin.x, y: top + 1)
-    let offset = textView.characterIndexForInsertion(at: point)
+    let offset = textView.characterIndexForInsertion(
+      at: NSPoint(x: textView.textContainerOrigin.x, y: top + 1))
     return (offset, top - lineTop(at: offset))
   }
 
@@ -363,11 +360,7 @@ public final class LocalServerLogsView: NativeLayoutView {
       self.folderMessage = LocalServerActions.revealLogFolder(self.manager)
       self.updateStatus()
     }
-    copyButton.onPress = { [weak self] in
-      guard let self else { return }
-      NSPasteboard.general.clearContents()
-      NSPasteboard.general.setString(self.log.text, forType: .string)
-    }
+    copyButton.onPress = { [weak self] in if let self { Pasteboard.copy(self.log.text) } }
     clearButton.onPress = { [weak self] in self?.log.clear() }
     for button in [follow, copyButton, clearButton, folder] { button.controlSize = .small }
 
@@ -381,9 +374,7 @@ public final class LocalServerLogsView: NativeLayoutView {
       .horizontal, spacing: 8, insets: .init(horizontal: 12, vertical: 8), alignment: .center)
     footer.append(dot, fixed: 8)
     footer.append(summary, share: 1)
-    footer.append(copyButton)
-    footer.append(clearButton)
-    footer.append(folder)
+    for button in [copyButton, clearButton, folder] { footer.append(button) }
 
     column.append(header)
     column.append(NativeRule())
@@ -413,9 +404,8 @@ public final class LocalServerLogsView: NativeLayoutView {
   }
 
   private func updateStatus() {
-    let text =
+    summary.value =
       folderMessage ?? (selection.showsHost ? manager.host.summary : manager.server.summary)
-    summary.value = text
     let color = (selection.showsHost ? manager.host.tone : manager.server.tone).color
     if dot.contentTintColor != color { dot.contentTintColor = color }
   }
@@ -429,25 +419,25 @@ public final class LocalServerLogsView: NativeLayoutView {
       requestLayout()
       return
     }
-    let icon = NativeIcon(symbol: symbol, pointSize: 36, tintColor: .tertiaryLabel)
-    let heading = NativeLabel(
-      String(localized: title), font: .preferredFont(forTextStyle: .title2), lines: 1)
     descriptionLabel.align(.center)
-    let stack = NativeStack(.vertical, spacing: 6, alignment: .center)
-    stack.append(icon)
-    stack.append(heading)
-    stack.append(descriptionLabel)
+    let stack = NativeStack(
+      .vertical, spacing: 6, alignment: .center,
+      views: [
+        NativeIcon(symbol: symbol, pointSize: 36, tintColor: .tertiaryLabel),
+        NativeLabel(
+          String(localized: title), font: .preferredFont(forTextStyle: .title2), lines: 1),
+        descriptionLabel,
+      ])
     addSubview(stack)
     placeholder = stack
     requestLayout()
   }
 
   public override func arrange(in rect: CGRect) {
-    if !column.isHidden, unsafe column.superview === self { column.place(in: rect) }
+    if !column.isHidden, column.parentView === self { column.place(in: rect) }
     guard let placeholder, let host = placeholderHost else { return }
     let area = host === self ? rect : convert(host.bounds, from: host)
-    let maxWidth = max(1, area.width - 24)
-    let size = placeholder.contentSizeThatFits(width: maxWidth)
+    let size = placeholder.contentSizeThatFits(width: max(1, area.width - 24))
     placeholder.place(
       x: area.minX + floor((area.width - size.width) / 2),
       y: area.minY + floor((area.height - size.height) / 2),
@@ -489,9 +479,7 @@ public final class LocalServerLogsWindow: NSWindowController, NSWindowDelegate {
     window.contentView = LocalServerLogsView(manager: manager)
     window.contentMinSize = NSSize(width: 520, height: 280)
     window.center()
-    if window.setFrameAutosaveName(Self.id) {
-      _ = window.setFrameUsingName(Self.id)
-    }
+    if window.setFrameAutosaveName(Self.id) { _ = window.setFrameUsingName(Self.id) }
     self.window = window
     window.delegate = self
   }

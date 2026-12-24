@@ -47,25 +47,19 @@ nonisolated public struct PullRequestViewedState: Equatable, Sendable {
   public init() {}
 }
 
-/// Viewed marks for pull request files, kept on this device as the web keeps them in the
-/// browser: per server, user and pull request, each file with the hunk fingerprints it was
-/// viewed at, so a file stays viewed on a new head while its hunks are the same.
+/// Viewed marks for pull request files, kept on this device as the web keeps them in the browser.
 @Observable
 public final class PullRequestViewedMarks {
   /// The app's marks.
   public static let shared = PullRequestViewedMarks(defaults: .standard)
 
-  /// Entries past this age are dropped.
   static let maxAge: TimeInterval = 90 * 24 * 60 * 60
-  /// At most this many pull requests keep marks.
   static let maxEntries = 500
-  /// At most this many fingerprints per file.
   static let maxFingerprints = 3
   static let storageKey = "omnigent.pullRequestViewed.v2"
 
   private let defaults: UserDefaults
   private let now: @MainActor () -> Date
-  /// Bumped on every write, so readers redraw.
   private(set) var version = 0
 
   /// Marks kept in `defaults`.
@@ -79,7 +73,6 @@ public final class PullRequestViewedMarks {
     var updatedAt: TimeInterval
   }
 
-  /// The key of one pull request's marks.
   static func key(_ scope: PullRequestViewedScope, _ pullRequest: PullRequestViewedIdentity)
     -> String
   {
@@ -93,13 +86,7 @@ public final class PullRequestViewedMarks {
   }
 
   private func entries() -> [String: Entry] {
-    guard let data = defaults.data(forKey: Self.storageKey) else { return [:] }
-    do {
-      return try JSONDecoder().decode([String: Entry].self, from: data)
-    } catch {
-      // Unreadable marks are dropped; the next write replaces them.
-      return [:]
-    }
+    defaults.decodeJSON([String: Entry].self, forKey: Self.storageKey) ?? [:]
   }
 
   /// Which of a pull request's files are viewed and changed, given each file's fingerprint now.
@@ -122,8 +109,7 @@ public final class PullRequestViewedMarks {
     return state
   }
 
-  /// Marks `paths` viewed at their current fingerprints, or unmarks them (forgetting every
-  /// fingerprint).
+  /// Marks `paths` viewed at their current fingerprints, or unmarks them.
   public func set(
     _ paths: [String], viewed: Bool, _ scope: PullRequestViewedScope,
     _ pullRequest: PullRequestViewedIdentity, fingerprint: (String) -> String
