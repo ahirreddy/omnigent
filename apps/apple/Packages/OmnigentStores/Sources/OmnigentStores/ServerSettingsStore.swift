@@ -53,19 +53,15 @@ public final class ServerSettingsStore {
 
   /// Reads what the server offers and the caller may manage.
   public func loadInfo() async {
-    info = .loading
-    info = await read { try await $0.serverSettingsInfo() }
+    await loadSlot(on: self, \.info) { try await core.serverSettingsInfo() }
   }
 
   /// Reads the caller's title instructions.
   public func loadTitleInstructions() async {
-    titleInstructions = .loading
-    titleInstructions = await read { try await $0.sessionTitleInstructions() }
+    await loadSlot(on: self, \.titleInstructions) { try await core.sessionTitleInstructions() }
   }
 
   /// Saves the caller's title instructions; `nil` or blank clears them.
-  /// - Parameter instructions: The guidance, trimmed by the core.
-  /// - Returns: Whether it saved; a failure is in ``error`` and the saved value is kept.
   @discardableResult
   public func saveTitleInstructions(_ instructions: String?) async -> Bool {
     var saved: SessionTitleInstructionsRecord?
@@ -78,29 +74,22 @@ public final class ServerSettingsStore {
 
   /// Reads the accounts.
   public func loadMembers() async {
-    members = .loading
-    members = await read { try await $0.serverMembers() }
+    await loadSlot(on: self, \.members) { try await core.serverMembers() }
   }
 
   /// Reads the default policies.
   public func loadPolicies() async {
-    policies = .loading
-    policies = await read { try await $0.defaultPolicies() }
+    await loadSlot(on: self, \.policies) { try await core.defaultPolicies() }
   }
 
   /// Reads the policy registry, unless it is loaded.
   public func loadPolicyRegistry() async {
-    if policyRegistry.value != nil { return }
-    policyRegistry = .loading
-    policyRegistry = await read { try await $0.policyRegistry() }
+    await loadSlot(on: self, \.policyRegistry, options: .skipIfLoaded) {
+      try await core.policyRegistry()
+    }
   }
 
   /// Adds a default policy from the registry, then reloads the list.
-  /// - Parameters:
-  ///   - entry: The handler.
-  ///   - name: The policy's name.
-  ///   - values: The form's parameter values, by name.
-  /// - Returns: Whether it was added; a failure is in ``error``.
   @discardableResult
   public func addPolicy(_ entry: PolicyRegistryEntry, name: String, values: [String: String])
     async -> Bool
@@ -113,8 +102,6 @@ public final class ServerSettingsStore {
   }
 
   /// Mints a single-use invite link for a new account.
-  /// - Parameter isAdmin: The account is an administrator.
-  /// - Returns: The invite, to show once; `nil` on failure (see ``error``).
   public func invite(isAdmin: Bool) async -> MemberInvite? {
     var invite: MemberInvite?
     await write { invite = try await $0.inviteMember(isAdmin: isAdmin) }
@@ -123,21 +110,17 @@ public final class ServerSettingsStore {
 
   /// Reads sharing.
   public func loadSharing() async {
-    sharing = .loading
-    sharing = await read { try await $0.sharingSettings() }
+    await loadSlot(on: self, \.sharing) { try await core.sharingSettings() }
   }
 
   /// Reads the MCP registry.
   public func loadMCPServices() async {
-    mcpServices = .loading
-    mcpServices = await read { try await $0.mcpServices() }
+    await loadSlot(on: self, \.mcpServices) { try await core.mcpServices() }
   }
 
   /// Reads each provider connection the server offers.
-  /// - Parameter providers: The providers, from ``ServerSettingsInfo/connections``.
   public func loadConnections(_ providers: [String]) async {
-    connections = .loading
-    connections = await read { core in
+    await loadSlot(on: self, \.connections) {
       var rows: [ProviderConnectionRecord] = []
       for provider in providers {
         rows.append(try await core.providerConnection(provider: provider))
@@ -148,19 +131,15 @@ public final class ServerSettingsStore {
 
   /// Reads the hosts that can import.
   public func loadImportHosts() async {
-    importHosts = .loading
-    importHosts = await read { try await $0.importHosts() }
+    await loadSlot(on: self, \.importHosts) { try await core.importHosts() }
   }
 
   /// Removes an account, then reloads the list.
-  /// - Parameter userID: The account.
   public func removeMember(_ userID: String) async {
     if await write({ try await $0.removeServerMember(userId: userID) }) { await loadMembers() }
   }
 
   /// Resets an account's password.
-  /// - Parameter userID: The account.
-  /// - Returns: The new password, to show once; `nil` on failure (see ``error``).
   public func resetPassword(_ userID: String) async -> String? {
     var password: String?
     await write { password = try await $0.resetServerMemberPassword(userId: userID) }
@@ -168,19 +147,12 @@ public final class ServerSettingsStore {
   }
 
   /// Changes the caller's password.
-  /// - Parameters:
-  ///   - current: The current password.
-  ///   - new: The new password.
-  /// - Returns: Whether it changed.
   @discardableResult
   public func changePassword(current: String, new: String) async -> Bool {
     await write { try await $0.changePassword(current: current, new: new) }
   }
 
   /// Turns a default policy on or off.
-  /// - Parameters:
-  ///   - policyID: The policy.
-  ///   - enabled: On or off.
   public func setPolicyEnabled(_ policyID: String, _ enabled: Bool) async {
     var updated: DefaultPolicyRecord?
     await write {
@@ -191,7 +163,6 @@ public final class ServerSettingsStore {
   }
 
   /// Deletes a default policy, then reloads the list.
-  /// - Parameter policyID: The policy.
   public func deletePolicy(_ policyID: String) async {
     if await write({ try await $0.deleteDefaultPolicy(policyId: policyID) }) {
       await loadPolicies()
@@ -199,7 +170,6 @@ public final class ServerSettingsStore {
   }
 
   /// Changes sharing; the server's answer replaces the shown settings.
-  /// - Parameter update: The changed fields.
   public func updateSharing(_ update: SharingUpdateRecord) async {
     var updated: SharingSettingsRecord?
     await write { updated = try await $0.updateSharing(update: update) }
@@ -207,10 +177,6 @@ public final class ServerSettingsStore {
   }
 
   /// Connects an MCP service with a personal token, then reloads the registry.
-  /// - Parameters:
-  ///   - serviceID: The service.
-  ///   - token: The token.
-  /// - Returns: Whether it connected.
   @discardableResult
   public func connectMCPService(_ serviceID: String, token: String) async -> Bool {
     let connected = await write {
@@ -221,7 +187,6 @@ public final class ServerSettingsStore {
   }
 
   /// Disconnects the caller's account from an MCP service, then reloads the registry.
-  /// - Parameter serviceID: The service.
   public func disconnectMCPService(_ serviceID: String) async {
     if await write({ try await $0.disconnectMcpService(serviceId: serviceID) }) {
       await loadMCPServices()
@@ -229,31 +194,17 @@ public final class ServerSettingsStore {
   }
 
   /// Checks an MCP service over the caller's account.
-  /// - Parameter serviceID: The service.
-  /// - Returns: Its tools.
-  /// - Throws: The core's error, for the service's row to show.
   public func testMCPService(_ serviceID: String) async throws(CoreError) -> [String] {
-    do {
-      return try await core.testMcpService(serviceId: serviceID)
-    } catch {
-      throw coreError(error)
-    }
+    try await mapCoreError { try await core.testMcpService(serviceId: serviceID) }
   }
 
   /// Removes the caller's account connection to `provider`, then reloads the connections.
-  /// - Parameter provider: The provider.
   public func disconnectProvider(_ provider: String) async {
     guard await write({ try await $0.disconnectProvider(provider: provider) }) else { return }
     await loadConnections(connections.value?.map(\.provider) ?? [provider])
   }
 
   /// Imports recent local sessions from a host, or one session by its harness id.
-  /// - Parameters:
-  ///   - hostID: The host.
-  ///   - source: An ``importSources()`` id; one harness (not `all`) with `sessionID`.
-  ///   - limit: The most recent sessions to read.
-  ///   - sessionID: The harness session to import, instead of the most recent ones.
-  /// - Returns: The tally; `nil` on failure (see ``error``).
   public func importSessions(
     hostID: String, source: String, limit: UInt32, sessionID: String? = nil
   ) async -> ImportResultRecord? {
@@ -266,7 +217,6 @@ public final class ServerSettingsStore {
   }
 
   /// Unarchives sessions one at a time; they leave the list.
-  /// - Parameter sessionIDs: The sessions.
   public func unarchive(_ sessionIDs: [String]) async {
     await bulk(sessionIDs, verb: "unarchive") { core, id in
       _ = try await core.editSession(
@@ -275,7 +225,6 @@ public final class ServerSettingsStore {
   }
 
   /// Deletes sessions and their history one at a time; they leave the list.
-  /// - Parameter sessionIDs: The sessions.
   public func delete(_ sessionIDs: [String]) async {
     await bulk(sessionIDs, verb: "delete") { core, id in
       try await core.deleteSession(sessionId: id)
@@ -319,16 +268,6 @@ public final class ServerSettingsStore {
             "Could not \(verb) \(failures.count) of \(sessionIDs.count) sessions: \(first.message)")
     }
     isSaving = false
-  }
-
-  private func read<Value>(_ operation: (ClientCore) async throws -> Value) async
-    -> CreationLoad<Value>
-  {
-    do {
-      return .loaded(try await operation(core))
-    } catch {
-      return .failed(coreError(error))
-    }
   }
 
   @discardableResult

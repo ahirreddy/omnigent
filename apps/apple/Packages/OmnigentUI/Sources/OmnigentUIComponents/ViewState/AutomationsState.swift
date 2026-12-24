@@ -2,6 +2,7 @@ public import Foundation
 public import OmnigentCoreFFI
 
 /// One automation in the Automations list, backed directly by ``Automation``.
+@dynamicMemberLookup
 nonisolated public struct AutomationRow: Hashable, Sendable, Identifiable {
   /// The core automation record.
   public var automation: Automation
@@ -18,11 +19,6 @@ nonisolated public struct AutomationRow: Hashable, Sendable, Identifiable {
   public var id: String {
     get { automation.id }
     set { automation.id = newValue }
-  }
-  /// Name.
-  public var name: String {
-    get { automation.name }
-    set { automation.name = newValue }
   }
   /// The schedule as text ("Weekdays at 8:00 AM"), with any unknown state appended.
   public var scheduleText: String {
@@ -49,11 +45,6 @@ nonisolated public struct AutomationRow: Hashable, Sendable, Identifiable {
     get { automation.lastRunStatus == "failed" }
     set { automation.lastRunStatus = newValue ? "failed" : nil }
   }
-  /// It runs when new items match a trigger: no schedule, next run or Run now.
-  public var isTrigger: Bool {
-    get { automation.isTrigger }
-    set { automation.isTrigger = newValue }
-  }
   /// Whose it is, when someone shared it with the caller; every action is then theirs.
   public var sharedBy: String? {
     get { automation.sharedWithMe ? automation.ownerName : nil }
@@ -61,6 +52,17 @@ nonisolated public struct AutomationRow: Hashable, Sendable, Identifiable {
       automation.sharedWithMe = newValue != nil
       automation.ownerName = newValue ?? ""
     }
+  }
+
+  /// Forwards mutable core automation properties.
+  public subscript<Value>(dynamicMember keyPath: WritableKeyPath<Automation, Value>) -> Value {
+    get { automation[keyPath: keyPath] }
+    set { automation[keyPath: keyPath] = newValue }
+  }
+
+  /// Forwards read-only core automation properties.
+  public subscript<Value>(dynamicMember keyPath: KeyPath<Automation, Value>) -> Value {
+    automation[keyPath: keyPath]
   }
 
   /// The caller only reads it.
@@ -71,7 +73,7 @@ nonisolated public struct AutomationRow: Hashable, Sendable, Identifiable {
   public var subtitle: String {
     var parts: [String] = []
     if let owner = sharedBy { parts.append("Shared by \(owner)") }
-    if isTrigger {
+    if automation.isTrigger {
       parts.append("Runs when new items match")
     } else {
       parts.append(scheduleText)
@@ -91,25 +93,6 @@ nonisolated public struct AutomationRow: Hashable, Sendable, Identifiable {
     self.isBusy = isBusy
     self.canShare = canShare
     self.shareDisabledReason = shareDisabledReason
-  }
-
-  /// Creates a row from individual fields.
-  public init(
-    id: String, name: String, scheduleText: String, nextRunText: String? = nil,
-    isPaused: Bool = false
-  ) {
-    self.automation = Automation(
-      id: id, name: name, prompt: "", workflowId: nil, workflowDetails: nil, rrule: "",
-      scheduleText: scheduleText, agentId: "", timezone: "", continuesSession: false,
-      state: isPaused ? .paused : .active, nextRunAt: nil, lastRunAt: nil, lastRunStatus: nil,
-      lastRunSessionId: nil, updatedAt: 0, modelOverride: nil, reasoningEffort: nil,
-      permissionMode: nil, sessionId: nil, hostId: nil, workspace: nil, baseBranch: nil,
-      runsInSandbox: false, projectId: nil, isTrigger: false, mcpServices: [], maxCostUsd: nil,
-      sourceSessionId: nil, sharedWithMe: false, ownerName: "", shareable: false)
-    self.nextRunText = nextRunText
-    self.isBusy = false
-    self.canShare = false
-    self.shareDisabledReason = nil
   }
 }
 
@@ -519,6 +502,7 @@ nonisolated extension TriggerWorker {
 
 /// A trigger's editable fields, directly backed by ``TriggerSource``, ``TriggerFields`` and
 /// ``TriggerWorker``.
+@dynamicMemberLookup
 nonisolated public struct AutomationTriggerDraft: Hashable, Sendable {
   /// The integration watched.
   public var source: TriggerSource
@@ -536,45 +520,21 @@ nonisolated public struct AutomationTriggerDraft: Hashable, Sendable {
   /// A new trigger's workers run where the automation does, whatever `worker?.placement` says.
   public var workerFollowsTarget = false
 
-  /// One of the template's event ids.
-  public var event: String {
-    get { fields.event }
-    set { fields.event = newValue }
-  }
-  /// Project keys, channels or `owner/repo`s, comma-separated.
-  public var scope: String {
-    get { fields.scope }
-    set { fields.scope = newValue }
-  }
-  /// How the scope matches; `nil` infers it from the values.
-  public var scopeOperator: TriggerScopeOperator? {
-    get { fields.scopeOperator }
-    set { fields.scopeOperator = newValue }
-  }
-  /// The condition rows.
-  public var conditions: [TriggerCondition] {
-    get { fields.conditions }
-    set { fields.conditions = newValue }
-  }
-  /// The event's inline value, e.g. a review request's reviewer.
-  public var target: String? {
-    get { fields.target }
-    set { fields.target = newValue }
-  }
-  /// What each started session does with its item.
-  public var instructions: String {
-    get { fields.instructions }
-    set { fields.instructions = newValue }
-  }
-  /// Post the session link on the item.
-  public var linkBack: Bool {
-    get { fields.linkBack }
-    set { fields.linkBack = newValue }
-  }
   /// The owner set link-back, so switching events keeps it.
   public var linkBackTouched: Bool {
     get { fields.linkBackTouched == true }
     set { fields.linkBackTouched = newValue ? true : nil }
+  }
+
+  /// Forwards mutable core trigger fields.
+  public subscript<Value>(dynamicMember keyPath: WritableKeyPath<TriggerFields, Value>) -> Value {
+    get { fields[keyPath: keyPath] }
+    set { fields[keyPath: keyPath] = newValue }
+  }
+
+  /// Forwards read-only core trigger fields.
+  public subscript<Value>(dynamicMember keyPath: KeyPath<TriggerFields, Value>) -> Value {
+    fields[keyPath: keyPath]
   }
 
   /// Creates the fields for `source`, starting from ``emptyTriggerFields(source:)`` when `fields`
@@ -632,36 +592,22 @@ nonisolated public struct AutomationTriggerDraft: Hashable, Sendable {
 }
 
 /// A source's trigger template paired with its server/host message budget.
+@dynamicMemberLookup
 nonisolated public struct AutomationTriggerTemplate: Hashable, Sendable {
   /// The core trigger template.
   public var template: TriggerTemplate
   /// The active message and instruction character budget.
   public var budget: TriggerMessageBudget
 
-  /// Events, the default first.
-  public var events: [TriggerEvent] { template.events }
-  /// The scope's operators, e.g. equals and in.
-  public var scopeOperators: [TriggerScopeOperatorChoice] { template.scopeOperators }
-  /// Condition fields.
-  public var fields: [TriggerConditionField] { template.fields }
-  /// Words between the event and the scope, e.g. "in project".
-  public var scopeLabel: String { template.scopeLabel }
-  /// The scope's placeholder.
-  public var scopePlaceholder: String { template.scopePlaceholder }
-  /// The instructions' placeholder.
-  public var instructionsPlaceholder: String { template.instructionsPlaceholder }
-  /// The link-back toggle's label.
-  public var linkBackLabel: String { template.linkBackLabel }
-  /// The service's name, e.g. "Jira".
-  public var serviceName: String { template.serviceName }
-  /// What the agent needs where it runs to reach the service, e.g. "a Jira MCP server".
-  public var toolsExample: String { template.toolsExample }
-  /// The service's SF Symbol.
-  public var systemImage: String { template.systemImage }
   /// The longest instructions, in characters.
   public var maxInstructions: Int { Int(budget.instructionsMaxChars) }
   /// What to update for the full instruction budget; `nil` when it applies.
   public var budgetHint: String? { budget.upgradeHint }
+
+  /// Forwards read-only core trigger template properties.
+  public subscript<Value>(dynamicMember keyPath: KeyPath<TriggerTemplate, Value>) -> Value {
+    template[keyPath: keyPath]
+  }
 
   /// Looks up an event by id.
   public func event(_ id: String) -> TriggerEvent? {

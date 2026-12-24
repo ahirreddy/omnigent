@@ -146,9 +146,6 @@ public final class DesignRequestOutbox {
   @ObservationIgnored private var draining: Set<String> = []
 
   /// An outbox over a connection's core, reading each session's turn from its open conversation.
-  /// - Parameters:
-  ///   - connection: The connection.
-  ///   - storage: Where unsent requests are kept across launches; `nil` keeps none.
   public convenience init(connection: ConnectionStore, storage: DesignOutboxStorage? = nil) {
     self.init(
       timing: .standard,
@@ -192,11 +189,6 @@ public final class DesignRequestOutbox {
   }
 
   /// Hands a request to the outbox; it goes once its session is free.
-  /// - Parameters:
-  ///   - message: What it sends.
-  ///   - sessionID: The session.
-  ///   - outcome: Told when it is sent, or why it wasn't, each time it is tried.
-  /// - Returns: Its identity.
   @discardableResult
   public func queue(
     _ message: DesignOutboxRequest.Message, to sessionID: String,
@@ -494,9 +486,6 @@ public final class DesignOutboxStorage {
   }
 
   /// Storage in `folder`.
-  /// - Parameters:
-  ///   - folder: Where the index and files go.
-  ///   - now: The current time, for a request's age.
   public init(folder: URL, now: @escaping () -> Date = Date.init) {
     self.folder = folder
     self.now = now

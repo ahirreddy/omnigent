@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Observation
 import OmnigentCoreFFI
@@ -77,9 +78,9 @@ public struct WorkflowsView {
 private final class WorkflowsPage: AdaptivePage {
   var input: WorkflowsView?
   private let page = PageColumn(spacing: Theme.Spacing.large)
-  private let header = NativeSlot()
-  private let searchField = NativeSlot()
-  private let error = NativeSlot()
+  private let header = NativeSlot(frame: .zero)
+  private let searchField = NativeSlot(frame: .zero)
+  private let error = NativeSlot(frame: .zero)
   private let yours = WorkflowList(frame: .zero)
   private let shared = WorkflowList(frame: .zero)
   private var search = ""
@@ -188,7 +189,7 @@ private final class WorkflowList: NativeSlot {
       if !list.rows.isEmpty {
         rows.identify(shared ? nil : "workflows-list")
         rows.show(
-          list.rows, make: { NativeSlot() },
+          list.rows, make: { NativeSlot(frame: .zero) },
           update: { card, model in
             let config = WorkflowRowView(
               row: model, actions: source.rowActions(model), isCloning: source.state.isCloning)
@@ -259,7 +260,7 @@ struct WorkflowRowView {
     }
     open.button.identify("workflow-\(row.id)")
     card.append(open, share: 1)
-    if row.isBusy { card.append(inspectorSpinner()) }
+    if row.isBusy { card.append(NativeSpinner(size: .small)) }
     let menu = contentMenu("Actions for \(row.name)", symbol: "ellipsis.circle", in: context) {
       entries
     }
@@ -367,20 +368,19 @@ public struct WorkflowPlannerPanel {
             return button.named("workflow-planner-expand")
           }))
     #endif
-    let done = ContentAction(
-      "Close planning chat", symbol: "xmark", iconOnly: true, in: context, action: close)
-    done.explain("Close")
-    #if os(macOS)
-      done.keyEquivalent = "\u{1b}"
-    #endif
-    bar.append(done.named("workflow-planner-close"))
+    let done = NativeButton(
+      "Close planning chat", symbol: "xmark", role: .cancel, id: "workflow-planner-close",
+      iconOnly: true, pressed: close)
+    done.isEnabled = context.isEnabled
+    done.setHelp("Close")
+    bar.append(done)
     return bar
   }
 }
 
 private final class PlannerContent: NativeSlot {
-  let bar = NativeSlot()
-  let chat = NativeSlot()
+  let bar = NativeSlot(frame: .zero)
+  let chat = NativeSlot(frame: .zero)
   override init(frame: CGRect) {
     super.init(frame: frame)
     let stack = NativeStack(views: [bar, contentDivider()])
@@ -400,7 +400,7 @@ public struct WorkflowPlannerStart {
 
   /// Builds the prompt shown before a planning session starts.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let slot = NativeSlot()
+    let slot = NativeSlot(frame: .zero)
     update(slot, in: context)
     return slot
   }
@@ -409,14 +409,10 @@ public struct WorkflowPlannerStart {
   public func update(_ view: NativeView, in context: NativeViewContext) {
     let button = ContentAction("Start planning", in: context, action: start).pageButton(
       primary: true)
-    let message = contentLabel(
+    let message = NativeLabel(
       "Describe what the workflow should do. The agent proposes its steps here, and Save plan keeps them.",
-      font: context.font(.callout), color: .secondaryText)
-    #if os(macOS)
-      message.alignment = .center
-    #else
-      message.textAlignment = .center
-    #endif
+      font: context.font(.callout), secondary: true)
+    message.align(.center)
     (view as? NativeSlot)?.content = inspectorCentered(
       contentIcon("bubble.left.and.text.bubble.right", size: 36),
       context.formHeading("Plan with an agent"), message, button.named("workflow-planner-start"))

@@ -42,14 +42,6 @@ enum PullRequestPanelSlots {
   }
 
   /// The tab's extras.
-  /// - Parameters:
-  ///   - panel: The session's panel store.
-  ///   - canEdit: The caller can change the session; read-only viewers only browse.
-  ///   - sandbox: The session's managed sandbox, for the offline wording.
-  ///   - openCommitInTab: Opens a commit in its own native tab when the window supports it.
-  ///   - openStackMember: Opens a related PR in the current session.
-  ///   - context: The presentation context for the tab’s native controls.
-  /// - Returns: The extras.
   static func extras(
     _ panel: SessionPanelStore, canEdit: Bool, sandbox: PullRequestSandbox = .awake,
     openCommitInTab: (@MainActor (String) -> Void)? = nil,
@@ -74,7 +66,7 @@ enum PullRequestPanelSlots {
       to: &extras, panel: panel, canEdit: canEdit, openStackMember: openStackMember, in: context)
     extras.opensChanges = panel.opensChangesTab
     extras.labelChoices = choices(panel.repositoryLabels) {
-      $0.labels.map(PullRequestDetailAdapter.label)
+      $0.labels.map(PullRequestDetailViewState.labelChip)
     }
     extras.labelsTruncated = panel.repositoryLabels.value?.hasMore == true
     extras.reviewerChoices = choices(panel.availableReviewerChoices) { candidates in
@@ -85,7 +77,7 @@ enum PullRequestPanelSlots {
       }
     }
     extras.mergeMethods = choices(panel.mergeOptions, mergeMethods)
-    extras.isBusy = panel.pendingEdit != nil || panel.hasUnconfirmedPullRequestWrite
+    extras.isBusy = panel.isPullRequestBusy
     if panel.hasUnconfirmedPullRequestWrite {
       extras.acknowledgeWrite = { panel.acknowledgePullRequestWrite() }
     }
@@ -425,8 +417,7 @@ struct PullRequestLifecycleMenu {
             })
         }
       }
-      button.isEnabled =
-        context.isEnabled && panel.pendingEdit == nil && !panel.hasUnconfirmedPullRequestWrite
+      button.isEnabled = context.isEnabled && !panel.isPullRequestBusy
       bar.append(button)
     }
     if panel.offersPullRequestStack {
@@ -521,8 +512,7 @@ struct PullRequestMergeQueueControl {
       default: return ContentAction("Merge on GitHub", in: context) { context.openURL(url) }
       }
     }
-    let enabled =
-      context.isEnabled && panel.pendingEdit == nil && !panel.hasUnconfirmedPullRequestWrite
+    let enabled = context.isEnabled && !panel.isPullRequestBusy
     let environment = context.setting(\.isEnabled, enabled)
     switch panel.mergeQueue {
     case .idle, .loading: return status("Checking the merge queue…", in: context)
@@ -765,9 +755,7 @@ struct EnableAutoMergeControl {
           })
       }
     }
-    button.isEnabled =
-      context.isEnabled && pullRequest.headSha != nil && panel.pendingEdit == nil
-      && !panel.hasUnconfirmedPullRequestWrite
+    button.isEnabled = context.isEnabled && pullRequest.headSha != nil && !panel.isPullRequestBusy
     row.content = button
     return row
   }

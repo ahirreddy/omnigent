@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import OmnigentCoreFFI
 public import OmnigentPlatform
 
 #if os(macOS)

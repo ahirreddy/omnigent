@@ -32,11 +32,6 @@ nonisolated public enum InspectorTab: String, Hashable, Sendable, CaseIterable, 
   public var id: Self { self }
 
   /// The tabs the panel shows, in order; Search and Tasks only when the panel has them.
-  /// - Parameters:
-  ///   - hasSearch: The panel has content search.
-  ///   - hasTasks: The panel has the Tasks tab.
-  ///   - showsWorkspaceFiles: The session permits browsing and has a workspace.
-  /// - Returns: The tabs.
   static func shown(hasSearch: Bool, hasTasks: Bool = false, showsWorkspaceFiles: Bool = true)
     -> [Self]
   {
@@ -104,12 +99,7 @@ nonisolated public struct InspectorDocumentTab: Hashable, Sendable, Identifiable
   /// The SF Symbol.
   public var systemImage: String
 
-  /// Creates a tab.
-  /// - Parameters:
-  ///   - id: Id.
-  ///   - title: File name.
-  ///   - detail: Full path.
-  ///   - systemImage: Symbol.
+  /// Creates a document tab.
   public init(id: String, title: String, detail: String, systemImage: String) {
     self.id = id
     self.title = title
@@ -136,15 +126,7 @@ public struct InspectorDocuments {
   /// The shown tab's viewer.
   public var content: NativeView
 
-  /// Creates the open tabs.
-  /// - Parameters:
-  ///   - tabs: Tabs.
-  ///   - selected: The shown tab.
-  ///   - select: Show a tab.
-  ///   - close: Close a tab.
-  ///   - closeGroup: Close all or the other document tabs.
-  ///   - showPanel: Show the fixed tab.
-  ///   - content: The shown tab's viewer.
+  /// Creates the open document tab model.
   public init(
     tabs: [InspectorDocumentTab], selected: String?, select: @escaping @MainActor (String) -> Void,
     close: @escaping @MainActor (String) -> Void, closeGroup: (@MainActor (String?) -> Void)? = nil,
@@ -174,13 +156,7 @@ public struct InspectorMenuItem: Identifiable {
   /// What choosing it does.
   public var action: @MainActor () -> Void
 
-  /// Creates an item.
-  /// - Parameters:
-  ///   - id: Id.
-  ///   - title: Label.
-  ///   - systemImage: Symbol.
-  ///   - isEnabled: Whether it can be chosen.
-  ///   - action: What it does.
+  /// Creates a menu item.
   public init(
     id: String, title: String, systemImage: String, isEnabled: Bool = true,
     action: @escaping @MainActor () -> Void
@@ -202,11 +178,7 @@ public struct InspectorMenuSection: Identifiable {
   /// The items.
   public var items: [InspectorMenuItem]
 
-  /// Creates a section.
-  /// - Parameters:
-  ///   - id: Id.
-  ///   - title: Heading.
-  ///   - items: Items.
+  /// Creates a menu section.
   public init(id: String, title: String? = nil, items: [InspectorMenuItem]) {
     self.id = id
     self.title = title
@@ -301,16 +273,7 @@ public struct WorkspaceSlots {
   /// The Pull Requests tab's detail view, choices and actions.
   public var pullRequestPanel = PullRequestPanelExtras()
 
-  /// Creates slots.
-  /// - Parameters:
-  ///   - files: Files content.
-  ///   - changes: Changes content.
-  ///   - search: Search content.
-  ///   - documents: Open file and diff tabs.
-  ///   - pullRequests: Pull requests.
-  ///   - refreshPullRequests: Re-reads the pull requests.
-  ///   - agents: The Agents tab.
-  ///   - openNew: The "Open new" menu.
+  /// Creates workspace slots.
   public init(
     files: NativeView? = nil, changes: NativeView? = nil, search: NativeView? = nil,
     documents: InspectorDocuments? = nil, pullRequests: PullRequestsPanelState? = nil,

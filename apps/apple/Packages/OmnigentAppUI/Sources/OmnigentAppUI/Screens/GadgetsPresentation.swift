@@ -1,15 +1,10 @@
+import CoreGraphics
 import Foundation
 import OmnigentCoreFFI
 import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
 import WebKit
-
-#if os(macOS)
-  import AppKit
-#else
-  import UIKit
-#endif
 
 /// The sheet and its ephemeral sign-in belong to this window's current server and viewer.
 final class GadgetsPresentation {
@@ -398,35 +393,22 @@ final class GadgetDirectoryTable: NativeSlot {
     super.init(frame: frame)
     #if os(macOS)
       list.selectionMode = .single(allowsEmpty: true)
-      list.rowHeight = .measured(estimated: 54) { [weak self] id, _ in
-        guard let row = self?.entriesByID[id] else { return 54 }
-        let title = NSFont.preferredFont(forTextStyle: .body)
-        let detail = NSFont.preferredFont(forTextStyle: .caption1)
-        let subtitle = row.sharedSubtitle == nil ? 0 : detail.boundingRectForFont.height + 2
-        return ceil(title.boundingRectForFont.height + subtitle) + 16
-      }
-      list.makeRow = { _ in GadgetCell(frame: .zero) }
-      list.configureRow = { [weak self] view, id, _ in
-        guard let row = self?.entriesByID[id], let cell = view as? GadgetCell else { return }
-        cell.show(row)
-      }
     #else
-      list.rowHeight = .automatic(estimated: 54)
       list.showsSeparators = true
-      list.configureUIKitCell = { [weak self] cell, id, _ in
-        guard let row = self?.entriesByID[id] else { return }
-        var configuration = cell.defaultContentConfiguration()
-        configuration.text = row.name
-        configuration.secondaryText = row.sharedSubtitle
-        cell.contentConfiguration = configuration
-        cell.accessoryView =
-          row.writeData == false
-          ? contentLabel(
-            "Read only", font: .preferredFont(forTextStyle: .caption1), color: .secondaryText) : nil
-        cell.accessoryView?.sizeToFit()
-        cell.accessibilityTraits.insert(.button)
-      }
     #endif
+    list.rowHeight = .measured(estimated: 54) { [weak self] id, _ in
+      guard let row = self?.entriesByID[id] else { return 54 }
+      let title = NativeFont.preferredFont(forTextStyle: .body).lineHeight
+      let subtitle =
+        row.sharedSubtitle == nil
+        ? 0 : NativeFont.preferredFont(forTextStyle: .caption1).lineHeight + 2
+      return ceil(title + subtitle) + 16
+    }
+    list.makeRow = { _ in GadgetCell(frame: .zero) }
+    list.configureRow = { [weak self] view, id, _ in
+      guard let row = self?.entriesByID[id], let cell = view as? GadgetCell else { return }
+      cell.show(row)
+    }
     list.activationPolicy = .singleClick
     list.onActivate = { [weak self] id, _ in self?.open?(id) }
     list.tableView.identify("gadget-directory")
@@ -451,31 +433,30 @@ final class GadgetDirectoryTable: NativeSlot {
   }
 }
 
-#if os(macOS)
-  private final class GadgetCell: NativeLayoutView {
-    private let name = contentLabel("", font: .preferredFont(forTextStyle: .body), lines: 1)
-    private let detail = contentLabel(
-      "", font: .preferredFont(forTextStyle: .caption1), color: .secondaryText, lines: 1)
-    private let permission = contentLabel(
-      "Read only", font: .preferredFont(forTextStyle: .body), color: .secondaryText, lines: 1)
-    private let line = NativeStack(
-      .horizontal, spacing: 10, insets: .init(horizontal: 8, vertical: 4))
+private final class GadgetCell: NativeLayoutView {
+  private let name = NativeLabel("", font: .preferredFont(forTextStyle: .body), lines: 1)
+  private let detail = NativeLabel(
+    "", font: .preferredFont(forTextStyle: .caption1), secondary: true, lines: 1)
+  private let permission = NativeLabel(
+    "Read only", font: .preferredFont(forTextStyle: .caption1), secondary: true, lines: 1)
+  private let line = NativeStack(
+    .horizontal, spacing: 10, insets: .init(horizontal: 8, vertical: 4))
 
-    override init(frame: CGRect) {
-      super.init(frame: frame)
-      let labels = NativeStack(spacing: 2, views: [name, detail])
-      line.append(labels, share: 1)
-      line.append(permission)
-      addSubview(line)
-    }
-
-    func show(_ row: GadgetEntry) {
-      name.setContent(row.name)
-      detail.isHidden = row.sharedSubtitle == nil
-      detail.setContent(row.sharedSubtitle ?? "")
-      permission.isHidden = row.writeData != false
-      toolTip = row.name
-      line.requestLayout()
-    }
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    let labels = NativeStack(spacing: 2, views: [name, detail])
+    line.append(labels, share: 1)
+    line.append(permission)
+    addSubview(line)
+    configureAccessibility(role: .button)
   }
-#endif
+
+  func show(_ row: GadgetEntry) {
+    name.value = row.name
+    detail.isHidden = row.sharedSubtitle == nil
+    detail.value = row.sharedSubtitle ?? ""
+    permission.isHidden = row.writeData != false
+    setToolTip(row.name)
+    line.requestLayout()
+  }
+}

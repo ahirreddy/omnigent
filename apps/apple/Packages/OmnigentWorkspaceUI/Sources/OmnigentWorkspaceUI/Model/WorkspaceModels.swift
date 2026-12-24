@@ -352,9 +352,6 @@ public final class WorkspaceBrowserModel {
   }
 
   /// Opens `document` as a tab (or in its existing tab) and shows it, reading it.
-  /// - Parameters:
-  ///   - document: The file or diff.
-  ///   - commentID: The comment to reveal after the file and its anchors arrive.
   public func open(_ document: WorkspaceDocument, commentID: String? = nil) async {
     // Excel and Parquet files open only on their table: no diff or line view, as on the web.
     let document =
@@ -507,7 +504,6 @@ public final class WorkspaceBrowserModel {
 extension WorkspaceBrowserModel {
   /// Whether a file's text can be edited here: complete text with one kind of line break.
   /// - Parameter file: The file.
-  /// - Returns: The text preview to edit, or `nil`.
   public static func editableText(of file: WorkspaceFile) -> TextPreview? {
     guard case .text(let text) = file.preview, !text.clipped, !text.serverTruncated,
       text.lineEnding != .mixed
@@ -551,10 +547,6 @@ extension WorkspaceBrowserModel {
   }
 
   /// Leaves a review comment on `span` and reads the file's comments again.
-  /// - Parameters:
-  ///   - body: The comment.
-  ///   - span: What it is about.
-  /// - Throws: The failure to show.
   public func addComment(_ body: String, on span: FileTextSpan) async throws(WorkspaceFailure) {
     try await source.addComment(body, on: span)
     await reloadComments(on: span.path)
@@ -562,12 +554,6 @@ extension WorkspaceBrowserModel {
 
   // swiftlint:disable discouraged_optional_boolean
   /// Edits, resolves or reopens a comment on `path`, then reads the file's comments again.
-  /// - Parameters:
-  ///   - id: The comment.
-  ///   - path: Its file.
-  ///   - body: The new text; `nil` keeps it.
-  ///   - open: The new state; `nil` keeps it.
-  /// - Throws: The failure to show.
   public func updateComment(_ id: String, on path: String, body: String? = nil, open: Bool? = nil)
     async throws(WorkspaceFailure)
   {
@@ -577,10 +563,6 @@ extension WorkspaceBrowserModel {
   // swiftlint:enable discouraged_optional_boolean
 
   /// Deletes a comment on `path`, then reads the file's comments again.
-  /// - Parameters:
-  ///   - id: The comment.
-  ///   - path: Its file.
-  /// - Throws: The failure to show.
   public func deleteComment(_ id: String, on path: String) async throws(WorkspaceFailure) {
     try await source.deleteComment(id)
     await reloadComments(on: path)
@@ -616,9 +598,6 @@ extension WorkspaceBrowserModel {
 
   /// Finishes closing `document` after the question was answered. The answer's button passes the
   /// document, since dismissing the question clears `pendingClose` before its task runs.
-  /// - Parameters:
-  ///   - document: The document the question was about.
-  ///   - save: Whether to save its edits first.
   public func finishClose(of document: WorkspaceDocument, saving save: Bool) async {
     await finishClose(DocumentClose(tabs: [document], kept: nil, edited: [document]), saving: save)
   }
@@ -647,7 +626,6 @@ extension WorkspaceBrowserModel {
 
   /// Saves every unsaved edit now, as when a window closes or the app quits or goes to the
   /// background. Edits held by a conflict stay unsaved.
-  /// - Returns: The paths still unsaved: a save failed or waits on a conflict.
   @discardableResult
   public func saveAll() async -> [String] {
     for editor in editors.values where editor.isDirty && editor.conflict == nil {

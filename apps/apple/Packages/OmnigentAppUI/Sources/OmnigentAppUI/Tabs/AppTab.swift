@@ -169,7 +169,6 @@ nonisolated public enum AppTabContent: Hashable, Sendable, Codable {
   }
 
   /// The content a sidebar row opens.
-  /// - Parameter destination: The row.
   public init(_ destination: SidebarDestination) {
     self = destination.tabContent
   }
@@ -213,12 +212,6 @@ nonisolated public struct AppTab: Hashable, Sendable, Codable, Identifiable {
   public var browserLinkSessionID: String?
 
   /// Creates a tab.
-  /// - Parameters:
-  ///   - id: Tab id; a fresh one by default.
-  ///   - content: What it shows.
-  ///   - isPinned: Pinned.
-  ///   - title: Last title.
-  ///   - browserState: Browser restore state.
   public init(
     id: String = UUID().uuidString, content: AppTabContent, isPinned: Bool = false,
     title: String? = nil, browserState: Data? = nil
@@ -251,20 +244,11 @@ nonisolated public struct TabWindowSnapshot: Hashable, Sendable, Codable {
   var alternatePanes: SavedTabPanes?
 
   /// Restores saved tabs, including snapshots written before dismissed side chats were recorded.
-  /// - Parameter decoder: The saved tab state.
-  /// - Throws: A decoding error if the snapshot cannot be read.
   public init(from decoder: any Decoder) throws {
     self = try LenientSnapshot.decode(from: decoder).0
   }
 
   /// Creates a snapshot.
-  /// - Parameters:
-  ///   - tabs: Tabs.
-  ///   - selectedID: Selected tab.
-  ///   - closed: Closed tabs.
-  ///   - split: The two-pane view.
-  ///   - layout: Visible tabs in a recursively divided workspace.
-  ///   - dismissedSideChats: Side chats closed on this device.
   public init(
     tabs: [AppTab] = [], selectedID: String? = nil, closed: [AppTab] = [],
     split: TabSplitSnapshot? = nil, layout: PaneLayout<String>? = nil,
@@ -302,7 +286,6 @@ public struct PageHistory: Hashable, Sendable {
   public var canGoForward: Bool { !forward.isEmpty }
 
   /// Records `left` as the page before a newly shown one; what was ahead is gone.
-  /// - Parameter left: The page the window leaves.
   public mutating func leave(_ left: SidebarDestination) {
     if back.last != left { back.append(left) }
     if back.count > Self.limit { back.removeFirst(back.count - Self.limit) }
@@ -310,8 +293,6 @@ public struct PageHistory: Hashable, Sendable {
   }
 
   /// Steps back from `current`, which goes ahead.
-  /// - Parameter current: The shown page, if any.
-  /// - Returns: The page to show; `nil` when there is none.
   public mutating func goBack(from current: SidebarDestination?) -> SidebarDestination? {
     guard let target = back.popLast() else { return nil }
     if let current { forward.append(current) }
@@ -319,8 +300,6 @@ public struct PageHistory: Hashable, Sendable {
   }
 
   /// Steps forward from `current`, which goes behind.
-  /// - Parameter current: The shown page, if any.
-  /// - Returns: The page to show; `nil` when there is none.
   public mutating func goForward(from current: SidebarDestination?) -> SidebarDestination? {
     guard let target = forward.popLast() else { return nil }
     if let current { back.append(current) }
@@ -329,9 +308,6 @@ public struct PageHistory: Hashable, Sendable {
 
   /// Forgets pages of sessions that left (archived or deleted), and the repeats that leaves
   /// side by side.
-  /// - Parameters:
-  ///   - sessionIDs: The sessions.
-  ///   - grids: Saved grids that were removed.
   public mutating func remove(sessions sessionIDs: Set<String>, grids: Set<String> = []) {
     let gone = { (page: SidebarDestination) in
       if case .grid(let id) = page { return grids.contains(id) }
@@ -370,15 +346,6 @@ nonisolated public struct BrowserTabStatus: Hashable, Sendable {
   public var agentControl: TabAgentControl?
 
   /// Creates a status.
-  /// - Parameters:
-  ///   - title: Title.
-  ///   - url: URL.
-  ///   - isLoading: Loading.
-  ///   - isAudible: Audio.
-  ///   - hasError: Failed.
-  ///   - favicon: Favicon.
-  ///   - profileColor: Profile color.
-  ///   - agentControl: An agent driving the page.
   public init(
     title: String, url: URL? = nil, isLoading: Bool = false, isAudible: Bool = false,
     hasError: Bool = false, favicon: Data? = nil, profileColor: NativeColor? = nil,
@@ -404,9 +371,6 @@ public struct BrowserTabNavigation {
   public var tabsButton: @MainActor (NativeViewContext) -> NativeView
 
   /// Creates the controls.
-  /// - Parameters:
-  ///   - showSessions: Shows the session list.
-  ///   - tabsButton: The tab overview button.
   public init(
     showSessions: @escaping @MainActor () -> Void,
     tabsButton: @escaping @MainActor (NativeViewContext) -> NativeView
@@ -424,19 +388,9 @@ public struct BrowserTabNavigation {
 @MainActor
 public protocol BrowserTabHosting: AnyObject {
   /// A new page at `url` (the server's web app when `nil`), returning its id and initial state.
-  /// - Parameter url: The first page.
-  /// - Returns: The page id and its restore state.
   func makePage(url: URL?) -> (id: UUID, state: Data?)
 
   /// The page's content view, restoring it from `state` the first time it is shown.
-  /// - Parameters:
-  ///   - id: The page.
-  ///   - state: Its saved restore state.
-  ///   - navigation: The app's controls for the page's address row, where it hides the
-  ///     navigation bar (iPhone).
-  ///   - context: The pane's current visibility and navigation actions.
-  ///   - onChange: Called when the page's title, URL or history changes, to save the tab.
-  /// - Returns: The view.
   func content(
     for id: UUID, restoring state: Data?, navigation: BrowserTabNavigation?,
     in context: NativeViewContext, onChange: @escaping @MainActor () -> Void
@@ -446,73 +400,43 @@ public protocol BrowserTabHosting: AnyObject {
   func update(_ view: NativeView, in context: NativeViewContext)
 
   /// The strip's status of a live page, or `nil` before it is built.
-  /// - Parameter id: The page.
-  /// - Returns: The status.
   func status(of id: UUID) -> BrowserTabStatus?
 
   /// The page a regular conversation link may reuse in the current default profile.
-  /// - Parameter id: A live page id.
-  /// - Returns: The current or initially requested address, or `nil` for an ineligible page.
   func reusableLinkURL(of id: UUID) -> URL?
 
   /// The live page's restore state, or `nil` before it is built.
-  /// - Parameter id: The page.
-  /// - Returns: The state.
   /// - Throws: When the state cannot be encoded.
   func snapshot(of id: UUID) throws -> Data?
 
   /// Closes a live page and returns its final restore state.
-  /// - Parameter id: The page.
-  /// - Returns: The state, or `nil` when the page was never built.
   /// - Throws: When the state cannot be encoded.
   func close(_ id: UUID) throws -> Data?
 
   /// The page an agent drives for a session, read-only; `nil` when the agent has none here.
-  /// - Parameters:
-  ///   - sessionID: The session.
-  ///   - context: The pane's current visibility and navigation actions.
-  /// - Returns: The view.
   func agentContent(for sessionID: String, in context: NativeViewContext) -> NativeView?
 
   /// Connects a window's tabs, so pages a page opens (popups, "Open Link in New Tab") become tabs
   /// beside the opener, in its session, and the omnibox's "Switch to tab" selects one.
-  /// - Parameters:
-  ///   - window: The window.
-  ///   - tabs: Its sessions' tabs.
   func attach(window: UUID, tabs: SessionTabGroups)
 
   /// Whether a window other than `window` has a tab for the page, so `window` must not show it.
-  /// - Parameters:
-  ///   - id: The page.
-  ///   - window: The window asking.
-  /// - Returns: `true` when another window holds it.
   func isPageShown(_ id: UUID, outside window: UUID) -> Bool
 
   /// Disconnects a window.
-  /// - Parameter window: The window.
   func detach(window: UUID)
 
   /// Connects a window's design request outbox, so Annotate and Draw on its pages send to the
   /// session each page belongs to.
-  /// - Parameters:
-  ///   - window: The window.
-  ///   - outbox: Its outbox.
   func attachDesignRequests(window: UUID, outbox: DesignRequestOutbox)
 
   /// Whether a live page can step through its history: back (`-1`) or forward (`1`).
-  /// - Parameters:
-  ///   - id: The page.
-  ///   - offset: The direction.
-  /// - Returns: `true` when there is a page that way.
   func canStep(_ id: UUID, by offset: Int) -> Bool
 
   /// Returns a page the user took over to the agent after completing a browser handoff.
   func finishHandoff(on id: UUID)
 
   /// Steps a live page back (`-1`) or forward (`1`) through its history.
-  /// - Parameters:
-  ///   - id: The page.
-  ///   - offset: The direction.
   func step(_ id: UUID, by offset: Int)
 }
 

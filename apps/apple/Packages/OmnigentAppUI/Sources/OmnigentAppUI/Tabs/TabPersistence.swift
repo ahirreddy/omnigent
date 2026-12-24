@@ -100,11 +100,6 @@ public final class TabPersistence {
 
   /// Claims a saved window for `window` on `server`: its own record if there is one, otherwise
   /// the newest unclaimed record from an earlier launch.
-  /// - Parameters:
-  ///   - window: The window's stable id.
-  ///   - server: The server's URL.
-  ///   - viewerID: The owner of the saved tabs.
-  /// - Returns: The page the window showed, or `nil` for a fresh window.
   public func claim(window: UUID, server: String, viewerID: String? = nil) -> SidebarDestination? {
     let key = Self.key(server, viewerID: viewerID)
     guard var file = load(key, server: server) else { return nil }
@@ -125,12 +120,6 @@ public final class TabPersistence {
   }
 
   /// A session's newest saved tabs: another open window's, or the file's.
-  /// - Parameters:
-  ///   - sessionID: The session.
-  ///   - server: The server's URL.
-  ///   - window: The window asking, whose own tabs are not read.
-  ///   - viewerID: The owner of the saved tabs.
-  /// - Returns: The tabs, or `nil` when the session has none saved.
   public func savedTabs(
     session sessionID: String, server: String, for window: UUID, viewerID: String? = nil
   )
@@ -166,12 +155,6 @@ public final class TabPersistence {
   }
 
   /// Registers a window's tabs for saving and saves them.
-  /// - Parameters:
-  ///   - window: The window's id.
-  ///   - server: The server's URL.
-  ///   - viewerID: The owner of the saved tabs.
-  ///   - snapshot: Reads the window's tabs at write time.
-  ///   - group: Reads one of the window's session groups, for other windows.
   public func register(
     window: UUID, server: String, viewerID: String? = nil, snapshot: @escaping Provider,
     group: @escaping GroupProvider = { _ in nil }
@@ -186,11 +169,6 @@ public final class TabPersistence {
 
   /// Stops saving a window, after saving its tabs. Closing the window (`keepRecord` false) also
   /// drops its page; sessions keep their tabs either way.
-  /// - Parameters:
-  ///   - window: The window's id.
-  ///   - server: The server's URL.
-  ///   - keepRecord: Keep the window's page for the next launch.
-  ///   - viewerID: The owner of the saved tabs.
   public func unregister(window: UUID, server: String, keepRecord: Bool, viewerID: String? = nil) {
     unregister(
       window: window, key: Self.key(server, viewerID: viewerID), server: server,
@@ -212,9 +190,6 @@ public final class TabPersistence {
   }
 
   /// Saves `server`'s windows after the debounce interval.
-  /// - Parameters:
-  ///   - server: The server's URL.
-  ///   - viewerID: The owner of the saved tabs.
   public func scheduleSave(server: String, viewerID: String? = nil) {
     let key = Self.key(server, viewerID: viewerID)
     pending[key]?.task.cancel()
@@ -246,7 +221,6 @@ public final class TabPersistence {
   }
 
   /// A window closed for good: saves its tabs, stops saving it and drops its page.
-  /// - Parameter window: The window's id.
   public func windowClosed(_ window: UUID) {
     for (key, windows) in providers where windows[window] != nil {
       if let server = servers[key] {
@@ -383,7 +357,6 @@ extension TabPersistence {
   }
 
   /// Shows a tab problem found outside the store, for example a page that did not close cleanly.
-  /// - Parameter message: What went wrong.
   func reportIssue(_ message: String) {
     report(message)
   }
@@ -402,10 +375,6 @@ extension TabPersistence {
 
 extension TabPersistence {
   /// The store under `Application Support/<bundle id>`.
-  /// - Parameters:
-  ///   - bundleID: The app's bundle id.
-  ///   - isDemo: The app runs the offline demo server.
-  /// - Returns: The store.
   /// - Throws: When Application Support cannot be located.
   public static func applicationSupport(bundleID: String, isDemo: Bool = false) throws
     -> TabPersistence
@@ -455,10 +424,6 @@ extension TabPersistence {
   }
 
   /// Forgets sessions' tabs: the sessions were archived or deleted.
-  /// - Parameters:
-  ///   - sessionIDs: The sessions.
-  ///   - server: The server's URL.
-  ///   - viewerID: The owner of the saved tabs.
   public func removeSessions(_ sessionIDs: Set<String>, server: String, viewerID: String? = nil) {
     let key = Self.key(server, viewerID: viewerID)
     let now = Date()
@@ -542,16 +507,16 @@ extension TabPersistence {
 
   /// A file name for a server: a digest of its normalized URL.
   static func key(_ server: String, viewerID: String? = nil) -> String {
-    var text = server.lowercased()
-    while text.hasSuffix("/") { text.removeLast() }
+    let text: String
     if let viewerID {
       // The core supplies canonical API roots. Server path and user id are case sensitive.
       var root = server
       while root.hasSuffix("/") { root.removeLast() }
       text = root + "\n" + viewerID
+    } else {
+      text = ServerChoice.normalizedID(server)
     }
-    let digest = SHA256.hash(data: Data(text.utf8))
-    return digest.prefix(12).map { byte in
+    return SHA256.hash(data: Data(text.utf8)).prefix(12).map { byte in
       let hex = String(byte, radix: 16)
       return hex.count == 1 ? "0\(hex)" : hex
     }.joined()
@@ -857,8 +822,6 @@ nonisolated enum TabMigration {
 
   /// Groups old windows' tabs by session. A session in several windows keeps the most recently
   /// saved window's tabs.
-  /// - Parameter windows: The old windows.
-  /// - Returns: Each window's page and each session's tabs.
   static func migrate(_ windows: [LegacyWindowRecord]) -> (
     windows: [TabWindowRecord], sessions: [String: TabGroupRecord]
   ) {
@@ -883,8 +846,6 @@ nonisolated enum TabMigration {
   /// One window's tabs by session. A browser tab joins the session of the tab before it in the
   /// strip (it opened from there), else of the first session tab after it; new-tab pages and
   /// session-less pages are dropped. The selection and the split stay where their tabs went.
-  /// - Parameter snapshot: The window's tabs.
-  /// - Returns: The window's page and the groups.
   static func group(_ snapshot: TabWindowSnapshot) -> Grouped {
     let owners = owners(of: snapshot.tabs)
     var groups: [String: TabWindowSnapshot] = [:]

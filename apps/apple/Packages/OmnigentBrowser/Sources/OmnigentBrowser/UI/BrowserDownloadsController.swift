@@ -30,12 +30,10 @@ public final class BrowserDownloadsController: NativeViewController {
 
 final class BrowserDownloadsButton: NativeLayoutView {
   private let presenter: BrowserPromptPresenter
-  private let action = BrowserButton(
-    "Downloads", icon: "arrow.down.circle", identifier: "browser.downloads", style: .plain)
+  private let action = NativeButton.plain(
+    "Downloads", symbol: "arrow.down.circle", id: "browser.downloads")
   private let observation = NativeObservation()
-  #if os(macOS)
-    private var popover: NSPopover?
-  #endif
+  private let popover = NativePopover()
   var profileIdentifier: String? {
     didSet { if profileIdentifier != oldValue { observe() } }
   }
@@ -45,17 +43,12 @@ final class BrowserDownloadsButton: NativeLayoutView {
     self.profileIdentifier = profileIdentifier
     super.init(frame: .zero)
     addSubview(action)
-    action.pressed = { [weak self] in self?.showDownloads() }
+    action.onPress = { [weak self] in self?.showDownloads() }
     observe()
-    #if os(macOS)
-      attachmentDidChange = { [weak self] mounted in
-        if !mounted { self?.popover?.close() }
-      }
-    #endif
+    attachmentDidChange = { [weak self] mounted in
+      if !mounted { self?.popover.close(animated: false) }
+    }
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   private func observe() {
     let center = presenter.downloadCenter
@@ -63,41 +56,27 @@ final class BrowserDownloadsButton: NativeLayoutView {
       let items = profileIdentifier.map(center.items(profileIdentifier:)) ?? center.items
       return items.contains { !$0.state.isFinal }
     } update: { [weak self] active in
-      self?.action.setLabel(
-        "Downloads", icon: active ? "arrow.down.circle.fill" : "arrow.down.circle")
+      self?.action.update(
+        title: "Downloads", symbol: active ? "arrow.down.circle.fill" : "arrow.down.circle")
     }
   }
 
   private func showDownloads() {
-    #if os(macOS)
-      if let popover, popover.isShown {
-        popover.performClose(nil)
-        return
-      }
-    #endif
-    let controller = BrowserDownloadsController(
+    if popover.isPresented {
+      popover.close()
+      return
+    }
+    let content = BrowserDownloadsView(
       center: presenter.downloadCenter, settings: presenter.downloadSettings,
       profileIdentifier: profileIdentifier)
-    #if os(macOS)
-      let panel = NSPopover()
-      panel.contentViewController = controller
-      panel.behavior = .transient
-      panel.contentSize = controller.preferredContentSize
-      popover = panel
-      panel.show(relativeTo: action.bounds, of: action, preferredEdge: .maxY)
-    #else
-      controller.modalPresentationStyle = .popover
-      controller.popoverPresentationController?.sourceView = action
-      controller.popoverPresentationController?.sourceRect = action.bounds
-      BrowserSheets.presenter(of: self)?.present(controller, animated: true)
-    #endif
+    popover.present(content, size: CGSize(width: 380, height: 320), from: action)
   }
 }
 
 final class BrowserDownloadsView: NativeLayoutView {
   private let list = BrowserRowList(rowHeight: 78)
-  private let empty = BrowserLabel.browserLabel("No Downloads")
   private let preferences = DownloadSettingsControls(inForm: false)
+  private let content = NativeStack(.vertical, spacing: 10)
   private let items = NativeObservation()
   private let selection = NativeObservation()
 
@@ -107,17 +86,21 @@ final class BrowserDownloadsView: NativeLayoutView {
   ) {
     super.init(frame: CGRect(x: 0, y: 0, width: 380, height: 320))
     identify("browser.downloadsList")
-    #if os(macOS)
-      empty.alignment = .center
-    #else
-      empty.textAlignment = .center
+    #if os(iOS)
       backgroundColor = .systemBackground
     #endif
-    empty.font = .preferredFont(forTextStyle: .headline)
-    for child in [list, empty, preferences] as [BrowserPlatformView] { addSubview(child) }
+    let empty = NativeLabel.browser("No Downloads", style: .headline)
+    empty.align(.center)
+    list.emptyView = NativeStack.centered([empty])
+    let footer = NativeStack(.vertical, insets: ContentInsets(top: 0, leading: 10, bottom: 10, trailing: 10), views: [preferences])
+    content.append(list, share: 1)
+    content.append(footer)
+    addSubview(content)
     items.observe { [weak self] in
       let downloads = profileIdentifier.map(center.items(profileIdentifier:)) ?? center.items
-      self?.show(downloads)
+      self?.list.show(downloads, make: { BrowserDownloadRow() }) { row, download in
+        row.show(download)
+      }
     }
     selection.observe { [weak self] in
       guard let self else { return }
@@ -126,76 +109,59 @@ final class BrowserDownloadsView: NativeLayoutView {
     }
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
-  private func show(_ downloads: [BrowserDownload]) {
-    empty.isHidden = !downloads.isEmpty
-    list.isHidden = downloads.isEmpty
-    list.show(downloads) {
-      BrowserDownloadRow()
-    } update: { row, download in
-      row.show(download)
-    }
-  }
-
   override func arrange(in rect: CGRect) {
     #if os(macOS)
-      let body = rect
+      content.place(in: rect)
     #else
-      let body = rect.inset(by: safeAreaInsets)
+      content.place(in: rect.inset(by: safeAreaInsets))
     #endif
-    let width = max(1, body.width - 20)
-    let height = preferences.height(at: width)
-    preferences.frame = CGRect(
-      x: body.minX + 10, y: body.maxY - height - 10, width: width, height: height)
-    list.frame = CGRect(
-      x: body.minX, y: body.minY, width: body.width, height: max(0, body.height - height - 20))
-    empty.frame = CGRect(x: body.minX, y: list.frame.midY - 14, width: body.width, height: 28)
   }
 }
 
 /// A download's progress changes independently of the rest of the list.
 final class BrowserDownloadRow: NativeLayoutView {
-  private let name = BrowserLabel.browserLabel("")
-  private let status = BrowserLabel.browserLabel("", secondary: true)
-  private let issue = BrowserLabel.browserLabel("")
-  private let action = BrowserButton("Cancel", icon: "xmark.circle", style: .plain)
+  private let name = NativeLabel.browser()
+  private let status = NativeLabel.browser(secondary: true, style: .caption1)
+  private let issue = NativeLabel.browser(style: .caption1)
+  private let action = NativeButton.plain("Cancel", symbol: "xmark.circle")
+  private let row = NativeStack(
+    .horizontal, spacing: 8, insets: ContentInsets(horizontal: 10, vertical: 4), alignment: .center)
   private let observation = NativeObservation()
   private var download: BrowserDownload?
   #if os(macOS)
     private let progress = NSProgressIndicator()
   #else
     private let progress = UIProgressView(progressViewStyle: .default)
-    private let busy = UIActivityIndicatorView(style: .medium)
+    private let busy = NativeSpinner(size: .small, spinning: false)
   #endif
 
   init(download: BrowserDownload? = nil) {
     super.init(frame: .zero)
-    status.font = .preferredFont(forTextStyle: .caption1)
-    issue.font = .preferredFont(forTextStyle: .caption1)
     issue.textColor = .systemRed
     issue.isHidden = true
-    action.pressed = { [weak self] in self?.perform() }
+    action.onPress = { [weak self] in self?.perform() }
     #if os(macOS)
       progress.style = .bar
       progress.maxValue = 1
-    #else
-      addSubview(busy)
     #endif
-    for child in [name, status, progress, action, issue] as [BrowserPlatformView] {
-      addSubview(child)
-    }
+    let details = NativeStack(.vertical, spacing: 3)
+    details.append(name)
+    details.append(progress, fixed: 6)
+    details.append(status)
+    details.append(issue)
+    row.append(details, share: 1)
+    #if os(iOS)
+      row.append(busy)
+    #endif
+    row.append(action, fixed: 44)
+    addSubview(row)
     if let download { show(download) }
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   func show(_ download: BrowserDownload) {
     if self.download === download { return }
     self.download = download
-    name.browserText = download.destination.lastPathComponent
+    name.value = download.destination.lastPathComponent
     issue.isHidden = true
     observation.observe { [weak self] in self?.update(download) }
   }
@@ -212,7 +178,7 @@ final class BrowserDownloadRow: NativeLayoutView {
     do {
       try download.cancel()
     } catch {
-      issue.browserText = error.localizedDescription
+      issue.value = error.localizedDescription
       issue.isHidden = false
       requestLayout()
     }
@@ -222,12 +188,12 @@ final class BrowserDownloadRow: NativeLayoutView {
     let fraction = download.fractionCompleted
     let indeterminate = fraction == nil && !download.state.isFinal
     action.isHidden = download.state.isFinal
-    status.browserText = Self.statusText(download)
-    action.setLabel("Cancel", icon: "xmark.circle")
+    status.value = Self.statusText(download)
+    action.update(title: "Cancel", symbol: "xmark.circle")
     #if os(macOS)
       if download.state == .complete {
         action.isHidden = false
-        action.setLabel("Show in Finder", icon: "magnifyingglass")
+        action.update(title: "Show in Finder", symbol: "magnifyingglass")
       }
       progress.isHidden = !indeterminate && fraction == nil
       progress.isIndeterminate = indeterminate
@@ -240,23 +206,9 @@ final class BrowserDownloadRow: NativeLayoutView {
     #else
       progress.isHidden = fraction == nil
       progress.progress = Float(fraction ?? 0)
-      if indeterminate { busy.startAnimating() } else { busy.stopAnimating() }
+      busy.isSpinning = indeterminate
     #endif
     requestLayout()
-  }
-
-  override func arrange(in rect: CGRect) {
-    let left: CGFloat = isLayoutRightToLeft ? 50 : 10
-    let width = max(0, rect.width - 60)
-    action.frame = CGRect(
-      x: isLayoutRightToLeft ? 4 : rect.maxX - 48, y: rect.midY - 22, width: 44, height: 44)
-    name.frame = CGRect(x: left, y: 4, width: width, height: 22)
-    progress.frame = CGRect(x: left, y: 28, width: width, height: 6)
-    status.frame = CGRect(x: left, y: 36, width: width, height: 18)
-    issue.frame = CGRect(x: left, y: 55, width: width, height: 18)
-    #if os(iOS)
-      busy.frame = CGRect(x: left + width - 26, y: 31, width: 22, height: 22)
-    #endif
   }
 
   /// The line under the download's progress.

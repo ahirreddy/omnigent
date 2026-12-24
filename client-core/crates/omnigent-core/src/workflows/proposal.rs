@@ -19,6 +19,7 @@ pub enum SourcePosition {
 /// The entry id to place with [`SourcePosition`], when the description has a source the read
 /// journal doesn't hold.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn description_source_to_place(
     workflow: &WorkflowDetail,
     entries: &[JournalEntry],
@@ -28,7 +29,8 @@ pub fn description_source_to_place(
 }
 
 /// The planning chat's latest proposal for a workflow.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PlanProposal {
     /// The plan entry.
     pub entry_id: String,
@@ -61,6 +63,7 @@ fn step_signature(steps: &[PlanStep]) -> Vec<(&str, &str, Option<&str>, &[String
 /// `None` without one. Only a proposal newer than the description's source (or, without one,
 /// than the workflow's last write) offers its description, so an edit made since stands.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export(name = "workflow_plan_proposal"))]
 pub fn plan_proposal(
     workflow: &WorkflowDetail,
     entries: &[JournalEntry],
@@ -115,6 +118,7 @@ pub struct DescriptionWrite {
 /// What Save plan writes: the proposal's steps and, with a proposed description, the one the user
 /// chose. Keeping the current description still records the proposal, so it isn't offered again.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn plan_save_description(
     workflow: &WorkflowDetail,
     proposal: &PlanProposal,

@@ -126,7 +126,6 @@ public final class PagesStore {
 
   /// Reads which pages the server offers. A failure keeps the pages last read, and a read that
   /// a newer one replaced changes nothing.
-  /// - Returns: How the read ended.
   func readOffered() async -> OfferedPagesRead {
     offeredReads += 1
     let read = offeredReads
@@ -148,7 +147,6 @@ public final class PagesStore {
 
   /// Ties the offered pages to `owner`, one server and account. Another one's pages are
   /// forgotten, and a read still in flight for them is dropped.
-  /// - Parameter owner: The server and account connected to.
   func offeredBelong(to owner: String) {
     guard owner != offeredOwner else { return }
     offeredOwner = owner
@@ -172,19 +170,10 @@ public final class PagesStore {
 
   /// Reads the automations; a reload keeps the list on screen until it lands.
   public func loadAutomations() async {
-    if automations.value == nil { automations = .loading }
-    do {
-      automations = .loaded(try await core.automations())
-    } catch {
-      automations = .failed(coreError(error))
-    }
+    await loadSlot(on: self, \.automations, options: .keepExisting) { try await core.automations() }
   }
 
   /// Creates an automation, or saves the edits of `saved`.
-  /// - Parameters:
-  ///   - draft: What to save.
-  ///   - saved: The automation being edited; `nil` creates one.
-  /// - Returns: Whether it was saved; a failure is in ``automationError``.
   @discardableResult
   public func saveAutomation(_ draft: AutomationDraft, editing saved: Automation?) async -> Bool {
     await writeAutomation(saved?.id) { core in
@@ -198,22 +187,15 @@ public final class PagesStore {
 
   /// Reads `id`'s run history; a reload keeps the runs on screen until it lands.
   public func loadAutomationRuns(_ id: String) async {
-    if automationRuns[id]?.value == nil { automationRuns[id] = .loading }
-    do {
-      automationRuns[id] = .loaded(try await core.automationRuns(id: id))
-    } catch {
-      automationRuns[id] = .failed(coreError(error))
+    await loadEntry(on: self, \.automationRuns, for: id, options: .keepExisting) {
+      try await core.automationRuns(id: id)
     }
   }
 
   /// Reads the projects an automation can use, unless they are loaded.
   public func loadAutomationProjects() async {
-    if automationProjects.value != nil { return }
-    automationProjects = .loading
-    do {
-      automationProjects = .loaded(try await core.projects())
-    } catch {
-      automationProjects = .failed(coreError(error))
+    await loadSlot(on: self, \.automationProjects, options: .skipIfLoaded) {
+      try await core.projects()
     }
   }
 
@@ -241,12 +223,8 @@ public final class PagesStore {
 
   /// Reads the agents and hosts an automation can use, unless they are loaded.
   public func loadAutomationCatalog() async {
-    if automationCatalog.value != nil { return }
-    automationCatalog = .loading
-    do {
-      automationCatalog = .loaded(try await core.creationCatalog())
-    } catch {
-      automationCatalog = .failed(coreError(error))
+    await loadSlot(on: self, \.automationCatalog, options: .skipIfLoaded) {
+      try await core.creationCatalog()
     }
   }
 
@@ -272,79 +250,67 @@ public final class PagesStore {
 
   /// Reads the spend report.
   public func loadUsage() async {
-    if usage.value == nil { usage = .loading }
-    do {
-      usage = .loaded(try await core.usageReport())
-    } catch {
-      usage = .failed(coreError(error))
-    }
+    await loadSlot(on: self, \.usage, options: .keepExisting) { try await core.usageReport() }
   }
 
   // MARK: Inbox
 
   /// Reads the comments of every listed session whose comment count changed since its last
   /// read, and forgets sessions that no longer have any.
-  /// - Parameter sessions: The session list.
   public func refreshComments(_ sessions: [SessionSummary]) async {
     let counts = Dictionary(
       sessions.filter { !$0.isArchived && $0.commentsCount > 0 }.map { ($0.id, $0.commentsCount) },
       uniquingKeysWith: { first, _ in first })
-    for id in comments.keys where counts[id] == nil { comments[id] = nil }
-    for id in commentErrors.keys where counts[id] == nil { commentErrors[id] = nil }
-    commentCounts = commentCounts.filter { counts[$0.key] != nil }
-    let stale = counts.sorted(by: { $0.key < $1.key }).filter { id, count in
-      commentCounts[id] != count || commentErrors[id] != nil
-    }
-    if stale.isEmpty { return }
-    inboxReads += 1
-    defer { inboxReads -= 1 }
-    for (id, count) in stale {
-      commentCounts[id] = count
-      do {
-        comments[id] = try await core.sessionComments(sessionId: id)
-        commentErrors[id] = nil
-      } catch {
-        commentErrors[id] = coreError(error)
-      }
-    }
+    await refreshInboxEntries(
+      wanted: counts, values: \.comments, errors: \.commentErrors, stamps: \.commentCounts
+    ) { try await core.sessionComments(sessionId: $0) }
   }
 
   /// Reads the latest output of each of `sessions` whose activity changed since its last read,
   /// and forgets the others.
-  /// - Parameter sessions: The unread sessions.
   public func refreshLatestOutputs(_ sessions: [SessionSummary]) async {
     let wanted = Dictionary(
       sessions.map { ($0.id, $0.updatedAt) }, uniquingKeysWith: { first, _ in first })
-    for id in latestOutputs.keys where wanted[id] == nil { latestOutputs[id] = nil }
-    for id in outputErrors.keys where wanted[id] == nil { outputErrors[id] = nil }
-    outputStamps = outputStamps.filter { wanted[$0.key] != nil }
-    let stale = wanted.sorted(by: { $0.key < $1.key }).filter { id, updatedAt in
-      outputStamps[id] != updatedAt || outputErrors[id] != nil
+    await refreshInboxEntries(
+      wanted: wanted, values: \.latestOutputs, errors: \.outputErrors, stamps: \.outputStamps
+    ) { try await core.latestOutput(sessionId: $0) }
+  }
+
+  private func refreshInboxEntries<Stamp: Equatable, Value>(
+    wanted: [String: Stamp],
+    values: ReferenceWritableKeyPath<PagesStore, [String: Value]>,
+    errors: ReferenceWritableKeyPath<PagesStore, [String: CoreError]>,
+    stamps: ReferenceWritableKeyPath<PagesStore, [String: Stamp]>,
+    fetch: (String) async throws -> Value?
+  ) async {
+    for id in self[keyPath: values].keys where wanted[id] == nil { self[keyPath: values][id] = nil }
+    for id in self[keyPath: errors].keys where wanted[id] == nil { self[keyPath: errors][id] = nil }
+    self[keyPath: stamps] = self[keyPath: stamps].filter { wanted[$0.key] != nil }
+    let stale = wanted.sorted(by: { $0.key < $1.key }).filter { id, stamp in
+      self[keyPath: stamps][id] != stamp || self[keyPath: errors][id] != nil
     }
     if stale.isEmpty { return }
     inboxReads += 1
     defer { inboxReads -= 1 }
-    for (id, updatedAt) in stale {
-      outputStamps[id] = updatedAt
+    for (id, stamp) in stale {
+      self[keyPath: stamps][id] = stamp
       do {
-        latestOutputs[id] = try await core.latestOutput(sessionId: id)
-        outputErrors[id] = nil
+        let value = try await fetch(id)
+        self[keyPath: values][id] = value
+        self[keyPath: errors][id] = nil
       } catch {
-        outputErrors[id] = coreError(error)
+        self[keyPath: errors][id] = coreError(error)
       }
     }
   }
 
   /// The comments the Inbox lists: open, by someone else, unseen; newest first.
-  /// - Parameter viewerID: The signed-in user.
-  /// - Returns: The comments.
   public func unseenComments(viewerID: String?) -> [FileComment] {
     commentInbox(
       comments: comments.values.flatMap { $0 }, seenIds: Array(seenCommentIDs), viewerId: viewerID)
   }
 
   /// Loads the comments already seen on this device for `key` (one server and user).
-  /// - Parameter key: The defaults key.
   public func bindSeenComments(key: String) {
     guard seenKey != key else { return }
     seenKey = key
@@ -352,17 +318,12 @@ public final class PagesStore {
   }
 
   /// Marks a comment seen on this device, which takes it out of the Inbox.
-  /// - Parameter id: The comment.
   public func markCommentSeen(_ id: String) {
     guard seenCommentIDs.insert(id).inserted, let seenKey else { return }
     defaults.set(seenCommentIDs.sorted(), forKey: seenKey)
   }
 
   /// Sends `text` to `session` from the Inbox. A failure keeps the draft with the caller.
-  /// - Parameters:
-  ///   - text: The reply.
-  ///   - session: The session, as listed.
-  /// - Returns: Whether it was sent.
   @discardableResult
   public func reply(_ text: String, to session: SessionSummary) async -> Bool {
     if case .sending = replies[session.id] { return false }
@@ -379,13 +340,11 @@ public final class PagesStore {
 
   /// Forgets `sessionID`'s reply state: the user edited the draft, marked it read, or the
   /// agent answered.
-  /// - Parameter sessionID: The session.
   public func clearReply(_ sessionID: String) {
     if replies[sessionID] != nil { replies[sessionID] = nil }
   }
 
   /// Settles sent replies whose session has moved on: new activity and no turn running.
-  /// - Parameter sessions: The session list.
   public func settleReplies(_ sessions: [String: SessionSummary]) {
     for (id, state) in replies {
       guard case .sent(let since) = state, let session = sessions[id] else { continue }
@@ -499,11 +458,8 @@ extension PagesStore {
 
   /// Reads who `id` is shared with.
   public func loadAutomationGrants(_ id: String) async {
-    if automationGrants[id]?.value == nil { automationGrants[id] = .loading }
-    do {
-      automationGrants[id] = .loaded(try await core.automationGrants(id: id))
-    } catch {
-      automationGrants[id] = .failed(coreError(error))
+    await loadEntry(on: self, \.automationGrants, for: id, options: .keepExisting) {
+      try await core.automationGrants(id: id)
     }
   }
 
@@ -536,12 +492,8 @@ extension PagesStore {
 
   /// Reads the MCP services runs can start with, unless they are loaded.
   public func loadAutomationMcpServices() async {
-    if automationMcpServices.value != nil { return }
-    automationMcpServices = .loading
-    do {
-      automationMcpServices = .loaded(try await core.mcpServices())
-    } catch {
-      automationMcpServices = .failed(coreError(error))
+    await loadSlot(on: self, \.automationMcpServices, options: .skipIfLoaded) {
+      try await core.mcpServices()
     }
   }
 
@@ -549,11 +501,7 @@ extension PagesStore {
   /// unknown, so triggers keep the shorter budget.
   public func loadLongMessageHosts() async {
     if longMessageHosts.value != nil { return }
-    do {
-      longMessageHosts = .loaded(Set(try await core.longMessageHosts()))
-    } catch {
-      longMessageHosts = .failed(coreError(error))
-    }
+    longMessageHosts = await .fetch { Set(try await core.longMessageHosts()) }
   }
 
   /// Clears ``automationError`` after the user has seen it.
@@ -562,7 +510,6 @@ extension PagesStore {
   }
 
   /// Copies `automation` under a new id, then reloads the list.
-  /// - Returns: The copy; `nil` on failure, which is in ``automationError`` in the web's words.
   public func cloneAutomation(_ automation: Automation) async -> Automation? {
     var copy: Automation?
     let cloned = await writeAutomation(automation.id) { core in
@@ -608,16 +555,8 @@ extension PagesStore {
   /// Reads the models `hostID` offers `agentID`, unless they are loaded or loading.
   public func loadAutomationModels(agentID: String, hostID: String) async {
     let key = Self.modelsKey(agentID: agentID, hostID: hostID)
-    switch automationModels[key] {
-    case .loading, .loaded: return
-    case .idle, .failed, nil: break
-    }
-    automationModels[key] = .loading
-    do {
-      automationModels[key] = .loaded(
-        try await core.creationModels(agentId: agentID, hostId: hostID))
-    } catch {
-      automationModels[key] = .failed(coreError(error))
+    await loadEntry(on: self, \.automationModels, for: key, options: .once) {
+      try await core.creationModels(agentId: agentID, hostId: hostID)
     }
   }
 
@@ -627,16 +566,8 @@ extension PagesStore {
     async
   {
     let key = Self.sandboxModelsKey(agentID: agentID, provider: provider)
-    switch automationSandboxModels[key] {
-    case .loading, .loaded: return
-    case .idle, .failed, nil: break
-    }
-    automationSandboxModels[key] = .loading
-    do {
-      automationSandboxModels[key] = .loaded(
-        try await core.sandboxModelPreview(provider: provider, harness: harness, agentId: agentID))
-    } catch {
-      automationSandboxModels[key] = .failed(coreError(error))
+    await loadEntry(on: self, \.automationSandboxModels, for: key, options: .once) {
+      try await core.sandboxModelPreview(provider: provider, harness: harness, agentId: agentID)
     }
   }
 }
@@ -745,7 +676,6 @@ nonisolated public enum DeviceFeatureChoice: String, CaseIterable, Hashable, Sen
 extension PagesStore {
   /// Reads which pages the server offers. A failure keeps the pages last read; with none, they
   /// stay unoffered.
-  /// - Returns: The failure, if any; `nil` also when a newer read replaced this one.
   @discardableResult
   public func loadOffered() async -> CoreError? {
     if case .failed(let error) = await readOffered() { return error }

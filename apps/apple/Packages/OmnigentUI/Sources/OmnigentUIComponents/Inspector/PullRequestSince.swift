@@ -101,15 +101,8 @@ struct PullRequestSinceOptions {
     let tint: PlatformColor
 
     init(_ environment: NativeViewContext) {
-      #if os(iOS)
-        let traits = UITraitCollection(
-          preferredContentSizeCategory: environment.dynamicTypeSize.category)
-        font = .preferredFont(forTextStyle: .callout, compatibleWith: traits)
-        caption = .preferredFont(forTextStyle: .caption1, compatibleWith: traits)
-      #else
-        font = .preferredFont(forTextStyle: .callout)
-        caption = .preferredFont(forTextStyle: .caption1)
-      #endif
+      font = environment.font(.callout)
+      caption = environment.font(.caption1)
       text = ThemeColor.primary.resolve(in: environment)
       secondary = ThemeColor.secondary.resolve(in: environment)
       failure = Theme.failure.resolve(in: environment)
@@ -117,8 +110,7 @@ struct PullRequestSinceOptions {
     }
 
     var rowHeight: CGFloat {
-      let height =
-        ceil(font.ascender - font.descender + font.leading) + Theme.Spacing.extraSmall * 2
+      let height = font.lineHeight + Theme.Spacing.extraSmall * 2
       #if os(iOS)
         return max(44, height)
       #else
@@ -154,7 +146,7 @@ struct PullRequestSinceOptions {
               ]))
           result.append(string("  ", font: caption, color: secondary))
         }
-        let mono = PlatformFont.monospacedSystemFont(ofSize: caption.pointSize, weight: .regular)
+        let mono = NativeFont.monospaced(size: caption.pointSize, weight: .regular)
         result.append(string(commit.shortSha + "  ", font: mono, color: secondary))
         result.append(string(commit.historyTitle, font: font, color: text))
         return result
@@ -217,50 +209,24 @@ final class PullRequestSinceListView: NativeLayoutView {
       guard let style = self?.style else { return 30 }
       return style.height(of: row, width: width)
     }
+    list.tableView.configureAccessibility(label: "Changes since")
     #if os(macOS)
-      list.tableView.setAccessibilityLabel("Changes since")
       list.selectionMode = .single(allowsEmpty: true)
-      list.reuseID = { _ in "since-option" }
-      list.makeRow = { _ in MacPullRequestSinceCell() }
-      list.configureRow = { [weak self] view, row, _ in
-        guard let self, let style = self.style, let cell = view as? MacPullRequestSinceCell else {
-          return
-        }
-        cell.show(row, selected: self.options?.state.selected, style: style)
-        cell.choose = { [weak self] in
-          guard let select = self?.select else { return }
-          row.choose(select)
-        }
-      }
     #else
-      list.tableView.accessibilityLabel = "Changes since"
       list.selectionMode = .none
-      list.reuseID = { _ in "option" }
-      list.makeUIKitCell = { _, key in UITableViewCell(style: .default, reuseIdentifier: key) }
-      list.configureUIKitCell = { [weak self] cell, row, _ in
-        guard let self, let style = self.style else { return }
-        let current = row.isCurrent(self.options?.state.selected)
-        var content = UIListContentConfiguration.cell()
-        content.attributedText = style.title(for: row)
-        content.textProperties.numberOfLines = row.isChoice ? 1 : 0
-        content.directionalLayoutMargins = .init(
-          top: 0, leading: Theme.Spacing.small, bottom: 0, trailing: Theme.Spacing.small)
-        cell.contentConfiguration = content
-        cell.backgroundColor = .clear
-        cell.selectionStyle = row.isChoice ? .default : .none
-        cell.accessoryType = current ? .checkmark : .none
-        if row == .loading {
-          let spinner = UIActivityIndicatorView(style: .medium)
-          spinner.startAnimating()
-          cell.accessoryView = spinner
-        } else {
-          cell.accessoryView = nil
-        }
-        cell.accessibilityLabel = row.label
-        cell.accessibilityTraits = row.isChoice ? .button : .staticText
-        if current { cell.accessibilityTraits.insert(.selected) }
-      }
     #endif
+    list.reuseID = { _ in "since-option" }
+    list.makeRow = { _ in PullRequestSinceRowView(frame: .zero) }
+    list.configureRow = { [weak self] view, row, _ in
+      guard let self, let style = self.style, let cell = view as? PullRequestSinceRowView else {
+        return
+      }
+      cell.show(row, selected: self.options?.state.selected, style: style)
+      cell.choose = { [weak self] in
+        guard let select = self?.select else { return }
+        row.choose(select)
+      }
+    }
   }
 
   func update(
@@ -277,79 +243,68 @@ final class PullRequestSinceListView: NativeLayoutView {
 }
 
 #if os(macOS)
-  final class MacPullRequestSinceCell: NSTableCellView {
-    private let title = NSTextField(labelWithString: "")
-    private let indicator = NSImageView()
-    private var spinner: NSProgressIndicator?
-    private var row: PullRequestSinceOptions.Row = .base
-    var choose: (() -> Void)?
+  typealias MacPullRequestSinceCell = PullRequestSinceRowView
+#endif
 
-    override init(frame: NSRect) {
-      super.init(frame: frame)
-      title.lineBreakMode = .byTruncatingTail
-      title.setAccessibilityElement(false)
-      indicator.setAccessibilityElement(false)
-      indicator.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)
-      addSubview(title)
-      addSubview(indicator)
-      setAccessibilityElement(true)
+final class PullRequestSinceRowView: NativeLayoutView {
+  private let title = NativeLabel(lines: 1)
+  private let indicator = NativeIcon(symbol: "checkmark", pointSize: 12)
+  private let spinner = NativeSpinner(size: .small, spinning: false)
+  private var row: PullRequestSinceOptions.Row = .base
+  var choose: (() -> Void)?
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    for child in [title, indicator, spinner] as [NativeView] {
+      child.configureAccessibility(isElement: false)
+      addSubview(child)
     }
+    configureAccessibility(isElement: true)
+  }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+  func show(
+    _ row: PullRequestSinceOptions.Row, selected: String?, style: PullRequestSinceOptions.Style
+  ) {
+    self.row = row
+    let current = row.isCurrent(selected)
+    title.maximumNumberOfLines = row.isChoice ? 1 : 0
+    title.attributedText = style.title(for: row)
+    indicator.isHidden = !current
+    indicator.show(symbol: "checkmark", pointSize: 12, tintColor: style.text)
+    spinner.isHidden = row != .loading
+    spinner.isSpinning = row == .loading
+    configureAccessibility(
+      label: row.label, role: row.isChoice ? .button : .staticText, selected: current)
+    requestLayout()
+  }
 
-    func show(
-      _ row: PullRequestSinceOptions.Row, selected: String?, style: PullRequestSinceOptions.Style
-    ) {
-      self.row = row
-      let current = row.isCurrent(selected)
-      title.maximumNumberOfLines = row.isChoice ? 1 : 0
-      title.lineBreakMode = row.isChoice ? .byTruncatingTail : .byWordWrapping
-      title.attributedStringValue = style.title(for: row)
-      indicator.isHidden = !current
-      indicator.contentTintColor = style.text
-      if row == .loading {
-        if spinner == nil {
-          let progress = NSProgressIndicator()
-          progress.style = .spinning
-          progress.controlSize = .small
-          progress.isDisplayedWhenStopped = false
-          addSubview(progress)
-          spinner = progress
-        }
-        spinner?.startAnimation(nil)
-      } else {
-        spinner?.stopAnimation(nil)
-      }
-      setAccessibilityRole(row.isChoice ? .button : .staticText)
-      setAccessibilityLabel(row.label)
-      setAccessibilitySelected(current)
-      needsLayout = true
-    }
+  override func arrange(in rect: CGRect) {
+    let edge = Theme.Spacing.small
+    let iconSide: CGFloat = 14
+    let gap = row.isChoice || row == .loading ? iconSide + edge : 0
+    let rtl = isLayoutRightToLeft
+    let iconX = rtl ? rect.width - edge - iconSide : edge
+    let iconRect = CGRect(
+      x: iconX, y: floor(rect.midY - iconSide / 2), width: iconSide, height: iconSide)
+    indicator.place(in: iconRect)
+    spinner.place(in: iconRect)
+    let width = max(0, rect.width - 2 * edge - gap)
+    let height = min(rect.height, title.height(for: width))
+    title.place(
+      x: edge + (rtl ? 0 : gap), y: floor((rect.height - height) / 2), width: width, height: height)
+  }
 
-    override func layout() {
-      super.layout()
-      let edge = Theme.Spacing.small
-      let iconWidth: CGFloat = 14
-      let gap = row.isChoice || row == .loading ? iconWidth + edge : 0
-      let rtl = userInterfaceLayoutDirection == .rightToLeft
-      let iconX = rtl ? bounds.width - edge - iconWidth : edge
-      indicator.frame = CGRect(
-        x: iconX, y: floor(bounds.midY - iconWidth / 2), width: iconWidth, height: iconWidth)
-      spinner?.frame = indicator.frame
-      let width = max(0, bounds.width - 2 * edge - gap)
-      let height =
-        title.cell?.cellSize(forBounds: CGRect(x: 0, y: 0, width: width, height: bounds.height))
-        .height ?? title.intrinsicContentSize.height
-      title.frame = CGRect(
-        x: edge + (rtl ? 0 : gap), y: floor((bounds.height - height) / 2), width: width,
-        height: height)
-    }
-
+  #if os(macOS)
     override func accessibilityPerformPress() -> Bool {
       guard row.isChoice, let choose else { return false }
       choose()
       return true
     }
-  }
-#endif
+  #else
+    override func accessibilityActivate() -> Bool {
+      guard row.isChoice, let choose else { return false }
+      choose()
+      return true
+    }
+  #endif
+}

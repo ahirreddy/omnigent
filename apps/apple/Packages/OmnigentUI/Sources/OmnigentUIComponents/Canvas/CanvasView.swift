@@ -175,13 +175,11 @@ final class CanvasCardView: NativeLayoutView {
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubview(column)
+    configureAccessibility(role: .button, isElement: true)
     #if os(macOS)
       wantsLayer = true
       focusRingType = .exterior
-      setAccessibilityElement(true)
-      setAccessibilityRole(.button)
     #else
-      isAccessibilityElement = true
       let tap = UITapGestureRecognizer(target: self, action: #selector(selectCard))
       tap.delegate = self
       addGestureRecognizer(tap)
@@ -216,19 +214,13 @@ final class CanvasCardView: NativeLayoutView {
     #endif
     link = card.pullRequest.map { makeLink($0, in: context) }
     if let link { column.append(link) }
-    describeContent("\(card.title). \(card.state.label). \(card.workspace)")
-    identify("canvas-card-\(card.id)")
-    #if os(macOS)
-      setAccessibilitySelected(selected)
-      layer?.borderWidth = selected ? 2 : 0
-      layer?.borderColor = next.accent.cgColor
-      layer?.cornerRadius = Theme.Radius.medium
-    #else
-      accessibilityTraits = selected ? [.button, .selected] : [.button]
-      layer.borderWidth = selected ? 2 : 0
-      layer.borderColor = next.accent.cgColor
-      layer.cornerRadius = Theme.Radius.medium
-    #endif
+    configureAccessibility(
+      id: "canvas-card-\(card.id)",
+      label: "\(card.title). \(card.state.label). \(card.workspace)",
+      role: .button, isElement: true, selected: selected)
+    setSurface(
+      border: selected ? next.accent : nil, borderWidth: selected ? 2 : 0,
+      cornerRadius: Theme.Radius.medium)
   }
 
   func position(at frame: CGRect, zoom: CGFloat) {
@@ -298,7 +290,7 @@ final class CanvasCardView: NativeLayoutView {
     let size = context.font(.caption1).pointSize
     row.append(contentIcon(symbol, size: size))
     let label = contentLabel(
-      text, font: .monospacedSystemFont(ofSize: size, weight: .regular),
+      text, font: .monospaced(size: size),
       color: .secondaryText, lines: 1)
     label.lineBreakMode = .byTruncatingMiddle
     row.append(label, share: 1)
@@ -399,12 +391,7 @@ public struct CanvasView {
   let actions: CanvasActions
   let quickView: ((String) -> NativeView)?
   let projectActions: SidebarActions?
-  /// Creates the page.
-  /// - Parameters:
-  ///   - state: The boards and cards.
-  ///   - actions: What the page does.
-  ///   - quickView: A session's chat, beside the board when `state.quickViewID` names one.
-  ///   - projectActions: New project, from the "+" after the tabs; `nil` hides it.
+  /// Creates the canvas page with board tabs, interactive session cards, and optional quick view.
   public init(
     state: CanvasViewState, actions: CanvasActions, quickView: ((String) -> NativeView)? = nil,
     projectActions: SidebarActions? = nil
@@ -526,11 +513,7 @@ private final class CanvasPane: NativeLayoutView {
 
   private func makeHeader(_ state: CanvasViewState) -> NativeView {
     let title = contentLabel("Canvas", font: context.font(.title2, weight: .semibold))
-    #if os(macOS)
-      title.setAccessibilityRole(.init(rawValue: "AXHeading"))
-    #else
-      title.accessibilityTraits.insert(.header)
-    #endif
+    title.configureAccessibility(role: .header)
     let count = state.cards.count == 1 ? "1 session" : "\(state.cards.count) sessions"
     let row = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
     row.append(
@@ -567,9 +550,8 @@ private final class CanvasPane: NativeLayoutView {
         self?.model?.actions.selectBoard?(item.id)
       }
       button.button.explain(item.name)
-      button.button.identify("canvas-board-\(item.id)")
+      button.button.configureAccessibility(id: "canvas-board-\(item.id)", selected: selected)
       #if os(macOS)
-        button.button.setAccessibilitySelected(selected)
         button.button.state = selected ? .on : .off
       #else
         button.button.isSelected = selected

@@ -29,44 +29,34 @@ public final class CustomAgentsStore {
 
   /// Reads both lists.
   public func load() async {
-    async let server = Self.read { try await self.core.managedAgents(mine: false) }
-    async let mine = Self.read { try await self.core.managedAgents(mine: true) }
+    async let server: CreationLoad<[ManagedAgent]> = .fetch {
+      try await self.core.managedAgents(mine: false)
+    }
+    async let mine: CreationLoad<[ManagedAgent]> = .fetch {
+      try await self.core.managedAgents(mine: true)
+    }
     if serverAgents.value == nil { serverAgents = .loading }
     if myAgents.value == nil { myAgents = .loading }
     (serverAgents, myAgents) = await (server, mine)
   }
 
   /// Saves the form as the caller's agent (replacing one with the same name).
-  /// - Parameter draft: The form.
-  /// - Returns: The agent, or `nil` with the failure in ``error``.
   public func create(_ draft: AgentDraft) async -> ManagedAgent? {
     await write { try await $0.installAgent(draft: draft) }
   }
 
   /// Installs a `.tar.gz` bundle the user picked.
-  /// - Parameters:
-  ///   - data: The bundle.
-  ///   - filename: Its file name.
-  /// - Returns: The agent, or `nil` with the failure in ``error``.
   public func importBundle(_ data: Data, filename: String) async -> ManagedAgent? {
     await write { try await $0.installAgentBundle(bundle: data, filename: filename) }
   }
 
   /// Reads `agentID`'s configuration for editing.
-  /// - Parameter agentID: The caller's agent.
   public func loadConfig(_ agentID: String) async {
-    config = .loading
     error = nil
-    do {
-      config = .loaded(try await core.agentConfig(agentId: agentID))
-    } catch {
-      config = .failed(coreError(error))
-    }
+    await loadSlot(on: self, \.config) { try await core.agentConfig(agentId: agentID) }
   }
 
   /// Saves `edit` over the loaded configuration.
-  /// - Parameter edit: The fields.
-  /// - Returns: Whether it saved.
   @discardableResult
   public func save(_ edit: AgentConfigEdit) async -> Bool {
     guard let current = config.value else { return false }
@@ -78,10 +68,6 @@ public final class CustomAgentsStore {
 
   /// Removes `agentID`. Without `force`, an agent still in use is kept and ``inUseMessage``
   /// says why.
-  /// - Parameters:
-  ///   - agentID: The caller's agent.
-  ///   - force: Remove even though sessions use it.
-  /// - Returns: Whether it was removed.
   @discardableResult
   public func remove(_ agentID: String, force: Bool = false) async -> Bool {
     inUseMessage = nil
@@ -100,7 +86,6 @@ public final class CustomAgentsStore {
   }
 
   /// Records a bundle the app could not read before installing it.
-  /// - Parameter message: What went wrong.
   public func recordImportFailure(_ message: String) {
     error = .InvalidState(message: message)
   }
@@ -123,21 +108,10 @@ public final class CustomAgentsStore {
       return nil
     }
   }
-
-  private static func read(
-    _ body: () async throws -> [ManagedAgent]
-  ) async -> CreationLoad<[ManagedAgent]> {
-    do {
-      return .loaded(try await body())
-    } catch {
-      return .failed(coreError(error))
-    }
-  }
 }
 
 extension ConnectionStore {
   /// Custom agents for this server: a new store each time a sheet or Settings opens.
-  /// - Returns: The store, or `nil` without a core.
   public func customAgents() -> CustomAgentsStore? {
     core.map { CustomAgentsStore(core: $0) }
   }

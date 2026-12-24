@@ -5,35 +5,6 @@ import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
 
-/// Builds the inbox from the session list: sessions that need the user first, then unread
-/// sessions, newest first within each. The header count is the shared attention model's.
-enum InboxAdapter {
-  /// The inbox's view state.
-  /// - Parameter list: The session list.
-  /// - Returns: The state.
-  static func state(list: SessionListStore) -> InboxViewState {
-    let waiting = list.needsResponse
-    let unreadSessions = list.sessionsByID.values
-      .filter { list.attention(of: $0.id).state == .unread }
-      .sorted { $0.updatedAt > $1.updatedAt }
-    let items =
-      waiting.map { item($0, kind: .approval, isUnread: list.unreadIDs.contains($0.id)) }
-      + unreadSessions.map { item($0, kind: .unread, isUnread: true) }
-    var state = InboxViewState(items: items)
-    state.needsYouCount = Int(list.attentionTotals.sessionsNeedingYou)
-    return state
-  }
-
-  private static func item(
-    _ session: OmnigentCoreFFI.SessionSummary, kind: InboxItem.Kind, isUnread: Bool
-  ) -> InboxItem {
-    InboxItem(
-      id: "\(kind)-\(session.id)", kind: kind, sessionId: session.id, sessionTitle: session.title,
-      preview: session.preview,
-      date: Date(timeIntervalSince1970: TimeInterval(session.updatedAt)), isUnread: isUnread)
-  }
-}
-
 // MARK: - Inbox Feeds Mapping
 
 /// The Inbox rows of the server's feeds beside the sessions: agent-posted items and automation
@@ -77,7 +48,7 @@ enum InboxFeedsMapping {
     }
     if offered.advisor {
       state.advisorTab = advisorTab(feeds.advisor.settings)
-      if case .failed = feeds.advisor.settings { state.advisorSettingsFailed = true }
+      if feeds.advisor.settings.error != nil { state.advisorSettingsFailed = true }
     }
     if offered.automationInbox {
       state.automationsFailed = feeds.failuresError != nil
@@ -89,11 +60,7 @@ enum InboxFeedsMapping {
   /// Omni Advisor's tab: shown while it runs for the caller, loading until that is read, hidden
   /// when it is off or the read failed.
   static func advisorTab(_ settings: CreationLoad<AdvisorSettingsRecord>) -> InboxAdvisorTab {
-    switch settings {
-    case .loaded(let settings): settings.enabled ? .shown : .hidden
-    case .idle, .loading: .loading
-    case .failed: .hidden
-    }
+    settings.project(loading: .loading, failed: { _ in .hidden }) { $0.enabled ? .shown : .hidden }
   }
 
   static func suggestion(
@@ -135,8 +102,6 @@ enum InboxFeedsMapping {
     guard item.kind == .automationFailure, item.id.hasPrefix(automationPrefix) else { return nil }
     return String(item.id.dropFirst(automationPrefix.count))
   }
-
-  static func reason(_ choice: InboxDismissChoice) -> InboxDismissReason? { choice.reason }
 }
 
 // MARK: - Inbox Triage Mapping
@@ -366,23 +331,19 @@ final class InboxFeedsPolling {
 
   /// The comments seen on this device, per server and account.
   static func seenCommentsKey(_ connection: ConnectionStore) -> String {
-    "omnigent.inbox.seenComments.\(owner(connection))"
+    "omnigent.inbox.seenComments.\(connection.accountStorageScope)"
   }
 
   /// The failed automation runs marked read on this device, per server and account.
   static func readFailuresKey(_ connection: ConnectionStore) -> String {
-    "omnigent.inbox.readAutomationRuns.\(owner(connection))"
-  }
-
-  private static func owner(_ connection: ConnectionStore) -> String {
-    "\(connection.connectedServer?.baseUrl ?? "").\(connection.connectedServer?.userId ?? "")"
+    "omnigent.inbox.readAutomationRuns.\(connection.accountStorageScope)"
   }
 
   /// The server, account and feeds offered, and each return of the connection: a change starts
   /// the reads again.
   private static func feedsSignature(_ connection: ConnectionStore) -> String {
     let offered = connection.pages?.offered
-    return "\(Self.owner(connection)):\(offered?.inboxItems == true):"
+    return "\(connection.accountStorageScope):\(offered?.inboxItems == true):"
       + "\(offered?.automationInbox == true):\(connection.health.reconnections)"
   }
 
@@ -423,9 +384,7 @@ struct InboxTriageAdapter: PageAdapter {
     @ObservationIgnored var previousReplies: [String] = []
   }
 
-  private var readKey: String {
-    "omnigent.inbox.read.\(connection.connectedServer?.baseUrl ?? "").\(connection.connectedServer?.userId ?? "")"
-  }
+  private var readKey: String { "omnigent.inbox.read.\(connection.accountStorageScope)" }
 
   var seenCommentsKey: String { InboxFeedsPolling.seenCommentsKey(connection) }
 
@@ -560,10 +519,8 @@ struct InboxTriageAdapter: PageAdapter {
       startSession?(record.actions[index].prompt)
     }
     actions.dismissSuggestion = { item, choice in
-      guard let id = InboxFeedsMapping.suggestionID(item),
-        let reason = InboxFeedsMapping.reason(choice)
-      else { return }
-      Task { await feeds.dismiss(id, reason: reason) }
+      guard let id = InboxFeedsMapping.suggestionID(item) else { return }
+      Task { await feeds.dismiss(id, reason: choice.reason) }
     }
     actions.openLink = { link in
       if let sessionID = link.sessionID {
@@ -674,8 +631,7 @@ struct InboxTriageAdapter: PageAdapter {
       conversation.header?.readOnly != true
     else { return }
     Task {
-      await conversation.decisions.resolve(
-        original, with: OmnigentCoreFFI.DecisionResponse(response))
+      await conversation.decisions.resolve(original, with: response)
     }
   }
 }

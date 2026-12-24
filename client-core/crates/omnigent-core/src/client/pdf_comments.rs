@@ -57,6 +57,7 @@ pub struct EncodedPdfAnchor {
 /// The selection `anchor` stands for; `None` for an anchor on file text or one that doesn't
 /// parse.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn decode_pdf_anchor(anchor: &str) -> Option<PdfAnchor> {
     let value: Value = serde_json::from_str(anchor.strip_prefix(PDF_ANCHOR_PREFIX)?).ok()?;
     let page = u32::try_from(value.get("page")?.as_u64()?).ok()?;
@@ -80,6 +81,7 @@ pub fn decode_pdf_anchor(anchor: &str) -> Option<PdfAnchor> {
 
 /// The anchor and offsets a new comment on `anchor` stores (web `encodePdfAnchor`).
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn encode_pdf_anchor(anchor: &PdfAnchor) -> EncodedPdfAnchor {
     let rects: Vec<Value> = anchor
         .rects
@@ -105,6 +107,7 @@ pub fn encode_pdf_anchor(anchor: &PdfAnchor) -> EncodedPdfAnchor {
 /// A comment anchor as the comments panel and messages show it: a PDF selection's text, else
 /// the anchor trimmed (web `displayAnchorContent`).
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn anchor_display_text(anchor: &str) -> String {
     decode_pdf_anchor(anchor).map_or_else(|| anchor.trim().to_owned(), |decoded| decoded.text)
 }

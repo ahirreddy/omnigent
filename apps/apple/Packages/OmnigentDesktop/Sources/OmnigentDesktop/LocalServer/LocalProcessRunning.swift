@@ -16,11 +16,6 @@ nonisolated public struct LocalProcessLaunch: Equatable, Sendable {
   public var workingDirectory: URL?
 
   /// Creates a launch description.
-  /// - Parameters:
-  ///   - executable: Absolute executable path.
-  ///   - arguments: Arguments after `argv[0]`.
-  ///   - environment: The complete environment.
-  ///   - workingDirectory: The working directory, or `nil` for the app's.
   public init(
     executable: URL, arguments: [String], environment: [String: String],
     workingDirectory: URL? = nil
@@ -54,9 +49,6 @@ nonisolated public struct LocalProcessOutput: Equatable, Sendable {
   public var data: Data
 
   /// Creates a chunk.
-  /// - Parameters:
-  ///   - stream: The pipe.
-  ///   - data: The bytes.
   public init(_ stream: Stream, _ data: Data) {
     self.stream = stream
     self.data = data
@@ -91,9 +83,6 @@ nonisolated public struct LocalProcessIdentity: Codable, Equatable, Sendable {
   public var startMicroseconds: Int64
 
   /// Creates an identity.
-  /// - Parameters:
-  ///   - pid: The PID.
-  ///   - startMicroseconds: Kernel start time.
   public init(pid: Int32, startMicroseconds: Int64) {
     self.pid = pid
     self.startMicroseconds = startMicroseconds
@@ -107,41 +96,25 @@ nonisolated public protocol LocalProcessHandle: AnyObject, Sendable {
   /// Output from both pipes until both close. Iterate it once.
   var output: AsyncStream<LocalProcessOutput> { get }
   /// Waits until the process exits and returns how. Safe to call more than once.
-  /// - Returns: The exit.
   func waitForExit() async -> LocalProcessExit
   /// Signals the child's whole process group, so a wrapper such as `uv run` and the server it
   /// started both receive it. Does nothing once the child has exited, so a reused PID is never
   /// signaled.
-  /// - Parameter signal: The signal.
-  /// - Throws: `LocalServerError.commandFailed` when the kernel refuses.
   func send(_ signal: LocalProcessSignal) throws(LocalServerError)
 }
 
 /// The OS operations the manager needs, behind a protocol so tests can script them.
 nonisolated public protocol LocalProcessRunning: Sendable {
   /// Spawns a process in its own process group with both output pipes captured.
-  /// - Parameter launch: What to run.
-  /// - Returns: The running child.
-  /// - Throws: `LocalServerError.spawnFailed` or `.spawnSetupFailed`.
   func launch(_ launch: LocalProcessLaunch) throws(LocalServerError) -> any LocalProcessHandle
   /// The identity of a running process, or `nil` when no such process exists.
-  /// - Parameter pid: The PID.
-  /// - Returns: Its identity.
   func identity(of pid: Int32) -> LocalProcessIdentity?
   /// Returns once a process the app did not spawn exits.
-  /// - Parameter pid: The PID.
   func waitForExit(ofUnrelated pid: Int32) async
   /// Signals the process group led by `pid`, falling back to the process alone when it does not
   /// lead a group.
-  /// - Parameters:
-  ///   - signal: The signal.
-  ///   - pid: The PID.
-  /// - Throws: `LocalServerError.commandFailed` when the kernel refuses.
   func send(_ signal: LocalProcessSignal, toGroupOf pid: Int32) throws(LocalServerError)
   /// Whether `127.0.0.1:port` can be bound now.
-  /// - Parameter port: The TCP port.
-  /// - Returns: `true` when free.
-  /// - Throws: `LocalServerError.spawnSetupFailed` when no socket could be created to check.
   func isLoopbackPortAvailable(_ port: Int) throws(LocalServerError) -> Bool
 }
 
@@ -150,8 +123,6 @@ nonisolated public protocol LocalServerClock: Sendable {
   /// The current instant.
   var now: ContinuousClock.Instant { get }
   /// Sleeps.
-  /// - Parameter duration: How long.
-  /// - Throws: `CancellationError` when the task is cancelled.
   func sleep(for duration: Duration) async throws
 }
 
@@ -164,8 +135,6 @@ nonisolated public struct SystemLocalServerClock: LocalServerClock {
   public var now: ContinuousClock.Instant { ContinuousClock.now }
 
   /// Sleeps on the continuous clock.
-  /// - Parameter duration: How long.
-  /// - Throws: `CancellationError` when the task is cancelled.
   public func sleep(for duration: Duration) async throws {
     try await Task.sleep(for: duration)
   }
@@ -193,15 +162,6 @@ nonisolated public struct LocalCommandResult: Equatable, Sendable {
 /// timeout. Long-lived processes go through `LocalServerManager` instead.
 nonisolated enum LocalCommand {
   /// Runs `launch` and collects its output.
-  /// - Parameters:
-  ///   - launch: What to run.
-  ///   - runner: Spawns it.
-  ///   - clock: Measures the timeout.
-  ///   - timeout: How long before the process group is killed.
-  ///   - drainLimit: How long to keep reading output after the exit.
-  ///   - cancelOnDismiss: Stop this process group when its caller cancels.
-  /// - Returns: The exit and output.
-  /// - Throws: `LocalServerError.spawnFailed`, or `.commandFailed` on timeout.
   static func run(
     _ launch: LocalProcessLaunch, runner: any LocalProcessRunning,
     clock: any LocalServerClock, timeout: Duration, drainLimit: Duration = .seconds(2),
@@ -305,14 +265,11 @@ public final class LocalProcessLog {
   @ObservationIgnored private var partial: [LocalProcessOutput.Stream: Data] = [:]
 
   /// Creates a log.
-  /// - Parameter capacity: Lines to keep.
   public init(capacity: Int = 5_000) {
     self.capacity = max(1, capacity)
   }
 
   /// Adds a chunk and returns the complete lines it finished.
-  /// - Parameter output: The chunk.
-  /// - Returns: The new lines' text.
   @discardableResult
   public func append(_ output: LocalProcessOutput) -> [String] {
     var buffer = partial[output.stream, default: Data()]
@@ -342,7 +299,6 @@ public final class LocalProcessLog {
   }
 
   /// Adds an app event, such as "Started" or "Exited with status 1".
-  /// - Parameter text: The event.
   public func appendEvent(_ text: String) {
     add(text, source: .app)
   }
@@ -355,8 +311,6 @@ public final class LocalProcessLog {
   }
 
   /// The last `count` process lines, for error messages.
-  /// - Parameter count: How many.
-  /// - Returns: Their text.
   public func lastProcessLines(_ count: Int) -> [String] {
     lines.lazy.filter { $0.source != .app }.suffix(count).map(\.text)
   }
@@ -444,9 +398,6 @@ nonisolated public struct PosixSpawnProcessRunner: LocalProcessRunning {
   public init() {}
 
   /// Spawns a process in its own process group with both output pipes captured.
-  /// - Parameter launch: What to run.
-  /// - Returns: The running child.
-  /// - Throws: `LocalServerError.spawnFailed` or `.spawnSetupFailed`.
   public func launch(_ launch: LocalProcessLaunch) throws(LocalServerError)
     -> any LocalProcessHandle
   {
@@ -473,8 +424,6 @@ nonisolated public struct PosixSpawnProcessRunner: LocalProcessRunning {
 
   /// The identity of a running process, or `nil` when no such process exists (or it is a
   /// zombie waiting to be reaped).
-  /// - Parameter pid: The PID.
-  /// - Returns: Its identity.
   public func identity(of pid: Int32) -> LocalProcessIdentity? {
     guard pid > 0 else { return nil }
     var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
@@ -489,7 +438,6 @@ nonisolated public struct PosixSpawnProcessRunner: LocalProcessRunning {
   }
 
   /// Returns once a process the app did not spawn exits, using a kqueue process source.
-  /// - Parameter pid: The PID.
   public func waitForExit(ofUnrelated pid: Int32) async {
     let watch = UnrelatedExitWatch(pid: pid)
     await withTaskCancellationHandler {
@@ -501,10 +449,6 @@ nonisolated public struct PosixSpawnProcessRunner: LocalProcessRunning {
 
   /// Signals the process group led by `pid`, or the process alone when it leads no group.
   /// `ESRCH` (already gone) is success.
-  /// - Parameters:
-  ///   - signal: The signal.
-  ///   - pid: The PID.
-  /// - Throws: `LocalServerError.commandFailed` when the kernel refuses.
   public func send(_ signal: LocalProcessSignal, toGroupOf pid: Int32) throws(LocalServerError) {
     try Self.send(signalNumber: signal.rawValue, toGroupOf: pid)
   }
@@ -518,9 +462,6 @@ nonisolated public struct PosixSpawnProcessRunner: LocalProcessRunning {
   }
 
   /// Whether `127.0.0.1:port` can be bound now, with `SO_REUSEADDR` as uvicorn binds.
-  /// - Parameter port: The TCP port.
-  /// - Returns: `true` when free.
-  /// - Throws: `LocalServerError.spawnSetupFailed` when no socket could be created.
   public func isLoopbackPortAvailable(_ port: Int) throws(LocalServerError) -> Bool {
     let socketFD = socket(AF_INET, SOCK_STREAM, 0)
     guard socketFD >= 0 else { throw .spawnSetupFailed("socket: \(Errno.describe(errno))") }
@@ -634,8 +575,6 @@ nonisolated struct OutputPipe {
   let writeEnd: Int32
 
   /// Opens the pipe.
-  /// - Parameter markCloseOnExec: Marks a descriptor and returns `errno` on failure, else 0.
-  /// - Throws: `LocalServerError.spawnSetupFailed` when the pipe can't be made or marked.
   init(
     markCloseOnExec: (Int32) -> Int32 = { fcntl($0, F_SETFD, FD_CLOEXEC) == 0 ? 0 : errno }
   ) throws(LocalServerError) {

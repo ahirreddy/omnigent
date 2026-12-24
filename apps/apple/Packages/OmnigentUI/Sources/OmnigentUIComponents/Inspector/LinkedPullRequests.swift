@@ -82,25 +82,15 @@ struct LinkedPullRequestBadge: Equatable {
 
 // MARK: - LinkedPullRequestFace
 
-#if os(macOS)
-  typealias LinkedRequestBaseView = NSView
-  private typealias RequestTextLabel = NSTextField
-#else
-  typealias LinkedRequestBaseView = UIView
-  private typealias RequestTextLabel = UILabel
-#endif
+typealias LinkedRequestBaseView = NativeView
 
 /// Reused native labels fit narrow inspectors and larger type without reserving the badge width.
-final class LinkedPullRequestFace: LinkedRequestBaseView {
-  #if os(macOS)
-    private let stack = NSStackView()
-  #else
-    private let stack = UIStackView()
-  #endif
-  private let title = label()
-  private let metadata = label()
-  private let detail = label()
-  private let badges = label()
+final class LinkedPullRequestFace: NativeLayoutView {
+  private let stack = NativeStack(spacing: Theme.Spacing.extraSmall)
+  private let title = NativeLabel(lines: 2)
+  private let metadata = NativeLabel(lines: 0)
+  private let detail = NativeLabel(lines: 0)
+  private let badges = NativeLabel(lines: 0)
   private var request: PullRequestSummary?
   private var badgeValues: [LinkedPullRequestBadge] = []
   private var currentStyle: Appearance?
@@ -109,60 +99,32 @@ final class LinkedPullRequestFace: LinkedRequestBaseView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    #if os(macOS)
-      stack.orientation = .vertical
-      stack.alignment = .leading
-      title.maximumNumberOfLines = 2
-      setAccessibilityElement(false)
-    #else
-      stack.axis = .vertical
-      stack.alignment = .fill
-      title.numberOfLines = 2
+    configureAccessibility(isElement: false)
+    #if os(iOS)
       isUserInteractionEnabled = false
       accessibilityElementsHidden = true
     #endif
-    stack.spacing = Theme.Spacing.extraSmall
-    stack.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(stack)
     for row in [title, metadata, detail, badges] {
-      stack.addArrangedSubview(row)
-      #if os(macOS)
-        row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-      #endif
+      row.configureAccessibility(isElement: false)
+      stack.append(row)
     }
-    NSLayoutConstraint.activate([
-      stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-      stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-      stack.topAnchor.constraint(equalTo: topAnchor),
-      stack.bottomAnchor.constraint(equalTo: bottomAnchor),
-    ])
-  }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
-  private static func label() -> RequestTextLabel {
-    #if os(macOS)
-      let view = NSTextField(wrappingLabelWithString: "")
-      view.setAccessibilityElement(false)
-    #else
-      let view = UILabel()
-      view.numberOfLines = 0
-    #endif
-    return view
+    addSubview(stack)
   }
 
   #if os(macOS)
     @objc var drawnText: String {
-      [title, metadata, detail, badges].filter { !$0.isHidden }.map(\.stringValue).joined(
+      [title, metadata, detail, badges].filter { !$0.isHidden }.map(\.value).joined(
         separator: "\n")
     }
-
-    func measure(width: CGFloat) {
-      guard title.preferredMaxLayoutWidth != width else { return }
-      for row in [title, metadata, detail, badges] { row.preferredMaxLayoutWidth = width }
-    }
   #endif
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    stack.preferredSize(in: limit)
+  }
+
+  override func arrange(in rect: CGRect) {
+    stack.place(in: rect)
+  }
 
   /// Rebind the cell only when its display or environment changed.
   func show(
@@ -193,20 +155,13 @@ final class LinkedPullRequestFace: LinkedRequestBaseView {
     spoken = (parts + values.map { $0.spoken ?? $0.text }).filter { !$0.isEmpty }.joined(
       separator: ", ")
     hints = values.compactMap(\.help).joined(separator: "\n")
-    #if os(macOS)
-      badges.toolTip = hints.isEmpty ? nil : hints
-      badges.setAccessibilityIdentifier(extras?.offline == nil ? nil : "pr-row-offline")
-    #else
-      badges.accessibilityIdentifier = extras?.offline == nil ? nil : "pr-row-offline"
-    #endif
+    badges.setToolTip(hints.isEmpty ? nil : hints)
+    badges.identify(extras?.offline == nil ? nil : "pr-row-offline")
+    invalidateMeasurement()
   }
 
-  private func set(_ label: RequestTextLabel, _ value: NSAttributedString) {
-    #if os(macOS)
-      label.attributedStringValue = value
-    #else
-      label.attributedText = value
-    #endif
+  private func set(_ label: NativeLabel, _ value: NSAttributedString) {
+    label.attributedText = value
     label.isHidden = value.length == 0
   }
 }
@@ -220,15 +175,8 @@ extension LinkedPullRequestFace {
     private let colors: [ThemeColor: PlatformColor]
 
     init(_ environment: NativeViewContext) {
-      #if os(macOS)
-        titleFont = .preferredFont(forTextStyle: .body)
-        captionFont = .preferredFont(forTextStyle: .caption1)
-      #else
-        let traits = UITraitCollection(
-          preferredContentSizeCategory: environment.dynamicTypeSize.category)
-        titleFont = .preferredFont(forTextStyle: .body, compatibleWith: traits)
-        captionFont = .preferredFont(forTextStyle: .caption1, compatibleWith: traits)
-      #endif
+      titleFont = environment.font(.body)
+      captionFont = environment.font(.caption1)
       primary = ThemeColor.primary.resolve(in: environment)
       secondary = Theme.secondary.resolve(in: environment)
       let tones: [ThemeColor] = [.secondary, .prGreen, .prRed, .prAmber, .prPurple]
@@ -254,13 +202,7 @@ extension LinkedPullRequestFace {
       let result = NSMutableAttributedString(string: "")
       if let symbol {
         let attachment = NSTextAttachment()
-        #if os(macOS)
-          attachment.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(paletteColors: [tone]))
-        #else
-          attachment.image = UIImage(systemName: symbol)?.withTintColor(
-            tone, renderingMode: .alwaysOriginal)
-        #endif
+        attachment.image = NativeImage.symbol(symbol, pointSize: captionFont.pointSize, tint: tone)
         attachment.bounds = CGRect(
           x: 0, y: -1, width: captionFont.pointSize, height: captionFont.pointSize)
         result.append(NSAttributedString(attachment: attachment))
@@ -273,7 +215,7 @@ extension LinkedPullRequestFace {
   }
 }
 
-// MARK: - MacLinkedPullRequestList
+// MARK: - LinkedPullRequestList
 
 /// Cross-platform linked pull request list backed by ``NativeListView``.
 struct LinkedPullRequestList: NativeControlConfiguration {
@@ -305,55 +247,41 @@ final class LinkedPullRequestListView: NativeLayoutView {
     #endif
     super.init(frame: frame)
     addSubview(list)
-    configureList()
-  }
-
-  private func configureList() {
     list.reuseID = { _ in "linked-request-cell" }
+    list.tableView.configureAccessibility(label: "Linked pull requests")
     list.onActivate = { [weak self] id, _ in
       guard let self, let source = self.source, let item = self.items[id] else { return }
       source.activation(for: item)()
     }
+    list.contextMenu = { [weak self] id in
+      guard let self, let source = self.source, let item = self.items[id] else { return [] }
+      return source.commands(for: item).map { command in
+        NativeListAction(
+          title: command.title, symbol: command.symbol, isDestructive: command.destructive,
+          separatorBefore: command.destructive, perform: command.run)
+      }
+    }
     #if os(macOS)
-      list.tableView.setAccessibilityLabel("Linked pull requests")
       list.selectionMode = .single(allowsEmpty: true)
       list.allowsInnerControlFocus = true
       list.activatesOnReturn = true
       list.activatesOnSpace = true
       list.typeSelectString = { [weak self] id in self?.items[id]?.title }
-      list.makeRow = { _ in MacLinkedRequestCell() }
-      list.configureRow = { [weak self] view, id, state in
-        guard let self, let source = self.source, let appearance = self.faceAppearance,
-          let item = self.items[id], let cell = view as? MacLinkedRequestCell
-        else { return }
-        cell.show(item, source: source, appearance: appearance, now: self.now)
-        cell.measure(width: state.width)
-      }
-      list.onWidthChanged = { view, width in
-        (view as? MacLinkedRequestCell)?.measure(width: width)
-      }
     #else
-      list.tableView.accessibilityLabel = "Linked pull requests"
       list.selectionMode = .none
       list.activationPolicy = .singleClick
-      list.makeUIKitCell = { _, key in
-        MobileLinkedRequestCell(style: .default, reuseIdentifier: key)
-      }
-      list.configureUIKitCell = { [weak self] cell, id, _ in
-        guard let self, let source = self.source, let appearance = self.faceAppearance,
-          let item = self.items[id], let cell = cell as? MobileLinkedRequestCell
-        else { return }
-        cell.show(item, source: source, appearance: appearance, now: self.now)
-      }
-      list.contextMenu = { [weak self] id in
-        guard let self, let source = self.source, let item = self.items[id] else { return [] }
-        return source.commands(for: item).map { command in
-          NativeListAction(
-            title: command.title, symbol: command.symbol, isDestructive: command.destructive,
-            separatorBefore: command.destructive, perform: command.run)
-        }
-      }
     #endif
+    list.makeRow = { _ in LinkedRequestRowView(frame: .zero) }
+    list.configureRow = { [weak self] view, id, state in
+      guard let self, let source = self.source, let appearance = self.faceAppearance,
+        let item = self.items[id], let cell = view as? LinkedRequestRowView
+      else { return }
+      cell.show(item, source: source, appearance: appearance, now: self.now)
+      cell.measure(width: state.width)
+    }
+    list.onWidthChanged = { view, width in
+      (view as? LinkedRequestRowView)?.measure(width: width)
+    }
   }
 
   func update(_ next: PullRequestList, appearance: LinkedPullRequestFace.Appearance, now: Date) {
@@ -365,181 +293,97 @@ final class LinkedPullRequestListView: NativeLayoutView {
   }
 }
 
-#if os(macOS)
-  /// Kept for Composer's pull request preview table until Composer migrates onto ``NativeListView``.
-  final class LinkedRequestTable: NSTableView {
-    var activate: ((Int) -> Void)?
-    override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?)
-      -> Bool
-    {
-      if responder is InspectorMenuButton { return true }
-      return super.validateProposedFirstResponder(responder, for: event)
-    }
-
-    override func keyDown(with event: NSEvent) {
-      guard selectedRow >= 0, ["\r", " ", "\u{3}"].contains(event.charactersIgnoringModifiers),
-        event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift])
-      else {
-        super.keyDown(with: event)
-        return
-      }
-      activate?(selectedRow)
-    }
-  }
-
-  final class MacLinkedRequestCell: NSTableCellView {
-    let face = LinkedPullRequestFace()
-    let primary = InspectorMenuButton()
-    let more = InspectorMenuButton()
-    private var open: (() -> Void)?
-    private var commands: [PullRequestList.Command] = []
+private final class LinkedRequestRowView: NativeLayoutView {
+  let face = LinkedPullRequestFace(frame: .zero)
+  let primary = ContentButton(frame: .zero)
+  let more = NativeMenuButton()
+  private var open: (() -> Void)?
+  private var commands: [PullRequestList.Command] = []
+  #if os(macOS)
     private static let menuWidth: CGFloat = 26
+    private static let menuHeight: CGFloat = 26
+    private lazy var rowHeight = heightAnchor.constraint(equalToConstant: 48)
+  #else
+    private static let menuWidth: CGFloat = 44
+    private static let menuHeight: CGFloat = 44
+  #endif
 
-    override init(frame: NSRect) {
-      super.init(frame: frame)
-      for view in [face, primary, more] {
-        view.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(view)
-      }
-      for button in [primary, more] {
-        button.isBordered = false
-        button.target = self
-        button.menuProvider = { [weak self] in self?.actionsMenu() }
-      }
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    for view in [face, primary, more] as [NativeView] { addSubview(view) }
+    #if os(macOS)
       primary.title = ""
+      primary.isBordered = false
+      primary.target = self
       primary.action = #selector(activate)
-      more.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: nil)
-      more.imagePosition = .imageOnly
-      more.action = #selector(showActions)
-      more.toolTip = "More actions"
-      let edge = Theme.Spacing.small
-      NSLayoutConstraint.activate([
-        face.leadingAnchor.constraint(equalTo: leadingAnchor, constant: edge),
-        face.trailingAnchor.constraint(equalTo: more.leadingAnchor, constant: -edge),
-        face.topAnchor.constraint(equalTo: topAnchor, constant: edge),
-        face.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -edge),
-        primary.leadingAnchor.constraint(equalTo: leadingAnchor),
-        primary.trailingAnchor.constraint(equalTo: more.leadingAnchor),
-        primary.topAnchor.constraint(equalTo: topAnchor),
-        primary.bottomAnchor.constraint(equalTo: bottomAnchor),
-        more.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -edge),
-        more.widthAnchor.constraint(equalToConstant: Self.menuWidth),
-        more.topAnchor.constraint(equalTo: topAnchor, constant: edge),
-      ])
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
-    func measure(width: CGFloat) {
-      face.measure(width: max(1, width - 3 * Theme.Spacing.small - Self.menuWidth))
-    }
-
-    func show(
-      _ item: PullRequestSummary, source: PullRequestList,
-      appearance: LinkedPullRequestFace.Appearance, now: Date
-    ) {
-      face.show(item, extras: source.rows[item.url], appearance: appearance, now: now)
-      open = source.activation(for: item)
-      commands = source.commands(for: item)
-      primary.toolTip = item.url
-      primary.setAccessibilityIdentifier("pr-\(item.id)")
-      primary.setAccessibilityLabel(face.spoken)
-      primary.setAccessibilityHelp(
-        ([item.url, face.hints].filter { !$0.isEmpty }).joined(separator: "\n"))
-      more.setAccessibilityIdentifier("pr-actions-\(item.id)")
-      more.setAccessibilityLabel("Actions for \(item.numberLabel)")
-    }
-
-    @objc private func activate() { open?() }
-    @objc private func showActions() {
-      actionsMenu()?.popUp(positioning: nil, at: NSPoint(x: 0, y: more.bounds.maxY), in: more)
-    }
-
-    override func menu(for event: NSEvent) -> NSMenu? { actionsMenu() }
-
-    private func actionsMenu() -> NSMenu? {
-      guard !commands.isEmpty else { return nil }
-      let menu = NSMenu()
-      for command in commands {
-        if command.destructive && !menu.items.isEmpty { menu.addItem(.separator()) }
-        let entry = menu.addItem(
-          withTitle: command.title, action: #selector(performCommand(_:)), keyEquivalent: "")
-        entry.image = NSImage(systemSymbolName: command.symbol, accessibilityDescription: nil)
-        entry.target = self
-        entry.representedObject = command
-      }
-      return menu
-    }
-
-    @objc private func performCommand(_ sender: NSMenuItem) {
-      (sender.representedObject as? PullRequestList.Command)?.run()
-    }
-  }
-#else
-  final class MobileLinkedRequestCell: UITableViewCell {
-    let face = LinkedPullRequestFace(frame: .zero)
-    let primary = UIButton(type: .custom)
-    let more = UIButton(type: .system)
-    private var open: (() -> Void)?
-
-    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
-      super.init(style: style, reuseIdentifier: reuseIdentifier)
-      backgroundColor = .clear
+      rowHeight.isActive = true
+    #else
       isAccessibilityElement = false
-      for view in [face, primary, more] {
-        view.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(view)
-      }
       primary.addTarget(self, action: #selector(activate), for: .touchUpInside)
-      more.setImage(UIImage(systemName: "ellipsis.circle"), for: .normal)
-      more.showsMenuAsPrimaryAction = true
       accessibilityElements = [primary, more]
-      let edge = Theme.Spacing.small
-      NSLayoutConstraint.activate([
-        face.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: edge),
-        face.trailingAnchor.constraint(equalTo: more.leadingAnchor, constant: -edge),
-        face.topAnchor.constraint(equalTo: contentView.topAnchor, constant: edge),
-        face.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -edge),
-        primary.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-        primary.trailingAnchor.constraint(equalTo: more.leadingAnchor),
-        primary.topAnchor.constraint(equalTo: contentView.topAnchor),
-        primary.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-        more.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-        more.widthAnchor.constraint(equalToConstant: 44),
-        more.heightAnchor.constraint(equalToConstant: 44),
-        more.topAnchor.constraint(equalTo: contentView.topAnchor),
-      ])
+    #endif
+    more.show("More actions", symbol: "ellipsis.circle", iconOnly: true, help: "More actions")
+    more.items = { [weak self] in self?.menuItems() ?? [] }
+    let menuBuilder: @MainActor () -> [NativeMenuItem] = { [weak self] in
+      self?.menuItems() ?? []
     }
+    attachContextMenu(menuBuilder)
+    primary.attachContextMenu(menuBuilder)
+  }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+  func show(
+    _ item: PullRequestSummary, source: PullRequestList,
+    appearance: LinkedPullRequestFace.Appearance, now: Date
+  ) {
+    face.show(item, extras: source.rows[item.url], appearance: appearance, now: now)
+    open = source.activation(for: item)
+    commands = source.commands(for: item)
+    primary.setToolTip(item.url)
+    primary.configureAccessibility(
+      id: "pr-\(item.id)", label: face.spoken,
+      help: [item.url, face.hints].filter { !$0.isEmpty }.joined(separator: "\n"))
+    more.identify("pr-actions-\(item.id)", label: "Actions for \(item.numberLabel)")
+    invalidateMeasurement()
+  }
 
-    func show(
-      _ item: PullRequestSummary, source: PullRequestList,
-      appearance: LinkedPullRequestFace.Appearance, now: Date
-    ) {
-      face.show(item, extras: source.rows[item.url], appearance: appearance, now: now)
-      open = source.activation(for: item)
-      primary.accessibilityIdentifier = "pr-\(item.id)"
-      primary.accessibilityLabel = face.spoken
-      primary.accessibilityHint = ([item.url, face.hints].filter { !$0.isEmpty }).joined(
-        separator: "\n")
-      more.accessibilityIdentifier = "pr-actions-\(item.id)"
-      more.accessibilityLabel = "Actions for \(item.numberLabel)"
-      more.menu = Self.menu(source.commands(for: item))
-    }
+  func measure(width: CGFloat) {
+    guard width > 0 else { return }
+    let height = preferredSize(in: .init(width: width)).height
+    #if os(macOS)
+      if rowHeight.constant != height { rowHeight.constant = height }
+    #endif
+    requestLayout()
+  }
 
-    @objc private func activate() { open?() }
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    let width = limit.width ?? bounds.width
+    let edge = Theme.Spacing.small
+    let faceWidth = max(1, width - 3 * edge - Self.menuWidth)
+    let faceHeight = face.preferredSize(in: .init(width: faceWidth)).height
+    return CGSize(width: width, height: ceil(max(Self.menuHeight, faceHeight) + 2 * edge))
+  }
 
-    static func menu(_ commands: [PullRequestList.Command]) -> UIMenu {
-      UIMenu(
-        children: commands.map { command in
-          UIAction(
-            title: command.title, image: UIImage(systemName: command.symbol),
-            attributes: command.destructive ? [.destructive] : []
-          ) { _ in command.run() }
-        })
+  override func arrange(in rect: CGRect) {
+    let edge = Theme.Spacing.small
+    let rtl = isLayoutRightToLeft
+    let moreX = rtl ? edge : max(0, rect.width - edge - Self.menuWidth)
+    let primaryWidth = max(0, rect.width - edge - Self.menuWidth)
+    let faceWidth = max(0, primaryWidth - 2 * edge)
+    face.place(
+      x: rtl ? moreX + Self.menuWidth + edge : edge, y: edge,
+      width: faceWidth, height: max(0, rect.height - 2 * edge))
+    primary.place(
+      x: rtl ? moreX + Self.menuWidth : 0, y: 0, width: primaryWidth, height: rect.height)
+    more.place(x: moreX, y: edge, width: Self.menuWidth, height: Self.menuHeight)
+  }
+
+  private func menuItems() -> [NativeMenuItem] {
+    commands.enumerated().map { index, command in
+      NativeMenuItem(
+        title: command.title, symbol: command.symbol, isDestructive: command.destructive,
+        separatorBefore: command.destructive && index > 0, perform: command.run)
     }
   }
-#endif
+
+  @objc private func activate() { open?() }
+}

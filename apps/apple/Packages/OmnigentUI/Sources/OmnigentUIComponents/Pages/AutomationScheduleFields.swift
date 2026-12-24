@@ -285,18 +285,16 @@ struct ScheduleFields {
             }
           }
           button.explain(name)
-          button.describeContent(name)
+          button.configureAccessibility(label: name, selected: chosen)
           #if os(macOS)
             button.bezelStyle = .circular
             button.isBordered = chosen
             button.bezelColor = chosen ? context.controlAccent : nil
-            button.setAccessibilitySelected(chosen)
           #else
             if chosen {
               button.pageButton(primary: true)
               button.configuration?.cornerStyle = .capsule
               button.configuration?.contentInsets = .zero
-              button.accessibilityTraits.insert(.selected)
             }
           #endif
           return button.named("automation-weekday-\(day)")
@@ -508,7 +506,7 @@ struct ScheduleRuleFields {
 
   func makeView(in context: NativeViewContext) -> NativeView {
     let field = ContentField(Self.example, text: text, lines: 1...4, in: context)
-    field.setFont(.monospacedSystemFont(ofSize: context.font(.body).pointSize, weight: .regular))
+    field.setFont(.monospaced(size: context.font(.body).pointSize))
     field.setEditable(context.isEnabled && anchoredScheduling)
     field.describeContent("RRULE string")
     field.identifyEditor("automation-schedule-rule")

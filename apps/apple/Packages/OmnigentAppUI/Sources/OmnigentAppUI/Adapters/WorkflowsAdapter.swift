@@ -156,19 +156,11 @@ enum WorkflowsMapping {
     _ load: CreationLoad<[SavedWorkflow]>, search: String, cursor: String?, isLoadingMore: Bool,
     busy: Set<String>
   ) -> WorkflowListState {
-    var list = WorkflowListState()
-    let all = load.value ?? []
-    list.hasAny = !all.isEmpty
-    list.rows = matchingWorkflows(workflows: all, query: search).map { row($0, busy: busy) }
-    list.isLoading = load == .loading || load == .idle
-    list.loadError = load.error?.message
-    list.hasMore = cursor != nil
-    list.isLoadingMore = isLoadingMore
-    return list
-  }
-
-  static func row(_ workflow: SavedWorkflow, busy: Set<String> = []) -> WorkflowRowState {
-    WorkflowRowState(workflow, isBusy: busy.contains(workflow.id))
+    PagedListProjection.make(load, cursor: cursor, isLoadingMore: isLoadingMore) { all in
+      matchingWorkflows(workflows: all, query: search).map {
+        WorkflowRowState($0, isBusy: busy.contains($0.id))
+      }
+    }
   }
 
   /// The names New workflow refuses: the caller's own workflows'.
@@ -186,13 +178,6 @@ enum WorkflowsMapping {
   private static func runsWorkflow(_ automation: Automation, id: String) -> Bool {
     if let stored = automation.workflowId { return stored == id }
     return promptRunsWorkflow(prompt: automation.prompt, workflowId: id)
-  }
-
-  // MARK: The steps
-
-  /// `steps` as their graph, each with where it stands in a run, when given.
-  static func graph(_ steps: [PlanStep], runSteps: [RunStep] = []) -> WorkflowGraphState {
-    WorkflowGraphState(steps: steps, runSteps: runSteps)
   }
 
   // MARK: Runs
@@ -238,7 +223,7 @@ enum WorkflowsMapping {
     row.isActing = context.acting.contains(run.id)
     let steps = workflowRunSteps(
       run: run, sessionWorking: working, stopping: stopping, owned: owned)
-    let graph = graph(run.steps, runSteps: steps)
+    let graph = WorkflowGraphState(steps: run.steps, runSteps: steps)
     row.steps = graph.steps
     row.graph = graph
     if context.parentSessionID != nil, owned, !run.workflowId.isEmpty {
@@ -273,30 +258,26 @@ enum WorkflowsMapping {
   static func automations(_ load: CreationLoad<[Automation]>, workflowID: String, now: Date)
     -> WorkflowSectionLoad<WorkflowAutomationRowState>
   {
-    switch load {
-    case .idle, .loading: return .loading
-    case .failed(let error): return load.value == nil ? .failed(error.message) : .loading
-    case .loaded(let automations):
+    load.project(loading: .loading, failed: { .failed($0.message) }) { automations in
       let seconds = Int64(now.timeIntervalSince1970)
-      let rows = automations.filter {
-        runsWorkflow($0, id: workflowID)
-      }
-      .map { automation -> WorkflowAutomationRowState in
-        var schedule = automation.isTrigger ? "Runs when new items match" : automation.scheduleText
-        if !automation.isTrigger, automation.state != .paused, let next = automation.nextRunAt {
-          schedule += " \u{00B7} Next run \(formatNextRun(nextRunAt: next, now: seconds))"
+      let rows = automations.filter { runsWorkflow($0, id: workflowID) }
+        .map { automation -> WorkflowAutomationRowState in
+          var schedule =
+            automation.isTrigger ? "Runs when new items match" : automation.scheduleText
+          if !automation.isTrigger, automation.state != .paused, let next = automation.nextRunAt {
+            schedule += " \u{00B7} Next run \(formatNextRun(nextRunAt: next, now: seconds))"
+          }
+          var row = WorkflowAutomationRowState(
+            id: automation.id, name: automation.name, isPaused: automation.state == .paused,
+            schedule: schedule)
+          row.lastRunFailed = automation.lastRunStatus == "failed"
+          if let last = automation.lastRunAt {
+            let when = Date(timeIntervalSince1970: TimeInterval(last))
+              .formatted(.relative(presentation: .named))
+            row.lastRun = "\(row.lastRunFailed ? "Last run failed" : "Last run") \(when)"
+          }
+          return row
         }
-        var row = WorkflowAutomationRowState(
-          id: automation.id, name: automation.name, isPaused: automation.state == .paused,
-          schedule: schedule)
-        row.lastRunFailed = automation.lastRunStatus == "failed"
-        if let last = automation.lastRunAt {
-          let when = Date(timeIntervalSince1970: TimeInterval(last))
-            .formatted(.relative(presentation: .named))
-          row.lastRun = "\(row.lastRunFailed ? "Last run failed" : "Last run") \(when)"
-        }
-        return row
-      }
       return .loaded(rows)
     }
   }
@@ -309,12 +290,6 @@ enum WorkflowsMapping {
 /// each sends.
 enum WorkflowComposerAdapter {
   /// Run a workflow over `store`'s saved workflows; `nil` where it isn't offered.
-  /// - Parameters:
-  ///   - composer: The session's composer, whose skills and harness decide it.
-  ///   - store: The saved workflows, where the server keeps them.
-  ///   - sharing: The server shares workflows, so those shared with the caller list too.
-  ///   - blockedReason: Why the session can't take a message now.
-  /// - Returns: The source, or `nil` without the skill or the store.
   static func runSource(
     composer: ComposerStore, store: WorkflowsStore?, sharing: Bool,
     blockedReason: @escaping @MainActor () -> String?
@@ -369,13 +344,6 @@ enum WorkflowComposerAdapter {
   }
 
   /// Save as workflow for the Tasks tab's plan; `nil` where it isn't offered.
-  /// - Parameters:
-  ///   - composer: The session's composer.
-  ///   - offered: The server keeps workflows.
-  ///   - planName: The plan's name, which the sheet starts from.
-  ///   - workflowID: The saved workflow the plan already follows, which disables it.
-  ///   - blockedReason: Why the session can't take a message now.
-  /// - Returns: The source, or `nil` without the skill or workflows.
   static func saveSource(
     composer: ComposerStore, offered: Bool, planName: String?, workflowID: String?,
     blockedReason: @escaping @MainActor () -> String?
@@ -523,7 +491,7 @@ struct WorkflowDetailAdapter: PageAdapter {
       state.usesProposedDescription = local.acceptedProposalID == proposal?.entryId
     }
     let shownSteps = proposal.flatMap { $0.steps.isEmpty ? nil : $0.steps } ?? detail.steps
-    state.graph = WorkflowsMapping.graph(shownSteps)
+    state.graph = WorkflowGraphState(steps: shownSteps)
     state.hasUnsavedPlan = hasChanges
     state.isSavingPlan = store.busyIDs.contains(workflow.id)
     state.planError = store.planErrors[workflow.id]?.message
@@ -543,10 +511,9 @@ struct WorkflowDetailAdapter: PageAdapter {
   }
 
   private func runs(_ workflow: SavedWorkflow) -> WorkflowSectionLoad<WorkflowRunRowState> {
-    switch store.runs[workflow.id] {
-    case .idle, .loading, nil: return .loading
-    case .failed(let error): return .failed(error.message)
-    case .loaded(let runs):
+    CreationLoad.project(
+      store.runs[workflow.id], loading: .loading, failed: { .failed($0.message) }
+    ) { runs in
       // A Stop from a run's Tasks tab shows on its row too.
       let shown = runs + runs.flatMap { store.descendants(of: $0) }
       let context = WorkflowsMapping.RunContext(
@@ -708,23 +675,14 @@ extension WorkflowDetailAdapter {
   }
 
   private var shareSheet: AutomationShareSheet {
-    let grants = store.grants[workflowID]
-    let state = AutomationShareState(
-      people: (grants?.value ?? []).map {
-        AutomationShareState.Person(id: $0.userId, name: $0.displayName)
-      },
-      isLoading: grants == .loading, isSaving: store.isSavingGrant,
-      errorMessage: store.grantError?.message ?? grants?.error?.message,
-      subject: .workflow)
-    return AutomationShareSheet(
-      state: state,
-      add: { person in Task { await store.grant(workflowID, to: person) } },
-      remove: { person in Task { await store.revoke(workflowID, from: person) } },
+    .make(
+      grants: store.grants[workflowID], subject: .workflow, isSaving: store.isSavingGrant,
+      error: store.grantError, add: { _ = await store.grant(workflowID, to: $0) },
+      remove: { _ = await store.revoke(workflowID, from: $0) },
       done: {
         store.dismissGrantError()
         local.sharing = false
-      }
-    )
+      })
   }
 
   /// The planning chat beside the page: its session's chat, or a way to start one.

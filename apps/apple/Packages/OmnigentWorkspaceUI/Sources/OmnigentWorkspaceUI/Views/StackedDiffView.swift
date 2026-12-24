@@ -15,10 +15,7 @@ public struct StackedDiffView: WorkspaceScreen {
   private let files: [FileDiff]
   private let annotations: StackedDiffAnnotations
 
-  /// A stacked diff.
-  /// - Parameters:
-  ///   - files: The diffs, in patch order.
-  ///   - annotations: What shows beside the lines.
+  /// Creates a stacked diff screen.
   public init(files: [FileDiff], annotations: StackedDiffAnnotations = StackedDiffAnnotations()) {
     self.files = files
     self.annotations = annotations
@@ -62,11 +59,7 @@ private final class StackedViewer: WorkspaceSurface {
   private let all = WorkspaceButton(
     "Collapse all files", symbol: "rectangle.compress.vertical", id: "workspace.diff.collapseAll",
     iconOnly: true)
-  #if os(macOS)
-    private let divider = NSBox()
-  #else
-    private let divider = UIView()
-  #endif
+  private let divider = NativeRule()
   private var paths: [String] = []
   private var list: NativeView?
   private var collapsed: Set<String> = []
@@ -75,11 +68,6 @@ private final class StackedViewer: WorkspaceSurface {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    #if os(macOS)
-      divider.boxType = .separator
-    #else
-      divider.backgroundColor = .separator
-    #endif
     for child in [jump, totals, all, divider] as [NativeView] { addSubview(child) }
     all.invoke = { [weak self] in self?.toggleAll() }
     jump.commands = { [weak self] in
@@ -157,10 +145,7 @@ public struct StackedDiffList: WorkspaceScreen {
   private let content: StackedDiffContent
   private let actions: StackedDiffActions
 
-  /// A stacked diff.
-  /// - Parameters:
-  ///   - content: What it shows.
-  ///   - actions: What its controls do.
+  /// Creates a stacked diff list screen.
   public init(content: StackedDiffContent, actions: StackedDiffActions = StackedDiffActions()) {
     self.content = content
     self.actions = actions
@@ -356,7 +341,7 @@ nonisolated struct StackedDiffEntry: Identifiable, Sendable {
 /// The rows of a stacked diff, with each row's id, the line rows' ids by anchor, and the file
 /// each row belongs to.
 final class StackedDiffLayout {
-  private var measuredWidth: (font: PlatformFont, source: CGFloat)?
+  private var measuredWidth: (font: NativeFont, source: CGFloat)?
 
   /// A two-axis scroll view needs the document width before its longest row appears.
   func unifiedWidth(viewport: CGFloat) -> CGFloat {
@@ -365,7 +350,7 @@ final class StackedDiffLayout {
     )
   }
 
-  func sourceWidth(font: PlatformFont) -> CGFloat {
+  func sourceWidth(font: NativeFont) -> CGFloat {
     if measuredWidth?.font != font {
       let measure = PatchLineMeasure(font: font)
       var widest: CGFloat = 0
@@ -666,10 +651,8 @@ private final class PatchCounts: WorkspaceSurface {
     super.init(frame: .zero)
     plus.textColor = .systemGreen
     minus.textColor = .systemRed
-    #if os(macOS)
-      plus.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
-      minus.font = plus.font
-    #endif
+    plus.font = .monospaced(size: 11)
+    minus.font = plus.font
     addSubview(plus)
     addSubview(minus)
   }
@@ -706,24 +689,15 @@ final class StackedFileHeader: WorkspaceSurface {
   private let button = WorkspaceButton("", iconOnly: true)
   private var accessory: NativeView?
   private var currentPath: String?
-  #if os(macOS)
-    private let divider = NSBox()
-  #else
-    private let divider = UIView()
-  #endif
+  private let divider = NativeRule()
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     path.lineBreakMode = .byTruncatingHead
+    setSurface(background: .surfaceFill)
+    button.setHelp("Shows or hides this file's changes")
     #if os(macOS)
-      wantsLayer = true
-      divider.boxType = .separator
       button.isTransparent = true
-      button.setAccessibilityHelp("Shows or hides this file's changes")
-    #else
-      backgroundColor = .secondarySystemBackground
-      divider.backgroundColor = .separator
-      button.accessibilityHint = "Shows or hides this file's changes"
     #endif
     for child in [chevron, icon, name, path, stats, divider, button] as [NativeView] {
       addSubview(child)
@@ -737,22 +711,15 @@ final class StackedFileHeader: WorkspaceSurface {
     use(context)
     let collapsed = model.content.collapsed.contains(file.path)
     chevron.show(symbol: collapsed ? "chevron.forward" : "chevron.down")
-    icon.show(symbol: Self.symbol(file.kind))
-    #if os(macOS)
-      icon.contentTintColor = Self.color(file.kind)
-      layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
-    #else
-      icon.tintColor = Self.color(file.kind)
-    #endif
+    icon.show(symbol: Self.symbol(file.kind), tintColor: Self.color(file.kind))
+    setSurface(background: .surfaceFill)
     name.value = WorkspacePaths.name(of: file.path)
     path.value = Self.subtitle(file)
     stats.show(added: file.added, removed: file.removed)
     stats.isHidden = file.added == nil && file.removed == nil
     button.rename("\(file.path), \(collapsed ? "collapsed" : "expanded")")
     button.isEnabled = context.isEnabled
-    #if os(macOS)
-      button.toolTip = file.renamedFrom.map { "\($0) \u{2192} \(file.path)" } ?? file.path
-    #endif
+    button.setToolTip(file.renamedFrom.map { "\($0) \u{2192} \(file.path)" } ?? file.path)
     let toggle = model.actions.toggle
     button.invoke = { toggle?(file.path) }
     let slot = model.content.annotations.headers[file.path]

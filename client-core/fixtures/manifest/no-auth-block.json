@@ -1,6 +1,0 @@
-{
-  "manifest_version": 1,
-  "server_version": "0.17.2",
-  "min_desktop_version": null,
-  "ui": {"server_picker": "titlebar"}
-}

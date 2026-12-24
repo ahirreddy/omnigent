@@ -16,6 +16,7 @@
     func columnDidResize()
     func handleSingleClick()
     func handleDoubleClick()
+    func handleKeyDown(_ key: NativeListKey) -> Bool
     func handleKeyboardActivation(trigger: NativeListActivationTrigger, command: Bool) -> Bool
     func rowActions(at row: Int, edge: NSTableView.RowActionEdge) -> [NSTableViewRowAction]
     func contextMenu(at row: Int) -> NSMenu?
@@ -300,6 +301,11 @@
       onActivate?(id, NativeListActivation(trigger: .doubleClick, commandModifier: command))
     }
 
+    func handleKeyDown(_ key: NativeListKey) -> Bool {
+      guard isEnabled, let onKeyDown else { return false }
+      return onKeyDown(key)
+    }
+
     func handleKeyboardActivation(
       trigger: NativeListActivationTrigger, command: Bool
     ) -> Bool {
@@ -448,6 +454,11 @@
 
     override func keyDown(with event: NSEvent) {
       let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+      if flags.intersection([.command, .control, .option]).isEmpty,
+        let mapped = Self.mapKey(event), owner?.handleKeyDown(mapped) == true
+      {
+        return
+      }
       let isReturn = event.keyCode == 36 || event.keyCode == 76
       if isReturn, owner?.activatesOnReturn == true, flags.isSubset(of: [.command]) {
         let activated =
@@ -458,6 +469,23 @@
         if owner?.handleKeyboardActivation(trigger: .keyboard, command: false) == true { return }
       }
       super.keyDown(with: event)
+    }
+
+    private static func mapKey(_ event: NSEvent) -> NativeListKey? {
+      switch event.keyCode {
+      case 126: return .up
+      case 125: return .down
+      case 123: return .left
+      case 124: return .right
+      case 36, 76: return .activate
+      case 53: return .escape
+      default:
+        guard let chars = event.characters, !chars.isEmpty,
+          let first = chars.unicodeScalars.first?.value,
+          first >= 0x20 && first != 0x7F && !(0xF700...0xF8FF).contains(first)
+        else { return nil }
+        return .character(chars)
+      }
     }
   }
 #endif

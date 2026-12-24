@@ -2,9 +2,6 @@ public import Foundation
 public import OmnigentPlatform
 
 extension NativeValue {
-  /// Unwraps `base`, or `nil` when it holds nothing. Unlike `NativeValue($optional)`, this survives
-  /// `base` clearing while views bound to it are still up: `NativeValue($optional)` crashes them on
-  /// their last read.
   init?(keepingLast base: NativeValue<Value?>) {
     guard let current = base.wrappedValue else { return nil }
     self.init(get: { base.wrappedValue ?? current }, set: { base.wrappedValue = $0 })
@@ -14,7 +11,6 @@ extension NativeValue {
 // MARK: - CommandReturnPreference
 
 extension ComposerPreferences {
-  /// Whether Command-Return sends, for a view's first render.
   @MainActor static var commandReturnSends: Bool {
     UserDefaults.standard.bool(forKey: submitWithCommandReturnKey)
   }
@@ -22,59 +18,48 @@ extension ComposerPreferences {
 
 // MARK: - InterfacePreferences
 
-/// Device preferences for links, sub-agents, the new-session picker and the right panel, under
-/// the web's keys. Settings writes them; the consumers read them with `@AppStorage` or
-/// ``read(_:)``.
+/// Device preferences for links, sub-agents, pickers, and the workspace panel under web keys.
 nonisolated public enum InterfacePreferences {
-  /// `omnigent:open-links-in-app`: web links from chat open in an in-app browser tab.
+  /// Open web links from chat in an in-app browser tab.
   public static let openLinksInAppKey = "omnigent:open-links-in-app"
-  /// `omnigent:open-subagents-in-panel` (the web's key): a sub-agent opens in a new window.
+  /// Open sub-agents in a separate window instead of a side tab.
   public static let openSubagentsInPanelKey = "omnigent:open-subagents-in-panel"
-  /// `omnigent:hide-unconfigured-harnesses`: the new-session picker hides harnesses that are
-  /// not set up on the selected host.
+  /// Hide unconfigured harnesses in the new-session picker.
   public static let hideUnconfiguredHarnessesKey = "omnigent:hide-unconfigured-harnesses"
-  /// `omnigent:default-workspace-panel`: whether a chat opens with the right panel shown.
+  /// Default open/collapsed state of the workspace right panel.
   public static let workspacePanelKey = "omnigent:default-workspace-panel"
-  /// Enables recursive tiling for workspace tabs on this device.
+  /// Enable recursive tiling for workspace tabs.
   public static let tabTilingKey = "omnigent:tab-tiling"
-  /// Whether opening the workspace panel grows its Mac window.
+  /// Widen the Mac window when opening the workspace panel.
   public static let widenWindowForInspectorKey = "widen_window_for_right_sidebar"
-  /// `omnigent:default-workspace-tab`: the right panel's first tab.
+  /// Initial tab selected in the workspace panel.
   public static let defaultWorkspaceTabKey = "omnigent:default-workspace-tab"
-  /// `omnigent:harness-icon`: how a session row and the new-session agent menu draw the harness's
-  /// mark (``HarnessIconStyle``).
+  /// Harness icon rendering style in session rows and pickers.
   public static let harnessIconKey = "omnigent:harness-icon"
-  /// `omnigent:project-kanban-board` (the web's key): a project opens its board, where the server
-  /// offers one. On unless turned off.
+  /// Open projects in Kanban board view when available.
   public static let projectBoardKey = "omnigent:project-kanban-board"
-  /// `omnigent:session-row-quick-actions` (the web's key): hovering a session row shows its Pin
-  /// and Archive buttons beside More. On unless turned off.
+  /// Show Pin and Archive quick actions on hovered session rows.
   public static let sessionRowQuickActionsKey = "omnigent:session-row-quick-actions"
 
-  /// A Boolean preference; unset reads as `false`, as on the web.
-  /// - Parameters:
-  ///   - key: The key.
-  ///   - defaults: The store.
-  /// - Returns: The value.
+  /// Reads a Boolean preference, defaulting to `false` when unset.
   public static func read(_ key: String, defaults: UserDefaults = .standard) -> Bool {
     defaults.bool(forKey: key)
   }
 }
 
-/// Whether a chat opens with the right panel shown (`open`) or hidden (`collapsed`, the web's
-/// default).
+/// Whether chats open with the workspace panel shown (`open`) or hidden (`collapsed`).
 nonisolated public enum WorkspacePanelDefault: String, Hashable, Sendable, CaseIterable,
   Identifiable
 {
-  /// Shown.
+  /// Shown by default.
   case open
-  /// Hidden.
+  /// Hidden by default.
   case collapsed
 
-  /// The value itself.
+  /// Stable identity.
   public var id: Self { self }
 
-  /// The label.
+  /// Display title.
   public var title: String {
     switch self {
     case .open: "Open"
@@ -82,40 +67,32 @@ nonisolated public enum WorkspacePanelDefault: String, Hashable, Sendable, CaseI
     }
   }
 
-  /// The stored value, or the default for a missing or unknown one.
-  /// - Parameter defaults: The store.
-  /// - Returns: The value.
+  /// Stored preference value, defaulting to `.collapsed`.
   public static func stored(in defaults: UserDefaults = .standard) -> Self {
     defaults.string(forKey: InterfacePreferences.workspacePanelKey).flatMap(Self.init) ?? .collapsed
   }
 
-  /// Whether a chat that has not shown or hidden the panel itself shows it. Where the panel is a
-  /// sheet (compact width) it would cover the chat and its composer, so it stays closed there.
-  /// - Parameter isSheet: The panel shows as a sheet rather than a column.
-  /// - Returns: Whether the panel shows.
-  public func showsPanel(isSheet: Bool) -> Bool {
-    self == .open && !isSheet
-  }
+  /// Returns true when the panel should open automatically in non-sheet layouts.
+  public func showsPanel(isSheet: Bool) -> Bool { self == .open && !isSheet }
 }
 
-/// The right panel's first tab, under the web's values (`files`, `changes`, `github`,
-/// `subagents`).
+/// First tab displayed in the workspace right panel.
 nonisolated public enum DefaultWorkspaceTab: String, Hashable, Sendable, CaseIterable,
   Identifiable
 {
-  /// Files.
+  /// Files tab.
   case files
-  /// Changes.
+  /// Changes tab.
   case changes
-  /// Pull requests.
+  /// Pull requests tab.
   case github
-  /// Agents.
+  /// Agents tab.
   case subagents
 
-  /// The value itself.
+  /// Stable identity.
   public var id: Self { self }
 
-  /// The inspector tab it opens.
+  /// Matching inspector tab.
   public var inspectorTab: InspectorTab {
     switch self {
     case .files: .files
@@ -125,35 +102,32 @@ nonisolated public enum DefaultWorkspaceTab: String, Hashable, Sendable, CaseIte
     }
   }
 
-  /// The label.
+  /// Display title.
   public var title: String { inspectorTab.title }
 
-  /// The stored value, or Files for a missing or unknown one.
-  /// - Parameter defaults: The store.
-  /// - Returns: The value.
+  /// Stored preference value, defaulting to `.files`.
   public static func stored(in defaults: UserDefaults = .standard) -> Self {
     defaults.string(forKey: InterfacePreferences.defaultWorkspaceTabKey).flatMap(Self.init)
       ?? .files
   }
 }
 
-/// Which view a terminal-backed chat opens in (`omnigent:default-transcript-view`): its chat, or
-/// the agent's terminal. A view chosen in a window stays as its tab.
+/// Initial view opened for terminal-backed chats (`omnigent:default-transcript-view`).
 nonisolated public enum TranscriptViewDefault: String, Hashable, Sendable, CaseIterable,
   Identifiable
 {
-  /// The chat transcript (the web's default).
+  /// Chat transcript view.
   case chat
-  /// The agent's terminal.
+  /// Agent terminal view.
   case terminal
 
-  /// The `UserDefaults` key.
+  /// `UserDefaults` storage key.
   public static let key = "omnigent:default-transcript-view"
 
-  /// The value itself.
+  /// Stable identity.
   public var id: Self { self }
 
-  /// The label.
+  /// Display title.
   public var title: String {
     switch self {
     case .chat: "Chat"
@@ -161,9 +135,7 @@ nonisolated public enum TranscriptViewDefault: String, Hashable, Sendable, CaseI
     }
   }
 
-  /// The stored value, or Chat for a missing or unknown one.
-  /// - Parameter defaults: The store.
-  /// - Returns: The value.
+  /// Stored preference value, defaulting to `.chat`.
   public static func stored(in defaults: UserDefaults = .standard) -> Self {
     defaults.string(forKey: key).flatMap(Self.init) ?? .chat
   }
@@ -171,12 +143,9 @@ nonisolated public enum TranscriptViewDefault: String, Hashable, Sendable, CaseI
 
 // MARK: - SettingsPortability
 
-/// Export, import and reset of device-local preferences, in the web's settings file format
-/// (`web/src/lib/settingsPortability.ts`): `{"version": 1, "settings": {key: text}}` over the
-/// web's keys, so a file moves between the Mac app and the web unchanged.
+/// Export, import, and reset of device-local preferences in web-compatible JSON format.
 nonisolated public enum SettingsPortability {
-  /// The web's exportable `localStorage` keys; a file with any other key is rejected, as on the
-  /// web.
+  /// Exportable web-compatible preference keys.
   public static let exportableKeys: [String] = [
     "omnigent:ui-font-size", "omnigent:ui-font-family", "omnigent:code-font-size",
     "omnigent:code-font-family", "omnigent:code-font-weight", "omnigent:terminal-theme",
@@ -185,13 +154,11 @@ nonisolated public enum SettingsPortability {
     "omnigent:default-transcript-view", "omnigent:hide-unconfigured-harnesses",
     "omnigent:fold-assistant-narration", "omnigent:session-row-quick-actions",
     "omnigent:hidden-picker-agents", "omnigent:default-base-branch",
-    "omnigent:always-use-worktree",
-    "omnigent:delete-worktrees-on-archive", "omnigent:composer-submit-with-mod-enter",
-    "web-theme",
+    "omnigent:always-use-worktree", "omnigent:delete-worktrees-on-archive",
+    "omnigent:composer-submit-with-mod-enter", "web-theme",
   ]
 
-  /// The appearance keys "Reset to defaults" clears, as the web's Appearance reset, and the
-  /// app's own Use system accent.
+  /// Appearance keys cleared by "Reset to defaults".
   public static let appearanceKeys: [String] = [
     "omnigent:ui-font-size", "omnigent:ui-font-family", "omnigent:code-font-size",
     "omnigent:code-font-family", "omnigent:code-font-weight", "omnigent:terminal-theme",
@@ -203,24 +170,20 @@ nonisolated public enum SettingsPortability {
     InterfacePreferences.tabTilingKey,
   ]
 
-  /// Keys whose `"true"`/`"false"` text is kept as text (a tri-state the app stores as text);
-  /// every other `"true"`/`"false"` value is stored as a Boolean.
   static let textBooleanKeys: Set<String> = ["omnigent:delete-worktrees-on-archive"]
-
-  /// The file's version.
   static let version = 1
 
-  /// The suggested file name.
+  /// Suggested filename for exported settings.
   public static let fileName = "omnigent-settings.json"
 
-  /// Why a settings file was not imported.
+  /// Validation errors surfaced while importing a settings file.
   public enum ImportError: Error, Equatable, CustomStringConvertible {
-    /// Not JSON.
+    /// File is not valid JSON.
     case invalidJSON
-    /// JSON, but not an Omnigent settings file.
+    /// File is not a valid Omnigent settings export.
     case notSettings
 
-    /// The message the web shows.
+    /// Human-readable error message.
     public var description: String {
       switch self {
       case .invalidJSON: "The file contains invalid JSON."
@@ -229,10 +192,7 @@ nonisolated public enum SettingsPortability {
     }
   }
 
-  /// The stored preferences as a settings file, defaults included only when set.
-  /// - Parameter defaults: Where the preferences live.
-  /// - Returns: The file's JSON.
-  /// - Throws: An encoding error (not expected for text values).
+  /// Encodes set exportable preferences as pretty-printed JSON.
   public static func export(_ defaults: UserDefaults = .standard) throws -> Data {
     var settings: [String: String] = [:]
     for key in exportableKeys {
@@ -243,10 +203,7 @@ nonisolated public enum SettingsPortability {
     return try encoder.encode(File(version: version, settings: settings))
   }
 
-  /// Reads and validates a settings file.
-  /// - Parameter data: The file.
-  /// - Returns: Its settings.
-  /// - Throws: ``ImportError``.
+  /// Parses and validates an exported settings file.
   public static func settings(in data: Data) throws(ImportError) -> [String: String] {
     let object: Any
     do {
@@ -254,7 +211,6 @@ nonisolated public enum SettingsPortability {
     } catch {
       throw .invalidJSON
     }
-    // Any JSON number from 1 up, as on the web; `true` also bridges to a number but isn't one.
     guard let file = object as? [String: Any], let rawVersion = file["version"],
       !isBoolean(rawVersion), let version = rawVersion as? Double, version >= 1,
       let settings = file["settings"] as? [String: Any]
@@ -268,12 +224,7 @@ nonisolated public enum SettingsPortability {
     return values
   }
 
-  /// Replaces every exportable preference with `settings` (keys it omits return to their
-  /// defaults), as the web's import. A key the app stores as a number keeps a number.
-  /// - Parameters:
-  ///   - settings: Validated settings (``settings(in:)``).
-  ///   - defaults: Where the preferences live.
-  /// - Returns: How many values were written.
+  /// Replaces exportable preferences with `settings` and returns the number written.
   @discardableResult
   public static func apply(_ settings: [String: String], to defaults: UserDefaults = .standard)
     -> Int
@@ -283,9 +234,7 @@ nonisolated public enum SettingsPortability {
         guard let stored = defaults.object(forKey: key), stored is Double else { return false }
         return !isBoolean(stored)
       })
-    for key in exportableKeys where settings[key] == nil {
-      defaults.removeObject(forKey: key)
-    }
+    for key in exportableKeys where settings[key] == nil { defaults.removeObject(forKey: key) }
     var count = 0
     for key in exportableKeys {
       guard let value = settings[key] else { continue }
@@ -301,15 +250,13 @@ nonisolated public enum SettingsPortability {
     return count
   }
 
-  /// Clears the appearance preferences, as the web's "Reset to defaults".
-  /// - Parameter defaults: Where the preferences live.
+  /// Removes all appearance preferences from `defaults`.
   public static func resetAppearance(_ defaults: UserDefaults = .standard) {
     for key in appearanceKeys where defaults.object(forKey: key) != nil {
       defaults.removeObject(forKey: key)
     }
   }
 
-  /// A stored value as the web's text: Booleans as `true`/`false`, numbers in decimal.
   static func text(_ value: Any?) -> String? {
     guard let value else { return nil }
     if let text = value as? String { return text }
@@ -319,7 +266,6 @@ nonisolated public enum SettingsPortability {
       ? String(Int64(number)) : String(number)
   }
 
-  /// A stored number that is a Boolean (`UserDefaults` bridges both to one number type).
   private static func isBoolean(_ value: Any) -> Bool {
     CFGetTypeID(value as CFTypeRef) == CFBooleanGetTypeID()
   }
@@ -332,36 +278,32 @@ nonisolated public enum SettingsPortability {
 
 // MARK: - NotificationSettingsAction
 
-/// Opens Settings › Notifications on iPhone and iPad (the Mac has its Settings window). Like
-/// ``OpenAppearanceSettingsAction`` it holds no closure, so it stays equal across updates.
+/// Value-equatable action opening notification settings on iPhone and iPad.
 public struct OpenNotificationSettingsAction: Equatable {
   private let presenter: NotificationSettingsPresenter
 
-  /// Creates the action.
-  /// - Parameter presenter: The scene's presenter.
-  public init(presenter: NotificationSettingsPresenter) {
-    self.presenter = presenter
-  }
+  /// Creates the action backed by `presenter`.
+  public init(presenter: NotificationSettingsPresenter) { self.presenter = presenter }
 
-  /// Opens the settings.
+  /// Opens notification settings.
   @MainActor public func callAsFunction() { presenter.open?() }
 
-  /// Equal for the same scene's presenter.
+  /// Equal when targeting the same presenter.
   public static func == (lhs: Self, rhs: Self) -> Bool { lhs.presenter === rhs.presenter }
 }
 
-/// Presents a scene's notification settings; the host refreshes ``open`` on each update.
+/// Presenter handling notification settings navigation for a scene.
 @MainActor
 public final class NotificationSettingsPresenter {
-  /// Shows the settings.
+  /// Handler invoked to open notification settings.
   public var open: (@MainActor () -> Void)?
 
-  /// Creates a presenter.
+  /// Creates a notification settings presenter.
   public init() {}
 }
 
 extension NativeViewContext {
-  /// Opens Settings › Notifications; `nil` hides the menu item.
+  /// Opens Settings › Notifications when non-nil.
   public var openNotificationSettings: OpenNotificationSettingsAction? {
     get { self[OpenNotificationSettingsOption.self] }
     set { self[OpenNotificationSettingsOption.self] = newValue }
@@ -374,37 +316,32 @@ extension NativeViewContext {
 
 // MARK: - SettingsScreenAction
 
-/// Opens the Settings screen on iPhone and iPad, and the window's Settings page on the Mac. Like
-/// ``OpenNotificationSettingsAction`` it holds no closure, so it stays equal across updates.
+/// Value-equatable action opening the Settings screen or page.
 public struct OpenSettingsScreenAction: Equatable {
   private let presenter: SettingsScreenPresenter
 
-  /// Creates the action.
-  /// - Parameter presenter: The scene's presenter.
-  public init(presenter: SettingsScreenPresenter) {
-    self.presenter = presenter
-  }
+  /// Creates the action backed by `presenter`.
+  public init(presenter: SettingsScreenPresenter) { self.presenter = presenter }
 
-  /// Opens the settings.
+  /// Opens the Settings screen.
   @MainActor public func callAsFunction() { presenter.open?() }
 
-  /// Equal for the same scene's presenter.
+  /// Equal when targeting the same presenter.
   public static func == (lhs: Self, rhs: Self) -> Bool { lhs.presenter === rhs.presenter }
 }
 
-/// Presents a scene's Settings screen; the host sets ``open``.
+/// Presenter handling Settings navigation for a scene.
 @MainActor
 public final class SettingsScreenPresenter {
-  /// Shows the settings.
+  /// Handler invoked to open Settings.
   public var open: (@MainActor () -> Void)?
 
-  /// Creates a presenter.
+  /// Creates a Settings presenter.
   public init() {}
 }
 
 extension NativeViewContext {
-  /// Opens the Settings screen; `nil` keeps the server menu's separate Appearance and
-  /// Notifications items.
+  /// Opens the Settings screen when non-nil.
   public var openSettingsScreen: OpenSettingsScreenAction? {
     get { self[OpenSettingsScreenOption.self] }
     set { self[OpenSettingsScreenOption.self] = newValue }
@@ -413,8 +350,9 @@ extension NativeViewContext {
   private enum OpenSettingsScreenOption: NativeContextKey {
     static let defaultValue: OpenSettingsScreenAction? = nil
   }
+
   #if os(macOS)
-    /// Opens the window's Settings page; `nil` hides the sidebar's Settings button.
+    /// Opens the window's Settings page when non-nil.
     public var openSettingsPage: OpenSettingsScreenAction? {
       get { self[OpenSettingsPageOption.self] }
       set { self[OpenSettingsPageOption.self] = newValue }
@@ -426,9 +364,9 @@ extension NativeViewContext {
   #endif
 }
 
-/// A native section that can be embedded in Settings or presented on its own.
+/// Native section that can be embedded in Settings or presented standalone.
 @MainActor public protocol SettingsContent {
-  /// Creates the section's controls for the current window.
+  /// Builds the section's native view in `context`.
   func makeView(in context: NativeViewContext) -> NativeView
 }
 
@@ -437,16 +375,14 @@ extension NativeViewContext {
     static var defaultValue: UserDefaults { .standard }
   }
 
-  /// The preferences shared by settings controls in this window.
+  /// `UserDefaults` store shared by settings controls in this window.
   public var settingsDefaults: UserDefaults {
     get { self[SettingsDefaults.self] }
     set { self[SettingsDefaults.self] = newValue }
   }
 }
 
-/// Where device-local settings are kept, for footers ("Saved on this Mac.").
 enum SettingsDevice {
-  /// "Mac" on the Mac, "device" on iPhone and iPad.
   static let name: String = {
     #if os(macOS)
       "Mac"
@@ -458,16 +394,12 @@ enum SettingsDevice {
 
 // MARK: - PickerVisibility
 
-/// The harnesses and agents the user hid from the agent pickers, under the web's key
-/// (`omnigent:hidden-picker-agents`, a JSON array of agent names). Keyed by name, not id, so a
-/// re-registered agent stays hidden.
+/// Stores and formats harnesses and agents hidden from agent pickers (`omnigent:hidden-picker-agents`).
 nonisolated public enum PickerVisibility {
-  /// The `UserDefaults` key.
+  /// `UserDefaults` key storing the JSON array of hidden agent names.
   public static let key = "omnigent:hidden-picker-agents"
 
-  /// The hidden names in a stored value; a missing or corrupt value hides nothing.
-  /// - Parameter raw: The stored JSON text.
-  /// - Returns: The names.
+  /// Decodes hidden agent names from raw JSON; returns empty on nil or invalid input.
   public static func hiddenNames(_ raw: String?) -> Set<String> {
     guard let data = raw?.data(using: .utf8),
       let names = try? JSONDecoder().decode([String].self, from: data)
@@ -475,32 +407,20 @@ nonisolated public enum PickerVisibility {
     return Set(names)
   }
 
-  /// The stored value for `names`: sorted JSON, or `nil` (no key) when nothing is hidden.
-  /// - Parameter names: The hidden names.
-  /// - Returns: The JSON text.
+  /// Encodes `names` as sorted JSON, or `nil` when empty.
   public static func stored(_ names: Set<String>) -> String? {
-    guard !names.isEmpty,
-      let data = try? JSONEncoder().encode(names.sorted()),
+    guard !names.isEmpty, let data = try? JSONEncoder().encode(names.sorted()),
       let text = String(data: data, encoding: .utf8)
     else { return nil }
     return text
   }
 
-  /// The hidden names on this device.
-  /// - Parameter defaults: The store.
-  /// - Returns: The names.
+  /// Returns hidden agent names stored in `defaults`.
   public static func hidden(in defaults: UserDefaults = .standard) -> Set<String> {
     hiddenNames(defaults.string(forKey: key))
   }
 
-  /// The entries a picker shows: the hidden ones dropped, except the selected entry.
-  /// - Parameters:
-  ///   - entries: The picker's entries.
-  ///   - name: An entry's agent name.
-  ///   - id: An entry's id.
-  ///   - selectedID: The selected entry, which always stays.
-  ///   - hidden: The hidden names.
-  /// - Returns: The shown entries.
+  /// Filters out hidden picker entries while always retaining the currently selected entry.
   public static func shown<Entry>(
     _ entries: [Entry], name: (Entry) -> String, id: (Entry) -> String, selectedID: String?,
     hidden: Set<String>
@@ -509,11 +429,7 @@ nonisolated public enum PickerVisibility {
     return entries.filter { !hidden.contains(name($0)) || id($0) == selectedID }
   }
 
-  /// "Showing 15 of 17. Hidden: Debby and Codex.", as the web's summary.
-  /// - Parameters:
-  ///   - entries: Every entry the pickers can offer.
-  ///   - hidden: The hidden names; names no longer offered are ignored.
-  /// - Returns: The summary.
+  /// Formats the summary line showing visible count and up to three hidden names.
   public static func summary(_ entries: [PickerVisibilityEntry], hidden: Set<String>) -> String {
     let hiddenTitles = entries.filter { hidden.contains($0.name) }.map(\.title)
     if hiddenTitles.isEmpty { return "Showing all \(entries.count)." }
@@ -525,31 +441,27 @@ nonisolated public enum PickerVisibility {
   }
 }
 
-/// One harness or agent the pickers can offer.
+/// One harness or agent offered in agent pickers.
 nonisolated public struct PickerVisibilityEntry: Hashable, Sendable, Identifiable {
-  /// Which list it is under.
+  /// Grouping category in the picker visibility editor.
   public enum Group: String, Hashable, Sendable, CaseIterable {
-    /// Harnesses.
+    /// Coding harnesses.
     case harnesses = "Harnesses"
-    /// Agents, built-in and custom.
+    /// Built-in and custom agents.
     case agents = "Agents"
   }
 
-  /// The agent's name, the key it is hidden under.
+  /// Stable agent name stored when hidden.
   public var name: String
-  /// The label.
+  /// Display label.
   public var title: String
-  /// Its list.
+  /// Group containing this entry.
   public var group: Group
 
-  /// The name.
+  /// Stable identifier matching ``name``.
   public var id: String { name }
 
-  /// Creates an entry.
-  /// - Parameters:
-  ///   - name: Agent name.
-  ///   - title: Label.
-  ///   - group: List.
+  /// Creates a picker visibility entry.
   public init(name: String, title: String, group: Group) {
     self.name = name
     self.title = title
@@ -557,38 +469,34 @@ nonisolated public struct PickerVisibilityEntry: Hashable, Sendable, Identifiabl
   }
 }
 
-/// The server's picker entries, or why they could not be read.
+/// Result of loading a server's picker visibility entries.
 public enum PickerVisibilityLoad: Sendable {
-  /// The entries.
+  /// Loaded picker entries.
   case loaded([PickerVisibilityEntry])
-  /// The failure message.
+  /// Failure description.
   case failed(String)
 }
 
-/// Reads a server's harnesses and agents for Settings › Show in agent pickers. Equal for the
-/// same server, so the environment does not change on every update.
+/// Loads a server's harnesses and agents for picker visibility settings; equal per server.
 public struct PickerVisibilitySource: Equatable {
-  /// The server it reads.
+  /// Server identifier (URL).
   public let server: String
-  /// Reads the entries.
+  /// Async loader returning picker entries or a failure message.
   public let load: @MainActor @Sendable () async -> PickerVisibilityLoad
 
-  /// Creates a source.
-  /// - Parameters:
-  ///   - server: The server's id (its URL).
-  ///   - load: Reads the entries.
+  /// Creates a picker visibility loader for `server`.
   public init(server: String, load: @escaping @MainActor @Sendable () async -> PickerVisibilityLoad)
   {
     self.server = server
     self.load = load
   }
 
-  /// Equal for the same server.
+  /// Equal when targeting the same server.
   public static func == (lhs: Self, rhs: Self) -> Bool { lhs.server == rhs.server }
 }
 
 extension NativeViewContext {
-  /// The entries for Settings › Show in agent pickers; `nil` hides the setting.
+  /// Server picker visibility source; `nil` hides the setting.
   public var pickerVisibilitySource: PickerVisibilitySource? {
     get { self[PickerVisibilitySourceOption.self] }
     set { self[PickerVisibilitySourceOption.self] = newValue }

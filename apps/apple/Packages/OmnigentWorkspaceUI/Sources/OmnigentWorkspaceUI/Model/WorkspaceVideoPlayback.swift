@@ -79,9 +79,6 @@ final class WorkspaceVideoPlayback {
   }
 
   /// Moves the playhead to `seconds`, starting playback first when it has not started.
-  /// - Parameters:
-  ///   - seconds: Where to go.
-  ///   - read: Reads a byte range of the video, should playback start.
   func seek(to seconds: Double, read: @escaping WorkspaceVideoLoader.Read) {
     time = seconds
     guard phase == .ready, let player else {

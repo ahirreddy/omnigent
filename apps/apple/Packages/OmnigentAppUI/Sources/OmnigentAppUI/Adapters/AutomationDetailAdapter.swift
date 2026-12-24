@@ -159,8 +159,8 @@ enum AutomationDetailMapping {
     state.isBusy = pages.busyAutomationIDs.contains(automation.id)
     state.actionError = pages.automationError?.message
     let runs = pages.automationRuns[automation.id]
-    state.isLoadingRuns = runs == .loading
-    state.runsError = runs?.error?.message
+    state.isLoadingRuns = runs?.isLoading == true
+    state.runsError = runs?.errorMessage
     state.runs = rows(automation, pages: pages, now: now, calendar: calendar, tasks: tasks)
     return state
   }

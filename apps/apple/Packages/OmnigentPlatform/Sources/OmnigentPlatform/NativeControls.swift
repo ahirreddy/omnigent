@@ -1,4 +1,5 @@
 public import Foundation
+import QuartzCore
 
 #if os(macOS)
   public import AppKit
@@ -10,6 +11,12 @@ public import Foundation
   public typealias NativeSegmentsBase = NSSegmentedControl
   /// Platform base class for SF Symbol image views.
   public typealias NativeIconBase = NSImageView
+  /// Platform base class for binary switch controls.
+  public typealias NativeToggleBase = NSSwitch
+  /// Platform base class for single-choice pop-up pickers.
+  public typealias NativeChoicePickerBase = NSPopUpButton
+  /// Platform base class for numeric step controls.
+  public typealias NativeStepperBase = NSStepper
 #else
   public import UIKit
   /// Platform base class for single- or multi-line labels.
@@ -20,6 +27,12 @@ public import Foundation
   public typealias NativeSegmentsBase = UISegmentedControl
   /// Platform base class for SF Symbol image views.
   public typealias NativeIconBase = UIImageView
+  /// Platform base class for binary switch controls.
+  public typealias NativeToggleBase = UISwitch
+  /// Platform base class for single-choice pop-up pickers.
+  public typealias NativeChoicePickerBase = UIButton
+  /// Platform base class for numeric step controls.
+  public typealias NativeStepperBase = UIStepper
 #endif
 
 // MARK: - NativeLabel
@@ -147,6 +160,30 @@ public final class NativeLabel: NativeLabelBase {
       self.textAlignment = textAlignment
     #endif
   }
+
+  #if os(macOS)
+    /// Styled attributed text displayed by the label.
+    public var attributedText: NSAttributedString? {
+      get { attributedStringValue }
+      set { attributedStringValue = newValue ?? NSAttributedString() }
+    }
+
+    public override var maximumNumberOfLines: Int {
+      didSet {
+        cell?.wraps = maximumNumberOfLines != 1
+        lineBreakMode = maximumNumberOfLines == 1 ? .byTruncatingTail : .byWordWrapping
+      }
+    }
+  #else
+    /// Maximum number of wrapped lines (`0` allows unlimited lines).
+    public var maximumNumberOfLines: Int {
+      get { numberOfLines }
+      set {
+        numberOfLines = newValue
+        lineBreakMode = newValue == 1 ? .byTruncatingTail : .byWordWrapping
+      }
+    }
+  #endif
 }
 
 // MARK: - NativeSelectableText
@@ -502,7 +539,29 @@ public final class NativeButton: NativeButtonBase {
       guard let spinner, let box = cell?.imageRect(forBounds: bounds) else { return }
       spinner.frame = CGRect(x: box.midX - 8, y: box.midY - 8, width: 16, height: 16)
     }
+
+    public override func highlight(_ flag: Bool) {
+      super.highlight(flag)
+      if !isBordered {
+        alphaValue = flag ? 0.65 : 1.0
+      }
+    }
+
+    public override func accessibilityPerformPress() -> Bool {
+      guard isEnabled, !isHidden, onPress != nil else { return false }
+      performPress()
+      return true
+    }
   #else
+    public override var isHighlighted: Bool {
+      didSet {
+        guard isHighlighted != oldValue else { return }
+        if buttonRole != .primary && buttonRole != .cancel {
+          alpha = isHighlighted ? 0.65 : 1.0
+        }
+      }
+    }
+
     public override func accessibilityActivate() -> Bool {
       guard isEnabled, !isHidden, onPress != nil else { return false }
       performPress()
@@ -576,224 +635,349 @@ public final class NativeSegments: NativeSegmentsBase {
   }
 }
 
-// MARK: - NativeMenuItem & NativeMenuButton
+// MARK: - NativeToggle
 
-/// Cross-platform menu entry built dynamically when a menu opens.
-public struct NativeMenuItem {
-  /// Visible menu title.
-  public var title: String
-  /// Optional SF Symbol name.
-  public var symbol: String?
-  /// Optional accessibility / UI identifier.
-  public var identifier: String?
-  /// Whether the item can be chosen.
-  public var isEnabled: Bool
-  /// Whether the item displays a checkmark.
-  public var isSelected: Bool
-  /// Whether the item represents a destructive action.
-  public var isDestructive: Bool
-  /// Optional tooltip (macOS) or subtitle (iOS).
-  public var help: String?
-  /// Optional section group header title.
-  public var group: String?
-  /// Action executed on the main actor when selected.
-  public var perform: @MainActor () -> Void
+/// Cross-platform binary switch backed by `NSSwitch` on macOS and `UISwitch` on iOS.
+@MainActor
+public final class NativeToggle: NativeToggleBase {
+  /// Invoked when the user toggles the switch.
+  public var onChange: ((Bool) -> Void)?
 
-  /// Creates a menu entry.
+  /// Creates a native switch control.
   public init(
-    title: String, symbol: String? = nil, identifier: String? = nil, isEnabled: Bool = true,
-    isSelected: Bool = false, isDestructive: Bool = false, help: String? = nil,
-    group: String? = nil, perform: @escaping @MainActor () -> Void
+    isOn: Bool = false, label: String? = nil, id: String? = nil,
+    onChange: ((Bool) -> Void)? = nil
   ) {
-    self.title = title
-    self.symbol = symbol
-    self.identifier = identifier
-    self.isEnabled = isEnabled
-    self.isSelected = isSelected
-    self.isDestructive = isDestructive
-    self.help = help
-    self.group = group
-    self.perform = perform
+    self.onChange = onChange
+    super.init(frame: .zero)
+    self.isOn = isOn
+    if let label { identify(id, label: label) } else { identify(id) }
+    #if os(macOS)
+      target = self
+      action = #selector(toggleChanged)
+    #else
+      addTarget(self, action: #selector(toggleChanged), for: .valueChanged)
+    #endif
   }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  #if os(macOS)
+    /// Current on/off state of the switch.
+    public var isOn: Bool {
+      get { state == .on }
+      set {
+        let next: NSControl.StateValue = newValue ? .on : .off
+        if state != next { state = next }
+      }
+    }
+  #endif
+
+  @objc private func toggleChanged() { onChange?(isOn) }
 }
 
-#if os(macOS)
-  private nonisolated final class ClosureMenuItem: NSMenuItem {
-    private let performAction: @MainActor () -> Void
+// MARK: - NativeChoicePicker
 
-    @MainActor init(
-      title: String, symbol: String? = nil, identifier: String? = nil, keyEquivalent: String = "",
-      perform: @escaping @MainActor () -> Void
-    ) {
-      performAction = perform
-      super.init(title: title, action: #selector(choose), keyEquivalent: keyEquivalent)
-      target = self
-      image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
-      if let identifier {
-        self.identifier = NSUserInterfaceItemIdentifier(identifier)
-        setAccessibilityIdentifier(identifier)
-      }
-    }
+/// Cross-platform single-selection pop-up picker backed by `NSPopUpButton` / `UIButton`.
+@MainActor
+public final class NativeChoicePicker: NativeChoicePickerBase {
+  /// Available choice entries. Each item's identity defaults to `identifier ?? title`.
+  public var items: [NativeMenuItem] = [] { didSet { rebuildMenu() } }
+  /// Currently selected choice identifier (`item.identifier ?? item.title`).
+  public var selectedID: String? { didSet { if selectedID != oldValue { syncSelection() } } }
+  /// Invoked with the selected item's identifier when the user chooses an entry.
+  public var onSelect: ((String) -> Void)?
 
-    @available(*, unavailable)
-    required init(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
-    @MainActor @objc private func choose() { performAction() }
-  }
-
-  extension NSMenuItem {
-    /// Creates a self-targeting `NSMenuItem` that executes a main-actor closure.
-    @MainActor public static func action(
-      title: String, symbol: String? = nil, identifier: String? = nil, keyEquivalent: String = "",
-      perform: @escaping @MainActor () -> Void
-    ) -> NSMenuItem {
-      ClosureMenuItem(
-        title: title, symbol: symbol, identifier: identifier, keyEquivalent: keyEquivalent,
-        perform: perform)
-    }
-  }
-
-  extension NativeMenuItem {
-    /// Converts this entry into a configured `NSMenuItem`.
-    @MainActor public func makeNSMenuItem() -> NSMenuItem {
-      let item = ClosureMenuItem(
-        title: title, symbol: symbol, identifier: identifier, perform: perform)
-      item.toolTip = help
-      item.setAccessibilityHelp(help)
-      item.isEnabled = isEnabled
-      item.state = isSelected ? .on : .off
-      return item
-    }
-  }
-
-  /// Pull-down menu button whose entries are evaluated lazily each time the menu opens.
-  @MainActor
-  public final class NativeMenuButton: NSPopUpButton, NSMenuDelegate {
-    /// Supplies the current menu entries whenever the menu opens.
-    public var items: @MainActor () -> [NativeMenuItem] = { [] }
-
-    /// Creates a pull-down menu button.
-    public init() {
-      super.init(frame: .zero, pullsDown: true)
+  /// Creates a single-choice pop-up picker.
+  public init(
+    items: [NativeMenuItem] = [], selectedID: String? = nil, label: String? = nil,
+    id: String? = nil, onSelect: ((String) -> Void)? = nil
+  ) {
+    self.items = items
+    self.selectedID = selectedID
+    self.onSelect = onSelect
+    #if os(macOS)
+      super.init(frame: .zero, pullsDown: false)
       autoenablesItems = false
-      addItem(withTitle: "")
-      menu?.delegate = self
-      lineBreakMode = .byTruncatingMiddle
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
-
-    /// Configures the button's label, SF Symbol, icon-only chrome, and tooltip.
-    public func show(
-      _ label: String, symbol: String, iconOnly: Bool = false, help: String? = nil
-    ) {
-      isBordered = !iconOnly
-      imagePosition = iconOnly ? .imageOnly : .imageLeading
-      (cell as? NSPopUpButtonCell)?.arrowPosition = iconOnly ? .noArrow : .arrowAtBottom
-      item(at: 0)?.title = iconOnly ? "" : label
-      item(at: 0)?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-      setAccessibilityLabel(label)
-      cell?.setAccessibilityLabel(label)
-      toolTip = help ?? label
-    }
-
-    /// Rebuilds the pull-down menu from ``items`` just before presentation.
-    public func menuNeedsUpdate(_ menu: NSMenu) {
-      while menu.numberOfItems > 1 { menu.removeItem(at: menu.numberOfItems - 1) }
-      var currentGroup: String?
-      for entry in items() {
-        if currentGroup != entry.group {
-          currentGroup = entry.group
-          if let group = entry.group { menu.addItem(.sectionHeader(title: group)) }
-        }
-        menu.addItem(entry.makeNSMenuItem())
-      }
-    }
-  }
-#else
-  /// Pull-down menu button whose entries are evaluated lazily each time the menu opens.
-  @MainActor
-  public final class NativeMenuButton: UIButton {
-    /// Supplies the current menu entries whenever the menu opens.
-    public var items: @MainActor () -> [NativeMenuItem] = { [] }
-
-    public override init(frame: CGRect) {
-      super.init(frame: frame)
+      target = self
+      action = #selector(selectionChanged)
+    #else
+      super.init(frame: .zero)
       showsMenuAsPrimaryAction = true
-      menu = UIMenu(children: [
-        UIDeferredMenuElement.uncached { [weak self] complete in
-          complete(self?.groupedElements() ?? [])
+      changesSelectionAsPrimaryAction = true
+      var style = UIButton.Configuration.plain()
+      style.indicator = .popup
+      configuration = style
+    #endif
+    if let label { identify(id, label: label) } else { identify(id) }
+    rebuildMenu()
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  /// Title of the currently selected entry, if any.
+  public var selectedTitle: String? { resolvedSelectedItem()?.title }
+
+  private func itemID(for entry: NativeMenuItem) -> String { entry.identifier ?? entry.title }
+
+  private func resolvedSelectedItem() -> NativeMenuItem? {
+    if let selectedID, let match = items.first(where: { itemID(for: $0) == selectedID }) {
+      return match
+    }
+    return items.first(where: \.isSelected) ?? items.first
+  }
+
+  private func rebuildMenu() {
+    #if os(macOS)
+      removeAllItems()
+      for (index, entry) in items.enumerated() {
+        if entry.separatorBefore && (menu?.items.isEmpty == false) { menu?.addItem(.separator()) }
+        let menuItem = NSMenuItem(
+          title: entry.title, action: nil, keyEquivalent: entry.keyEquivalent)
+        menuItem.image = entry.symbol.flatMap {
+          NSImage(systemSymbolName: $0, accessibilityDescription: nil)
         }
-      ])
-      accessibilityActivateBlock = { [weak self] in
-        guard let self, isEnabled, !isHidden else { return false }
-        performPrimaryAction()
-        return true
-      }
-      accessibilityCustomActionsBlock = { [weak self] in
-        self?.items().filter(\.isEnabled).map { entry in
-          UIAccessibilityCustomAction(name: entry.title) { _ in
-            entry.perform()
-            return true
-          }
-        } ?? []
-      }
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
-
-    /// Configures the button's label, SF Symbol, icon-only chrome, and accessibility hint.
-    public func show(
-      _ label: String, symbol: String, iconOnly: Bool = false, help: String? = nil
-    ) {
-      var presentation = UIButton.Configuration.plain()
-      presentation.title = iconOnly ? nil : label
-      presentation.image = UIImage(systemName: symbol)
-      presentation.imagePadding = 4
-      presentation.titleLineBreakMode = .byTruncatingMiddle
-      presentation.contentInsets = .init(top: 2, leading: 2, bottom: 2, trailing: 2)
-      configuration = presentation
-      accessibilityLabel = label
-      accessibilityHint = help
-    }
-
-    /// Flat list of `UIAction` entries for programmatic or test inspection.
-    public func menuActions() -> [UIAction] { buildActions(items()) }
-
-    private func groupedElements() -> [UIMenuElement] {
-      let entries = items()
-      guard entries.contains(where: { $0.group != nil }) else { return buildActions(entries) }
-      var result: [UIMenuElement] = []
-      for entry in entries {
-        if let last = result.last as? UIMenu, last.title == entry.group { continue }
-        if let group = entry.group {
-          result.append(
-            UIMenu(
-              title: group, options: .displayInline,
-              children: buildActions(entries.filter { $0.group == group })))
-        } else {
-          result.append(contentsOf: buildActions([entry]))
+        menuItem.isEnabled = entry.isEnabled
+        menuItem.toolTip = entry.help
+        menuItem.tag = index
+        if let identifier = entry.identifier {
+          menuItem.identifier = NSUserInterfaceItemIdentifier(identifier)
+          menuItem.setAccessibilityIdentifier(identifier)
         }
+        menu?.addItem(menuItem)
       }
-      return result
-    }
+    #endif
+    syncSelection()
+  }
 
-    private func buildActions(_ entries: [NativeMenuItem]) -> [UIAction] {
-      entries.map { entry in
-        var attributes: UIMenuElement.Attributes = []
-        if !entry.isEnabled { attributes.insert(.disabled) }
-        if entry.isDestructive { attributes.insert(.destructive) }
-        return UIAction(
-          title: entry.title, subtitle: entry.help,
-          image: entry.symbol.flatMap(UIImage.init(systemName:)),
-          attributes: attributes, state: entry.isSelected ? .on : .off
-        ) { _ in entry.perform() }
+  private func syncSelection() {
+    let resolved = resolvedSelectedItem()
+    let activeID = resolved.map(itemID(for:))
+    #if os(macOS)
+      if let activeID, let index = items.firstIndex(where: { itemID(for: $0) == activeID }) {
+        selectItem(withTag: index)
       }
+    #else
+      configuration?.title = resolved?.title
+      guard !items.isEmpty else {
+        menu = nil
+        return
+      }
+      let mapped = items.map { entry in
+        let entryID = itemID(for: entry)
+        var copy = entry
+        copy.isSelected = entryID == activeID
+        let originalPerform = entry.perform
+        copy.perform = { [weak self] in
+          self?.selectedID = entryID
+          originalPerform()
+          self?.onSelect?(entryID)
+        }
+        return copy
+      }
+      menu = UIMenu(options: .singleSelection, children: NativeMenu.makeUIElements(mapped))
+    #endif
+  }
+
+  #if os(macOS)
+    @objc private func selectionChanged() {
+      guard let chosen = selectedItem, items.indices.contains(chosen.tag) else { return }
+      let entry = items[chosen.tag]
+      let chosenID = itemID(for: entry)
+      selectedID = chosenID
+      entry.perform()
+      onSelect?(chosenID)
+    }
+  #endif
+}
+
+// MARK: - NativeStepper
+
+/// Cross-platform numeric stepper backed by `NSStepper` on macOS and `UIStepper` on iOS.
+@MainActor
+public final class NativeStepper: NativeStepperBase {
+  /// Invoked with the new value when the user steps up or down.
+  public var onChange: ((Double) -> Void)?
+
+  /// Creates a numeric stepper with initial `value`, inclusive `range`, and `step` increment.
+  public init(
+    value: Double = 0, range: ClosedRange<Double> = 0...100, step: Double = 1,
+    label: String? = nil, id: String? = nil, onChange: ((Double) -> Void)? = nil
+  ) {
+    self.onChange = onChange
+    super.init(frame: .zero)
+    self.range = range
+    self.step = step
+    self.value = value
+    #if os(macOS)
+      valueWraps = false
+      target = self
+      action = #selector(stepperChanged)
+    #else
+      wraps = false
+      addTarget(self, action: #selector(stepperChanged), for: .valueChanged)
+    #endif
+    if let label { identify(id, label: label) } else { identify(id) }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  #if os(macOS)
+    /// Current numeric value clamped to ``range``.
+    public var value: Double {
+      get { doubleValue }
+      set {
+        let clamped = min(range.upperBound, max(range.lowerBound, newValue))
+        if doubleValue != clamped { doubleValue = clamped }
+      }
+    }
+  #endif
+
+  /// Inclusive minimum and maximum bounds for ``value``.
+  public var range: ClosedRange<Double> {
+    get {
+      #if os(macOS)
+        minValue...max(minValue, maxValue)
+      #else
+        minimumValue...max(minimumValue, maximumValue)
+      #endif
+    }
+    set {
+      #if os(macOS)
+        minValue = newValue.lowerBound
+        maxValue = newValue.upperBound
+      #else
+        minimumValue = newValue.lowerBound
+        maximumValue = newValue.upperBound
+      #endif
     }
   }
-#endif
+
+  /// Increment applied on each step action.
+  public var step: Double {
+    get {
+      #if os(macOS)
+        increment
+      #else
+        stepValue
+      #endif
+    }
+    set {
+      #if os(macOS)
+        increment = newValue
+      #else
+        stepValue = newValue
+      #endif
+    }
+  }
+
+  @objc private func stepperChanged() { onChange?(value) }
+}
+
+// MARK: - NativeBlurSurface
+
+/// Visual material style for ``NativeBlurSurface``.
+public nonisolated enum NativeBlurStyle: Equatable, Sendable {
+  case hudWindow
+  case popover
+  case sidebar
+}
+
+/// Cross-platform translucent material backdrop backed by `NSVisualEffectView` / `UIVisualEffectView`.
+@MainActor
+open class NativeBlurSurface: NativeLayoutView {
+  #if os(macOS)
+    /// Underlying AppKit visual effect view.
+    public let effectView = NSVisualEffectView()
+  #else
+    /// Underlying UIKit visual effect view.
+    public let effectView = UIVisualEffectView(effect: nil)
+  #endif
+
+  /// Active system blur material.
+  public var style: NativeBlurStyle { didSet { if style != oldValue { applyStyle() } } }
+  /// Corner radius in points using a continuous corner curve.
+  public var cornerRadius: CGFloat {
+    didSet { if cornerRadius != oldValue { applyCornerRadius() } }
+  }
+  /// Optional managed child view placed inside ``contentView``.
+  public var content: NativeView? {
+    didSet {
+      guard content !== oldValue else { return }
+      oldValue?.removeFromSuperview()
+      if let content { contentView.addSubview(content) }
+      invalidateMeasurement()
+    }
+  }
+
+  /// Container view where subviews rendered over the blur surface should be added.
+  public var contentView: NativeView {
+    #if os(macOS)
+      self
+    #else
+      effectView.contentView
+    #endif
+  }
+
+  /// Creates a blur surface with the requested material style and optional child content.
+  public init(
+    style: NativeBlurStyle = .popover, cornerRadius: CGFloat = 0, content: NativeView? = nil
+  ) {
+    self.style = style
+    self.cornerRadius = cornerRadius
+    self.content = content
+    super.init(frame: .zero)
+    addSubview(effectView)
+    if let content { contentView.addSubview(content) }
+    applyStyle()
+    applyCornerRadius()
+  }
+
+  open override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    guard let content, !content.isHidden else {
+      return CGSize(width: limit.width ?? 0, height: limit.height ?? 0)
+    }
+    return content.contentSizeThatFits(width: limit.width, height: limit.height)
+  }
+
+  open override func arrange(in rect: CGRect) {
+    effectView.place(in: rect)
+    guard let content, !content.isHidden else { return }
+    #if os(macOS)
+      content.place(in: rect)
+    #else
+      content.place(in: effectView.contentView.bounds)
+    #endif
+  }
+
+  private func applyStyle() {
+    #if os(macOS)
+      effectView.state = .followsWindowActiveState
+      effectView.material =
+        style == .hudWindow ? .hudWindow : (style == .sidebar ? .sidebar : .popover)
+      effectView.blendingMode = style == .popover ? .withinWindow : .behindWindow
+    #else
+      effectView.effect = UIBlurEffect(
+        style: style == .hudWindow ? .systemThinMaterial : .systemMaterial)
+    #endif
+  }
+
+  private func applyCornerRadius() {
+    #if os(macOS)
+      effectView.wantsLayer = true
+      effectView.layer?.cornerRadius = cornerRadius
+      effectView.layer?.cornerCurve = .continuous
+      effectView.layer?.masksToBounds = cornerRadius > 0
+    #else
+      effectView.layer.cornerRadius = cornerRadius
+      effectView.layer.cornerCurve = .continuous
+      effectView.clipsToBounds = cornerRadius > 0
+    #endif
+  }
+}
 
 // MARK: - NativeRule
 

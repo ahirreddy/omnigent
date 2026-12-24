@@ -30,12 +30,6 @@ nonisolated enum Decompression {
   }
 
   /// The bytes of `input`, which must decode to exactly `size` bytes.
-  /// - Parameters:
-  ///   - input: The compressed block.
-  ///   - size: The size the page declares.
-  ///   - format: The block's format.
-  /// - Returns: The decoded bytes.
-  /// - Throws: ``DecompressionFailure/malformed`` when the block decodes to another size.
   static func decode(_ input: ArraySlice<UInt8>, size: Int, format: Block)
     throws(DecompressionFailure) -> [UInt8]
   {
@@ -74,11 +68,6 @@ nonisolated enum Decompression {
 
   /// Parquet's older `LZ4` pages: Hadoop's frames (each block after its decoded and encoded
   /// sizes, big-endian), else one raw block, as Arrow reads them.
-  /// - Parameters:
-  ///   - input: The page.
-  ///   - size: The size the page declares.
-  /// - Returns: The decoded bytes.
-  /// - Throws: ``DecompressionFailure/malformed`` when neither reading fits.
   static func hadoopLZ4(_ input: ArraySlice<UInt8>, size: Int) throws(DecompressionFailure)
     -> [UInt8]
   {
@@ -114,12 +103,6 @@ nonisolated enum Decompression {
   }
 
   /// The output of the raw deflate stream `input`, at most `limit` bytes.
-  /// - Parameters:
-  ///   - input: The deflate stream; anything after its end is ignored.
-  ///   - limit: The most bytes it may inflate to.
-  ///   - expected: The size the container declares, where to start the output buffer.
-  /// - Returns: The inflated bytes.
-  /// - Throws: ``DecompressionFailure/tooLarge`` past `limit`.
   static func inflate(_ input: ArraySlice<UInt8>, limit: Int, expected: Int = 0)
     throws(DecompressionFailure) -> [UInt8]
   {
@@ -140,11 +123,6 @@ nonisolated enum Decompression {
   }
 
   /// A gzip member's (or zlib stream's) inflated bytes, at most `limit`.
-  /// - Parameters:
-  ///   - input: The compressed bytes.
-  ///   - limit: The most bytes it may inflate to.
-  /// - Returns: The inflated bytes.
-  /// - Throws: ``DecompressionFailure`` past `limit` or without a gzip or zlib header.
   static func gunzip(_ input: ArraySlice<UInt8>, limit: Int) throws(DecompressionFailure)
     -> [UInt8]
   {
@@ -200,11 +178,6 @@ nonisolated enum Snappy {
   struct Malformed: Error {}
 
   /// The block `input` decompressed.
-  /// - Parameters:
-  ///   - input: The block.
-  ///   - limit: The most bytes it may hold.
-  /// - Returns: The bytes.
-  /// - Throws: ``Malformed`` for a broken block or one past `limit`.
   static func decompress(_ input: ArraySlice<UInt8>, limit: Int) throws(Malformed) -> [UInt8] {
     var reader = SnappyCursor(input: input)
     let length = try reader.varint()

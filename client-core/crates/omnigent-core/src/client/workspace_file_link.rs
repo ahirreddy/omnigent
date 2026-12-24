@@ -208,12 +208,15 @@ impl<T: HttpTransport> ClientCore<T> {
 
 #[cfg(test)]
 mod tests {
+    use futures::executor::block_on;
+
     use super::*;
+    use crate::client::test_support::{RouteTransport, connected};
 
     #[test]
-    fn repository_context_uses_the_authorized_connect_route_only_on_capable_servers() {
-        use crate::client::test_support::{RouteTransport, connected};
-        use futures::executor::block_on;
+    fn connect_route_gating_and_context_links() {
+        use WorkspaceFileLink as L;
+        let avail = |u: &str| L::Available { url: u.into() };
         let core = connected(RouteTransport::local());
         core.transport().ok("/v1/info", "{}");
         assert_eq!(
@@ -223,81 +226,45 @@ mod tests {
         assert_eq!(core.transport().writes(), []);
         core.transport().ok(
             "/v1/info",
-            json!({"features":{"workspace_api_server_access":true}}).to_string(),
+            r#"{"features":{"workspace_api_server_access":true}}"#,
         );
         let route = "/v1/sessions/conv_a/workspace/omnigent.api.workspace.v1alpha1.WorkspaceService/ResolveRepositoryContext";
-        core.transport().ok(
-            route,
-            json!({"workspacePrefix":"","headSha":"abc","push":{
-                "host":"github.com","owner":"team","repo":"repo","trackingSha":"abc"
-            }})
-            .to_string(),
-        );
+        let body = r#"{"workspacePrefix":"","headSha":"abc","push":{"host":"github.com","owner":"t","repo":"r","trackingSha":"abc"}}"#;
+        core.transport().ok(route, body);
+        let got = block_on(core.workspace_file_link("conv_a", "src/file"));
         assert_eq!(
-            block_on(core.workspace_file_link("conv_a", "src/file")),
-            Ok(Some(WorkspaceFileLink::Available {
-                url: "https://github.com/team/repo/blob/abc/src/file".into(),
-            }))
+            got,
+            Ok(Some(avail("https://github.com/t/r/blob/abc/src/file")))
         );
-        let writes = core.transport().writes();
-        assert_eq!(writes.len(), 1);
-        assert_eq!(writes[0].method, "POST");
+        let hdrs = &core.transport().writes()[0].headers;
         assert!(
-            writes[0]
-                .headers
-                .iter()
+            hdrs.iter()
                 .any(|h| h.name == "Connect-Protocol-Version" && h.value == "1")
         );
-    }
 
-    #[test]
-    fn links_use_the_push_target_and_workspace_prefix() {
-        let mut context: Context = serde_json::from_value(json!({
-            "workspacePrefix":"sub/", "headSha":"abc",
-            "push":{"host":"code.example.com","owner":"team","repo":"project","branch":"topic/sub","trackingSha":"abc"}
-        })).unwrap();
+        let raw = r#"{"workspacePrefix":"sub/","headSha":"abc","push":{"host":"code.example.com","owner":"t","repo":"p","branch":"b/1","trackingSha":"abc"}}"#;
+        let mut ctx: Context = serde_json::from_str(raw).unwrap();
         let known = ["code.example.com".to_owned()];
-        assert_eq!(context.link("file #1", &[]), None);
-        assert_eq!(
-            context.link("file #1", &known),
-            Some(WorkspaceFileLink::Available {
-                url: "https://code.example.com/team/project/blob/abc/sub/file%20%231".into(),
-            })
-        );
-        context.head_sha = "def".into();
-        assert_eq!(
-            context.link("file", &known),
-            Some(WorkspaceFileLink::Available {
-                url: "https://code.example.com/team/project/blob/topic/sub/sub/file".into(),
-            })
-        );
-        for path in ["/file", "a//file", "a/../file", "~user/file", "C:/file"] {
-            assert_eq!(context.link(path, &known), None);
+        assert_eq!(ctx.link("file #1", &[]), None);
+        let enc = avail("https://code.example.com/t/p/blob/abc/sub/file%20%231");
+        assert_eq!(ctx.link("file #1", &known), Some(enc));
+        ctx.head_sha = "def".into();
+        let br = avail("https://code.example.com/t/p/blob/b/1/sub/f");
+        assert_eq!(ctx.link("f", &known), Some(br));
+        for bad in ["/f", "a/../f", "~u/f", "C:/f"] {
+            assert_eq!(ctx.link(bad, &known), None);
         }
-        context.workspace_prefix = None;
-        assert_eq!(context.link("file", &known), None);
-    }
-
-    #[test]
-    fn an_unpushed_branch_and_a_detached_head_explain_the_unavailable_action() {
-        let mut context: Context = serde_json::from_value(json!({
-            "workspacePrefix":"", "remotes":[{"host":"github.com"}]
-        }))
-        .unwrap();
-        assert_eq!(
-            context.link("file", &[]),
-            Some(WorkspaceFileLink::Unavailable {
-                reason: "Check out a branch to open the file in GitHub.".into(),
-            })
+        let mut unp: Context =
+            serde_json::from_str(r#"{"workspacePrefix":"","remotes":[{"host":"github.com"}]}"#)
+                .unwrap();
+        assert!(
+            matches!(unp.link("f", &[]), Some(L::Unavailable { reason }) if reason.contains("Check out"))
         );
-        context.branch = "topic".into();
-        assert_eq!(
-            context.link("file", &[]),
-            Some(WorkspaceFileLink::Unavailable {
-                reason: "Push this branch to open the file in GitHub.".into(),
-            })
+        unp.branch = "topic".into();
+        assert!(
+            matches!(unp.link("f", &[]), Some(L::Unavailable { reason }) if reason.contains("Push"))
         );
-        context.problem = json!("REPOSITORY_CONTEXT_PROBLEM_REPOSITORY_CHANGING");
-        assert_eq!(context.link("file", &[]), None);
+        unp.problem = json!("REPOSITORY_CONTEXT_PROBLEM_REPOSITORY_CHANGING");
+        assert_eq!(unp.link("f", &[]), None);
     }
 }

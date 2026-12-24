@@ -231,7 +231,6 @@ nonisolated public struct BrowserAddressDisplay: Hashable, Sendable {
   public var isEmpty: Bool { domain.isEmpty }
 
   /// The display for a page address.
-  /// - Parameter url: The page's URL as text.
   public init(url: String) {
     let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty, trimmed != "about:blank" else {
@@ -250,7 +249,6 @@ nonisolated public struct BrowserAddressDisplay: Hashable, Sendable {
   }
 
   /// The display for a page URL; `nil` is no page.
-  /// - Parameter url: The page's URL.
   public init(url: URL?) {
     self.init(url: url?.absoluteString ?? "")
   }

@@ -28,7 +28,6 @@ public final class FloatingPanelController {
 
   /// Shows the panel over the front app, building it with `content` the first time, and gives
   /// it the keyboard. A panel already up only takes the keyboard back.
-  /// - Parameter content: The panel's content, kept between shows.
   public func show(content: () -> NSView) {
     let panel = panel ?? makePanel(content: content())
     if !panel.isVisible {
@@ -39,7 +38,6 @@ public final class FloatingPanelController {
   }
 
   /// Replaces what the panel shows, as after a launch that clears it.
-  /// - Parameter content: The new content.
   public func replaceContent(_ content: NSView) {
     if let panel { Self.install(content, in: panel) }
   }
@@ -117,10 +115,6 @@ public final class FloatingPanelController {
   }
 
   /// Where a panel of `size` sits on `screen`: centred, a fifth of the way down, as Spotlight.
-  /// - Parameters:
-  ///   - size: The panel's size.
-  ///   - screen: The screen, or `nil` for the origin.
-  /// - Returns: The panel's bottom-left corner.
   static func origin(size: CGSize, on screen: NSScreen?) -> CGPoint {
     guard let visible = screen?.visibleFrame else { return .zero }
     return origin(size: size, in: visible)
@@ -236,10 +230,6 @@ public final class FloatingPanelShortcut {
   public var activeChord: HotKeyChord? { registeredChord }
 
   /// Reads the saved setting.
-  /// - Parameters:
-  ///   - defaults: The store.
-  ///   - reportIssue: Where a refused or released chord's failure is reported too.
-  ///   - register: Registers a chord; the system's hot keys when `nil` (tests pass a fake).
   public init(
     defaults: UserDefaults = .standard, reportIssue: @escaping DesktopIssueReporter,
     register: HotKeyRegistrar? = nil
@@ -588,7 +578,6 @@ nonisolated public struct HotKeyChord: Hashable, Sendable, Codable {
     public let rawValue: Int
 
     /// Creates modifiers from their bits.
-    /// - Parameter rawValue: The bits.
     public init(rawValue: Int) { self.rawValue = rawValue }
 
     /// Control (⌃).
@@ -613,10 +602,6 @@ nonisolated public struct HotKeyChord: Hashable, Sendable, Codable {
     keyCode: 49, modifiers: [.shift, .command], keyName: "Space")
 
   /// Creates a chord.
-  /// - Parameters:
-  ///   - keyCode: The virtual key code.
-  ///   - modifiers: The modifiers.
-  ///   - keyName: The key's name.
   public init(keyCode: UInt16, modifiers: Modifiers, keyName: String) {
     self.keyCode = keyCode
     self.modifiers = modifiers
@@ -625,10 +610,6 @@ nonisolated public struct HotKeyChord: Hashable, Sendable, Codable {
 
   /// The chord a key press records, or `nil` when it holds none of Command, Control and
   /// Option: a system-wide shortcut without one would take ordinary typing from every app.
-  /// - Parameters:
-  ///   - keyCode: The key's virtual key code.
-  ///   - flags: The modifiers held.
-  ///   - characters: The key's characters without modifiers.
   public init?(keyCode: UInt16, flags: NSEvent.ModifierFlags, characters: String?) {
     var modifiers: Modifiers = []
     if flags.contains(.control) { modifiers.insert(.control) }
@@ -700,11 +681,6 @@ nonisolated public enum SystemHotKeyError: Error, Equatable, CustomStringConvert
   private var isRegistered = true
 
   /// Registers `chord`, system-wide, to run `action` on the main actor.
-  /// - Parameters:
-  ///   - chord: The keys.
-  ///   - reportIssue: Where a failure to release the chord goes.
-  ///   - action: What pressing them does.
-  /// - Throws: `.inUse` when another app holds the chord, `.failed` for any other refusal.
   public init(
     chord: HotKeyChord, reportIssue: @escaping DesktopIssueReporter,
     action: @escaping @MainActor () -> Void

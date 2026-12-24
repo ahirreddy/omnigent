@@ -21,14 +21,6 @@ public struct DesktopCommandActions {
   public var showServerLogs: (() -> Void)?
 
   /// Creates app actions.
-  /// - Parameters:
-  ///   - defaultServerURL: Server for new windows.
-  ///   - openServerWindow: Creates a workspace for the supplied window identity.
-  ///   - helpURL: Documentation URL.
-  ///   - checkForUpdates: Update check.
-  ///   - showSettings: Shows Settings in the front window.
-  ///   - localServer: The local server manager for the Server menu.
-  ///   - showServerLogs: Shows the logs window.
   public init(
     defaultServerURL: @escaping () -> URL?,
     openServerWindow: ((ServerWindowID) -> Void)? = nil,
@@ -458,11 +450,6 @@ public struct ServerWindowActions {
     public var useSelection: (() -> Void)?
 
     /// Creates find actions.
-    /// - Parameters:
-    ///   - show: Show the find bar.
-    ///   - next: Next match.
-    ///   - previous: Previous match.
-    ///   - useSelection: Search for the selection.
     public init(
       show: @escaping () -> Void, next: @escaping () -> Void,
       previous: @escaping () -> Void, useSelection: (() -> Void)? = nil
@@ -484,10 +471,6 @@ public struct ServerWindowActions {
     public var zoomOut: () -> Void
 
     /// Creates zoom actions.
-    /// - Parameters:
-    ///   - reset: Actual Size.
-    ///   - zoomIn: Zoom In.
-    ///   - zoomOut: Zoom Out.
     public init(
       reset: @escaping () -> Void, zoomIn: @escaping () -> Void, zoomOut: @escaping () -> Void
     ) {
@@ -511,13 +494,6 @@ public struct ServerWindowActions {
   public var zoom: Zoom?
 
   /// Creates window actions.
-  /// - Parameters:
-  ///   - newSession: New Session.
-  ///   - changeServer: Change Server.
-  ///   - signOut: Sign Out of Server.
-  ///   - reconnect: Reconnect.
-  ///   - find: Find actions.
-  ///   - zoom: Zoom actions.
   public init(
     newSession: (() -> Void)? = nil,
     changeServer: (() -> Void)? = nil,

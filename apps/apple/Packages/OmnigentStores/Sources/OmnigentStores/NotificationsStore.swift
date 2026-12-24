@@ -32,7 +32,6 @@ public final class NotificationsStore {
   public var badgeCount: Int { Int(list.attentionTotals.sessionsNeedingYou) }
 
   /// Hands the pending notifications to the presenter.
-  /// - Returns: The notifications, oldest first.
   public func take() -> [AttentionNotification] {
     defer {
       pending = []
@@ -45,7 +44,6 @@ public final class NotificationsStore {
   /// Hands the pending notifications to the presenter, as the web does: a session's own finished
   /// turn carries the agent's reply preview as its body. Without a reply, or when it cannot be
   /// read, the core's default body stays.
-  /// - Returns: The notifications, oldest first, and the reads that failed.
   public func takeWithReplyPreviews() async -> (
     notifications: [AttentionNotification], failures: [CoreError]
   ) {
@@ -64,7 +62,6 @@ public final class NotificationsStore {
   }
 
   /// Records whether notification permission was granted.
-  /// - Parameter allowed: Whether the app may show notifications.
   public func setAllowed(_ allowed: Bool) {
     isAllowed = allowed
     core.setNotificationsAllowed(allowed: allowed)
@@ -103,9 +100,6 @@ public struct ChildNotificationRollup: Sendable {
     public var title: String?
 
     /// Creates a parent.
-    /// - Parameters:
-    ///   - id: Parent session id.
-    ///   - title: Its title.
     public init(id: String, title: String?) {
       self.id = id
       self.title = title
@@ -124,11 +118,6 @@ public struct ChildNotificationRollup: Sendable {
   public init() {}
 
   /// Adds `notification` to `pending`, rolled into its parent when it comes from a child.
-  /// - Parameters:
-  ///   - notification: What the core decided to show.
-  ///   - pending: Notifications not yet presented, oldest first.
-  ///   - parent: The notified session's parent, or `nil` for a top-level session.
-  ///   - childTitle: The child's title, when the notification has none.
   public mutating func add(
     _ notification: AttentionNotification, to pending: inout [AttentionNotification],
     parent: Parent?, childTitle: String? = nil
@@ -189,9 +178,6 @@ public struct HostWentOffline: Hashable, Sendable {
   public let name: String
 
   /// Creates the record.
-  /// - Parameters:
-  ///   - hostID: The host's id.
-  ///   - name: Its display name.
   public init(hostID: String, name: String) {
     self.hostID = hostID
     self.name = name
@@ -238,7 +224,6 @@ public final class OfflineHosts {
   }
 
   /// Hands the pending hosts to the notifier.
-  /// - Returns: The hosts, oldest first.
   public func take() -> [HostWentOffline] {
     defer { if !pending.isEmpty { pending = [] } }
     return pending

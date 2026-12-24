@@ -17,13 +17,7 @@ public struct PullRequestReviewThreadsView {
   private let actions: PullRequestReviewActions
   private let localActions: PullRequestLocalCommentActions
 
-  /// Creates the view.
-  /// - Parameters:
-  ///   - threads: The conversations.
-  ///   - newThread: The one being written here.
-  ///   - localComments: Local comments for the agent here.
-  ///   - actions: What they can do.
-  ///   - localActions: What the local comments can do.
+  /// Creates the review threads view.
   public init(
     threads: [PullRequestReviewThreadState], newThread: PullRequestNewThreadState? = nil,
     localComments: [PullRequestLocalCommentState] = [], actions: PullRequestReviewActions,
@@ -173,11 +167,7 @@ private final class RequestReviewThread: NativeSlot {
     labels.append(count)
     let header = PressableContent(
       row, label: labels.joined(separator: ", "), in: context, action: toggle)
-    #if os(macOS)
-      header.button.setAccessibilityValue(expanded ? "Expanded" : "Collapsed")
-    #else
-      header.button.accessibilityValue = expanded ? "Expanded" : "Collapsed"
-    #endif
+    header.button.configureAccessibility(value: expanded ? "Expanded" : "Collapsed")
     return header
   }
 
@@ -419,11 +409,7 @@ public struct PullRequestFileActionsView {
   private let toggleEarlier: (@MainActor () -> Void)?
   private let toggleViewed: (@MainActor () -> Void)?
 
-  /// Creates the controls.
-  /// - Parameters:
-  ///   - state: What they show.
-  ///   - toggleEarlier: Shows or hides earlier comments.
-  ///   - toggleViewed: Marks the file viewed or not.
+  /// Creates the file action controls.
   public init(
     state: PullRequestFileActionsState, toggleEarlier: (@MainActor () -> Void)?,
     toggleViewed: (@MainActor () -> Void)?
@@ -534,8 +520,7 @@ private final class RequestFileActions: NativeSlot {
 public struct PullRequestUnavailableCommentsView {
   private let groups: [PullRequestUnavailableComments]
 
-  /// Creates the section.
-  /// - Parameter groups: The comments, by file.
+  /// Creates the unavailable-comments section.
   public init(groups: [PullRequestUnavailableComments]) {
     self.groups = groups
   }

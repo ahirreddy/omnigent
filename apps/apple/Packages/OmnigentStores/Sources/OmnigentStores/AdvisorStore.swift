@@ -70,7 +70,6 @@ public final class AdvisorStore {
   }
 
   /// Turns the advisor on or off for the caller or, for an admin, the workspace.
-  /// - Returns: Whether the server took it; a refusal is in ``switchError``.
   @discardableResult
   public func setEnabled(_ scope: AdvisorScopeRecord, _ enabled: Bool) async -> Bool {
     isSavingSwitch = true
@@ -90,16 +89,10 @@ public final class AdvisorStore {
 
   /// Reads the advisor's prompt (admins).
   public func loadPrompt() async {
-    if prompt.value == nil { prompt = .loading }
-    do {
-      prompt = .loaded(try await core.advisorPrompt())
-    } catch {
-      prompt = .failed(coreError(error))
-    }
+    await loadSlot(on: self, \.prompt, options: .keepExisting) { try await core.advisorPrompt() }
   }
 
   /// Saves the prompt for every user; `nil` restores the built-in one.
-  /// - Returns: The prompt now in use, or `nil` when the save failed (see ``promptError``).
   public func savePrompt(_ text: String?) async -> AdvisorPromptRecord? {
     isSavingPrompt = true
     promptError = nil

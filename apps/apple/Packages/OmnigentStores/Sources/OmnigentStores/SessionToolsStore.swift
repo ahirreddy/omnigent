@@ -94,7 +94,6 @@ public final class SessionToolsStore {
 
   /// Sets the goal's objective and token cap (`nil` clears it). `activate` starts it running;
   /// otherwise it keeps its status.
-  /// - Returns: Whether the server accepted it.
   @discardableResult
   public func saveGoal(objective: String, tokenBudget: UInt64?, activate: Bool) async -> Bool {
     await changeGoal { core in
@@ -128,22 +127,13 @@ public final class SessionToolsStore {
   /// server forks the side chat, or the session's own agent is asked to and reports it as a
   /// child. Each side chat being started keeps its own failure, so this neither marks the store
   /// busy nor sets ``lastError``.
-  /// - Parameters:
-  ///   - text: The first message.
-  ///   - harness: The session's harness, as its header reports it.
-  ///   - model: The model a forked side chat starts on; `nil` keeps the session's.
-  ///   - effort: The effort it starts on; `nil` keeps the session's.
-  /// - Returns: The side chat, or that the agent was asked to fork it.
-  /// - Throws: The core's error when the side chat could not be started.
   public func startSideChat(
     text: String, harness: String?, model: String? = nil, effort: String? = nil
   ) async throws(CoreError) -> StartedSideChat {
-    do {
-      return try await core.startSideChat(
+    try await mapCoreError {
+      try await core.startSideChat(
         sessionId: sessionID, harness: harness, text: text, modelOverride: model,
         reasoningEffort: effort)
-    } catch {
-      throw coreError(error)
     }
   }
 

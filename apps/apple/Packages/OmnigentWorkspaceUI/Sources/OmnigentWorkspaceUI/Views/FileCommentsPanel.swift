@@ -57,11 +57,9 @@ private final class FileCommentsPane: WorkspaceSurface {
     empty.align(.center)
     error.identify("workspace.comments.failure")
     error.textColor = .systemRed
+    address.setHelp("Send the open comments to the agent")
     #if os(macOS)
       address.controlSize = .small
-      address.toolTip = "Send the open comments to the agent"
-    #else
-      address.accessibilityHint = "Send the open comments to the agent"
     #endif
     address.invoke = { [weak self] in self?.sendAll() }
     tabs.choose = { [weak self] index in
@@ -252,27 +250,21 @@ final class CommentCard: WorkspaceSurface {
   init(state: CommentState) {
     self.state = state
     super.init(frame: .zero)
+    delete.buttonRole = .destructive
+    link.setHelp("Copy link to this comment")
+    configureAccessibility(role: .group)
     #if os(macOS)
-      wantsLayer = true
-      layer?.cornerRadius = 8
-      layer?.borderWidth = 1
-      delete.hasDestructiveAction = true
       save.keyEquivalent = "\r"
       save.keyEquivalentModifierMask = .command
       cancel.keyEquivalent = "\u{1B}"
       cancel.keyEquivalentModifierMask = []
-      link.toolTip = "Copy link to this comment"
       for button in [edit, resolve, delete] {
         button.isBordered = false
         button.controlSize = .small
       }
-      setAccessibilityRole(.group)
       let tap = NSClickGestureRecognizer(target: self, action: #selector(tapped(_:)))
       tap.delegate = self
     #else
-      layer.cornerRadius = 8
-      layer.borderWidth = 1
-      delete.tintColor = .systemRed
       let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
       tap.cancelsTouchesInView = false
     #endif
@@ -328,14 +320,11 @@ final class CommentCard: WorkspaceSurface {
     identify("workspace.comment.\(comment.id)", label: comment.body)
     anchor.value = comment.anchor?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     display(anchor, when: comment.anchor != nil)
-    #if os(macOS)
-      let color = selected ? NSColor.controlAccentColor : NSColor.secondaryLabelColor
-      layer?.backgroundColor = color.withAlphaComponent(selected ? 0.10 : 0.06).cgColor
-      layer?.borderColor = color.withAlphaComponent(selected ? 1 : 0.2).cgColor
-    #else
-      let color: UIColor = selected ? tintColor : .secondaryLabel
-      backgroundColor = color.withAlphaComponent(selected ? 0.10 : 0.06)
-      layer.borderColor = color.withAlphaComponent(selected ? 1 : 0.2).cgColor
+    let color = selected ? NativeColor.controlAccent : .secondaryLabel
+    setSurface(
+      background: color.withAlphaComponent(selected ? 0.10 : 0.06),
+      border: color.withAlphaComponent(selected ? 1 : 0.2), borderWidth: 1, cornerRadius: 8)
+    #if os(iOS)
       accessibilityCustomActions = [
         UIAccessibilityCustomAction(name: "Show comment") { [weak self] _ in
           self?.select?()
@@ -395,10 +384,7 @@ final class CommentCard: WorkspaceSurface {
       if comment.isOpen, comment.canModify { buttons.append(edit) }
       resolve.rename(comment.isOpen ? "Resolve" : "Reopen")
       resolve.identify(comment.isOpen ? "workspace.comment.resolve" : "workspace.comment.reopen")
-      #if os(macOS)
-        resolve.toolTip =
-          comment.isOpen ? "Mark as addressed without sending it" : "Move back to Open"
-      #endif
+      resolve.setHelp(comment.isOpen ? "Mark as addressed without sending it" : "Move back to Open")
       resolve.invoke = { [weak self] in
         self?.run { () async throws(WorkspaceFailure) in
           try await update(comment, nil, !comment.isOpen)
@@ -498,12 +484,8 @@ final class CommentCard: WorkspaceSurface {
 // MARK: - Comment Body
 
 private final class CommentBody: WorkspaceSurface {
-  #if os(macOS)
-    private let text = WorkspaceLabel(style: .small)
-  #else
-    private let text = UITextView()
-  #endif
-  private let more = WorkspaceButton("Show more", id: "workspace.comment.expand")
+  private let text = NativeSelectableText(font: WorkspaceTextStyle.small.font)
+  private let more = WorkspaceButton("Show more", role: .link, id: "workspace.comment.expand")
   private var expanded = false
   private var long = false
   var toggle: (() -> Void)?
@@ -513,19 +495,8 @@ private final class CommentBody: WorkspaceSurface {
     addSubview(text)
     more.invoke = { [weak self] in self?.toggle?() }
     #if os(macOS)
-      text.isSelectable = true
-      more.isBordered = false
       more.contentTintColor = .controlAccentColor
       more.controlSize = .small
-    #else
-      text.textContainerInset = .zero
-      text.textContainer.lineFragmentPadding = 0
-      text.font = .preferredFont(forTextStyle: .callout)
-      text.adjustsFontForContentSizeCategory = true
-      text.isScrollEnabled = false
-      text.isSelectable = true
-      text.isEditable = false
-      text.backgroundColor = .clear
     #endif
   }
 
@@ -536,12 +507,11 @@ private final class CommentBody: WorkspaceSurface {
     use(context)
     self.expanded = expanded
     long = body.count > 240 || body.count { $0 == "\n" } >= 4
+    text.text = body
     #if os(macOS)
-      text.value = body
-      text.maximumNumberOfLines = expanded ? 0 : 4
+      text.textField.maximumNumberOfLines = expanded ? 0 : 4
     #else
-      if text.text != body { text.text = body }
-      text.textContainer.maximumNumberOfLines = expanded ? 0 : 4
+      text.textView.textContainer.maximumNumberOfLines = expanded ? 0 : 4
     #endif
     display(more, when: long)
     more.rename(expanded ? "Show less" : "Show more")
@@ -552,14 +522,8 @@ private final class CommentBody: WorkspaceSurface {
 
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let width = max(1, limit.width ?? bounds.width)
-    #if os(macOS)
-      let measured = text.height(for: width)
-      let line = ceil(WorkspaceTextStyle.small.font.boundingRectForFont.height)
-    #else
-      let measured = ceil(
-        text.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
-      let line = ceil(text.font?.lineHeight ?? 20)
-    #endif
+    let measured = text.height(for: width)
+    let line = ceil(text.font.lineHeight)
     let height = expanded ? measured : min(measured, line * 4 + 2)
     return CGSize(width: width, height: height + (long ? 2 + more.intrinsicContentSize.height : 0))
   }
@@ -586,21 +550,12 @@ private final class CommentAuthor: WorkspaceSurface {
     avatar.align(.center)
     avatar.font = .systemFont(ofSize: 9, weight: .semibold)
     avatar.textColor = .white
+    avatar.configureAccessibility(isElement: false)
     sent.align(.center)
-    #if os(macOS)
-      avatar.wantsLayer = true
-      avatar.layer?.cornerRadius = 8
-      avatar.setAccessibilityElement(false)
-      sent.wantsLayer = true
-      sent.layer?.backgroundColor = NSColor.quaternaryLabelColor.cgColor
-      sent.layer?.cornerRadius = 4
-    #else
-      avatar.layer.cornerRadius = 8
-      avatar.layer.masksToBounds = true
-      avatar.isAccessibilityElement = false
-      sent.backgroundColor = .quaternarySystemFill
-      sent.layer.cornerRadius = 4
-      sent.layer.masksToBounds = true
+    sent.setSurface(background: .quaternaryFill, cornerRadius: 4)
+    #if os(iOS)
+      avatar.clipsToBounds = true
+      sent.clipsToBounds = true
     #endif
     addSubview(avatar)
     addSubview(author)
@@ -621,11 +576,8 @@ private final class CommentAuthor: WorkspaceSurface {
     let hash = name.unicodeScalars.reduce(UInt32(0)) { ($0 &* 31) &+ $1.value }
     let color = NativeColor(
       hue: CGFloat(hash % 360) / 360, saturation: 0.6, brightness: 0.75, alpha: 1)
-    #if os(macOS)
-      avatar.layer?.backgroundColor = color.cgColor
-    #else
-      avatar.backgroundColor = color
-    #endif
+    avatar.setSurface(background: color, cornerRadius: 8)
+    sent.setSurface(background: .quaternaryFill, cornerRadius: 4)
   }
 
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
@@ -677,8 +629,8 @@ private final class CommentSheet: WorkspaceSurface {
   private let quote = WorkspaceLabel(style: .code, secondary: true, lines: 4)
   private let text = CommentDraft("Add a comment…", id: "workspace.review.commentText", lines: 3)
   private let failure = WorkspaceLabel(style: .caption)
-  private let cancel = WorkspaceButton("Cancel", id: "workspace.review.commentCancel")
-  private let add = WorkspaceButton("Add Comment", id: "workspace.review.commentSend")
+  private let cancel = WorkspaceButton("Cancel", role: .cancel, id: "workspace.review.commentCancel")
+  private let add = WorkspaceButton("Add Comment", role: .primary, id: "workspace.review.commentSend")
   private let actions = WorkspaceControlRow(frame: .zero)
   private var composer: CommentComposer?
   private var sending = false
@@ -688,12 +640,6 @@ private final class CommentSheet: WorkspaceSurface {
     actions.trailing = true
     actions.show([cancel, add])
     failure.textColor = .systemRed
-    #if os(macOS)
-      add.keyEquivalent = "\r"
-      add.keyEquivalentModifierMask = []
-      cancel.keyEquivalent = "\u{1B}"
-      cancel.keyEquivalentModifierMask = []
-    #endif
     text.changed = { [weak self] in self?.validate() }
     text.send = { [weak self] in self?.send() }
     text.cancel = { [weak self] in self?.context.dismiss() }
@@ -908,14 +854,7 @@ public struct FileReviewContext {
   /// Sends the open comments to the agent ("Address All"); `nil` disables it.
   public var sendAll: (() async throws(WorkspaceFailure) -> Void)?
 
-  /// A context.
-  /// - Parameters:
-  ///   - comments: The file's comments.
-  ///   - canComment: The viewer may leave comments.
-  ///   - add: Leaves a comment.
-  ///   - reveal: Scrolls to a line.
-  ///   - attach: Attaches a span to the agent.
-  ///   - ask: Quotes a span into the composer.
+  /// Creates a review context.
   public init(
     comments: [FileCommentLine], canComment: Bool,
     add: @escaping (String, FileTextSpan) async throws(WorkspaceFailure) -> Void,

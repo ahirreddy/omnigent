@@ -52,10 +52,6 @@ public final class DesktopRouter {
   private(set) var drainTask: Task<Void, Never>?
 
   /// Creates a router.
-  /// - Parameters:
-  ///   - registry: The open windows.
-  ///   - acknowledger: Completes the CLI handshake for `desktop_ack` links.
-  ///   - reportIssue: Receives rejected links, declined consent and invalid URLs.
   public init(
     registry: ServerWindowRegistry,
     acknowledger: any DeepLinkAcknowledging = LoopbackDeepLinkAcknowledger(),
@@ -80,14 +76,12 @@ public final class DesktopRouter {
 
   /// Gives the router a way to open and focus windows, and runs queued requests. Called by
   /// `View.serverWindow(_:desktop:...)` with the scene's `openWindow(value:)`.
-  /// - Parameter openWindow: Opens a window for a value, or brings an equal one to the front.
   public func attachWindowOpener(_ openWindow: @escaping (ServerWindowID) -> Void) {
     sceneWindowOpener = openWindow
     drain()
   }
 
   /// Handles URLs from `application(_:open:)`. Unsupported URLs are reported and dropped.
-  /// - Parameter urls: The opened URLs.
   public func open(_ urls: [URL]) {
     for url in urls {
       do {
@@ -100,9 +94,6 @@ public final class DesktopRouter {
   }
 
   /// Opens a route on a server the app already trusts, such as a notification's server.
-  /// - Parameters:
-  ///   - route: The destination.
-  ///   - serverURL: The full server URL including any workspace mount.
   public func open(_ route: DeepLinkRoute, onServer serverURL: URL) {
     do {
       queue.append(.trusted(route, serverURL: serverURL, origin: try ServerOrigin(url: serverURL)))
@@ -115,9 +106,6 @@ public final class DesktopRouter {
   /// Shows a route in a window already on its server without bringing that window forward or
   /// activating the app, as the floating New Agent panel opens the session it starts behind
   /// itself. With no window on the server, it opens one as ``open(_:onServer:)`` does.
-  /// - Parameters:
-  ///   - route: The destination.
-  ///   - serverURL: The full server URL including any workspace mount.
   public func openBehind(_ route: DeepLinkRoute, onServer serverURL: URL) {
     let origin: ServerOrigin
     do {
@@ -139,9 +127,6 @@ public final class DesktopRouter {
 
   /// Opens a route in a new window on a server the app already trusts, even while another
   /// window shows that server: the user asked for a window, not for the route.
-  /// - Parameters:
-  ///   - route: The destination.
-  ///   - serverURL: The full server URL including any workspace mount.
   public func openInNewWindow(_ route: DeepLinkRoute, onServer serverURL: URL) {
     queue.append(.newWindow(route, serverURL: serverURL))
     drain()
@@ -149,8 +134,6 @@ public final class DesktopRouter {
 
   /// Shows Settings in the front server window, bringing it forward; with no window open, opens
   /// one that shows Settings.
-  /// - Parameter toggling: Goes back to the window's content when it already shows Settings, as
-  ///   Command-comma does.
   public func showSettings(toggling: Bool = false) {
     guard let front = registry.settingsPages.front else {
       registry.settingsPages.showInNextWindow()
@@ -163,7 +146,6 @@ public final class DesktopRouter {
 
   /// Shows Settings in the server window `instance`, bringing it forward; with no such window,
   /// as ``showSettings(toggling:)``.
-  /// - Parameter instance: The window's instance.
   public func showSettings(in instance: UUID) {
     guard let page = registry.settingsPages.page(of: instance), let entry = registry.entry(instance)
     else {
@@ -263,12 +245,6 @@ public final class DesktopRouter {
   }
 
   /// Carries out `strategy`, reporting a target that isn't there rather than dropping the link.
-  /// - Parameters:
-  ///   - strategy: How to open the route.
-  ///   - route: The destination.
-  ///   - origin: The server the link names.
-  ///   - originURL: The server's URL, used after the user consents to it.
-  ///   - known: The URL of each server the user connected to before.
   func follow(
     _ strategy: DeepLinkStrategy<UUID>, route: DeepLinkRoute, origin: ServerOrigin,
     originURL: URL?, known: [ServerOrigin: URL]
@@ -318,8 +294,6 @@ public final class DesktopRouter {
 /// because a window on a server can show notifications and badges.
 public enum DeepLinkConsentAlert {
   /// Shows an app-modal alert.
-  /// - Parameter origin: The server the link names.
-  /// - Returns: Whether the user chose Open.
   public static func confirm(_ origin: ServerOrigin) -> Bool {
     NSApplication.shared.activate()
     let alert = NSAlert()
@@ -347,9 +321,6 @@ nonisolated public enum DeepLinkAcknowledgmentError: Error, Sendable {
 /// Claims a CLI navigation so `omnigent start --open-in-desktop` does not also open a browser.
 public protocol DeepLinkAcknowledging: Sendable {
   /// Posts the acknowledgment.
-  /// - Parameter acknowledgment: The handshake from the link.
-  /// - Returns: `true` only for HTTP 204, meaning the CLI handed the navigation to the desktop.
-  /// - Throws: `DeepLinkAcknowledgmentError` when no response arrived.
   func acknowledge(_ acknowledgment: DeepLinkAcknowledgment)
     async throws(DeepLinkAcknowledgmentError) -> Bool
 }
@@ -360,15 +331,11 @@ nonisolated public struct LoopbackDeepLinkAcknowledger: DeepLinkAcknowledging {
   private let timeout: TimeInterval
 
   /// Creates an acknowledger.
-  /// - Parameter timeout: Request timeout; the CLI waits five seconds in total.
   public init(timeout: TimeInterval = 2) {
     self.timeout = timeout
   }
 
   /// Posts the acknowledgment to the CLI's loopback listener.
-  /// - Parameter acknowledgment: The handshake from the link.
-  /// - Returns: `true` only for HTTP 204.
-  /// - Throws: `DeepLinkAcknowledgmentError` when no HTTP response arrived.
   public func acknowledge(_ acknowledgment: DeepLinkAcknowledgment)
     async throws(DeepLinkAcknowledgmentError) -> Bool
   {

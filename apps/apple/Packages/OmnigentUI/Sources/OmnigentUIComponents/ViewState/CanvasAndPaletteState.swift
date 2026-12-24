@@ -1,4 +1,5 @@
 public import Foundation
+public import OmnigentCoreFFI
 
 /// One board of the Canvas: Main or a project.
 nonisolated public struct CanvasBoard: Hashable, Sendable, Identifiable {
@@ -29,11 +30,6 @@ nonisolated public struct CanvasPullRequest: Hashable, Sendable {
   public var accessibilityLabel: String
 
   /// Creates a link.
-  /// - Parameters:
-  ///   - text: What the card shows.
-  ///   - url: The page.
-  ///   - tooltip: Its title and state.
-  ///   - accessibilityLabel: What VoiceOver says.
   public init(text: String, url: URL, tooltip: String, accessibilityLabel: String) {
     self.text = text
     self.url = url
@@ -43,11 +39,6 @@ nonisolated public struct CanvasPullRequest: Hashable, Sendable {
 
   /// The web's card tooltip: the title, then the stored state and, once past fresh, its age
   /// ("Ship it (merged, as of 2h ago)").
-  /// - Parameters:
-  ///   - title: The PR's title, or its number when it has none.
-  ///   - pullRequest: Its stored state and when it was fetched.
-  ///   - now: The time to measure the age from.
-  /// - Returns: The tooltip.
   public static func tooltip(title: String, _ pullRequest: SessionRowPullRequest, now: Date)
     -> String
   {
@@ -85,6 +76,17 @@ nonisolated public struct CanvasCard: Hashable, Sendable, Identifiable {
       case .unread: "New messages"
       case .failed: "Failed"
       case .idle: "Idle"
+      }
+    }
+
+    /// The card state for a sidebar attention state.
+    public init(_ attention: SessionAttentionState) {
+      switch attention {
+      case .needsYou: self = .needsYou
+      case .failed: self = .failed
+      case .working: self = .running
+      case .unread: self = .unread
+      case .idle: self = .idle
       }
     }
   }
@@ -303,10 +305,6 @@ nonisolated public struct PaletteSearchResults: Hashable, Sendable {
   public var hasMore = false
 
   /// Creates results.
-  /// - Parameters:
-  ///   - titles: Title matches.
-  ///   - messages: Message content matches.
-  ///   - failure: Why the search failed.
   public init(titles: [PaletteEntry] = [], messages: [PaletteEntry] = [], failure: String? = nil) {
     self.titles = titles
     self.messages = messages
@@ -374,10 +372,6 @@ public struct PaletteActions {
   public var recent: (@MainActor (_ limit: Int) async -> PaletteSearchResults?)?
 
   /// Creates navigation actions.
-  /// - Parameters:
-  ///   - perform: Executes a destination.
-  ///   - search: Server-side session search.
-  ///   - recent: Server-side recent sessions.
   public init(
     perform: @escaping @MainActor (PaletteTarget) -> Void,
     search: (@MainActor (_ query: String, _ limit: Int) async -> PaletteSearchResults)? = nil,
@@ -403,12 +397,6 @@ nonisolated public struct SidebarExtensionEntry: Hashable, Sendable, Identifiabl
   public var destination: SidebarDestination
 
   /// Creates an entry.
-  /// - Parameters:
-  ///   - id: The entry's id.
-  ///   - label: The row's label.
-  ///   - icon: The web's icon name (`dashboard`, `panels-top-left`, `puzzle`, `search`).
-  ///   - extensionID: The extension.
-  ///   - route: The page's route.
   public init(id: String, label: String, icon: String?, extensionID: String, route: String) {
     self.id = id
     self.label = label
@@ -417,8 +405,6 @@ nonisolated public struct SidebarExtensionEntry: Hashable, Sendable, Identifiabl
   }
 
   /// The SF Symbol for one of the web's extension icon names; any other is the puzzle piece.
-  /// - Parameter icon: The icon name.
-  /// - Returns: The symbol.
   public static func systemImage(forIcon icon: String?) -> String {
     switch icon {
     case "dashboard": "rectangle.3.group"
@@ -456,11 +442,6 @@ nonisolated public struct ExtensionPageState: Hashable, Sendable {
   public var mountID: String
 
   /// Creates a state.
-  /// - Parameters:
-  ///   - title: The page's title.
-  ///   - phase: Where it stands.
-  ///   - hostPage: The native page that frames the bundle.
-  ///   - mountID: The mount.
   public init(title: String, phase: Phase, hostPage: String? = nil, mountID: String = "") {
     self.title = title
     self.phase = phase
@@ -480,9 +461,6 @@ public struct ExtensionPageActions {
   public var themeChanged: @MainActor (Bool) -> Void
 
   /// Creates actions.
-  /// - Parameters:
-  ///   - retry: Loads the page again.
-  ///   - themeChanged: Reports the appearance.
   public init(
     retry: @escaping @MainActor () -> Void, themeChanged: @escaping @MainActor (Bool) -> Void
   ) {

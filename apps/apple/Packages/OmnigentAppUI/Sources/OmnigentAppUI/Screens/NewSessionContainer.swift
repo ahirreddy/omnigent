@@ -237,7 +237,6 @@ extension NewSessionContainer {
       browse: { path in
         let hostID = form.selection.hostId
         return await creation.directory(hostID: hostID, path: path)
-          .map(NewSessionAdapter.listing)
           .mapError { FolderBrowseError(message: $0.message) }
       },
       selectWorktree: { choice in
@@ -356,7 +355,6 @@ public struct UseThisMachineAction: Sendable {
   private let run: @MainActor @Sendable (URL) async -> String?
 
   /// Creates the action.
-  /// - Parameter run: Starts hosting for the server URL; returns a status line.
   public init(_ run: @escaping @MainActor @Sendable (URL) async -> String?) {
     self.run = run
   }
@@ -627,11 +625,6 @@ final class NewSessionLifecycle: NSObject {
     private let claimsEscape: @MainActor (Bool) -> Void
 
     /// Creates the panel's content.
-    /// - Parameters:
-    ///   - connection: The server the session starts on.
-    ///   - claimsEscape: Told whether the composer answers Escape itself (its completion list
-    ///     is open), so the panel leaves Escape to it.
-    ///   - opened: Receives the started session's id.
     public init(
       connection: ConnectionStore, claimsEscape: @escaping @MainActor (Bool) -> Void = { _ in },
       opened: @escaping @MainActor (String) -> Void

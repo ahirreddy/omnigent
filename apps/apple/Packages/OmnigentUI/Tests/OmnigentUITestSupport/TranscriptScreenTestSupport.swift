@@ -30,78 +30,11 @@
 
 #if os(macOS)
   import AppKit
-  import Observation
   import OmnigentPlatform
   import OmnigentViewTesting
 #endif
 
 #if os(macOS)
-  /// What a screen's view modes, panel and composer would be in the app.
-  @MainActor
-  @Observable
-  final class ConversationTestModel {
-    var state: ConversationViewState
-    var composer = ComposerViewState()
-    @ObservationIgnored @NativeValue var mode: SessionViewMode
-    @ObservationIgnored @NativeValue var showsInspector: Bool
-    @ObservationIgnored @NativeValue var draft: String
-    /// The screen is a tab kept built while another shows.
-    var isHiddenTab = false
-    /// The window's titlebar holds the tabs.
-    var tabsInTitlebar = false
-    /// The chat's tab in the strip carries the Chat / Terminal switch, as on a Mac.
-    var tabCarriesViewSwitch = false
-    /// The commands the menus would run.
-    @ObservationIgnored var commands: SessionCommandActions?
-    /// The trailing toolbar widths the screen reports to the tab strip.
-    @ObservationIgnored var trailingItems: Int?
-
-    init(_ state: ConversationViewState) {
-      _mode = .local(SessionViewMode.chat)
-      _showsInspector = .local(false)
-      _draft = .local("")
-      self.state = state
-    }
-  }
-
-  /// Keeps the native screen mounted while the host changes session state or tab focus.
-  struct ConversationTestHost {
-    let model: ConversationTestModel
-    var actions = ConversationActions()
-    var composerActions = ComposerActions(send: {})
-    var extras = ConversationExtras()
-
-    func makeView(in context: NativeViewContext) -> NSView {
-      let host = Screen(frame: .zero)
-      host.observation.start {
-        var values = context
-        values.isTabContentHidden = model.isHiddenTab
-        values.tabsInTitlebar = model.tabsInTitlebar
-        values.tabCarriesViewSwitch = model.tabCarriesViewSwitch
-        values.workspaceCommands = { [weak model = model] in model?.commands = $0?.sessionCommands }
-        values.titlebarTrailingItems = { [weak model = model] in model?.trailingItems = $0 }
-        let screen = ConversationScreen(
-          state: model.state, composer: model.composer, draft: ComposerDraft(model.$draft),
-          showsInspector: model.$showsInspector, mode: model.$mode, actions: actions,
-          composerActions: composerActions, extras: extras
-        ) { _ in NSTextField(labelWithString: "the terminal surface") }
-        return (screen, values)
-      } deliver: { [weak host] screen, values in
-        guard let host else { return }
-        if let view = host.content {
-          screen.update(view, in: values)
-        } else {
-          host.content = screen.makeView(in: values)
-        }
-      }
-      return host
-    }
-
-    private final class Screen: NativeSlot {
-      let observation = NativeObservation()
-    }
-  }
-
   /// Anchors actions and sheets to the same window as the transcript under test.
   @MainActor
   func transcriptScreen(
@@ -195,25 +128,6 @@
     guard let event else { throw OffscreenWindowError.notFound("key up event") }
     NSApp.sendEvent(event)
     try await letTasksRun(screen)
-  }
-
-  /// Where named pieces of a view landed, from the top left of the screen.
-  @MainActor
-  final class FrameLog {
-    fileprivate var items: [String: () -> CGRect?] = [:]
-
-    var frames: [String: CGRect] { items.compactMapValues { $0() } }
-  }
-
-  extension NSView {
-    /// Reads the current frame without replacing the control or changing its layout.
-    func recordingFrame(_ name: String, in log: FrameLog) -> Self {
-      log.items[name] = { [weak self] in
-        guard let self, let root = unsafe window?.contentView else { return nil }
-        return convert(bounds, to: root)
-      }
-      return self
-    }
   }
 
   extension OffscreenWindow {
@@ -342,57 +256,6 @@
 #endif
 
 #if os(macOS)
-  /// The width of the pane a transcript sits in, which a test changes as a resize does.
-  @MainActor
-  @Observable
-  final class PaneWidth {
-    var value: CGFloat {
-      didSet { resize?(value) }
-    }
-    @ObservationIgnored fileprivate var resize: ((CGFloat) -> Void)?
-
-    init(_ value: CGFloat) {
-      self.value = value
-    }
-  }
-
-  /// The transcript in a pane whose width changes under it.
-  @MainActor
-  struct ResizedTranscriptHost {
-    let conversation: LiveConversation
-    let width: PaneWidth
-    var actions = ConversationActions()
-    var duringResize: @MainActor () -> Void = {}
-
-    func makeView(in context: NativeViewContext = .init()) -> NSView {
-      let pane = VariableWidthTranscript(frame: .zero)
-      pane.addSubview(
-        LiveTranscriptHost(conversation: conversation, actions: actions).makeView(in: context))
-      pane.duringResize = duringResize
-      // A native split view can lay out multiple widths before the run loop commits a frame.
-      pane.targetWidth = width.value
-      width.resize = { [weak pane] changedWidth in
-        pane?.targetWidth = changedWidth
-        pane?.requestLayout()
-      }
-      return pane
-    }
-  }
-
-  private final class VariableWidthTranscript: NativeLayoutView {
-    var targetWidth: CGFloat = 0
-    var duringResize: @MainActor () -> Void = {}
-
-    override func arrange(in rect: CGRect) {
-      guard let transcript = subviews.first else { return }
-      let resized = transcript.frame.width != targetWidth && !transcript.frame.isEmpty
-      transcript.place(
-        in: CGRect(
-          x: rect.minX, y: rect.minY, width: targetWidth, height: max(0, rect.height - 68)))
-      if resized { duringResize() }
-    }
-  }
-
   /// What the transcript's scroll view held when a frame was committed.
   struct CommittedFrame: Equatable {
     /// A selectable text in view and its frame in the scrolled content.

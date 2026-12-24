@@ -14,10 +14,6 @@ public final class ComposerDraftArchive {
   }
 
   /// The archive of the app named `bundleIdentifier`, in the folder `applicationSupport` finds.
-  /// - Parameters:
-  ///   - bundleIdentifier: The app's identifier, when it has one.
-  ///   - applicationSupport: Locates Application Support.
-  /// - Returns: The archive, or `nil` after logging why when the folder can't be located.
   static func locating(
     bundleIdentifier: String?, applicationSupport: () throws -> URL
   ) -> ComposerDraftArchive? {
@@ -46,9 +42,6 @@ public final class ComposerDraftArchive {
   private var reportFailure: (@MainActor (String) -> Void)?
 
   /// An archive stored at `fileURL`, read now.
-  /// - Parameters:
-  ///   - fileURL: The JSON file.
-  ///   - saveDelay: How long changes collect before the file is written.
   public convenience init(fileURL: URL, saveDelay: Duration = .milliseconds(500)) {
     self.init(fileURL: fileURL, saveDelay: saveDelay) { drafts, url in
       Self.writeFile(drafts, to: url)
@@ -70,27 +63,16 @@ public final class ComposerDraftArchive {
   }
 
   /// The saved draft of `sessionID` on `account`.
-  /// - Parameters:
-  ///   - account: The account scope (server plus user).
-  ///   - sessionID: The session.
-  /// - Returns: The draft, or `nil`.
   public func draft(account: String, session sessionID: String) -> SavedDraft? {
     drafts[account]?[sessionID]
   }
 
   /// The sessions on `account` with a saved draft.
-  /// - Parameter account: The account scope.
-  /// - Returns: Their ids.
   public func sessions(account: String) -> Set<String> {
     Set(drafts[account].map { Array($0.keys) } ?? [])
   }
 
   /// Keeps `draft` as `sessionID`'s draft; an empty draft forgets it.
-  /// - Parameters:
-  ///   - draft: The composer draft.
-  ///   - account: The account scope.
-  ///   - sessionID: The session.
-  ///   - report: Shows a failure to write the file.
   public func record(
     _ draft: SavedDraft, account: String, session sessionID: String,
     report: (@MainActor (String) -> Void)? = nil
@@ -209,8 +191,6 @@ nonisolated public struct SavedDraft: Codable, Equatable, Sendable {
 
   /// This draft followed by `later` as a new paragraph, keeping both drafts' quotes and paths:
   /// how a message that was not sent rejoins text typed since, as on the web.
-  /// - Parameter later: The draft to put after this one.
-  /// - Returns: The joined draft.
   public func appending(_ later: Self) -> Self {
     let paths = mentions + later.mentions.filter { !mentions.contains($0) }
     guard let head = later.quotes.first else {

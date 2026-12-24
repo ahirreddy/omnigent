@@ -24,6 +24,7 @@ struct Block {
 /// For example, `"**Inputs:** the pull request\n\n- Fix the tests\n- Push"` reads
 /// `"Inputs: the pull request · Fix the tests · Push"`.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn markdown_preview_text(markdown: &str) -> String {
     let source: String = markdown.chars().take(PREVIEW_SOURCE_MAX_CHARS).collect();
     // Lines end at `\r\n`, `\r` or `\n`.

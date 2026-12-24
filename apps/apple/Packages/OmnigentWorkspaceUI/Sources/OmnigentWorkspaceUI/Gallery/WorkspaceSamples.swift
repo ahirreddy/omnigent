@@ -279,7 +279,6 @@ public enum WorkspaceSamples {
   ]
 
   /// A search model that has already searched for "fixture needle".
-  /// - Returns: The model.
   public static func searchedModel() -> ContentSearchModel {
     let model = ContentSearchModel(source: SampleWorkspaceDataSource())
     model.query.query = "fixture needle"
@@ -429,9 +428,6 @@ public final class SampleWorkspaceDataSource: WorkspaceDataSource {
   private var nextCommentID = 0
 
   /// A sample source.
-  /// - Parameters:
-  ///   - pageSize: Entries per directory page.
-  ///   - failures: Paths whose reads fail.
   public init(pageSize: Int = 1_000, failures: [String: WorkspaceFailure] = [:]) {
     self.pageSize = max(pageSize, 1)
     self.failures = failures
@@ -594,9 +590,6 @@ public struct SampleComment: Hashable, Sendable {
   public var path: String
 
   /// A comment.
-  /// - Parameters:
-  ///   - comment: The comment.
-  ///   - path: Its file.
   public init(comment: FileCommentLine, path: String) {
     self.comment = comment
     self.path = path

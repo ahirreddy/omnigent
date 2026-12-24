@@ -61,15 +61,7 @@ public final class BrowserEnvironment {
   @ObservationIgnored private let models = NSHashTable<BrowserTabModel>.weakObjects()
   @ObservationIgnored private var terminationObserver: (any NSObjectProtocol)?
 
-  /// Creates an environment.
-  /// - Parameters:
-  ///   - directory: Where profiles, history, bookmarks and zoom are saved; nil for memory only.
-  ///   - provider: The engines.
-  ///   - preferences: The engine choice.
-  ///   - presenter: The prompt presenter; a new one by default, sharing the app's downloads list
-  ///     and permission store.
-  ///   - defaults: Where settings live.
-  ///   - extensions: The Chrome extensions, when an engine runs them.
+  /// Creates an environment (`directory: nil` keeps profiles, history, bookmarks and zoom in memory).
   public init(
     directory: URL?, provider: any BrowserEngineProvider, preferences: BrowserPreferences,
     presenter: BrowserPromptPresenter = BrowserPromptPresenter(),

@@ -19,12 +19,7 @@ public struct AutomationEditorSheet {
   let save: @MainActor () -> Void
   let cancel: @MainActor () -> Void
 
-  /// Creates the sheet.
-  /// - Parameters:
-  ///   - draft: The fields.
-  ///   - context: What the editor offers, server support and the save state.
-  ///   - save: Save the fields.
-  ///   - cancel: Close without saving.
+  /// Creates the sheet for editing or creating an automation.
   public init(
     draft: NativeValue<AutomationDraftState>, context: AutomationEditorContext,
     save: @escaping @MainActor () -> Void, cancel: @escaping @MainActor () -> Void
@@ -654,12 +649,11 @@ final class AutomationEditorForm: NativeSlot {
           "Advanced settings (optional)", symbol: shown ? "chevron.down" : "chevron.forward",
           in: context
         ) { expanded.value.toggle() }
+        button.configureAccessibility(value: shown ? "Expanded" : "Collapsed")
         #if os(macOS)
           button.alignment = .natural
-          button.setAccessibilityValue(shown ? "Expanded" : "Collapsed")
         #else
           button.contentHorizontalAlignment = .leading
-          button.accessibilityValue = shown ? "Expanded" : "Collapsed"
         #endif
         return button.named("automation-advanced")
       })

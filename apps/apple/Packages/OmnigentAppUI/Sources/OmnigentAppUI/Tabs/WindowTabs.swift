@@ -26,11 +26,6 @@ public struct TabWindowContext {
   public var reportCommands: (@MainActor (TabCommandActions?) -> Void)?
 
   /// Creates a context.
-  /// - Parameters:
-  ///   - window: The window id.
-  ///   - persistence: Tab saving.
-  ///   - browser: The browser host.
-  ///   - reportCommands: Receives command changes and clears them when the content leaves.
   public init(
     window: UUID = UUID(), persistence: TabPersistence? = nil,
     browser: (any BrowserTabHosting)? = nil,
@@ -244,8 +239,6 @@ extension WindowTabs {
 
   /// The new-tab page's actions. Each replaces the page's tab `id` (or opens one when `nil`)
   /// in the shown session.
-  /// - Parameter id: The new-tab page's tab.
-  /// - Returns: The actions.
   func newTabActions(replacing id: String?) -> NewTabPageActions {
     var actions = NewTabPageActions()
     guard let current = groups.currentSessionID else { return actions }
@@ -305,10 +298,6 @@ extension WindowTabs {
   }
 
   /// Opens a browser tab at `url` (the server's web app by default) in a session's tabs.
-  /// - Parameters:
-  ///   - url: The page.
-  ///   - sessionID: The session whose strip holds the page.
-  ///   - nestedSessionID: The nested conversation opening the browser, when there is one.
   func openBrowser(url: URL? = nil, in sessionID: String, nestedSessionID: String? = nil) {
     guard let browser else { return }
     let page = browser.makePage(url: url ?? session.connectedURL)
@@ -702,11 +691,6 @@ struct WindowPanelRoute {
 extension WindowTabs {
   /// The routes for `sessionID`'s conversation. Its tabs open in `ownerID`'s group: its own, or
   /// for a side chat or sub-agent shown in a tab, the session whose strip that tab is in.
-  /// - Parameters:
-  ///   - sessionID: The conversation's session.
-  ///   - ownerID: The session whose tabs it shows in; its own when `nil`.
-  ///   - childrenApart: Opens a sub-agent in a window of its own instead of a tab.
-  /// - Returns: The routes.
   func routes(
     for sessionID: String, in ownerID: String? = nil,
     childrenApart: (@MainActor (String) -> Void)? = nil
@@ -752,10 +736,6 @@ extension WindowTabs {
 
 extension WindowTabs {
   /// The right panel the window shows for `sessionID`.
-  /// - Parameters:
-  ///   - sessionID: The session whose tabs the window shows.
-  ///   - isSessionChat: The asking conversation is that session's own chat.
-  /// - Returns: The route.
   func windowPanel(of sessionID: String, isSessionChat: Bool) -> WindowPanelRoute {
     let chrome = groups.chrome(sessionID)
     let session = session

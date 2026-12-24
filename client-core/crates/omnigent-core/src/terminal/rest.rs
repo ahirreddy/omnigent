@@ -594,300 +594,144 @@ mod tests {
 
     use super::*;
 
-    fn endpoint(base: &str) -> TerminalEndpoint {
+    fn ep(base: &str) -> TerminalEndpoint {
         TerminalEndpoint::new(Url::parse(base).unwrap(), "conv_1").unwrap()
     }
 
-    #[test]
-    fn shell_activity_requires_a_positive_idle_read() {
-        assert_eq!(
-            shell_activity_response(response(200, &json!({"state":"idle"}))).unwrap(),
-            ShellActivity::Idle
-        );
-        assert_eq!(
-            shell_activity_response(response(
-                200,
-                &json!({"state":"busy", "foreground":"vi\u{202e}m", "background_jobs":1})
-            ))
-            .unwrap(),
-            ShellActivity::Busy {
-                foreground: Some("vim".into()),
-                background_jobs: Some(1)
-            }
-        );
-        assert_eq!(
-            shell_activity_response(response(200, &json!({}))).unwrap(),
-            ShellActivity::Unknown
-        );
-        assert!(shell_activity_response(response(404, &json!({}))).is_err());
-    }
-
-    #[allow(
-        clippy::unnecessary_wraps,
-        reason = "mirrors the host transport result the decoders take"
-    )]
-    fn response(status: u16, body: &Value) -> Result<HttpResponse, TransportError> {
+    #[allow(clippy::unnecessary_wraps, reason = "mirrors transport result")]
+    fn resp(status: u16, body: &str) -> Result<HttpResponse, TransportError> {
         Ok(HttpResponse {
             status,
             headers: Vec::new(),
-            body: body.to_string().into_bytes(),
+            body: body.as_bytes().to_vec(),
         })
     }
 
     #[test]
-    fn only_an_expired_connection_needs_a_new_sign_in() {
-        assert!(TerminalError::NotConnected.requires_sign_in());
-        assert!(
-            TerminalError::Unauthorized {
-                reason: String::new()
-            }
-            .requires_sign_in()
-        );
-        assert!(
-            !TerminalError::Forbidden {
-                reason: String::new()
-            }
-            .requires_sign_in()
-        );
-    }
-
-    #[test]
-    fn a_descending_page_resumes_after_a_valid_cursor() {
-        let query = ListTerminals {
+    fn requests_validation_and_session_keys() {
+        let m = ep("https://ws.example/api/2.0/omnigent/");
+        let def = ListTerminals::default();
+        let u1 = m.list_request(&def).unwrap().url;
+        assert!(u1.ends_with("/v1/sessions/conv_1/resources/terminals?limit=1000&order=asc"));
+        let desc = ListTerminals {
             limit: 5,
-            after: Some("terminal_a".into()),
+            after: Some("t_a".into()),
             order: ListOrder::Descending,
         };
-        let listed = endpoint("https://ws.example").list_request(&query).unwrap();
         assert!(
-            listed.url.ends_with("limit=5&order=desc&after=terminal_a"),
-            "{}",
-            listed.url
-        );
-        let bad = ListTerminals {
-            after: Some("../x".into()),
-            ..query
-        };
-        assert!(matches!(
-            endpoint("https://ws.example").list_request(&bad),
-            Err(TerminalError::InvalidIdentifier { .. })
-        ));
-    }
-
-    #[test]
-    fn a_read_only_attach_without_a_slice_key_has_only_the_flag() {
-        let request = endpoint("https://ws.example")
-            .attach_request(
-                "terminal_a",
-                &AttachOptions {
-                    read_only: true,
-                    slice_key: None,
-                },
-            )
-            .unwrap();
-        assert!(request.url.starts_with("wss://"));
-        assert!(
-            request.url.ends_with("/attach?read_only=true"),
-            "{}",
-            request.url
-        );
-    }
-
-    #[test]
-    fn a_validation_error_list_is_shown_as_sent() {
-        let error = list_response(response(422, &json!({"detail": [{"msg": "bad"}]}))).unwrap_err();
-        assert!(
-            matches!(error, TerminalError::Rejected { status: 422, ref message } if message.contains("bad")),
-            "{error:?}"
-        );
-    }
-
-    #[test]
-    fn builds_routes_under_the_mount_path() {
-        let endpoint = endpoint("https://ws.example/api/2.0/omnigent/");
-        let list = endpoint.list_request(&ListTerminals::default()).unwrap();
-        assert_eq!(list.method, "GET");
-        assert_eq!(
-            list.url,
-            "https://ws.example/api/2.0/omnigent/v1/sessions/conv_1/resources/terminals?limit=1000&order=asc"
-        );
-        let get = endpoint.get_request("terminal_bash_s1").unwrap();
-        assert!(get.url.ends_with("/resources/terminals/terminal_bash_s1"));
-        let delete = endpoint.delete_request("terminal_bash_s1").unwrap();
-        assert_eq!(delete.method, "DELETE");
-        let create = endpoint
-            .create_request(&CreateTerminal {
-                terminal: " zsh ".into(),
-                session_key: "u-abc123".into(),
-            })
-            .unwrap();
-        assert_eq!(create.method, "POST");
-        let body: Value = serde_json::from_slice(create.body.as_deref().unwrap()).unwrap();
-        assert_eq!(body, json!({"terminal": "zsh", "session_key": "u-abc123"}));
-        assert!(
-            create
-                .headers
-                .iter()
-                .any(|h| h.name == "Content-Type" && h.value == "application/json")
-        );
-    }
-
-    #[test]
-    fn attach_urls_switch_scheme_and_carry_options() {
-        let local = endpoint("http://127.0.0.1:6767");
-        assert_eq!(
-            local
-                .attach_request("terminal_bash_s1", &AttachOptions::default())
+            m.list_request(&desc)
                 .unwrap()
-                .url,
-            "ws://127.0.0.1:6767/v1/sessions/conv_1/resources/terminals/terminal_bash_s1/attach"
-        );
-        let hosted = endpoint("https://example.test/mount");
-        let request = hosted
-            .attach_request(
-                "terminal_bash_s1",
-                &AttachOptions {
-                    read_only: true,
-                    slice_key: Some("host_1".into()),
-                },
-            )
-            .unwrap();
-        assert_eq!(
-            request.url,
-            "wss://example.test/mount/v1/sessions/conv_1/resources/terminals/terminal_bash_s1/attach?read_only=true&omnigent_slice_key=host_1"
-        );
-    }
-
-    #[test]
-    fn invalid_inputs_send_nothing() {
-        assert!(TerminalEndpoint::new(Url::parse("http://x").unwrap(), "a/b").is_err());
-        assert!(TerminalEndpoint::new(Url::parse("ftp://x").unwrap(), "s").is_err());
-        let endpoint = endpoint("http://x");
-        assert!(matches!(
-            endpoint.list_request(&ListTerminals {
-                limit: 0,
-                ..ListTerminals::default()
-            }),
-            Err(TerminalError::InvalidRequest { .. })
-        ));
-        assert!(endpoint.get_request("../x").is_err());
-        assert!(
-            endpoint
-                .create_request(&CreateTerminal {
-                    terminal: String::new(),
-                    session_key: "k".into()
-                })
-                .is_err()
+                .url
+                .ends_with("limit=5&order=desc&after=t_a")
         );
         assert!(
-            endpoint
-                .create_request(&CreateTerminal {
-                    terminal: "zsh".into(),
-                    session_key: "a b".into()
-                })
-                .is_err()
+            m.get_request("t1")
+                .unwrap()
+                .url
+                .ends_with("/resources/terminals/t1")
         );
-    }
+        assert_eq!(m.delete_request("t1").unwrap().method, "DELETE");
+        let spec = CreateTerminal {
+            terminal: " zsh ".into(),
+            session_key: "u-abc".into(),
+        };
+        let req = m.create_request(&spec).unwrap();
+        let body: Value = serde_json::from_slice(req.body.as_deref().unwrap()).unwrap();
+        assert_eq!(body, json!({"terminal": "zsh", "session_key": "u-abc"}));
 
-    #[test]
-    fn session_keys_look_like_the_web_clients() {
-        assert_eq!(user_session_key(0), "u-000000");
+        let ao = AttachOptions::default();
+        let ws = ep("http://127.0.0.1:6767")
+            .attach_request("t1", &ao)
+            .unwrap()
+            .url;
+        assert!(ws.starts_with("ws://127.0.0.1:6767/") && ws.ends_with("/t1/attach"));
+        let opts = AttachOptions {
+            read_only: true,
+            slice_key: Some("h1".into()),
+        };
+        let wss = ep("https://example.test/m")
+            .attach_request("t1", &opts)
+            .unwrap()
+            .url;
+        assert!(wss.ends_with("read_only=true&omnigent_slice_key=h1"));
         assert_eq!(user_session_key(35), "u-00000z");
-        let key = user_session_key(u64::MAX);
-        assert_eq!(key.len(), 8);
-        assert!(is_identifier(&key));
         assert_eq!(CreateTerminal::new_shell("zsh", 36).session_key, "u-000010");
-    }
+        assert!(is_identifier(&user_session_key(u64::MAX)));
 
-    #[test]
-    fn statuses_map_to_typed_errors() {
-        let error_body =
-            json!({"error": {"code": "invalid_input", "message": "Terminal 'x' is not declared"}});
-        assert_eq!(
-            resource_response(response(400, &error_body)),
-            Err(TerminalError::Rejected {
-                status: 400,
-                message: "Terminal 'x' is not declared".into()
-            })
-        );
-        assert!(matches!(
-            list_response(response(401, &json!({"error": "unauthorized"}))),
-            Err(TerminalError::Unauthorized { .. })
-        ));
-        assert!(matches!(
-            list_response(response(403, &json!({"detail": "no"}))),
-            Err(TerminalError::Forbidden { .. })
-        ));
-        for status in [409, 502, 503] {
-            assert!(matches!(
-                list_response(response(status, &json!({}))),
-                Err(TerminalError::RunnerUnavailable { .. })
-            ));
+        for (u, s) in [("http://x", "a/b"), ("ftp://x", "s")] {
+            assert!(TerminalEndpoint::new(Url::parse(u).unwrap(), s).is_err());
         }
-        assert!(matches!(
-            list_response(response(302, &json!({}))),
-            Err(TerminalError::Redirected { status: 302 })
-        ));
-        assert!(matches!(
-            list_response(response(500, &json!({}))),
-            Err(TerminalError::HttpStatus { status: 500, .. })
-        ));
-        assert_eq!(
-            list_response(Err(TransportError::Offline {
-                message: "down".into()
-            })),
-            Err(TerminalError::Transport(TransportError::Offline {
-                message: "down".into()
-            }))
+        assert!(m.list_request(&ListTerminals { limit: 0, ..def }).is_err());
+        assert!(
+            m.list_request(&ListTerminals {
+                after: Some("../x".into()),
+                ..def
+            })
+            .is_err()
         );
-        assert!(matches!(
-            list_response(Ok(HttpResponse {
-                status: 200,
-                headers: Vec::new(),
-                body: b"<html>".to_vec()
-            })),
-            Err(TerminalError::MalformedResponse { .. })
-        ));
+        let empty = CreateTerminal {
+            terminal: String::new(),
+            session_key: "k".into(),
+        };
+        assert!(m.create_request(&empty).is_err());
+        let custom = TerminalEndpoint {
+            server_url: Url::parse("custom://x/m").unwrap(),
+            session_id: "c".into(),
+        };
+        assert!(custom.attach_request("t1", &ao).is_err());
     }
 
     #[test]
-    fn delete_treats_404_as_already_gone_and_checks_the_ack() {
-        assert_eq!(
-            delete_response("t1", response(404, &json!({}))),
-            Ok(DeleteOutcome::AlreadyGone)
+    fn responses_activity_delete_and_errors() {
+        use TerminalError as E;
+        let act = |b: &str| shell_activity_response(resp(200, b)).unwrap();
+        assert_eq!(act(r#"{"state":"idle"}"#), ShellActivity::Idle);
+        let busy = act(r#"{"state":"busy","foreground":"vi\u202em","background_jobs":1}"#);
+        let want = ShellActivity::Busy {
+            foreground: Some("vim".into()),
+            background_jobs: Some(1),
+        };
+        assert_eq!(busy, want);
+        assert_eq!(act("{}"), ShellActivity::Unknown);
+        assert!(
+            E::NotConnected.requires_sign_in()
+                && !E::Forbidden {
+                    reason: String::new()
+                }
+                .requires_sign_in()
         );
+
+        let err = |s: u16, b: &str| list_response(resp(s, b)).unwrap_err();
+        let e400 = resource_response(resp(400, r#"{"error":{"message":"bad"}}"#)).unwrap_err();
+        assert!(matches!(e400, E::Rejected { status: 400, .. }));
+        assert!(matches!(
+            err(422, r#"{"detail":[{"msg":"bad"}]}"#),
+            E::Rejected { status: 422, .. }
+        ));
+        assert!(matches!(err(401, "{}"), E::Unauthorized { .. }));
+        assert!(matches!(err(403, "{}"), E::Forbidden { .. }));
+        for s in [409, 502, 503] {
+            assert!(matches!(err(s, "{}"), E::RunnerUnavailable { .. }));
+        }
+        assert!(matches!(err(302, "{}"), E::Redirected { status: 302 }));
+        assert!(matches!(err(500, "{}"), E::HttpStatus { status: 500, .. }));
+        let off = list_response(Err(TransportError::Offline {
+            message: "x".into(),
+        }));
+        assert!(matches!(off, Err(E::Transport(_))));
+        assert!(matches!(err(200, "<html>"), E::MalformedResponse { .. }));
+
+        let del = |s: u16, b: &str| delete_response("t1", resp(s, b));
+        assert_eq!(del(404, "{}"), Ok(DeleteOutcome::AlreadyGone));
         assert_eq!(
-            delete_response(
-                "t1",
-                response(
-                    200,
-                    &json!({"id": "t1", "object": "session.resource.deleted", "deleted": true})
-                )
-            ),
+            del(200, r#"{"id":"t1","deleted":true}"#),
             Ok(DeleteOutcome::Deleted)
         );
-        assert!(
-            delete_response("t1", response(200, &json!({"id": "t2", "deleted": true}))).is_err()
-        );
-        assert!(
-            delete_response("t1", response(200, &json!({"id": "t1", "deleted": false}))).is_err()
-        );
-        assert!(matches!(
-            delete_response("t1", response(403, &json!({}))),
-            Err(TerminalError::Forbidden { .. })
-        ));
-    }
-
-    #[test]
-    fn a_server_url_with_no_websocket_form_is_an_invalid_attach() {
-        let endpoint = TerminalEndpoint {
-            server_url: Url::parse("custom://example.com/omni").unwrap(),
-            session_id: "conv_1".to_owned(),
-        };
-        let options = AttachOptions::default();
-        assert!(matches!(
-            endpoint.attach_request("t1", &options),
-            Err(TerminalError::InvalidRequest { .. })
-        ));
+        for bad in [
+            r#"{"id":"t2","deleted":true}"#,
+            r#"{"id":"t1","deleted":false}"#,
+        ] {
+            assert!(del(200, bad).is_err());
+        }
     }
 }

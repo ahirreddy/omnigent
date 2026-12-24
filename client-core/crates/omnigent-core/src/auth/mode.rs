@@ -158,7 +158,8 @@ fn malformed(detail: &impl ToString) -> HostedAuthError {
 }
 
 /// How a native client signs in to a server.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum AuthenticationMode {
     /// An explicit single-user server on a loopback `http://` root: no credentials.
     ///

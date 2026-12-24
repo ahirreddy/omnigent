@@ -285,27 +285,26 @@ private final class AnswerSuggestions: NativeLayoutView {
     list.onActivate = { [weak self] id, _ in
       if let session = self?.rowsByID[id] { self?.pick?(session) }
     }
-    #if os(macOS)
-      list.makeRow = { _ in
-        let label = NSTextField(labelWithString: "")
-        label.lineBreakMode = .byTruncatingTail
-        return label
-      }
-      list.configureRow = { [weak self] view, id, _ in
-        guard let label = view as? NSTextField, let session = self?.rowsByID[id] else { return }
-        label.stringValue = session.title
-      }
-    #else
-      list.makeUIKitCell = { _, key in UITableViewCell(style: .default, reuseIdentifier: key) }
-      list.configureUIKitCell = { [weak self] cell, id, _ in
-        guard let session = self?.rowsByID[id] else { return }
-        var config = cell.defaultContentConfiguration()
-        config.text = session.title
-        config.textProperties.numberOfLines = 1
-        config.image = UIImage(systemName: "bubble.left")
-        cell.contentConfiguration = config
-      }
-    #endif
+    list.makeRow = { _ in
+      #if os(macOS)
+        return NativeLabel("", lines: 1)
+      #else
+        let row = NativeStack(
+          .horizontal, spacing: Theme.Spacing.small,
+          insets: .init(horizontal: Theme.Spacing.medium, vertical: 0), alignment: .center)
+        row.append(NativeIcon(symbol: "bubble.left", pointSize: 15, tintColor: .secondaryLabel))
+        row.append(NativeLabel("", lines: 1), share: 1)
+        return row
+      #endif
+    }
+    list.configureRow = { [weak self] view, id, _ in
+      guard let session = self?.rowsByID[id] else { return }
+      #if os(macOS)
+        (view as? NativeLabel)?.value = session.title
+      #else
+        (view.subviews.last as? NativeLabel)?.value = session.title
+      #endif
+    }
     addSubview(list)
   }
 

@@ -118,6 +118,17 @@ public nonisolated struct NativeListRowState: Equatable, Sendable {
   }
 }
 
+/// Keyboard event intercepted by ``NativeListView/onKeyDown``.
+public nonisolated enum NativeListKey: Sendable, Equatable {
+  case up
+  case down
+  case left
+  case right
+  case activate
+  case escape
+  case character(String)
+}
+
 /// Action entry for list context menus and swipe actions.
 public struct NativeListAction {
   /// User-facing action title.
@@ -182,6 +193,7 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
   #else
     /// Underlying UIKit table view escape hatch.
     public let tableView: UITableView
+    let listTable: NativeListUITableView
     let bridge = TouchTableBridge()
     var rowToIndexPath: [RowID: IndexPath] = [:]
     var doubleTapRecognizer: UITapGestureRecognizer?
@@ -277,6 +289,8 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
   public var activatesOnSpace = false
   /// Fired when a row is activated via pointer or keyboard.
   public var onActivate: ((RowID, NativeListActivation) -> Void)?
+  /// Optional keyboard interceptor; return `true` to consume the key event.
+  public var onKeyDown: ((NativeListKey) -> Bool)?
 
   #if os(macOS)
     private var allowsFirstResponder = true
@@ -290,7 +304,9 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
     }
   #else
     /// Controls whether the list accepts keyboard focus where supported.
-    public var acceptsFirstResponder = true
+    public var acceptsFirstResponder = true {
+      didSet { listTable.canAcceptFirstResponder = acceptsFirstResponder }
+    }
   #endif
 
   /// Allows embedded controls (buttons, text fields) inside rows to take focus on macOS.
@@ -427,12 +443,13 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
       }
     #else
       let uiStyle: UITableView.Style = style == .plain ? .plain : .insetGrouped
-      let table = UITableView(frame: .zero, style: uiStyle)
+      let table = NativeListUITableView(frame: .zero, style: uiStyle)
       table.isScrollEnabled = scrolls
       table.backgroundColor = .clear
       table.tableFooterView = UIView(frame: .zero)
       table.sectionHeaderTopPadding = 0
       table.selfSizingInvalidation = .enabledIncludingConstraints
+      listTable = table
       tableView = table
     #endif
 
@@ -450,6 +467,7 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
       addSubview(scrollView ?? tableView)
     #else
       bridge.owner = self
+      listTable.owner = self
       tableView.dataSource = bridge
       tableView.delegate = bridge
       addSubview(tableView)
@@ -652,6 +670,16 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
     reveal(target, position: .nearest)
     if changed { onSelectionChanged?(next) }
     return target
+  }
+
+  /// Requests keyboard focus for the list.
+  public func requestFocus() {
+    guard acceptsFirstResponder, isEnabled else { return }
+    #if os(macOS)
+      unsafe window?.makeFirstResponder(tableView)
+    #else
+      _ = tableView.becomeFirstResponder()
+    #endif
   }
 
   /// Scrolls immediately to the top of the list.

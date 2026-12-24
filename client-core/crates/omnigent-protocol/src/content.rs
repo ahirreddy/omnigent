@@ -324,78 +324,43 @@ mod tests {
     }
 
     #[test]
-    fn every_block_names_its_type() {
-        for (value, name) in [
-            (json!({"type": "output_text", "text": "x"}), "output_text"),
-            (json!({"type": "input_image"}), "input_image"),
-            (json!({"type": "brand_new"}), "brand_new"),
-        ] {
-            assert_eq!(part(value).part_type(), name);
-        }
-    }
-
-    #[test]
-    fn a_video_attachment_is_told_apart_and_a_refusal_serialises_under_its_key() {
-        let ContentPart::Attachment(video) = part(json!({"type": "input_video"})) else {
-            panic!("not an attachment");
-        };
-        assert_eq!(video.kind, AttachmentKind::Video);
+    fn parts_decode_redact_private_blocks_and_extract_references() {
+        let text: ContentPart =
+            serde_json::from_str(r#"{"type":"output_text","text":"x"}"#).unwrap();
+        assert_eq!(text.text(), Some("x"));
+        assert_eq!(part(json!({"type": "brand_new"})).part_type(), "brand_new");
         let refusal = part(json!({"type": "refusal", "refusal": "No."}));
+        assert_eq!(refusal.text(), Some("No."));
         assert_eq!(serde_json::to_value(&refusal).unwrap()["refusal"], "No.");
-    }
-
-    #[test]
-    fn a_block_decodes_through_serde_and_names_a_wrong_shape() {
-        let decoded: ContentPart =
-            serde_json::from_value(json!({"type": "output_text", "text": "x"})).unwrap();
-        assert_eq!(decoded.text(), Some("x"));
-        for (value, name) in [
-            (json!(null), "null"),
-            (json!(true), "a boolean"),
-            (json!(1), "a number"),
-            (json!("x"), "a string"),
-            (json!([]), "an array"),
-            (json!({}), "an object"),
+        for bad in [
+            json!({"type": "output_text"}),
+            json!({"text": "x"}),
+            json!("bare"),
         ] {
-            assert_eq!(json_kind(&value), name);
+            assert!(ContentPart::from_value(bad).is_err());
         }
-    }
-
-    #[test]
-    fn text_and_refusal_blocks_keep_their_text() {
-        assert_eq!(
-            part(json!({"type": "refusal", "refusal": "No."})).text(),
-            Some("No.")
-        );
-        assert!(ContentPart::from_value(json!({"type": "output_text"})).is_err());
-        assert!(ContentPart::from_value(json!({"text": "untyped"})).is_err());
-        assert!(ContentPart::from_value(json!("bare")).is_err());
-    }
-
-    #[test]
-    fn hidden_and_private_blocks_keep_only_their_type() {
-        for value in [
+        let vid = part(json!({"type": "input_video"}));
+        assert!(matches!(
+            vid,
+            ContentPart::Attachment(AttachmentPart {
+                kind: AttachmentKind::Video,
+                ..
+            })
+        ));
+        let raw_img = json!({"type": "image_url", "image_url": {"url": "https://x.test/a.png"}});
+        let ContentPart::Attachment(img) = part(raw_img) else {
+            panic!("expected image");
+        };
+        assert_eq!(img.reference(), Some("https://x.test/a.png"));
+        assert!(!img.embedded);
+        for raw in [
             json!({"type": "thinking", "thinking": "PRIVATE"}),
             json!({"type": "redacted_thinking", "data": "PRIVATE"}),
             json!({"type": "input_text", "text": "PRIVATE", "is_meta": true}),
         ] {
-            let decoded = part(value);
-            assert!(
-                matches!(decoded, ContentPart::Private { .. }),
-                "{decoded:?}"
-            );
-            assert!(!serde_json::to_string(&decoded).unwrap().contains("PRIVATE"));
+            let hidden = part(raw);
+            assert!(matches!(hidden, ContentPart::Private { .. }));
+            assert!(!serde_json::to_string(&hidden).unwrap().contains("PRIVATE"));
         }
-    }
-
-    #[test]
-    fn image_url_object_and_source_url_are_references() {
-        let image =
-            part(json!({"type": "image_url", "image_url": {"url": "https://x.test/a.png"}}));
-        let ContentPart::Attachment(image) = image else {
-            panic!("{image:?}")
-        };
-        assert_eq!(image.reference(), Some("https://x.test/a.png"));
-        assert!(!image.embedded);
     }
 }

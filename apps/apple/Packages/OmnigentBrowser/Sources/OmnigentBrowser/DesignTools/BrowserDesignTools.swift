@@ -285,7 +285,6 @@ public final class BrowserDesignTools {
   }
 
   /// Adds a text mark at `point` (the page's CSS pixels); blank words add nothing.
-  /// - Returns: Whether a mark was added.
   @discardableResult
   public func addText(_ text: String, at point: CGPoint) -> Bool {
     let words = text.trimmingCharacters(in: .whitespacesAndNewlines)

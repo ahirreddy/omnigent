@@ -93,10 +93,86 @@ func coreError(_ error: any Error) -> CoreError {
   return .InvalidState(message: String(describing: error))
 }
 
+/// Runs an async core call, mapping any thrown error to ``CoreError``.
+func mapCoreError<Value>(_ operation: () async throws -> Value) async throws(CoreError) -> Value {
+  do {
+    return try await operation()
+  } catch {
+    throw coreError(error)
+  }
+}
+
+/// Runs an async core call and returns its typed ``Result``.
+func coreResult<Value>(_ operation: () async throws -> Value) async -> Result<Value, CoreError> {
+  do {
+    return .success(try await operation())
+  } catch {
+    return .failure(coreError(error))
+  }
+}
+
+/// Options controlling how ``loadSlot(on:_:options:_:)`` and ``loadEntry(on:_:for:options:_:)``
+/// handle existing state before fetching.
+struct LoadOptions: OptionSet {
+  let rawValue: Int
+  /// Keeps a previously loaded value visible instead of showing `.loading` on reload.
+  static let keepExisting = Self(rawValue: 1 << 0)
+  /// Returns without fetching when already `.loaded`.
+  static let skipIfLoaded = Self(rawValue: 1 << 1)
+  /// Returns without fetching when already `.loading`.
+  static let skipIfLoading = Self(rawValue: 1 << 2)
+  /// Skips both `.loading` and `.loaded` states (load once, retrying failures).
+  static let once: Self = [.skipIfLoaded, .skipIfLoading]
+}
+
+extension CreationLoad {
+  var isLoaded: Bool {
+    if case .loaded = self { return true }
+    return false
+  }
+
+  static func fetch(_ operation: () async throws -> Value) async -> Self {
+    do {
+      return .loaded(try await operation())
+    } catch {
+      return .failed(coreError(error))
+    }
+  }
+}
+
+func loadSlot<Root: AnyObject, Value>(
+  on store: Root,
+  _ keyPath: ReferenceWritableKeyPath<Root, CreationLoad<Value>>,
+  options: LoadOptions = [],
+  _ operation: () async throws -> Value
+) async {
+  let current = store[keyPath: keyPath]
+  if options.contains(.skipIfLoaded), current.isLoaded { return }
+  if options.contains(.skipIfLoading), current.isLoading { return }
+  if !options.contains(.keepExisting) || !current.isLoaded { store[keyPath: keyPath] = .loading }
+  let result = await CreationLoad.fetch(operation)
+  store[keyPath: keyPath] = result
+}
+
+func loadEntry<Root: AnyObject, Key: Hashable, Value>(
+  on store: Root,
+  _ keyPath: ReferenceWritableKeyPath<Root, [Key: CreationLoad<Value>]>,
+  for key: Key,
+  options: LoadOptions = [],
+  _ operation: () async throws -> Value
+) async {
+  let current = store[keyPath: keyPath][key]
+  if options.contains(.skipIfLoaded), current?.isLoaded == true { return }
+  if options.contains(.skipIfLoading), current?.isLoading == true { return }
+  if !options.contains(.keepExisting) || current?.isLoaded != true {
+    store[keyPath: keyPath][key] = .loading
+  }
+  let result = await CreationLoad.fetch(operation)
+  store[keyPath: keyPath][key] = result
+}
+
 extension ConnectionStore {
   /// A user-facing description of a failure.
-  /// - Parameter error: The error thrown by the core.
-  /// - Returns: Text suitable for display.
   public static func describe(_ error: any Error) -> String {
     coreError(error).message
   }

@@ -252,8 +252,6 @@ public final class BrowserSettings {
   }
 
   /// The ``agentDevTools`` setting, for start-up code that runs before the settings exist.
-  /// - Parameter defaults: Where settings live.
-  /// - Returns: Whether agents may drive the browser.
   public static func agentDevToolsEnabled(_ defaults: UserDefaults) -> Bool {
     defaults.object(forKey: agentDevToolsKey) as? Bool ?? true
   }

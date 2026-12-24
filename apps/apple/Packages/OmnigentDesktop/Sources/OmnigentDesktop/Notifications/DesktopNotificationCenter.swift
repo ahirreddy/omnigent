@@ -24,9 +24,6 @@ nonisolated public struct NotificationActivation: Hashable, Sendable {
   public var route: DeepLinkRoute
 
   /// Creates an activation.
-  /// - Parameters:
-  ///   - serverURL: The full server URL.
-  ///   - route: The destination.
   public init(serverURL: URL, route: DeepLinkRoute) {
     self.serverURL = serverURL
     self.route = route
@@ -98,7 +95,6 @@ public final class DesktopNotificationCenter: NSObject {
     DesktopNotificationCenter.currentSystemCenter
 
   /// Creates the wrapper. Call `installAsDelegate()` from `applicationWillFinishLaunching`.
-  /// - Parameter reportIssue: Receives sound and payload problems that do not fail a post.
   public init(reportIssue: @escaping DesktopIssueReporter = StandardErrorIssueReporter.report) {
     self.reportIssue = reportIssue
     contextProvider = {
@@ -136,14 +132,11 @@ public final class DesktopNotificationCenter: NSObject {
 
   /// Becomes the center's delegate so banners show while frontmost and taps are routed.
   /// Install before launch finishes so a tap that launched the app is delivered.
-  /// - Throws: `DesktopNotificationError.unavailable` outside an app bundle.
   public func installAsDelegate() throws(DesktopNotificationError) {
     try center().delegate = self
   }
 
   /// Registers the categories whose action buttons notifications may use.
-  /// - Parameter categories: The categories.
-  /// - Throws: `DesktopNotificationError.unavailable` outside an app bundle.
   public func setCategories(_ categories: Set<UNNotificationCategory>)
     throws(DesktopNotificationError)
   {
@@ -151,8 +144,6 @@ public final class DesktopNotificationCenter: NSObject {
   }
 
   /// Asks for alert, sound and badge permission. The badge is needed for the Dock count.
-  /// - Returns: Whether notifications are allowed.
-  /// - Throws: `DesktopNotificationError` when the request fails.
   @discardableResult
   public func requestAuthorization() async throws(DesktopNotificationError) -> Bool {
     let center = try center()
@@ -167,7 +158,6 @@ public final class DesktopNotificationCenter: NSObject {
   }
 
   /// Re-reads the permission, for example when the Settings window appears.
-  /// - Throws: `DesktopNotificationError.unavailable` outside an app bundle.
   public func refreshAuthorization() async throws(DesktopNotificationError) {
     let settings = try await center().notificationSettings()
     authorization =
@@ -181,9 +171,6 @@ public final class DesktopNotificationCenter: NSObject {
   }
 
   /// Applies the policy and posts the notification if it passes.
-  /// - Parameter event: The event.
-  /// - Returns: The policy decision.
-  /// - Throws: `DesktopNotificationError` when the center is unavailable or rejects the request.
   @discardableResult
   public func post(_ event: DesktopNotificationEvent) async throws(DesktopNotificationError)
     -> NotificationDecision
@@ -221,10 +208,6 @@ public final class DesktopNotificationCenter: NSObject {
   }
 
   /// Removes delivered notifications for a conversation, for example once the user opens it.
-  /// - Parameters:
-  ///   - sessionID: The conversation.
-  ///   - origin: Its server.
-  /// - Throws: `DesktopNotificationError.unavailable` outside an app bundle.
   public func removeDelivered(sessionID: String, origin: ServerOrigin)
     throws(DesktopNotificationError)
   {
@@ -365,14 +348,6 @@ nonisolated public struct DesktopNotificationEvent: Hashable, Sendable {
   public var actions: NotificationActions?
 
   /// Creates an event.
-  /// - Parameters:
-  ///   - kind: What happened.
-  ///   - origin: The reporting server's origin.
-  ///   - serverURL: The full server URL.
-  ///   - sessionID: The conversation, if any.
-  ///   - title: Title text.
-  ///   - body: Body text.
-  ///   - actions: Action buttons for one request.
   public init(
     kind: Kind, origin: ServerOrigin, serverURL: URL, sessionID: String?, title: String,
     body: String, actions: NotificationActions? = nil
@@ -398,10 +373,6 @@ nonisolated public struct NotificationActions: Hashable, Sendable {
   public var context: [String: String]
 
   /// Creates the actions.
-  /// - Parameters:
-  ///   - categoryIdentifier: The registered category.
-  ///   - identifier: The request identifier.
-  ///   - context: Routing identifiers handed back with the action.
   public init(categoryIdentifier: String, identifier: String, context: [String: String]) {
     self.categoryIdentifier = categoryIdentifier
     self.identifier = identifier
@@ -417,9 +388,6 @@ nonisolated public struct ViewedSession: Hashable, Sendable {
   public var sessionID: String
 
   /// Creates a viewed session.
-  /// - Parameters:
-  ///   - origin: The server.
-  ///   - sessionID: The conversation.
   public init(origin: ServerOrigin, sessionID: String) {
     self.origin = origin
     self.sessionID = sessionID
@@ -436,10 +404,6 @@ nonisolated public struct NotificationContext: Hashable, Sendable {
   public var activeServerCount: Int
 
   /// Creates a context.
-  /// - Parameters:
-  ///   - appIsActive: Whether the app is frontmost.
-  ///   - viewing: The key window's conversation.
-  ///   - activeServerCount: Distinct servers with a window.
   public init(appIsActive: Bool, viewing: ViewedSession?, activeServerCount: Int) {
     self.appIsActive = appIsActive
     self.viewing = viewing
@@ -459,11 +423,6 @@ nonisolated public struct NotificationPreferences: Hashable, Sendable {
   public var soundEnabled: Bool
 
   /// Creates preferences. Every kind is on and sound is off by default.
-  /// - Parameters:
-  ///   - turnEnded: Turn-end notifications.
-  ///   - elicitations: Input-request notifications.
-  ///   - runnerOffline: Runner-offline notifications.
-  ///   - soundEnabled: Sound.
   public init(
     turnEnded: Bool = true, elicitations: Bool = true, runnerOffline: Bool = true,
     soundEnabled: Bool = false
@@ -512,11 +471,6 @@ nonisolated public enum NotificationDecision: Hashable, Sendable {
 /// Decides whether and how to notify.
 nonisolated public enum NotificationPolicy {
   /// Decides for one event.
-  /// - Parameters:
-  ///   - event: The event.
-  ///   - context: Frontmost window state.
-  ///   - preferences: The user's choices.
-  /// - Returns: The decision.
   public static func decide(
     _ event: DesktopNotificationEvent, context: NotificationContext,
     preferences: NotificationPreferences
@@ -550,8 +504,6 @@ nonisolated public enum NotificationPolicy {
 
   /// One identifier per conversation (or runner), so repeats replace rather than stack; an
   /// actionable request has its own.
-  /// - Parameter event: The event.
-  /// - Returns: The request identifier.
   public static func identifier(for event: DesktopNotificationEvent) -> String {
     if let actions = event.actions { return actions.identifier }
     return switch event.kind {
@@ -562,10 +514,6 @@ nonisolated public enum NotificationPolicy {
   }
 
   /// The identifier shared by every notification for one conversation.
-  /// - Parameters:
-  ///   - origin: The server.
-  ///   - sessionID: The conversation.
-  /// - Returns: The request identifier.
   public static func identifier(origin: ServerOrigin, sessionID: String) -> String {
     "\(origin.serialized)/c/\(sessionID)"
   }
@@ -579,16 +527,11 @@ nonisolated public struct SoundThrottle: Sendable {
   private var lastPlayed: [String: Date] = [:]
 
   /// Creates a throttle.
-  /// - Parameter interval: Quiet period; Electron uses three seconds.
   public init(interval: TimeInterval = 3) {
     self.interval = interval
   }
 
   /// Records a play and returns `true` unless `key` played within the interval.
-  /// - Parameters:
-  ///   - key: The notification identifier.
-  ///   - now: The current time.
-  /// - Returns: Whether to play.
   public mutating func shouldPlay(key: String, now: Date) -> Bool {
     if let last = lastPlayed[key], now.timeIntervalSince(last) < interval { return false }
     lastPlayed = lastPlayed.filter { now.timeIntervalSince($0.value) < interval }
@@ -603,7 +546,6 @@ public enum DockAttention {
   ///
   /// macOS only draws the badge while the app's notification setting allows badges, so request
   /// `.badge` authorization through `DesktopNotificationCenter`.
-  /// - Parameter count: The unread total.
   public static func setBadge(_ count: Int) {
     NSApplication.shared.dockTile.badgeLabel = count > 0 ? String(count) : nil
   }
@@ -621,8 +563,6 @@ public enum SystemSounds {
   public static let defaultName = "Glass"
 
   /// Installed sound names without extension, sorted.
-  /// - Returns: For example `["Basso", "Blow", ..., "Tink"]`.
-  /// - Throws: The file system error when the directory cannot be listed.
   public static func names() throws -> [String] {
     let directory = URL(filePath: "/System/Library/Sounds", directoryHint: .isDirectory)
     return try FileManager.default.contentsOfDirectory(
@@ -634,8 +574,6 @@ public enum SystemSounds {
   }
 
   /// Plays a system sound by name.
-  /// - Parameter name: A name from `names()`.
-  /// - Throws: `DesktopNotificationError.soundUnavailable` when it cannot be loaded or played.
   public static func play(_ name: String) throws(DesktopNotificationError) {
     guard let sound = NSSound(named: NSSound.Name(name)), sound.play() else {
       throw .soundUnavailable(name)

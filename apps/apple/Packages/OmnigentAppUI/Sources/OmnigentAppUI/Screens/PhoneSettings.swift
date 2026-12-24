@@ -132,7 +132,6 @@ final class PhoneSettingsRouter {
   }
 
   /// Shows the screen at `destination`, replacing whatever page was pushed.
-  /// - Parameter destination: The page or server pane.
   func open(_ destination: SettingsDestination) {
     let route = PhoneSettingsRoute(destination, sceneServer: sceneServer())
     show(route.page, server: route.serverURL)
@@ -141,9 +140,6 @@ final class PhoneSettingsRouter {
   }
 
   /// Shows the screen on `server`'s panes at `page` (the root list when `nil`).
-  /// - Parameters:
-  ///   - page: The pushed page.
-  ///   - server: The server whose panes show.
   func show(_ page: PhoneSettingsRoute.Page?, server: String?) {
     navigator.show(.server(url: server, pane: nil))
     if isPresented {

@@ -41,7 +41,7 @@ private final class WorkflowDetailSurface: NativeLayoutView {
   private let page = WorkflowDetailPage(frame: .zero)
   private let chat = NativeSlot()
   #if os(macOS)
-    private let divider = contentDivider(vertical: true)
+    private let divider = NativeRule(.vertical)
     private let expansion = NativeObservation()
     private var expanded = false
   #else
@@ -259,7 +259,7 @@ private final class WorkflowPlan: NativeSlot {
     }
     bar.append(title, share: 1)
     if state.hasUnsavedPlan, let save = source.actions.savePlan {
-      if state.isSavingPlan { bar.append(inspectorSpinner()) }
+      if state.isSavingPlan { bar.append(NativeSpinner(size: .small)) }
       let button = ContentAction(
         "Save plan", symbol: "square.and.arrow.down", in: context, action: save)
       button.isEnabled = context.isEnabled && !state.isSavingPlan
@@ -314,7 +314,7 @@ extension WorkflowDetailView {
     if !compact {
       for option in options {
         if option.identifier == "workflow-detail-clone", state.isCloning {
-          strip.append(inspectorSpinner())
+          strip.append(NativeSpinner(size: .small))
         }
         let iconOnly =
           option.identifier != "workflow-detail-clone"
@@ -459,11 +459,7 @@ final class WorkflowDescriptionSection: NativeSlot {
         self?.expanded.toggle()
         self?.showSummary()
       }
-      #if os(macOS)
-        toggle.setAccessibilityValue(expanded ? "Expanded" : "Collapsed")
-      #else
-        toggle.accessibilityValue = expanded ? "Expanded" : "Collapsed"
-      #endif
+      toggle.configureAccessibility(value: expanded ? "Expanded" : "Collapsed")
       heading.append(toggle.named("workflow-detail-description-toggle"))
     } else {
       heading.append(context.formHeading("Description"))
@@ -521,13 +517,9 @@ final class WorkflowDescriptionSection: NativeSlot {
     let action = PressableContent(card, label: "\(title), \(text)", in: context) { [weak self] in
       self?.input?.actions.chooseProposedDescription?(proposed)
     }
-    #if os(macOS)
-      action.button.setAccessibilitySelected(chosen)
-    #else
-      if chosen { action.button.accessibilityTraits.insert(.selected) }
-    #endif
-    action.button.identify(
-      proposed ? "workflow-detail-use-proposed-description" : "workflow-detail-keep-description")
+    action.button.configureAccessibility(
+      id: proposed ? "workflow-detail-use-proposed-description" : "workflow-detail-keep-description",
+      selected: chosen)
     return action
   }
 
@@ -591,7 +583,7 @@ private final class WorkflowDescriptionEditor: NativeSlot {
     let save = ContentAction("Save", in: context) { [weak self] in self?.save() }.pageButton(
       primary: true)
     let cancel = ContentAction("Cancel", in: context) { [weak self] in self?.cancel() }.pageButton()
-    let spinner = inspectorSpinner()
+    let spinner = NativeSpinner(size: .small, spinning: false)
     #if os(macOS)
       save.keyEquivalent = "\r"
       save.keyEquivalentModifierMask = [.command]
@@ -602,6 +594,7 @@ private final class WorkflowDescriptionEditor: NativeSlot {
       cancel.isEnabled = enabled
       save.isEnabled = enabled && !self.trimmed.isEmpty
       spinner.isHidden = !self.saving.value
+      spinner.isSpinning = self.saving.value
       self.editor.setEditable(enabled)
       self.invalidateMeasurement()
     }

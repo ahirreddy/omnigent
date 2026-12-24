@@ -130,18 +130,6 @@
       return CGPoint(x: frame.midX, y: frame.midY)
     }
 
-    /// Whether the accessibility tree has an element with `identifier`.
-    func hasElement(_ identifier: String) throws -> Bool {
-      try withAccessibilityTree {
-        do {
-          _ = try accessibilityElement(identifier)
-          return true
-        } catch OffscreenWindowError.notFound {
-          return false
-        }
-      }
-    }
-
     /// The words the element with `identifier` gives assistive technology: its label, title
     /// and value, whichever it has.
     func words(of identifier: String) throws -> [String] {

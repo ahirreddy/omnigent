@@ -33,10 +33,7 @@
       CFRunLoopAddTimer(CFRunLoopGetMain(), timer, .defaultMode)
     }
 
-    /// Whether a call stack is under the loop Swift runs while an async `main` is suspended, with
-    /// no main queue job between. A task's stack ends at its own async frames, so it has no loop.
-    /// - Parameter callStack: The symbols of the call stack.
-    /// - Returns: Whether that loop is running directly. XCTest has no such loop, nor the problem.
+    /// Whether a call stack is directly on the Swift async-main runner loop without a main queue job.
     static func isDirectlyOnRunnerLoop(callStack: [String]) -> Bool {
       let inMainQueueJob = callStack.contains { $0.contains("SERVICING_THE_MAIN_DISPATCH_QUEUE") }
       let onRunnerLoop = callStack.contains { $0.contains("swift_task_asyncMainDrainQueue") }

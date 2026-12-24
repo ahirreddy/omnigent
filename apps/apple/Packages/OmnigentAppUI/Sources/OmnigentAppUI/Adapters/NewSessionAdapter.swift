@@ -42,12 +42,6 @@ enum NewSessionAdapter {
 
   /// The agent picker rows in the web's order (primary harnesses, other harnesses, built-in
   /// agents, the user's own) and each row's group.
-  /// - Parameters:
-  ///   - catalog: The creation catalog.
-  ///   - hostID: The selected host, for readiness.
-  ///   - selectedID: With Settings' "Hide unconfigured harnesses", the selected agent: harnesses
-  ///     not set up on the host are left out, except this one. `nil` badges them instead.
-  /// - Returns: The rows and their groups.
   static func agents(
     _ catalog: OmnigentCoreFFI.CreationCatalog, hostID: String,
     hidingUnconfigured selectedID: String? = nil
@@ -165,13 +159,6 @@ enum NewSessionAdapter {
   /// (the web's seed): once per folder, a fresh `worktree-xxxxxxxx` branch from the default base
   /// when the folder is a git repository and nothing else is chosen. Turning the setting off
   /// takes back a branch it chose, and lets a later turn-on choose again.
-  /// - Parameters:
-  ///   - choice: The current worktree choice.
-  ///   - folder: The chosen folder.
-  ///   - isRepository: The folder's worktrees were read and it is in a git repository.
-  ///   - defaults: Settings › Git.
-  ///   - previous: The branch this rule last chose, and for which folder.
-  /// - Returns: The choice, and what this rule has chosen.
   static func seededWorktree(
     _ choice: NewSessionWorktreeChoice, folder: String, isRepository: Bool,
     defaults: WorktreeDefaults, previous: WorktreeSeed?
@@ -201,11 +188,6 @@ enum NewSessionAdapter {
   /// Existing worktrees to offer: the repository's linked worktrees, main excluded.
   static func worktrees(_ worktrees: [HostWorktree]) -> [NewSessionWorktreeOption] {
     worktrees.filter { !$0.isMain }
-  }
-
-  /// A host directory listing for the folder browser.
-  static func listing(_ listing: HostDirectoryListing) -> FolderListing {
-    listing
   }
 
   /// The model rows for the picker.
@@ -505,12 +487,10 @@ struct SandboxChoices: Equatable {
     let github = catalog?.githubConnection == true ? sandboxes?.githubRepos : nil
     let list = github?.value
     let max = option(catalog)?.maxRepos ?? 1
-    var githubError: String?
-    if case .failed(let error) = github { githubError = error.message }
     return SandboxRepositoriesState(
       repos: repos, maxRepos: Int(max),
       githubRepos: list?.connected == true ? list?.repos.map(Self.githubOption) ?? [] : [],
-      githubTruncated: list?.truncated ?? false, githubError: githubError,
+      githubTruncated: list?.truncated ?? false, githubError: github?.errorMessage,
       branches: (sandboxes?.branches ?? [:]).compactMapValues(\.value),
       problem: sandboxReposProblem(repos: repos, max: max))
   }
@@ -522,8 +502,7 @@ struct SandboxChoices: Equatable {
     guard let provider = profileProvider(catalog) else { return nil }
     let load = sandboxes?.profiles[provider]
     if let page = load?.value, !page.managedProviders.contains(provider) { return nil }
-    var error: String?
-    if case .failed(let failure) = load { error = failure.message }
+    let error = load?.errorMessage
     let isStale = load?.value.map {
       profileCheck($0, provider: provider, sandboxes: sandboxes) == .changed
     }
@@ -580,15 +559,11 @@ struct SandboxChoices: Equatable {
       retry: { Task { await sandboxes.loadProfiles(provider) } })
   }
 
-  static func repo(_ choice: SandboxRepoChoice) -> SandboxRepo { choice }
-
   static func profile(_ option: SandboxProfileOption, provider: String) -> SandboxProfile {
     var profile = option
     profile.provider = provider
     return profile
   }
-
-  static func profileOption(_ profile: SandboxProfile) -> SandboxProfileOption { profile }
 
   static func githubOption(_ repo: GithubRepo) -> GithubRepoOption {
     GithubRepoOption(
@@ -643,10 +618,8 @@ public enum PickerVisibilityAdapter {
       return .failed("Sign in to a server first.")
     }
     if creation.catalog.value == nil { await creation.loadCatalog() }
-    switch creation.catalog {
-    case .loaded(let catalog): return .loaded(entries(catalog))
-    case .failed(let error): return .failed(error.message)
-    case .idle, .loading: return .failed("The server's agents are still loading.")
-    }
+    return creation.catalog.project(
+      loading: .failed("The server's agents are still loading."),
+      failed: { .failed($0.message) }, loaded: { .loaded(entries($0)) })
   }
 }

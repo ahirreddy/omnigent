@@ -3,22 +3,12 @@
 //! Also the text a message carries for the ones the composer attaches. The decoding and checks
 //! are `omnigent_core::comments`'.
 
-use omnigent_core::comments as core;
-pub use omnigent_core::comments::{LocalReviewComment, ReviewCommentAnchor};
+pub use omnigent_core::comments::{
+    LocalReviewComment, ReviewCommentAnchor, format_local_review_comments,
+};
 
 use crate::client::ClientCore;
 use crate::errors::CoreError;
-
-/// The text a message sends for `comments`, as the web's `formatLocalReviewComments`: an
-/// instruction unless the message has its own text, then each comment's snapshot in a fence.
-#[uniffi::export]
-#[must_use]
-pub fn format_local_review_comments(
-    comments: Vec<LocalReviewComment>,
-    include_instruction: bool,
-) -> String {
-    core::format_local_review_comments(&comments, include_instruction)
-}
 
 #[uniffi::export]
 impl ClientCore {

@@ -6,31 +6,8 @@ internal import OmnigentPlatform
   internal import UIKit
 #endif
 
-#if os(macOS)
-  typealias BrowserButtonBase = NSButton
-  typealias BrowserFieldBase = NSTextField
-  typealias BrowserLabel = NSTextField
-  typealias BrowserImageView = NSImageView
-  typealias BrowserSwitch = NSSwitch
-#else
-  typealias BrowserButtonBase = UIButton
-  typealias BrowserFieldBase = UITextField
-  typealias BrowserLabel = UILabel
-  typealias BrowserImageView = UIImageView
-  typealias BrowserSwitch = UISwitch
-#endif
-
-extension BrowserPlatformView {
-  func browserID(_ identifier: String) {
-    #if os(macOS)
-      setAccessibilityIdentifier(identifier)
-      (self as? NSControl)?.cell?.setAccessibilityIdentifier(identifier)
-    #else
-      accessibilityIdentifier = identifier
-    #endif
-  }
-
-  func pinToBrowserBounds(of parent: BrowserPlatformView) {
+extension NativeView {
+  func pinToBrowserBounds(of parent: NativeView) {
     frame = parent.bounds
     #if os(macOS)
       autoresizingMask = [.width, .height]
@@ -41,273 +18,117 @@ extension BrowserPlatformView {
   }
 }
 
-extension BrowserLabel {
-  static func browserLabel(_ text: String, secondary: Bool = false, lines: Int = 1) -> BrowserLabel
-  {
-    #if os(macOS)
-      let label = NSTextField(wrappingLabelWithString: text)
-      label.maximumNumberOfLines = lines
-      label.textColor = secondary ? .secondaryLabelColor : .labelColor
-    #else
-      let label = UILabel()
-      label.text = text
-      label.numberOfLines = lines
-      label.textColor = secondary ? .secondaryLabel : .label
-      label.adjustsFontForContentSizeCategory = true
-    #endif
-    label.font = .preferredFont(forTextStyle: .body)
-    if lines == 1 { label.lineBreakMode = .byTruncatingTail }
-    return label
-  }
-
-  var browserText: String {
-    get {
-      #if os(macOS)
-        stringValue
-      #else
-        text ?? ""
-      #endif
-    }
-    set {
-      #if os(macOS)
-        stringValue = newValue
-      #else
-        text = newValue
-      #endif
-    }
-  }
-
-}
-
-/// A target-action button whose command can change when its table row is reused.
-final class BrowserButton: BrowserButtonBase {
-  enum Style { case plain, normal, primary, destructive }
-  var pressed: (() -> Void)?
-
-  init(
-    _ title: String, icon: String? = nil, identifier: String? = nil,
-    style: Style = .normal, action: (() -> Void)? = nil
-  ) {
-    pressed = action
-    super.init(frame: .zero)
-    #if os(macOS)
-      bezelStyle = .rounded
-      isBordered = style != .plain
-      if style == .primary { bezelColor = .controlAccentColor }
-      if style == .destructive { contentTintColor = .systemRed }
-      target = self
-      self.action = #selector(invoke)
-    #else
-      switch style {
-      case .plain: configuration = .plain()
-      case .normal: configuration = .bordered()
-      case .primary: configuration = .filled()
-      case .destructive:
-        configuration = .bordered()
-        tintColor = .systemRed
-      }
-      addTarget(self, action: #selector(invoke), for: .primaryActionTriggered)
-    #endif
-    setLabel(title, icon: icon)
-    if let identifier { browserID(identifier) }
-  }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
-  func setLabel(_ title: String, icon: String? = nil) {
-    #if os(macOS)
-      self.title = icon == nil ? title : ""
-      image = icon.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: title) }
-      imagePosition = icon == nil ? .noImage : .imageOnly
-      toolTip = icon == nil ? nil : title
-      setAccessibilityLabel(title)
-    #else
-      configuration?.title = icon == nil ? title : nil
-      configuration?.image = icon.flatMap { UIImage(systemName: $0) }
-      if icon != nil { configuration?.contentInsets = .zero }
-      accessibilityLabel = title
-    #endif
-  }
-
-  @objc private func invoke() { pressed?() }
-}
-
-/// Editable controls preserve the native input context, selection and marked text.
-final class BrowserTextField: BrowserFieldBase {
-  var edit: ((String) -> Void)?
-  var submit: (() -> Void)?
-  var commandSubmit: (() -> Void)?
-  var focusChanged: ((Bool) -> Void)?
-  var moveSelection: ((Int) -> Void)?
-  var cancel: (() -> Void)?
-
-  init(_ placeholder: String, identifier: String? = nil) {
-    super.init(frame: .zero)
-    #if os(macOS)
-      placeholderString = placeholder
-      bezelStyle = .roundedBezel
-      setAccessibilityLabel(placeholder)
-      delegate = self
-    #else
-      self.placeholder = placeholder
-      accessibilityLabel = placeholder
-      font = .preferredFont(forTextStyle: .body)
-      adjustsFontForContentSizeCategory = true
-      borderStyle = .roundedRect
-      clearButtonMode = .whileEditing
-      returnKeyType = .done
-      delegate = self
-      addTarget(self, action: #selector(valueChanged), for: .editingChanged)
-    #endif
-    if let identifier { browserID(identifier) }
-  }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
-  #if os(macOS)
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-      if let commandSubmit, currentEditor() != nil, event.charactersIgnoringModifiers == "\r",
-        event.modifierFlags.intersection([.command, .option, .shift, .control]) == .command
-      {
-        commandSubmit()
-        return true
-      }
-      return super.performKeyEquivalent(with: event)
-    }
-
-    override func becomeFirstResponder() -> Bool {
-      let accepted = super.becomeFirstResponder()
-      if accepted { focusChanged?(true) }
-      return accepted
-    }
-
-    override func textDidEndEditing(_ notification: Notification) {
-      super.textDidEndEditing(notification)
-      focusChanged?(false)
-    }
-  #else
-    override var keyCommands: [UIKeyCommand] {
-      var inputs: [String] =
-        moveSelection == nil ? [] : [UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow]
-      if cancel != nil { inputs.append(UIKeyCommand.inputEscape) }
-      var commands = inputs.map {
-        let command = UIKeyCommand(input: $0, modifierFlags: [], action: #selector(moveResult(_:)))
-        command.wantsPriorityOverSystemBehavior = true
-        return command
-      }
-      if commandSubmit != nil {
-        commands.append(
-          UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(moveResult(_:))))
-      }
-      return commands + (super.keyCommands ?? [])
-    }
-
-    @objc private func moveResult(_ command: UIKeyCommand) {
-      if command.input == "\r" {
-        commandSubmit?()
-      } else if command.input == UIKeyCommand.inputEscape {
-        cancel?()
-      } else {
-        moveSelection?(command.input == UIKeyCommand.inputDownArrow ? 1 : -1)
-      }
-    }
-  #endif
-
-  var value: String {
-    get {
-      #if os(macOS)
-        stringValue
-      #else
-        text ?? ""
-      #endif
-    }
-    set {
-      guard newValue != value else { return }
-      #if os(macOS)
-        stringValue = newValue
-      #else
-        text = newValue
-      #endif
-    }
+extension NativeLabel {
+  static func browser(
+    _ text: String = "", secondary: Bool = false, lines: Int = 1,
+    style: NativeFont.TextStyle = .body
+  ) -> NativeLabel {
+    NativeLabel(text, font: .preferredFont(forTextStyle: style), secondary: secondary, lines: lines)
   }
 }
 
-#if os(macOS)
-  extension BrowserTextField: NSTextFieldDelegate {
-    func controlTextDidBeginEditing(_ notification: Notification) { focusChanged?(true) }
-
-    func controlTextDidChange(_ notification: Notification) { edit?(stringValue) }
-
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool
-    {
-      guard !textView.hasMarkedText() else { return false }
-      if selector == #selector(NSResponder.moveDown(_:)), let moveSelection {
-        moveSelection(1)
-        return true
-      }
-      if selector == #selector(NSResponder.moveUp(_:)), let moveSelection {
-        moveSelection(-1)
-        return true
-      }
-      if selector == #selector(NSResponder.insertNewline(_:)), let submit {
-        submit()
-        return true
-      }
-      if selector == #selector(NSResponder.cancelOperation(_:)), let cancel {
-        cancel()
-        return true
-      }
-      return false
-    }
+extension NativeStack {
+  static func centered(_ views: [NativeView], spacing: CGFloat = 8) -> NativeStack {
+    let stack = NativeStack(.vertical, spacing: spacing, alignment: .center)
+    stack.appendSpace()
+    for view in views { stack.append(view) }
+    stack.appendSpace()
+    return stack
   }
-#else
-  extension BrowserTextField: UITextFieldDelegate {
-    func textFieldDidBeginEditing(_ textField: UITextField) { focusChanged?(true) }
-    func textFieldDidEndEditing(_ textField: UITextField) { focusChanged?(false) }
-    @objc fileprivate func valueChanged() { edit?(value) }
-    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-      if let submit { submit() } else { resignFirstResponder() }
-      return false
-    }
-  }
-#endif
+}
 
-extension BrowserButton {
-  func browserHelp(_ text: String) {
+extension NativeButton {
+  static func plain(
+    _ title: String, symbol: String? = nil, id: String? = nil,
+    pressed: (@MainActor () -> Void)? = nil
+  ) -> NativeButton {
+    let button = NativeButton(
+      title, symbol: symbol, role: .standard, id: id, iconOnly: symbol != nil, pressed: pressed)
     #if os(macOS)
-      toolTip = text
-      setAccessibilityHelp(text)
+      button.isBordered = false
     #else
-      accessibilityHint = text
+      if symbol != nil { button.configuration?.contentInsets = .zero }
     #endif
+    return button
+  }
+
+  static func bordered(
+    _ title: String, symbol: String? = nil, role: NativeButtonRole = .standard, id: String? = nil,
+    pressed: (@MainActor () -> Void)? = nil
+  ) -> NativeButton {
+    let button = NativeButton(title, symbol: symbol, role: role, id: id, pressed: pressed)
+    #if os(iOS)
+      if role == .standard {
+        var config = UIButton.Configuration.bordered()
+        config.title = title
+        config.image = symbol.flatMap { UIImage(systemName: $0) }
+        config.imagePadding = 4
+        button.configuration = config
+      }
+    #endif
+    return button
+  }
+
+  func update(title: String, symbol: String? = nil) {
+    setTitle(title)
+    setSymbol(symbol)
+    setHelp(symbol != nil ? title : nil)
+  }
+
+  func setTint(_ color: NativeColor?) {
+    #if os(macOS)
+      contentTintColor = color
+    #else
+      configuration?.baseForegroundColor = color
+    #endif
+  }
+}
+
+extension NativeTextField {
+  func selectAllText() {
+    #if os(macOS)
+      textField.selectText(nil)
+    #else
+      textField.selectAll(nil)
+    #endif
+  }
+
+  func resignFocus() {
+    #if os(macOS)
+      if textField.currentEditor() != nil { window?.makeFirstResponder(nil) }
+    #else
+      textField.resignFirstResponder()
+    #endif
+  }
+}
+
+extension NativeMenuItem {
+  static func grouped(_ groups: [[NativeMenuItem]]) -> [NativeMenuItem] {
+    var result: [NativeMenuItem] = []
+    for group in groups where !group.isEmpty {
+      var entries = group
+      if !result.isEmpty { entries[0].separatorBefore = true }
+      result.append(contentsOf: entries)
+    }
+    return result
   }
 }
 
 /// Selectable details remain reachable even in a short split pane.
 final class BrowserMessagePanel: NativeLayoutView {
-  private let icon = BrowserImageView()
-  private let heading: BrowserLabel
-  private let actions: [BrowserButton]
-  #if os(macOS)
-    private let scroll = NSScrollView()
-    private let message = NSTextField(wrappingLabelWithString: "")
-  #else
-    private let scroll = UITextView()
-  #endif
+  private let content = NativeStack(.vertical, spacing: 14)
 
   static func unavailable(
     requested: BrowserEngineKind, error: BrowserError, controller: BrowserController
   ) -> BrowserMessagePanel {
-    var buttons: [BrowserButton] = []
+    var buttons: [NativeButton] = []
     if requested != .system {
       buttons.append(
-        BrowserButton("Use \(BrowserEngineKind.system.displayName)", style: .primary) {
+        .bordered("Use \(BrowserEngineKind.system.displayName)", role: .primary) {
           controller.switchEngine(to: .system)
         })
     }
-    buttons.append(BrowserButton("Retry") { controller.retry() })
+    buttons.append(.bordered("Retry") { controller.retry() })
     let panel = BrowserMessagePanel(
       title: "\(requested.displayName) is unavailable",
       message: error.localizedDescription, actions: buttons)
@@ -318,19 +139,16 @@ final class BrowserMessagePanel: NativeLayoutView {
   static func certificate(
     _ prompt: BrowserCertificatePrompt, allowsProceeding: Bool, resolve: @escaping (Bool) -> Void
   ) -> BrowserMessagePanel {
-    let back = BrowserButton("Go Back", identifier: "browser.certificate.back", style: .primary) {
-      resolve(false)
-    }
-    #if os(macOS)
-      back.keyEquivalent = "\r"
-    #endif
-    var actions = [back]
+    var actions = [
+      NativeButton.bordered("Go Back", role: .primary, id: "browser.certificate.back") {
+        resolve(false)
+      }
+    ]
     let host = prompt.url?.host(percentEncoded: false)
     if prompt.isOverridable && allowsProceeding {
       actions.append(
-        BrowserButton(
-          "Proceed to \(host ?? "the site") (unsafe)",
-          identifier: "browser.certificate.proceed"
+        .bordered(
+          "Proceed to \(host ?? "the site") (unsafe)", id: "browser.certificate.proceed"
         ) { resolve(true) })
     }
     let message = "\(host ?? "This site") may be impersonating the real site. \(prompt.message)"
@@ -345,120 +163,79 @@ final class BrowserMessagePanel: NativeLayoutView {
     return panel
   }
 
-  private init(title: String, message text: String, detail: String? = nil, actions: [BrowserButton])
+  private init(title: String, message text: String, detail: String? = nil, actions: [NativeButton])
   {
-    self.actions = actions
-    heading = BrowserLabel.browserLabel(title, lines: 0)
     super.init(frame: .zero)
-    heading.font = .preferredFont(forTextStyle: .title2)
-    let name = detail == nil ? "exclamationmark.triangle" : "exclamationmark.shield.fill"
+    let tint: NativeColor = detail != nil ? .systemRed : .primaryLabel
+    let icon = NativeIcon(
+      symbol: detail == nil ? "exclamationmark.triangle" : "exclamationmark.shield.fill",
+      pointSize: 24, tintColor: tint)
+    let heading = NativeLabel.browser(title, lines: 0, style: .title2)
+    heading.textColor = tint
+    let header = NativeStack(.horizontal, spacing: 10, alignment: .center)
+    header.append(icon, fixed: 30)
+    header.append(heading, share: 1)
+
     let body = NSMutableAttributedString(
       string: text,
       attributes: [
         .font: NativeFont.preferredFont(forTextStyle: .body),
-        .foregroundColor: heading.textColor ?? .systemGray,
+        .foregroundColor: NativeColor.primaryLabel,
       ])
     if let detail, !detail.isEmpty {
       body.append(
         NSAttributedString(
           string: "\n\n\(detail)",
           attributes: [
-            .font: NativeFont.monospacedSystemFont(ofSize: 12, weight: .regular),
+            .font: NativeFont.monospaced(size: 12),
             .foregroundColor: NativeColor.systemGray,
           ]))
     }
-    if detail != nil { heading.textColor = .systemRed }
+    let message = NativeSelectableText()
     #if os(macOS)
-      icon.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
-        .withSymbolConfiguration(.init(pointSize: 24, weight: .medium))
-      icon.contentTintColor = heading.textColor
-      message.attributedStringValue = body
-      message.isSelectable = true
-      scroll.documentView = message
-      scroll.hasVerticalScroller = true
-      scroll.autohidesScrollers = true
-      scroll.drawsBackground = false
+      message.textField.attributedStringValue = body
     #else
-      backgroundColor = .systemBackground
-      icon.image = UIImage(systemName: name)
-      icon.contentMode = .scaleAspectFit
-      icon.tintColor = heading.textColor
-      scroll.backgroundColor = .clear
-      scroll.isEditable = false
-      scroll.isSelectable = true
-      scroll.textContainerInset = .zero
-      scroll.textContainer.lineFragmentPadding = 0
-      scroll.attributedText = body
+      message.textView.attributedText = body
     #endif
-    addSubview(icon)
-    addSubview(heading)
-    addSubview(scroll)
-    for button in actions { addSubview(button) }
+    let scroll = NativeScrollPane(content: message)
+    let buttons = NativeWrapRow(spacing: 8, views: actions)
+    content.append(header)
+    content.append(scroll, share: 1)
+    content.append(buttons)
+    addSubview(content)
+    applyBackground()
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
+  private func applyBackground() {
+    #if os(macOS)
+      setSurface(background: .windowBackgroundColor)
+    #else
+      setSurface(background: .systemBackground)
+    #endif
+  }
 
   #if os(macOS)
-    override func draw(_ dirtyRect: NSRect) {
-      NSColor.windowBackgroundColor.setFill()
-      dirtyRect.fill()
+    override func viewDidChangeEffectiveAppearance() {
+      super.viewDidChangeEffectiveAppearance()
+      applyBackground()
     }
   #endif
 
   override func arrange(in rect: CGRect) {
     let width = max(1, min(rect.width - 48, 520))
-    let left = floor((rect.width - width) / 2)
-    let titleHeight = max(28, heading.contentSizeThatFits(width: width - 40).height)
-    #if os(macOS)
-      let height = message.contentSizeThatFits(width: width).height
-      let step: CGFloat = 32
-    #else
-      let height = ceil(
-        scroll.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
-      let step: CGFloat = 44
-    #endif
-    let widths = actions.map { max(88, ceil($0.intrinsicContentSize.width) + 8) }
-    let stacked = widths.reduce(0, +) + CGFloat(actions.count - 1) * 8 > width
-    let footer = stacked ? CGFloat(actions.count) * (step + 6) - 6 : step
-    let messageHeight = min(height, max(0, rect.height - titleHeight - footer - 52))
-    let top = max(0, floor((rect.height - titleHeight - footer - messageHeight - 28) / 2))
-    icon.frame = CGRect(
-      x: isLayoutRightToLeft ? left + width - 30 : left, y: top, width: 30, height: 28)
-    heading.frame = CGRect(
-      x: isLayoutRightToLeft ? left : left + 40, y: top, width: max(1, width - 40),
-      height: titleHeight)
-    scroll.frame = CGRect(x: left, y: heading.frame.maxY + 14, width: width, height: messageHeight)
-    #if os(macOS)
-      let room = max(1, scroll.contentSize.width)
-      message.frame = CGRect(
-        x: 0, y: 0, width: room, height: message.contentSizeThatFits(width: room).height)
-    #endif
-    var offset: CGFloat = 0
-    for (button, intrinsic) in zip(actions, widths) {
-      let span = stacked ? width : intrinsic
-      let start = isLayoutRightToLeft ? left + width - span : left
-      let displacement = stacked ? 0 : (isLayoutRightToLeft ? -offset : offset)
-      button.frame = CGRect(
-        x: start + displacement, y: scroll.frame.maxY + 14 + (stacked ? offset : 0),
-        width: span, height: step)
-      offset += stacked ? step + 6 : span + 8
-    }
+    let maxHeight = max(1, rect.height - 48)
+    let height = min(maxHeight, content.contentSizeThatFits(width: width).height)
+    content.place(
+      x: floor((rect.width - width) / 2), y: max(24, floor((rect.height - height) / 2)),
+      width: width, height: height)
   }
 }
 
-final class BrowserBanner: NativeLayoutView {
-  private let label: BrowserLabel
-  private let icon = BrowserImageView()
-  private let actions: [BrowserButton]
-  #if os(macOS)
-    private let material = NSVisualEffectView()
-  #else
-    private let material = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
-  #endif
-
-  convenience init(error: BrowserError, dismiss: (() -> Void)? = nil) {
-    let button = dismiss.map { BrowserButton("Dismiss", icon: "xmark", style: .plain, action: $0) }
+final class BrowserBanner: NativeBlurSurface {
+  convenience init(error: BrowserError, dismiss: (@MainActor () -> Void)? = nil) {
+    let button = dismiss.map { action in
+      NativeButton.plain("Dismiss", symbol: "xmark", pressed: action)
+    }
     self.init(
       text: error.localizedDescription, symbol: "exclamationmark.triangle.fill",
       actions: button.map { [$0] } ?? [], lines: 3)
@@ -466,164 +243,34 @@ final class BrowserBanner: NativeLayoutView {
   }
 
   convenience init(
-    blocked: BrowserBlockedPopup, open: @escaping () -> Void, dismiss: @escaping () -> Void
+    blocked: BrowserBlockedPopup, open: @escaping @MainActor () -> Void,
+    dismiss: @escaping @MainActor () -> Void
   ) {
-    var actions: [BrowserButton] = []
-    if blocked.url != nil { actions.append(BrowserButton("Open", action: open)) }
-    actions.append(BrowserButton("Dismiss", icon: "xmark", style: .plain, action: dismiss))
+    var actions: [NativeButton] = []
+    if blocked.url != nil { actions.append(.bordered("Open", pressed: open)) }
+    actions.append(.plain("Dismiss", symbol: "xmark", pressed: dismiss))
     self.init(
       text: "Popup blocked: \(blocked.url?.absoluteString ?? "a window")",
       symbol: "rectangle.on.rectangle.slash", actions: actions)
     identify("browser.popupBlocked")
   }
 
-  private init(text: String, symbol: String, actions: [BrowserButton], lines: Int = 1) {
-    self.actions = actions
-    label = BrowserLabel.browserLabel(text, lines: lines)
-    super.init(frame: .zero)
-    label.font = .preferredFont(forTextStyle: .callout)
-    #if os(macOS)
-      material.material = .popover
-      material.blendingMode = .withinWindow
-      material.wantsLayer = true
-      material.layer?.cornerRadius = 8
-      material.layer?.masksToBounds = true
-      icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-      label.toolTip = text
-    #else
-      material.layer.cornerRadius = 8
-      material.clipsToBounds = true
-      icon.image = UIImage(systemName: symbol)
-      icon.contentMode = .scaleAspectFit
-    #endif
-    for view in [material, icon, label] as [BrowserPlatformView] { addSubview(view) }
-    for button in actions { addSubview(button) }
+  private init(text: String, symbol: String, actions: [NativeButton], lines: Int = 1) {
+    let label = NativeLabel.browser(text, lines: lines, style: .callout)
+    label.setToolTip(text)
+    let row = NativeStack(
+      .horizontal, spacing: 8, insets: ContentInsets(horizontal: 10, vertical: 8),
+      alignment: .center)
+    row.append(NativeIcon(symbol: symbol, tintColor: .primaryLabel), fixed: 20)
+    row.append(label, share: 1)
+    for button in actions { row.append(button) }
+    super.init(style: .popover, cornerRadius: 8, content: row)
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    let room = actions.reduce(CGFloat(44)) { $0 + max(32, $1.intrinsicContentSize.width) + 8 }
-    let width = min(limit.width ?? 480, ceil(label.intrinsicContentSize.width) + room)
-    let text = label.contentSizeThatFits(width: max(1, width - room))
-    return CGSize(width: width, height: max(actions.isEmpty ? 30 : 48, text.height + 16))
-  }
-
-  override func arrange(in rect: CGRect) {
-    material.place(in: rect)
-    let rtl = isLayoutRightToLeft
-    icon.frame = CGRect(x: rtl ? rect.width - 28 : 8, y: rect.midY - 10, width: 20, height: 20)
-    var offset: CGFloat = 8
-    for button in actions.reversed() {
-      let width = max(32, button.intrinsicContentSize.width)
-      button.frame = CGRect(
-        x: rtl ? offset : rect.width - offset - width, y: 2, width: width, height: rect.height - 4)
-      offset += width + 8
-    }
-    let width = max(1, rect.width - offset - 36)
-    let height = min(rect.height, label.contentSizeThatFits(width: width).height)
-    label.frame = CGRect(
-      x: rtl ? offset : 36, y: floor(rect.midY - height / 2), width: width, height: height)
-  }
-}
-
-#if os(macOS)
-  typealias BrowserMenuElement = NSMenuItem
-  typealias BrowserPopupBase = NSPopUpButton
-#else
-  typealias BrowserMenuElement = UIMenuElement
-  typealias BrowserPopupBase = UIButton
-#endif
-
-/// Creates platform menu items directly, including checkmarks for model-backed toggles.
-enum BrowserMenus {
-  static func action(
-    _ title: String, icon: String? = nil, checked: Bool = false, identifier: String? = nil,
-    destructive: Bool = false, perform: @escaping () -> Void
-  ) -> BrowserMenuElement {
-    #if os(macOS)
-      let item = BrowserMenuItem(title: title) { perform() }
-      item.image = icon.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
-      item.state = checked ? .on : .off
-      item.setAccessibilityIdentifier(identifier)
-      return item
-    #else
-      let action = UIAction(
-        title: title, image: icon.flatMap { UIImage(systemName: $0) },
-        attributes: destructive ? .destructive : [], state: checked ? .on : .off
-      ) { _ in perform() }
-      action.accessibilityIdentifier = identifier
-      return action
-    #endif
-  }
-
-  static func submenu(_ title: String, items: [BrowserMenuElement]) -> BrowserMenuElement {
-    #if os(macOS)
-      let item = NSMenuItem()
-      item.title = title
-      let menu = NSMenu(title: title)
-      for child in items { menu.addItem(child) }
-      item.submenu = menu
-      return item
-    #else
-      return UIMenu(title: title, children: items)
-    #endif
-  }
-}
-
-/// A native pull-down control, used for the page menu and bookmark folders.
-final class BrowserPopupButton: BrowserPopupBase {
-  private let label: String
-  private let symbol: String?
-
-  init(_ label: String, symbol: String? = nil, identifier: String? = nil) {
-    self.label = label
-    self.symbol = symbol
-    #if os(macOS)
-      super.init(frame: .zero, pullsDown: true)
-      isBordered = false
-      (cell as? NSPopUpButtonCell)?.arrowPosition = .noArrow
-      if symbol != nil { imagePosition = .imageOnly }
-      toolTip = label
-      setAccessibilityLabel(label)
-    #else
-      super.init(frame: .zero)
-      configuration = .plain()
-      configuration?.baseForegroundColor = .label
-      configuration?.contentInsets = .zero
-      if let symbol {
-        configuration?.image = UIImage(systemName: symbol)
-      } else {
-        configuration?.title = label
-      }
-      showsMenuAsPrimaryAction = true
-      accessibilityLabel = label
-    #endif
-    if let identifier { browserID(identifier) }
-  }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
-  func setGroups(_ groups: [[BrowserMenuElement]]) {
-    #if os(macOS)
-      let result = NSMenu()
-      let title = result.addItem(withTitle: label, action: nil, keyEquivalent: "")
-      if let symbol {
-        title.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
-      }
-      for group in groups where !group.isEmpty {
-        if result.numberOfItems > 1 { result.addItem(.separator()) }
-        for item in group { result.addItem(item) }
-      }
-      menu = result
-    #else
-      menu = UIMenu(
-        children: groups.filter { !$0.isEmpty }.map {
-          UIMenu(options: .displayInline, children: $0)
-        })
-    #endif
+    let width = min(limit.width ?? 480, 480)
+    let measured = super.preferredSize(in: .init(width: width, height: limit.height))
+    return CGSize(width: min(width, max(measured.width, 120)), height: max(34, measured.height))
   }
 }
 
@@ -631,6 +278,10 @@ final class BrowserPopupButton: BrowserPopupBase {
 final class BrowserRowList: NativeLayoutView {
   private let list: NativeListView<Int, Int>
   private var currentReuseID = "browser.row"
+  var emptyView: NativeView? {
+    get { list.emptyView }
+    set { list.emptyView = newValue }
+  }
   #if os(macOS)
     var selectionChanged: ((Int) -> Void)? {
       didSet { list.selectionMode = selectionChanged == nil ? .none : .single() }
@@ -654,10 +305,7 @@ final class BrowserRowList: NativeLayoutView {
     addSubview(list)
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
-  func show<Item, Row: BrowserPlatformView>(
+  func show<Item, Row: NativeView>(
     _ items: [Item], make: @escaping () -> Row, update: @escaping (Row, Item) -> Void
   ) {
     let reuseID = String(reflecting: Row.self)
@@ -675,7 +323,7 @@ final class BrowserRowList: NativeLayoutView {
 
 /// A plain-text multiline field for a design request or a pasted list of addresses.
 final class BrowserTextEditor: NativeLayoutView {
-  private let placeholder = BrowserLabel.browserLabel("", secondary: true)
+  private let placeholder = NativeLabel.browser("", secondary: true)
   var changed: ((String) -> Void)?
   #if os(macOS)
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -704,8 +352,9 @@ final class BrowserTextEditor: NativeLayoutView {
 
   init(_ title: String, identifier: String) {
     super.init(frame: .zero)
-    placeholder.browserText = title
-    editor.browserID(identifier)
+    placeholder.value = title
+    placeholder.configureAccessibility(isElement: false)
+    editor.configureAccessibility(id: identifier, label: title)
     editor.font = .preferredFont(forTextStyle: .body)
     editor.delegate = self
     #if os(macOS)
@@ -720,22 +369,14 @@ final class BrowserTextEditor: NativeLayoutView {
       editor.isVerticallyResizable = true
       editor.isHorizontallyResizable = false
       editor.textContainer?.widthTracksTextView = true
-      editor.setAccessibilityLabel(title)
-      placeholder.setAccessibilityElement(false)
       addSubview(scroll)
     #else
       editor.adjustsFontForContentSizeCategory = true
-      editor.accessibilityLabel = title
-      editor.backgroundColor = .secondarySystemBackground
-      editor.layer.cornerRadius = 8
-      placeholder.isAccessibilityElement = false
+      editor.setSurface(background: .surfaceFill, cornerRadius: 8)
       addSubview(editor)
     #endif
     addSubview(placeholder)
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   override func arrange(in rect: CGRect) {
     #if os(macOS)
@@ -754,7 +395,7 @@ final class BrowserTextEditor: NativeLayoutView {
     #else
       editor.place(in: rect)
     #endif
-    placeholder.frame = CGRect(
+    placeholder.place(
       x: 8, y: 8, width: max(0, rect.width - 16), height: placeholder.intrinsicContentSize.height)
   }
 

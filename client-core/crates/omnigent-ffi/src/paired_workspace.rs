@@ -145,10 +145,11 @@ impl ClientCore {
                 "Sharing needs a connected server.",
             ));
         }
-        Ok(self
-            .inner
-            .sessions
-            .prepare_paired_workspace_request(&account_id, generation, kind, request.into())?
-            .into())
+        Ok(self.inner.sessions.prepare_paired_workspace_request(
+            &account_id,
+            generation,
+            kind,
+            request,
+        )?)
     }
 }

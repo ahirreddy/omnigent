@@ -1,64 +1,8 @@
 public import OmnigentPlatform
 
-#if os(macOS)
-  public import AppKit
-#else
+#if os(iOS)
   public import UIKit
 #endif
-
-/// Keeps the leading pane mounted while a folding display changes its usable regions.
-public final class DuoLayout: NativeLayoutView {
-  private let primary: NativeView
-  private let secondary: NativeView
-
-  /// Creates both panes and mounts the secondary pane when a second region is available.
-  public init(primary: () -> NativeView, secondary: () -> NativeView) {
-    self.primary = primary()
-    self.secondary = secondary()
-    super.init(frame: .zero)
-    addSubview(self.primary)
-    #if os(iOS)
-      trackHingePosture { [weak self] _ in self?.requestLayout() }
-    #endif
-  }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
-  public override func arrange(in rect: CGRect) {
-    #if os(iOS)
-      if #available(iOS 27.1, *),
-        let divider = reservedRegions(kind: .division).first(where: \.isActive),
-        let pair = Self.panes(in: rect, splitAt: divider.frame, rtl: isLayoutRightToLeft)
-      {
-        if secondary.superview !== self { addSubview(secondary) }
-        primary.place(in: pair.primary)
-        secondary.place(in: pair.secondary)
-        return
-      }
-    #endif
-    if secondary.contentParent === self { secondary.removeFromSuperview() }
-    primary.place(in: rect)
-  }
-
-  static func panes(in rect: CGRect, splitAt hinge: CGRect, rtl: Bool) -> (
-    primary: CGRect, secondary: CGRect
-  )? {
-    if hinge.height > hinge.width {
-      guard hinge.minX > rect.minX, hinge.maxX < rect.maxX else { return nil }
-      let leading = CGRect(
-        x: rect.minX, y: rect.minY, width: hinge.minX - rect.minX, height: rect.height)
-      let trailing = CGRect(
-        x: hinge.maxX, y: rect.minY, width: rect.maxX - hinge.maxX, height: rect.height)
-      return rtl ? (trailing, leading) : (leading, trailing)
-    }
-    guard hinge.minY > rect.minY, hinge.maxY < rect.maxY else { return nil }
-    return (
-      CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: hinge.minY - rect.minY),
-      CGRect(x: rect.minX, y: hinge.maxY, width: rect.width, height: rect.maxY - hinge.maxY)
-    )
-  }
-}
 
 /// Fold state of the display hosting the current window.
 nonisolated public enum HingePosture: Equatable, Sendable {

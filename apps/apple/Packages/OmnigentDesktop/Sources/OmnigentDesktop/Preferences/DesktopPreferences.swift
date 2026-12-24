@@ -42,7 +42,6 @@ public final class DesktopPreferences {
   }
 
   /// Loads settings.
-  /// - Parameter defaults: The store; tests pass a private suite.
   public init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
     defaultServerURL = defaults.string(forKey: Key.defaultServerURL).flatMap(URL.init(string:))

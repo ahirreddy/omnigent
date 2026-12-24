@@ -2,7 +2,6 @@
   import AppKit
   import OmnigentPlatform
 
-  /// Categories navigate as the selection moves. A search result opens only on activation.
   struct MacSettingsNavigation: NativeControlConfiguration {
     enum Row: Equatable {
       case category(String, symbol: String)
@@ -84,10 +83,9 @@
 
       func apply(_ next: MacSettingsNavigation, environment: NativeViewContext) {
         let previous = model
-        let previousRows = previous?.rows ?? []
         let previousSelection = list.selection.first
         let nextStyle = MacSettingsNavigationStyle(environment)
-        let rowsChanged = previousRows != next.rows
+        let rowsChanged = (previous?.rows ?? []) != next.rows
         let queryChanged = previous?.query != next.query
         let modeChanged = previous == nil || previous?.query.isEmpty != next.query.isEmpty
         let styleChanged = style != nextStyle
@@ -99,12 +97,10 @@
 
         if modeChanged {
           list.rowHeight = .fixed(next.query.isEmpty ? Theme.Control.sidebarRow : 40)
-          let label =
-            next.query.isEmpty
-            ? String(localized: "Settings categories") : String(localized: "Search results")
-          list.tableView.setAccessibilityLabel(label)
-          list.tableView.setAccessibilityIdentifier(
-            next.query.isEmpty ? "settings-categories" : "settings-search-results")
+          list.tableView.configureAccessibility(
+            id: next.query.isEmpty ? "settings-categories" : "settings-search-results",
+            label: next.query.isEmpty
+              ? String(localized: "Settings categories") : String(localized: "Search results"))
         }
         if modeChanged || rowsChanged {
           list.preserveScrollAnchor = !queryChanged
@@ -151,44 +147,44 @@
       selection = MacSidebarRowHighlight(selected: true, hovered: false, in: environment)
       hover = MacSidebarRowHighlight(selected: false, hovered: true, in: environment)
       selectedHover = MacSidebarRowHighlight(selected: true, hovered: true, in: environment)
-      rightToLeft = environment.layoutDirection == .rightToLeft
+      rightToLeft = environment.isRightToLeft
       enabled = environment.isEnabled
     }
   }
 
   final class MacSettingsNavigationCell: NSTableCellView {
     var activate: (() -> Bool)?
-    private let title = NSTextField(labelWithString: "")
-    private let detail = NSTextField(labelWithString: "")
-    private let keys = NSTextField(labelWithString: "")
-    private let symbol = NSImageView()
+    private let title = NativeLabel(
+      "", font: .preferredFont(forTextStyle: .callout, options: [:]), lines: 1)
+    private let detail = NativeLabel(
+      "", font: .preferredFont(forTextStyle: .caption1, options: [:]), secondary: true, lines: 1)
+    private let keys = NativeLabel(
+      "",
+      font: .monospaced(
+        size: NSFont.preferredFont(forTextStyle: .caption1, options: [:]).pointSize),
+      secondary: true, lines: 1)
+    private let symbol = NativeIcon(tintColor: .primaryLabel)
     private var content: MacSettingsNavigation.Row?
     private var style: MacSettingsNavigationStyle?
     private var selected = false
     private var hovered = false
-    private var tracking: NSTrackingArea?
+    private var hoverTracker: NativeHoverTracker?
 
     override var isFlipped: Bool { true }
 
     override init(frame: NSRect) {
       super.init(frame: frame)
-      setAccessibilityElement(true)
-      setAccessibilityRole(.button)
-      title.font = .preferredFont(forTextStyle: .callout, options: [:])
-      detail.font = .preferredFont(forTextStyle: .caption1, options: [:])
-      keys.font = .monospacedSystemFont(
-        ofSize: detail.font?.pointSize ?? NSFont.smallSystemFontSize, weight: .regular)
-      detail.textColor = .secondaryLabelColor
-      keys.textColor = .secondaryLabelColor
+      configureAccessibility(role: .button, isElement: true)
       for label in [title, detail, keys] {
-        label.lineBreakMode = .byTruncatingTail
-        label.maximumNumberOfLines = 1
-        label.setAccessibilityElement(false)
+        label.configureAccessibility(isElement: false)
         label.cell?.setAccessibilityElement(false)
         addSubview(label)
       }
-      symbol.setAccessibilityElement(false)
       addSubview(symbol)
+      hoverTracker = onHover { [weak self] inside in
+        self?.hovered = inside
+        self?.setNeedsRedraw()
+      }
     }
 
     @available(*, unavailable)
@@ -199,38 +195,39 @@
       self.style = style
       if self.selected != selected || changed {
         self.selected = selected
-        setAccessibilitySelected(selected)
+        configureAccessibility(selected: selected)
         setAccessibilityEnabled(style.enabled)
-        needsDisplay = true
+        setNeedsRedraw()
       }
       if changed {
         let alignment: NSTextAlignment = style.rightToLeft ? .right : .left
-        title.alignment = alignment
-        detail.alignment = alignment
-        keys.alignment = style.rightToLeft ? .left : .right
-        needsLayout = true
+        title.align(alignment)
+        detail.align(alignment)
+        keys.align(style.rightToLeft ? .left : .right)
+        requestLayout()
       }
       guard content != row else { return }
       content = row
-      title.stringValue = row.title
+      title.value = row.title
       switch row {
       case .category(let name, let image):
         symbol.image = NSImage(systemSymbolName: image, accessibilityDescription: nil)
         symbol.isHidden = false
         detail.isHidden = true
         keys.isHidden = true
-        setAccessibilityLabel(name)
+        configureAccessibility(id: row.identifier, label: name)
       case .result(let entry):
         symbol.isHidden = true
         detail.isHidden = false
-        detail.stringValue = entry.location
-        keys.stringValue = entry.keys ?? ""
+        detail.value = entry.location
+        keys.value = entry.keys ?? ""
         keys.isHidden = entry.keys == nil
-        setAccessibilityLabel(
-          [entry.title, entry.location, entry.keys].compactMap { $0 }.joined(separator: ", "))
+        configureAccessibility(
+          id: row.identifier,
+          label: [entry.title, entry.location, entry.keys].compactMap { $0 }.joined(
+            separator: ", "))
       }
-      setAccessibilityIdentifier(row.identifier)
-      needsLayout = true
+      requestLayout()
     }
 
     override func accessibilityPerformPress() -> Bool { activate?() == true }
@@ -243,9 +240,9 @@
       func place(
         _ view: NSView, _ start: CGFloat, _ top: CGFloat, _ width: CGFloat, _ height: CGFloat
       ) {
-        view.frame = NSRect(
-          x: style?.rightToLeft == true ? bounds.width - start - width : start,
-          y: top, width: width, height: height)
+        view.place(
+          x: style?.rightToLeft == true ? bounds.width - start - width : start, y: top,
+          width: width, height: height)
       }
       if !symbol.isHidden {
         let icon: CGFloat = 16
@@ -257,8 +254,7 @@
       } else {
         let captionHeight = ceil(detail.intrinsicContentSize.height)
         let top = floor((bounds.height - titleHeight - 1 - captionHeight) / 2)
-        let keyWidth =
-          keys.isHidden ? 0 : min(ceil(keys.cell?.cellSize.width ?? 0), available * 0.5)
+        let keyWidth = keys.isHidden ? 0 : min(keys.lineWidth, available * 0.5)
         let textWidth = max(0, available - keyWidth - (keyWidth > 0 ? Theme.Spacing.small : 0))
         place(title, inset, top, textWidth, titleHeight)
         place(keys, inset + available - keyWidth, top, keyWidth, titleHeight)
@@ -273,45 +269,23 @@
       highlight.draw(in: bounds.insetBy(dx: -Theme.Spacing.medium, dy: 0), box: nil, indent: 0)
     }
 
-    override func updateTrackingAreas() {
-      if let tracking { removeTrackingArea(tracking) }
-      super.updateTrackingAreas()
-      let area = NSTrackingArea(
-        rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-        owner: self)
-      addTrackingArea(area)
-      tracking = area
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-      hovered = true
-      needsDisplay = true
-    }
-    override func mouseExited(with event: NSEvent) {
-      hovered = false
-      needsDisplay = true
-    }
-
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
   }
 
   // MARK: - MacSettingsSidebarView
 
-  final class MacSettingsSidebarView: NSView {
+  final class MacSettingsSidebarView: NativeLayoutView {
     private let back = NSButton(title: "", target: nil, action: nil)
-    private let heading = NSTextField(labelWithString: "")
+    private let heading = NativeLabel("", font: .preferredFont(forTextStyle: .headline), lines: 1)
     private let listView: NSView
-    private var field: MacSearchField.Field?
-    private var searchCoordinator: MacSearchField.Coordinator?
-    private var empty: NSStackView?
-    private var emptyTitle: NSTextField?
-    private var emptyHint: NSTextField?
+    private var field: BoundControl<MacSearchField>?
+    private var empty: NativeStack?
+    private var emptyTitle: NativeLabel?
+    private var emptyHint: NativeLabel?
     private var query = ""
     private var locale: Locale?
     private var rightToLeft = false
     private var onBack: (@MainActor () -> Void)?
-
-    override var isFlipped: Bool { true }
 
     init(listView: NSView) {
       self.listView = listView
@@ -321,49 +295,39 @@
       back.isBordered = false
       back.contentTintColor = .secondaryLabelColor
       back.image = NSImage(systemSymbolName: "chevron.backward", accessibilityDescription: nil)
-      back.setAccessibilityIdentifier("settings-back")
-      heading.font = .preferredFont(forTextStyle: .headline)
-      heading.setAccessibilityRole(.init(rawValue: "AXHeading"))
+      back.identify("settings-back")
+      heading.isHeading = true
       addSubview(back)
       addSubview(heading)
       addSubview(listView)
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
     func apply(_ navigation: MacSettingsNavigation, environment: NativeViewContext) {
       onBack = navigation.back
-      let rtl = environment.layoutDirection == .rightToLeft
-      let relabel = locale != environment.locale
-      if relabel || rightToLeft != rtl {
+      let rtl = environment.isRightToLeft
+      if locale != environment.locale || rightToLeft != rtl {
         locale = environment.locale
         rightToLeft = rtl
         back.title = String(localized: "Back", locale: environment.locale)
         back.toolTip = String(localized: "Back (Esc)", locale: environment.locale)
         back.imagePosition = rtl ? .imageRight : .imageLeft
-        heading.stringValue = String(localized: "Settings", locale: environment.locale)
-        needsLayout = true
+        heading.value = String(localized: "Settings", locale: environment.locale)
+        requestLayout()
       }
       if back.isEnabled != environment.isEnabled { back.isEnabled = environment.isEnabled }
       if let search = navigation.search {
-        if field == nil {
-          let coordinator = search.makeCoordinator()
-          let newField = search.makeField(coordinator: coordinator)
-          searchCoordinator = coordinator
-          field = newField
-          addSubview(newField)
-          needsLayout = true
-        }
-        if let field, let searchCoordinator {
-          if field.isEnabled != environment.isEnabled { field.isEnabled = environment.isEnabled }
-          search.update(field, coordinator: searchCoordinator)
+        if let field {
+          field.apply(search, in: environment)
+        } else {
+          let bound = search.makeView(in: environment)
+          field = bound
+          addSubview(bound)
+          requestLayout()
         }
       } else if let field {
         field.removeFromSuperview()
         self.field = nil
-        searchCoordinator = nil
-        needsLayout = true
+        requestLayout()
       }
       query = navigation.query
       if !query.isEmpty && navigation.rows.isEmpty {
@@ -379,19 +343,13 @@
 
     private func showEmpty(_ query: String, locale: Locale) {
       if empty == nil {
-        let icon = NSImageView()
-        icon.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
-        icon.setAccessibilityElement(false)
-        let title = NSTextField(wrappingLabelWithString: "")
-        title.font = .preferredFont(forTextStyle: .headline)
-        title.alignment = .center
-        let hint = NSTextField(wrappingLabelWithString: "")
-        hint.alignment = .center
-        hint.textColor = .secondaryLabelColor
-        let stack = NSStackView(views: [icon, title, hint])
-        stack.orientation = .vertical
-        stack.alignment = .centerX
-        stack.spacing = Theme.Spacing.small
+        let icon = NativeIcon(symbol: "magnifyingglass")
+        let title = NativeLabel("", font: .preferredFont(forTextStyle: .headline))
+        title.align(.center)
+        let hint = NativeLabel("", secondary: true)
+        hint.align(.center)
+        let stack = NativeStack(
+          spacing: Theme.Spacing.small, alignment: .center, views: [icon, title, hint])
         addSubview(stack)
         listView.isHidden = true
         emptyTitle = title
@@ -399,44 +357,37 @@
         empty = stack
       }
       let title = String(localized: "No Results for “\(query)”", locale: locale)
-      let hint = String(localized: "Check the spelling or try a new search.", locale: locale)
-      if emptyHint?.stringValue != hint { emptyHint?.stringValue = hint }
-      if emptyTitle?.stringValue != title {
-        emptyTitle?.stringValue = title
-        needsLayout = true
+      emptyHint?.value = String(
+        localized: "Check the spelling or try a new search.", locale: locale)
+      if emptyTitle?.value != title {
+        emptyTitle?.value = title
+        requestLayout()
       }
     }
 
-    override func layout() {
-      super.layout()
+    override func arrange(in rect: CGRect) {
       let inset = Theme.Spacing.large
-      let width = max(0, bounds.width - 2 * inset)
+      let width = max(0, rect.width - 2 * inset)
       let gap = Theme.Spacing.medium
       var top = Theme.Spacing.small
       for control in [back as NSView, heading] {
         let size = control.intrinsicContentSize
         let controlWidth = min(width, ceil(size.width))
-        control.frame = NSRect(
-          x: rightToLeft ? bounds.width - inset - controlWidth : inset, y: top, width: controlWidth,
+        control.place(
+          x: rightToLeft ? rect.width - inset - controlWidth : inset, y: top, width: controlWidth,
           height: ceil(size.height))
         top = control.frame.maxY + gap
       }
       if let field {
-        field.frame = NSRect(
-          x: inset, y: top, width: width, height: ceil(field.intrinsicContentSize.height))
+        field.place(x: inset, y: top, width: width, height: ceil(field.intrinsicContentSize.height))
         top = field.frame.maxY + gap
       }
       top += Theme.Spacing.small - gap
-      let body = NSRect(x: 0, y: top, width: bounds.width, height: max(0, bounds.height - top))
-      listView.frame = body
-      if let empty, let emptyTitle {
-        if emptyTitle.preferredMaxLayoutWidth != width {
-          emptyTitle.preferredMaxLayoutWidth = width
-          emptyHint?.preferredMaxLayoutWidth = width
-        }
-        let height = min(body.height, ceil(empty.fittingSize.height))
-        empty.frame = NSRect(
-          x: inset, y: floor(body.midY - height / 2), width: width, height: height)
+      let body = CGRect(x: 0, y: top, width: rect.width, height: max(0, rect.height - top))
+      listView.place(in: body)
+      if let empty {
+        let height = min(body.height, ceil(empty.contentSizeThatFits(width: width).height))
+        empty.place(x: inset, y: floor(body.midY - height / 2), width: width, height: height)
       }
     }
 
@@ -468,15 +419,17 @@
     typealias Coordinator = Void
     typealias Control = ServerNavigationColumn
     func makeControl(context: Context) -> ServerNavigationColumn { ServerNavigationColumn() }
-
     func refresh(_ view: ServerNavigationColumn, context: Context) {
       view.apply(self, environment: context.environment)
     }
   }
 
-  final class ServerNavigationColumn: NSView {
+  final class ServerNavigationColumn: NativeLayoutView {
     private enum Section: Hashable {
-      case general, customize, admin, archived
+      case general
+      case customize
+      case admin
+      case archived
     }
 
     private enum Row: Hashable {
@@ -489,26 +442,18 @@
       rowHeight: .measured(estimated: Theme.Control.sidebarRow) { row, _ in
         row == .gap ? Theme.Spacing.medium : Theme.Control.sidebarRow
       })
-    private let picker = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let picker = NativeChoicePicker(id: "server-settings-picker")
     private var navigation: MacServerSettingsNavigation?
     private var style: MacSettingsNavigationStyle?
     private var locale: Locale?
 
-    override var isFlipped: Bool { true }
-
-    override init(frame: NSRect) {
+    override init(frame: CGRect) {
       super.init(frame: frame)
-      picker.setAccessibilityIdentifier("server-settings-picker")
-      picker.cell?.setAccessibilityIdentifier("server-settings-picker")
-      picker.target = self
-      picker.action = #selector(changeServer)
+      picker.onSelect = { [weak self] id in self?.navigation?.selectedServer = id }
       configureList()
       addSubview(picker)
       addSubview(list)
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
     private func configureList() {
       list.headerHeight = Theme.Control.sidebarRow
@@ -525,27 +470,30 @@
       }
       list.reuseID = { $0 == .gap ? "server-settings-gap" : "server-settings-cell" }
       list.makeRow = { key in
-        key == "server-settings-gap" ? NSView(frame: .zero) : MacSettingsNavigationCell(frame: .zero)
+        key == "server-settings-gap"
+          ? NSView(frame: .zero) : MacSettingsNavigationCell(frame: .zero)
       }
       list.configureRow = { [weak self] view, row, state in
         guard let self, case .pane(let pane) = row, let style,
           let cell = view as? MacSettingsNavigationCell
         else { return }
         cell.activate = { [weak self] in
-          guard let self, self.style?.enabled == true, self.navigation?.panes.contains(pane) == true
+          guard let self, self.style?.enabled == true,
+            self.navigation?.panes.contains(pane) == true
           else { return false }
           self.navigation?.selectPane(pane)
           return true
         }
         cell.show(
-          .category(pane.title, symbol: pane.systemImage), selected: state.isSelected, style: style)
-        cell.setAccessibilityIdentifier("server-settings-pane-\(pane.rawValue)")
+          .category(pane.title, symbol: pane.systemImage), selected: state.isSelected,
+          style: style)
+        cell.identify("server-settings-pane-\(pane.rawValue)")
       }
       list.onSelectionChanged = { [weak self] next in
         guard let self, style?.enabled == true, case .pane(let pane) = next.first else { return }
         navigation?.selectPane(pane)
       }
-      list.tableView.setAccessibilityIdentifier("server-settings-panes")
+      list.tableView.identify("server-settings-panes")
     }
 
     func apply(_ next: MacServerSettingsNavigation, environment: NativeViewContext) {
@@ -554,24 +502,20 @@
       let relabel = locale != environment.locale
       locale = environment.locale
       if relabel {
-        let label = String(localized: "Server", locale: environment.locale)
-        picker.setAccessibilityLabel(label)
-        picker.cell?.setAccessibilityLabel(label)
-        list.tableView.setAccessibilityLabel(
-          String(localized: "Server settings panes", locale: environment.locale))
+        picker.configureAccessibility(
+          label: String(localized: "Server", locale: environment.locale))
+        list.tableView.configureAccessibility(
+          label: String(localized: "Server settings panes", locale: environment.locale))
       }
       if previous?.servers != next.servers {
-        picker.removeAllItems()
-        for server in next.servers {
-          let item = NSMenuItem(title: server.name, action: nil, keyEquivalent: "")
-          item.representedObject = server.id
-          picker.menu?.addItem(item)
-        }
-        needsLayout = true
+        picker.items = next.servers.map { NativeMenuItem(title: $0.name, identifier: $0.id) }
+        requestLayout()
       }
-      if picker.selectedItem?.representedObject as? String != next.selectedServer {
-        picker.select(
-          picker.itemArray.first { $0.representedObject as? String == next.selectedServer })
+      if let selected = next.selectedServer, next.servers.contains(where: { $0.id == selected }) {
+        picker.selectedID = selected
+      } else {
+        picker.selectedID = nil
+        picker.select(nil)
       }
       picker.isEnabled = environment.isEnabled
       let nextStyle = MacSettingsNavigationStyle(environment)
@@ -579,7 +523,8 @@
       style = nextStyle
       list.isEnabled = nextStyle.enabled
       if previous?.panes != next.panes || relabel {
-        list.apply(sections: sections(for: next.panes, locale: environment.locale), forceReload: true)
+        list.apply(
+          sections: sections(for: next.panes, locale: environment.locale), forceReload: true)
       } else if restyle {
         list.reconfigureVisible()
       }
@@ -616,20 +561,14 @@
       return result
     }
 
-    override func layout() {
-      super.layout()
+    override func arrange(in rect: CGRect) {
       let gap = Theme.Spacing.medium
       let size = picker.intrinsicContentSize
-      let width = min(ceil(size.width), max(0, bounds.width - 2 * gap))
-      picker.frame = NSRect(
-        x: floor((bounds.width - width) / 2), y: gap, width: width, height: ceil(size.height))
+      let width = min(ceil(size.width), max(0, rect.width - 2 * gap))
+      picker.place(
+        x: floor((rect.width - width) / 2), y: gap, width: width, height: ceil(size.height))
       let top = picker.frame.maxY + gap
-      list.frame = NSRect(x: 0, y: top, width: bounds.width, height: max(0, bounds.height - top))
-    }
-
-    @objc private func changeServer() {
-      guard let id = picker.selectedItem?.representedObject as? String else { return }
-      navigation?.selectedServer = id
+      list.place(x: 0, y: top, width: rect.width, height: max(0, rect.height - top))
     }
   }
 #endif

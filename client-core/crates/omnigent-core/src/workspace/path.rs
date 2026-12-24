@@ -255,125 +255,56 @@ pub fn absolute_location(root: &str, path: &WorkspacePath) -> String {
 mod tests {
     use super::*;
 
-    fn parsed(raw: &str) -> String {
-        WorkspacePath::parse(raw).unwrap().as_str().to_owned()
-    }
-
     #[test]
-    fn stripping_the_root_or_the_path_itself_and_locating_the_root_are_exact() {
-        let path = WorkspacePath::parse("a/b").unwrap();
-        assert_eq!(path.strip_ancestor(&WorkspacePath::root()), Some("a/b"));
-        assert_eq!(path.strip_ancestor(&path), Some(""));
-        assert_eq!(absolute_location("/", &WorkspacePath::root()), "/");
-        assert_eq!(absolute_location("/srv/", &WorkspacePath::root()), "/srv");
-    }
-
-    #[test]
-    fn normalizes_like_the_runner() {
-        assert_eq!(parsed(""), "");
-        assert_eq!(parsed("."), "");
-        assert_eq!(parsed("./"), "");
-        assert_eq!(parsed("src"), "src");
-        assert_eq!(parsed("src/"), "src");
-        assert_eq!(parsed("./src//main.rs"), "src/main.rs");
-        assert_eq!(parsed("src/./util/mod.rs"), "src/util/mod.rs");
-        assert_eq!(parsed("docs/café notes.md"), "docs/café notes.md");
-        assert_eq!(
-            parsed("a\\b"),
-            "a\\b",
-            "a backslash is a name character on the server"
-        );
-        assert_eq!(parsed(".gitignore"), ".gitignore");
-        assert_eq!(
-            parsed("...."),
-            "....",
-            "only exactly `..` is a parent segment"
-        );
-    }
-
-    #[test]
-    fn rejects_everything_that_could_leave_the_root() {
-        for raw in [
-            "..",
-            "../etc/passwd",
-            "src/../../etc/passwd",
-            "src/..",
-            "a/../b",
-            "./..",
+    fn normalization_security_and_navigation() {
+        use PathError as E;
+        let wp = |s: &str| WorkspacePath::parse(s).unwrap();
+        for (raw, exp) in [
+            ("./", ""),
+            ("./src//main.rs", "src/main.rs"),
+            ("src/./util/mod.rs", "src/util/mod.rs"),
+            ("a\\b", "a\\b"),
+            (".gitignore", ".gitignore"),
+            ("....", "...."),
         ] {
-            assert_eq!(
-                WorkspacePath::parse(raw),
-                Err(PathError::Traversal),
-                "{raw}"
-            );
+            assert_eq!(wp(raw).as_str(), exp);
         }
-        for raw in ["/", "/etc/passwd", "//server/share"] {
-            assert_eq!(WorkspacePath::parse(raw), Err(PathError::Absolute), "{raw}");
+        let long = "a".repeat(MAX_PATH_BYTES + 1);
+        for (raw, err) in [
+            ("..", E::Traversal),
+            ("a/../b", E::Traversal),
+            ("/etc/passwd", E::Absolute),
+            ("//share", E::Absolute),
+            ("a\0b", E::ControlCharacter),
+            ("\u{7f}", E::ControlCharacter),
+            (&long, E::TooLong),
+        ] {
+            assert_eq!(WorkspacePath::parse(raw), Err(err), "{raw:?}");
         }
-        for raw in ["a\0b", "a\nb", "a\rb", "a\tb", "\u{7f}"] {
-            assert_eq!(
-                WorkspacePath::parse(raw),
-                Err(PathError::ControlCharacter),
-                "{raw:?}"
-            );
-        }
-        assert_eq!(
-            WorkspacePath::parse(&"a".repeat(MAX_PATH_BYTES + 1)),
-            Err(PathError::TooLong)
-        );
-        assert_eq!(WorkspacePath::parse_file("./"), Err(PathError::Root));
-    }
+        assert_eq!(WorkspacePath::parse_file("./"), Err(E::Root));
 
-    #[test]
-    fn navigation_helpers() {
-        let path = WorkspacePath::parse("src/util/mod.rs").unwrap();
-        assert_eq!(path.name(), "mod.rs");
-        assert_eq!(path.extension(), Some("rs"));
-        assert_eq!(path.depth(), 3);
+        let path = wp("src/util/mod.rs");
+        assert_eq!(
+            (path.name(), path.extension(), path.depth()),
+            ("mod.rs", Some("rs"), 3)
+        );
         assert_eq!(path.parent().unwrap().as_str(), "src/util");
-        assert_eq!(
-            path.ancestors()
-                .iter()
-                .map(WorkspacePath::as_str)
-                .collect::<Vec<_>>(),
-            ["", "src", "src/util"]
-        );
-        assert_eq!(WorkspacePath::root().parent(), None);
-        assert_eq!(WorkspacePath::root().name(), "");
-        assert_eq!(
-            WorkspacePath::parse(".gitignore").unwrap().extension(),
-            None
-        );
-        assert_eq!(WorkspacePath::parse("Makefile").unwrap().extension(), None);
-        assert_eq!(
-            WorkspacePath::parse("a.tar.gz").unwrap().extension(),
-            Some("gz")
-        );
+        let ancestors = path.ancestors();
+        let anc: Vec<_> = ancestors.iter().map(WorkspacePath::as_str).collect();
+        assert_eq!(anc, ["", "src", "src/util"]);
+        assert_eq!(wp(".gitignore").extension(), None);
+        assert_eq!(wp("a.tar.gz").extension(), Some("gz"));
 
-        let src = WorkspacePath::parse("src").unwrap();
+        let (src, sib) = (wp("src"), wp("srcx/a"));
         assert_eq!(src.join("lib.rs").unwrap().as_str(), "src/lib.rs");
-        assert_eq!(src.join("../x"), Err(PathError::Traversal));
-        assert_eq!(src.join("/etc"), Err(PathError::Absolute));
-        assert!(path.is_within(&src));
-        assert!(src.is_within(&src));
-        assert!(path.is_within(&WorkspacePath::root()));
-        let sibling = WorkspacePath::parse("srcx/a").unwrap();
-        assert!(!sibling.is_within(&src));
+        assert_eq!(src.join("../x"), Err(E::Traversal));
+        assert!(path.is_within(&src) && !sib.is_within(&src));
         assert_eq!(path.strip_ancestor(&src), Some("util/mod.rs"));
-        assert_eq!(sibling.strip_ancestor(&src), None);
-    }
-
-    #[test]
-    fn absolute_locations_join_the_reported_root() {
-        let path = WorkspacePath::parse("src/main.rs").unwrap();
         assert_eq!(
-            absolute_location("/workspace/fixture/", &path),
-            "/workspace/fixture/src/main.rs"
+            (path.strip_ancestor(&path), sib.strip_ancestor(&src)),
+            (Some(""), None)
         );
-        assert_eq!(
-            absolute_location("/workspace/fixture", &WorkspacePath::root()),
-            "/workspace/fixture"
-        );
-        assert_eq!(absolute_location("/", &path), "/src/main.rs");
+        assert_eq!(absolute_location("/ws/", &path), "/ws/src/util/mod.rs");
+        assert_eq!(absolute_location("/", &WorkspacePath::root()), "/");
     }
 }

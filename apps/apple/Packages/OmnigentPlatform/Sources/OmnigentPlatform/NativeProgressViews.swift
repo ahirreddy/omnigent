@@ -6,6 +6,101 @@ public import Foundation
   public import UIKit
 #endif
 
+/// Visual size variant for ``NativeSpinner``.
+public nonisolated enum NativeSpinnerSize: Equatable, Sendable {
+  case mini
+  case small
+  case regular
+}
+
+/// Cross-platform indeterminate activity spinner that pauses animation while detached from a window.
+@MainActor
+public final class NativeSpinner: NativeLayoutView {
+  #if os(macOS)
+    private let indicator = NSProgressIndicator()
+  #else
+    private let indicator: UIActivityIndicatorView
+  #endif
+
+  /// Fixed visual size of the spinner.
+  public let spinnerSize: NativeSpinnerSize
+  /// Whether the spinner should animate when attached to a window.
+  public var isSpinning: Bool { didSet { if isSpinning != oldValue { syncAnimation() } } }
+
+  /// Creates an indeterminate spinning indicator.
+  public init(size: NativeSpinnerSize = .small, spinning: Bool = true) {
+    spinnerSize = size
+    isSpinning = spinning
+    #if os(iOS)
+      indicator = UIActivityIndicatorView(style: size == .regular ? .large : .medium)
+    #endif
+    super.init(frame: .zero)
+    #if os(macOS)
+      indicator.style = .spinning
+      indicator.controlSize = size == .mini ? .mini : (size == .small ? .small : .regular)
+      indicator.isDisplayedWhenStopped = false
+      indicator.sizeToFit()
+    #else
+      indicator.hidesWhenStopped = true
+      if size == .mini { indicator.transform = CGAffineTransform(scaleX: 0.75, y: 0.75) }
+    #endif
+    addSubview(indicator)
+    syncAnimation()
+  }
+
+  private var preferredDimension: CGFloat {
+    let raw = indicator.intrinsicContentSize.width
+    #if os(macOS)
+      if raw > 0 && raw.isFinite { return ceil(raw) }
+      return spinnerSize == .mini ? 12 : (spinnerSize == .small ? 16 : 32)
+    #else
+      let base = raw > 0 && raw.isFinite ? raw : (spinnerSize == .regular ? 37 : 20)
+      return ceil(spinnerSize == .mini ? base * 0.75 : base)
+    #endif
+  }
+
+  public override var intrinsicContentSize: CGSize {
+    CGSize(width: preferredDimension, height: preferredDimension)
+  }
+
+  public override func preferredSize(in limit: ControlSizeLimit) -> CGSize { intrinsicContentSize }
+
+  public override func arrange(in rect: CGRect) {
+    let side = min(preferredDimension, min(rect.width, rect.height))
+    #if os(macOS)
+      indicator.place(
+        in: CGRect(x: rect.midX - side / 2, y: rect.midY - side / 2, width: side, height: side))
+    #else
+      indicator.center = CGPoint(x: rect.midX, y: rect.midY)
+      if spinnerSize != .mini {
+        indicator.bounds = CGRect(origin: .zero, size: CGSize(width: side, height: side))
+      }
+    #endif
+  }
+
+  #if os(macOS)
+    public override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      syncAnimation()
+    }
+  #else
+    public override func didMoveToWindow() {
+      super.didMoveToWindow()
+      syncAnimation()
+    }
+  #endif
+
+  private func syncAnimation() {
+    let shouldAnimate = isSpinning && isAttachedToWindow
+    indicator.isHidden = !isSpinning
+    #if os(macOS)
+      if shouldAnimate { indicator.startAnimation(nil) } else { indicator.stopAnimation(nil) }
+    #else
+      if shouldAnimate { indicator.startAnimating() } else { indicator.stopAnimating() }
+    #endif
+  }
+}
+
 /// A centered progress indicator with a caption that stays visible at narrow widths.
 @MainActor
 public final class LoadingCaptionView: NativeView {

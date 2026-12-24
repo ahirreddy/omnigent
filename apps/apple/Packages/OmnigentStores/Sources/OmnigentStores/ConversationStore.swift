@@ -120,8 +120,6 @@ public final class ConversationStore {
 
   /// Observes the row `rowID` on its own, for a view that shows only that row (see
   /// ``RowWatch``). Reading it does not subscribe to ``rows``.
-  /// - Parameter rowID: The row.
-  /// - Returns: The watch, the same object on every call.
   public func watchRow(_ rowID: String) -> RowWatch {
     // `_rows` is the untracked storage: a body calling this must not depend on every row.
     rowWatches.watch(rowID) { _rows }
@@ -157,31 +155,19 @@ public final class ConversationStore {
   }
 
   /// The session's metadata and full history as JSON Lines, in the web's export format.
-  /// - Returns: The file's text.
-  /// - Throws: The core's read error.
   public func exportTranscript() async throws(CoreError) -> String {
-    do {
-      return try await core.exportTranscript(sessionId: sessionID)
-    } catch {
-      throw coreError(error)
-    }
+    try await mapCoreError { try await core.exportTranscript(sessionId: sessionID) }
   }
 
   /// The bytes of one of the session's uploaded files, for an inline preview.
-  /// - Parameter reference: The attachment's file id, or a path or URL of the session's file.
-  /// - Returns: The file's bytes.
-  /// - Throws: The core's error: not a session file, a refused type or size, or the read error.
   public func attachmentPreview(reference: String) async throws(CoreError) -> Data {
-    do {
-      return try await core.attachmentPreview(sessionId: sessionID, reference: reference).data
-    } catch {
-      throw coreError(error)
+    try await mapCoreError {
+      try await core.attachmentPreview(sessionId: sessionID, reference: reference).data
     }
   }
 
   /// Recovers the failed turn as `recovery` says (the error card's Retry). A failure, or a
   /// resume that found the runner already connected, is kept in ``errors``.
-  /// - Parameter recovery: Continue the turn, or resume the session.
   public func recoverTurn(_ recovery: FailureRecovery) async {
     do {
       let recovered = try await core.recoverTurn(sessionId: sessionID, recovery: recovery)
@@ -198,7 +184,6 @@ public final class ConversationStore {
   }
 
   /// Reads the Agent info of this session's agent `agentID`. A failure is kept in ``errors``.
-  /// - Parameter agentID: The session's agent.
   public func loadAgentInfo(agentID: String) async {
     do {
       let info = try await core.agentInfo(sessionId: sessionID, agentId: agentID)
@@ -374,7 +359,6 @@ extension ConversationStore {
   }
 
   /// The server can or cannot be reached while the rows show what this device saved.
-  /// - Parameter offline: Whether it is offline.
   func offlineChanged(_ offline: Bool) {
     if offline != isOffline { isOffline = offline }
   }
@@ -392,10 +376,6 @@ extension ConversationStore {
 
   /// Shows a message being sent until the server echoes it, and an idle session working in the
   /// list until its next server row (the transcript's working state comes from the core).
-  /// - Parameters:
-  ///   - text: The message.
-  ///   - attachments: Its files.
-  /// - Returns: Its row's id, or `nil` for a message with nothing to show.
   func showSending(_ text: String, attachments: [Attachment] = []) -> String? {
     sendCount += 1
     let settings = header?.settings
@@ -418,10 +398,6 @@ extension ConversationStore {
   }
 
   /// The server accepted the message on `rowID`. The echo may already have arrived.
-  /// - Parameters:
-  ///   - rowID: The message's row, from ``showSending(_:attachments:)``.
-  ///   - sent: The acknowledgement.
-  ///   - queued: Whether the user requested delivery after this turn.
   func messageAccepted(_ rowID: String?, _ sent: MessageSent, queued: Bool = false) {
     guard let rowID else { return }
     sendingListStatus[rowID] = nil
@@ -432,7 +408,6 @@ extension ConversationStore {
   }
 
   /// The message on `rowID` did not go out; whoever sent it keeps its text.
-  /// - Parameter rowID: The message's row, from ``showSending(_:attachments:)``.
   func messageNotSent(_ rowID: String?) {
     guard let rowID else { return }
     sendingListStatus.removeValue(forKey: rowID)?.withdraw()
@@ -473,173 +448,94 @@ extension ConversationStore {
   // swiftlint:disable discouraged_optional_collection
   /// The cost tags of this session and every agent under it, by session id; agents with no
   /// known cost are left out.
-  /// - Returns: The tags, or `nil` when the server has none to read.
-  /// - Throws: The core's read error.
   public func agentCostTags() async throws(CoreError) -> [String: String]? {
-    do {
-      return try await core.agentCostTags(sessionId: sessionID).map { tags in
+    try await mapCoreError {
+      try await core.agentCostTags(sessionId: sessionID).map { tags in
         Dictionary(tags.map { ($0.id, $0.label) }, uniquingKeysWith: { first, _ in first })
       }
-    } catch {
-      throw coreError(error)
     }
   }
   // swiftlint:enable discouraged_optional_collection
 
   /// A page of `sessionID`'s items as raw JSON, oldest first, after `cursor`.
-  /// - Parameters:
-  ///   - sessionID: This session or one of its sub-agents.
-  ///   - cursor: Where the page starts; `nil` for the first.
-  /// - Returns: The page.
-  /// - Throws: The core's error.
   public func executionLogPage(of sessionID: String, after cursor: String?)
     async throws(CoreError) -> RawSessionItemsPage
   {
-    do {
-      return try await core.rawSessionItems(sessionId: sessionID, after: cursor)
-    } catch {
-      throw coreError(error)
-    }
+    try await mapCoreError { try await core.rawSessionItems(sessionId: sessionID, after: cursor) }
   }
 
   /// The events kept from `sessionID`'s open stream (the last 500 since it was opened), those
   /// after the `after` index only.
-  /// - Parameters:
-  ///   - sessionID: This session or one of its sub-agents.
-  ///   - after: The last index already shown; `nil` for all.
-  /// - Returns: The events, oldest first.
   public func streamLog(of sessionID: String, after: UInt64?) -> [StreamLogEvent] {
     core.sessionStreamLog(sessionId: sessionID, after: after)
   }
 
   /// Asks the server to wake the session's sandbox and start its agent, or to stop the agent.
   /// One request, never retried; the session's next status says what came of it.
-  /// - Parameter operation: Wake or stop.
-  /// - Returns: What the server did.
-  /// - Throws: Why the server refused.
   @discardableResult
   public func performSandboxOperation(
     _ operation: SandboxOperation
   ) async throws(CoreError) -> SandboxOperationOutcome {
-    do {
-      return try await core.sandboxOperation(sessionId: sessionID, operation: operation)
-    } catch {
-      throw coreError(error)
+    try await mapCoreError {
+      try await core.sandboxOperation(sessionId: sessionID, operation: operation)
     }
   }
 
   /// The server's hosts, for Switch Host and Resume on a Machine.
-  /// - Returns: The hosts.
-  /// - Throws: The core's read error.
   public func hosts() async throws(CoreError) -> [CreationHost] {
-    do {
-      return try await core.hosts()
-    } catch {
-      throw coreError(error)
-    }
+    try await mapCoreError { try await core.hosts() }
   }
 
   /// A folder on `hostID` (its home when `path` is `nil`), for the folder browser and the
   /// default directory.
-  /// - Parameters:
-  ///   - hostID: The host.
-  ///   - path: An absolute folder, or `nil` for the home.
-  /// - Returns: The listing.
-  /// - Throws: The core's read error.
   public func hostDirectory(hostID: String, path: String?) async throws(CoreError)
     -> HostDirectoryListing
   {
-    do {
-      return try await core.hostDirectory(hostId: hostID, path: path)
-    } catch {
-      throw coreError(error)
-    }
+    try await mapCoreError { try await core.hostDirectory(hostId: hostID, path: path) }
   }
 
   /// Stops the session where it runs now, as a switch away from an online host does first.
-  /// - Throws: The core's error; nothing else changed.
   public func stopForHostSwitch() async throws(CoreError) {
-    do {
-      try await core.stopSession(sessionId: sessionID)
-    } catch {
-      throw coreError(error)
-    }
+    try await mapCoreError { try await core.stopSession(sessionId: sessionID) }
   }
 
   /// Moves the session to `hostID`, starting its runner in `workspace` there.
-  /// - Parameters:
-  ///   - hostID: An online host.
-  ///   - workspace: An absolute directory on it.
-  /// - Returns: The launch; `failed` means the old host was released and the session now runs
-  ///   nowhere.
-  /// - Throws: The core's error when nothing moved.
   public func switchHost(to hostID: String, workspace: String) async throws(CoreError)
     -> RunnerLaunch
   {
-    do {
-      return try await core.switchSessionHost(
-        sessionId: sessionID, hostId: hostID, workspace: workspace)
-    } catch {
-      throw coreError(error)
+    try await mapCoreError {
+      try await core.switchSessionHost(sessionId: sessionID, hostId: hostID, workspace: workspace)
     }
   }
 
   /// The new sandboxes Switch Host offers: providers that take a moved session.
-  /// - Returns: The providers and their labels; none where the server moves no sessions.
-  /// - Throws: The core's read error.
   public func sandboxMoveOptions() async throws(CoreError) -> [SandboxProviderOption] {
-    do {
-      return try await core.sandboxMoveOptions()
-    } catch {
-      throw coreError(error)
-    }
+    try await mapCoreError { try await core.sandboxMoveOptions() }
   }
 
   /// Moves the session into a new sandbox of `provider`, cloning `repository` at `branch`.
-  /// - Parameters:
-  ///   - provider: The provider.
-  ///   - repository: The repository URL; blank for an empty sandbox.
-  ///   - branch: The branch; blank for the default branch.
-  /// - Returns: `started`, or `unconfirmed` when the old host let go and the sandbox request
-  ///   failed.
-  /// - Throws: The core's error when nothing moved.
   public func moveToSandbox(provider: String, repository: String, branch: String)
     async throws(CoreError) -> SandboxMoveOutcome
   {
-    do {
-      return try await core.moveSessionToSandbox(
+    try await mapCoreError {
+      try await core.moveSessionToSandbox(
         sessionId: sessionID, provider: provider, repository: repository, branch: branch)
-    } catch {
-      throw coreError(error)
     }
   }
 
   /// Starts the session, bound to no host, on `hostID` in `workspace`.
-  /// - Parameters:
-  ///   - hostID: An online host.
-  ///   - workspace: An absolute directory on it.
-  ///   - git: A new worktree to start in, when it names a branch.
-  /// - Throws: The core's error.
   public func resume(onHost hostID: String, workspace: String, git: CreationGit?)
     async throws(CoreError)
   {
-    do {
+    try await mapCoreError {
       _ = try await core.resumeSessionOnHost(
         sessionId: sessionID, hostId: hostID, workspace: workspace, git: git)
-    } catch {
-      throw coreError(error)
     }
   }
 
   /// The sign-in the session's terminal waits on now.
-  /// - Returns: The link and code, or not pending.
-  /// - Throws: The core's read error (the host unreachable included).
   public func signInLink() async throws(CoreError) -> SessionSignInLink {
-    do {
-      return try await core.sessionSignInLink(sessionId: sessionID)
-    } catch {
-      throw coreError(error)
-    }
+    try await mapCoreError { try await core.sessionSignInLink(sessionId: sessionID) }
   }
 }
 
@@ -672,7 +568,6 @@ public struct TranscriptDigest: Equatable, Sendable {
   }
 
   /// The digest of `rows`.
-  /// - Parameter rows: Every row; activity-only rows are skipped.
   public init(rows: [Row]) {
     let transcript = rows.lazy.filter { !$0.isActivityOnly }
     isEmpty = transcript.isEmpty
@@ -751,10 +646,6 @@ struct RowWatches {
   private var watches: [String: RowWatch] = [:]
 
   /// The watch for `rowID`, made the first time it is asked for.
-  /// - Parameters:
-  ///   - rowID: The row.
-  ///   - rows: The conversation's rows, read only to fill a new watch.
-  /// - Returns: The watch.
   mutating func watch(_ rowID: String, rows: () -> [Row]) -> RowWatch {
     if let watch = watches[rowID] { return watch }
     let watch = RowWatch(rowID: rowID, row: rows().first { $0.id == rowID })
@@ -791,10 +682,6 @@ public struct RowOpMismatch: Error, Equatable, Sendable {
 
 /// Applies `ops` to `rows` in order, with the core's reference semantics (`apply_row_ops`):
 /// indexes are positions after every earlier op of the set.
-/// - Parameters:
-///   - ops: The operations.
-///   - rows: The rows to patch in place. On failure they keep the ops applied before it.
-/// - Throws: ``RowOpMismatch`` for an op that does not fit.
 public func applyRowOps(_ ops: [RowOp], to rows: inout [Row]) throws(RowOpMismatch) {
   try applyRowOps(ops, to: &rows, id: \.id, project: { $0 })
 }
@@ -869,10 +756,6 @@ public struct LatestRequest: Equatable, Sendable {
   public var isPending = false
 
   /// The latest request: the newest message waiting for its echo, else the newest user row.
-  /// - Parameters:
-  ///   - rows: The transcript.
-  ///   - pending: The messages sent here that the server hasn't echoed.
-  /// - Returns: The request, or `nil` without one.
   public static func of(rows: [Row], pending: [Row]) -> Self? {
     if let row = pending.last {
       return Self(id: row.id, isStop: isStopPlanMessage(text: row.text), isPending: true)
@@ -924,12 +807,6 @@ public struct TurnTimer: Equatable, Sendable {
   public init() {}
 
   /// Records the conversation's state.
-  /// - Parameters:
-  ///   - running: A turn is running now.
-  ///   - observed: The change came from the live stream (`false` for a snapshot, such as the
-  ///     first load or a reconnect, where the turn may have started long before).
-  ///   - responseIDs: The response ids of the latest turn's rows.
-  ///   - now: The time of the change.
   public mutating func update(
     isRunning running: Bool, observed: Bool, responseIDs: @autoclosure () -> [String],
     now: Date = Date()

@@ -38,20 +38,9 @@ public final class BrowserDesignOverlay: NativeLayoutView {
         Task { await tools.refreshViewport() }
       }
     }
-    mode.bind {
-      tools.tool
-    } update: { [weak self] in
-      self?.show($0)
-    }
-    notices.bind {
-      tools.notice
-    } update: { [weak self] in
-      self?.showNotice($0)
-    }
+    mode.bind { tools.tool } update: { [weak self] in self?.show($0) }
+    notices.bind { tools.notice } update: { [weak self] in self?.showNotice($0) }
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   private func show(_ tool: BrowserDesignTool?) {
     active?.input.releaseFocus()
@@ -86,7 +75,7 @@ public final class BrowserDesignOverlay: NativeLayoutView {
     active?.place(in: rect)
     if let notice {
       let size = notice.contentSizeThatFits(width: max(1, rect.width - 24))
-      notice.frame = CGRect(
+      notice.place(
         x: floor(rect.midX - size.width / 2), y: max(0, rect.maxY - size.height - 12),
         width: size.width, height: size.height)
     }
@@ -115,9 +104,6 @@ class BrowserToolLayer: NativeLayoutView {
     super.init(frame: .zero)
     addSubview(input)
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 }
 
 /// Element coordinates are viewport fractions, independent of zoom or backing scale.
@@ -152,9 +138,6 @@ final class BrowserAnnotateLayer: BrowserToolLayer {
     }
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
   private func fraction(_ point: CGPoint) -> CGPoint? {
     guard bounds.width > 0, bounds.height > 0 else { return nil }
     return CGPoint(x: point.x / bounds.width, y: point.y / bounds.height)
@@ -173,9 +156,8 @@ final class BrowserAnnotateLayer: BrowserToolLayer {
     input.place(in: rect)
     outline.place(in: rect)
     let size = hint.contentSizeThatFits(width: max(1, rect.width - 24))
-    hint.frame = CGRect(
-      x: floor(rect.midX - size.width / 2), y: 12, width: size.width, height: size.height)
-    guard let hit = tools.picked?.hit, window != nil, !rect.isEmpty else { return }
+    hint.place(x: floor(rect.midX - size.width / 2), y: 12, width: size.width, height: size.height)
+    guard let hit = tools.picked?.hit, isAttachedToWindow, !rect.isEmpty else { return }
     let anchor = hit.rect(in: rect.size)
     if request.isPresented {
       request.reposition(anchor)
@@ -184,123 +166,89 @@ final class BrowserAnnotateLayer: BrowserToolLayer {
       request.present(
         card, from: self, anchor: anchor, size: CGSize(width: 320, height: 188),
         above: anchor.midY > rect.height * 0.6, focus: card.request.editor
-      ) { [tools] in
-        if !tools.isPreparing { tools.unpick() }
-      }
+      ) { [tools] in if !tools.isPreparing { tools.unpick() } }
     }
   }
 }
 
 final class BrowserAnnotateRequestCard: NativeLayoutView {
-  private let element = BrowserLabel.browserLabel("", secondary: true)
-  private let icon = BrowserImageView()
+  private let element = NativeLabel.browser(secondary: true, style: .callout)
   let request = BrowserTextEditor("What should change?", identifier: "browser.design.request")
-  private let cancel = BrowserButton("Cancel")
-  private let send = BrowserButton(
-    "Send to Agent", identifier: "browser.design.send", style: .primary)
+  private let send = NativeButton.bordered(
+    "Send to Agent", role: .primary, id: "browser.design.send")
+  private let stack = NativeStack(.vertical, spacing: 10, insets: ContentInsets(14))
   private let observation = NativeObservation()
 
   init(tools: BrowserDesignTools) {
     super.init(frame: .zero)
-    for child in [icon, element, request, cancel, send] as [BrowserPlatformView] {
-      addSubview(child)
-    }
-    let symbol = BrowserDesignTool.annotate.systemImage
-    #if os(macOS)
-      icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-      cancel.keyEquivalent = "\u{1b}"
-      send.keyEquivalent = "\r"
-    #else
-      icon.image = UIImage(systemName: symbol)
-      icon.contentMode = .scaleAspectFit
+    #if os(iOS)
       backgroundColor = .systemBackground
     #endif
-    element.font = .preferredFont(forTextStyle: .callout)
-    cancel.pressed = tools.close
-    send.pressed = { Task { await tools.sendAnnotation() } }
+    let header = NativeStack(.horizontal, spacing: 6, alignment: .center)
+    header.append(
+      NativeIcon(symbol: BrowserDesignTool.annotate.systemImage, tintColor: .primaryLabel),
+      fixed: 18)
+    header.append(element, share: 1)
+    let cancel = NativeButton.bordered("Cancel", role: .cancel, pressed: tools.close)
+    send.onPress = { Task { await tools.sendAnnotation() } }
+    let footer = NativeStack(.horizontal, spacing: 8, alignment: .center)
+    footer.appendSpace()
+    footer.append(cancel)
+    footer.append(send)
+    stack.append(header)
+    stack.append(request, share: 1)
+    stack.append(footer)
+    addSubview(stack)
     request.changed = { tools.request = $0 }
     observation.observe { [weak self] in
       guard let self else { return }
-      element.browserText = tools.picked?.hit.element.shortName ?? ""
+      element.value = tools.picked?.hit.element.shortName ?? ""
       if request.text != tools.request { request.text = tools.request }
       request.editor.isEditable = !tools.isPreparing
-      send.setLabel(tools.isPreparing ? "Sending…" : "Send to Agent")
+      send.setTitle(tools.isPreparing ? "Sending…" : "Send to Agent")
       send.isEnabled = tools.annotationBlocked == nil
-      send.browserHelp(tools.annotationBlocked ?? "Send this request to the session's agent")
+      send.setHelp(tools.annotationBlocked ?? "Send this request to the session's agent")
       requestLayout()
     }
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
   override func arrange(in rect: CGRect) {
     #if os(macOS)
-      let body = rect.insetBy(dx: 14, dy: 14)
-      let height: CGFloat = 28
+      stack.place(in: rect)
     #else
-      let body = rect.inset(by: safeAreaInsets).insetBy(dx: 14, dy: 14)
-      let height: CGFloat = 44
+      stack.place(in: rect.inset(by: safeAreaInsets))
     #endif
-    let rtl = isLayoutRightToLeft
-    icon.frame = CGRect(x: rtl ? body.maxX - 18 : body.minX, y: body.minY, width: 18, height: 18)
-    element.frame = CGRect(
-      x: rtl ? body.minX : body.minX + 24, y: body.minY,
-      width: max(0, body.width - 24), height: element.intrinsicContentSize.height)
-    let width = min(body.width * 0.6, max(100, ceil(send.intrinsicContentSize.width) + 4))
-    let top = max(icon.frame.maxY, element.frame.maxY) + 10
-    let bottom = min(body.maxY - height, top + 130)
-    request.frame = CGRect(
-      x: body.minX, y: top, width: body.width, height: max(0, bottom - top - 10))
-    send.frame = CGRect(
-      x: rtl ? body.minX : body.maxX - width, y: bottom, width: width, height: height)
-    cancel.frame = CGRect(
-      x: rtl ? send.frame.maxX + 8 : send.frame.minX - 88, y: bottom, width: 80, height: height)
   }
 }
 
 /// An outlined hit target with an accessible name. Input goes to the layer underneath.
 final class BrowserDesignOutline: NativeLayoutView {
-  private let marker = BrowserPlatformView()
-  private let badge = BrowserPlatformView()
-  private let title = BrowserLabel.browserLabel("")
+  private let marker = NativeView()
+  private let badge = NativeView()
+  private let title = NativeLabel.browser()
   private var hit: BrowserDesignHit?
   private var picked = false
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    identify("browser.design.outline")
+    configureAccessibility(id: "browser.design.outline", role: .staticText, isElement: true)
     addSubview(marker)
     addSubview(badge)
     badge.addSubview(title)
     title.textColor = .white
     title.font = .systemFont(ofSize: 12, weight: .medium)
-    #if os(macOS)
-      setAccessibilityElement(true)
-      setAccessibilityRole(.staticText)
-      marker.wantsLayer = true
-      badge.wantsLayer = true
-    #else
-      isAccessibilityElement = true
+    #if os(iOS)
       isUserInteractionEnabled = false
     #endif
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   func apply(hit: BrowserDesignHit?, picked: Bool) {
     self.hit = hit
     self.picked = picked
     isHidden = hit == nil
     guard let hit else { return }
-    title.browserText = hit.element.shortName
-    let label = "\(picked ? "Picked" : "Pointing at") \(hit.element.shortName)"
-    #if os(macOS)
-      setAccessibilityLabel(label)
-    #else
-      accessibilityLabel = label
-    #endif
+    title.value = hit.element.shortName
+    configureAccessibility(label: "\(picked ? "Picked" : "Pointing at") \(hit.element.shortName)")
     requestLayout()
   }
 
@@ -311,175 +259,105 @@ final class BrowserDesignOutline: NativeLayoutView {
   override func arrange(in rect: CGRect) {
     guard let hit else { return }
     let target = hit.rect(in: rect.size)
-    #if os(macOS)
-      guard let border = marker.layer, let fill = badge.layer else { return }
-      let accent = NSColor.controlAccentColor
-    #else
-      let border = marker.layer
-      let fill = badge.layer
-      let accent = tintColor ?? UIColor.tintColor
-    #endif
-    border.backgroundColor = accent.withAlphaComponent(picked ? 0.06 : 0.12).cgColor
-    border.borderColor = accent.cgColor
-    border.borderWidth = 2
-    border.cornerRadius = 4
-    fill.backgroundColor = accent.cgColor
-    fill.cornerRadius = 4
-    marker.frame = CGRect(
+    marker.setSurface(
+      background: NativeColor.controlAccent.withAlphaComponent(picked ? 0.06 : 0.12),
+      border: .controlAccent, borderWidth: 2, cornerRadius: 4)
+    badge.setSurface(background: .controlAccent, cornerRadius: 4)
+    marker.place(
       x: target.minX, y: target.minY, width: max(target.width, 2), height: max(target.height, 2))
     let width = min(rect.width, 260, ceil(title.intrinsicContentSize.width) + 12)
-    badge.frame = CGRect(
+    badge.place(
       x: max(0, min(target.minX, rect.width - width)),
       y: target.minY >= 24 ? target.minY - 22 : target.minY + 4, width: width, height: 20)
-    title.frame = badge.bounds.insetBy(dx: 6, dy: 2)
+    title.place(in: badge.bounds.insetBy(dx: 6, dy: 2))
   }
 }
 
-class BrowserDesignBar: NativeLayoutView {
-  #if os(macOS)
-    private let material = NSVisualEffectView()
-  #else
-    private let material = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
-  #endif
-
-  override init(frame: CGRect) {
-    super.init(frame: frame)
-    #if os(macOS)
-      material.material = .popover
-      material.blendingMode = .withinWindow
-      material.wantsLayer = true
-      material.layer?.masksToBounds = true
-      material.layer?.borderWidth = 1
-    #else
-      material.clipsToBounds = true
-      material.layer.borderWidth = 1
-    #endif
-    addSubview(material)
+class BrowserDesignBar: NativeBlurSurface {
+  init(content: NativeView? = nil) {
+    super.init(style: .popover, cornerRadius: 0, content: content)
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
-  static func closeButton(_ tool: BrowserDesignTool, close: @escaping () -> Void) -> BrowserButton {
+  static func closeButton(_ tool: BrowserDesignTool, close: @escaping @MainActor () -> Void)
+    -> NativeButton
+  {
     let title = "Close \(tool.title)"
     #if os(macOS)
-      return BrowserButton(
-        title, icon: "xmark.circle.fill", identifier: "browser.design.close", style: .plain,
-        action: close)
+      return .plain(
+        title, symbol: "xmark.circle.fill", id: "browser.design.close", pressed: close)
     #else
-      let button = BrowserButton(
-        "Done", identifier: "browser.design.close", style: .plain, action: close)
-      button.accessibilityLabel = title
+      let button = NativeButton.plain("Done", id: "browser.design.close", pressed: close)
+      button.configureAccessibility(label: title)
       button.configuration?.contentInsets = .zero
       return button
     #endif
   }
 
   override func arrange(in rect: CGRect) {
-    material.place(in: rect)
     let radius = rect.height > 64 ? 20 : rect.height / 2
-    #if os(macOS)
-      material.layer?.cornerRadius = radius
-      material.layer?.borderColor = NSColor.separatorColor.cgColor
-    #else
-      material.layer.cornerRadius = radius
-      material.layer.borderColor = UIColor.separator.cgColor
-    #endif
+    cornerRadius = radius
+    super.arrange(in: rect)
+    effectView.setSurface(border: .separator, borderWidth: 1, cornerRadius: radius)
   }
 }
 
 final class BrowserDesignPickHint: BrowserDesignBar {
-  private let row = NativeStack(
-    .horizontal, spacing: 8, insets: ContentInsets(horizontal: 12, vertical: 6))
-
-  init(close: @escaping () -> Void) {
-    super.init(frame: .zero)
-    let icon = BrowserImageView()
-    let symbol = BrowserDesignTool.annotate.systemImage
+  init(close: @escaping @MainActor () -> Void) {
+    let row = NativeStack(
+      .horizontal, spacing: 8, insets: ContentInsets(horizontal: 12, vertical: 6),
+      alignment: .center)
+    row.append(
+      NativeIcon(symbol: BrowserDesignTool.annotate.systemImage, tintColor: .primaryLabel),
+      fixed: 18)
     #if os(macOS)
-      icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-      let label = BrowserLabel.browserLabel("Pick an element to change")
-    #else
-      icon.image = UIImage(systemName: symbol)
-      icon.contentMode = .scaleAspectFit
-      let label = BrowserLabel.browserLabel("Tap an element to change")
-    #endif
-    label.font = .preferredFont(forTextStyle: .callout)
-    row.append(icon, fixed: 18)
-    row.append(label)
-    #if os(macOS)
-      let escape = BrowserLabel.browserLabel("esc", secondary: true)
-      escape.setAccessibilityElement(false)
-      escape.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+      row.append(NativeLabel.browser("Pick an element to change", style: .callout))
+      let escape = NativeLabel("esc", font: .monospaced(size: 12), secondary: true, lines: 1)
+      escape.configureAccessibility(isElement: false)
       row.append(escape)
+    #else
+      row.append(NativeLabel.browser("Tap an element to change", style: .callout))
     #endif
     row.append(Self.closeButton(.annotate, close: close))
-    addSubview(row)
+    super.init(content: row)
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    let size = row.intrinsicContentSize
+    let size = super.preferredSize(in: limit)
     #if os(macOS)
       let height: CGFloat = 34
     #else
       let height: CGFloat = 52
     #endif
-    return CGSize(
-      width: min(limit.width ?? size.width, size.width), height: max(size.height, height))
-  }
-
-  override func arrange(in rect: CGRect) {
-    super.arrange(in: rect)
-    row.place(in: rect)
+    return CGSize(width: min(limit.width ?? size.width, size.width), height: max(size.height, height))
   }
 }
 
 final class BrowserDesignNoticeView: BrowserDesignBar {
-  private let icon = BrowserImageView()
-  private let label: BrowserLabel
-
   init(notice: BrowserDesignNotice) {
-    label = BrowserLabel.browserLabel(notice.message, lines: 3)
-    super.init(frame: .zero)
+    let row = NativeStack(
+      .horizontal, spacing: 8, insets: ContentInsets(horizontal: 12, vertical: 8),
+      alignment: .center)
+    row.append(
+      NativeIcon(
+        symbol: notice.isError ? "exclamationmark.triangle.fill" : "paperplane.fill",
+        tintColor: notice.isError ? .systemOrange : .controlAccent),
+      fixed: 18)
+    row.append(NativeLabel.browser(notice.message, lines: 3, style: .callout), share: 1)
+    super.init(content: row)
     identify("browser.design.notice")
-    let symbol = notice.isError ? "exclamationmark.triangle.fill" : "paperplane.fill"
-    label.font = .preferredFont(forTextStyle: .callout)
-    #if os(macOS)
-      icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-      icon.contentTintColor = notice.isError ? .systemOrange : .controlAccentColor
-    #else
+    #if os(iOS)
       isUserInteractionEnabled = false
-      icon.image = UIImage(systemName: symbol)
-      icon.contentMode = .scaleAspectFit
-      icon.tintColor = notice.isError ? .systemOrange : .tintColor
     #endif
-    addSubview(icon)
-    addSubview(label)
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   #if os(macOS)
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
   #endif
 
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    let width = min(limit.width ?? 600, ceil(label.intrinsicContentSize.width) + 50)
-    let size = label.contentSizeThatFits(width: max(1, width - 50))
-    return CGSize(width: width, height: max(34, size.height + 16))
-  }
-
-  override func arrange(in rect: CGRect) {
-    super.arrange(in: rect)
-    icon.frame = CGRect(
-      x: isLayoutRightToLeft ? rect.width - 30 : 12, y: rect.midY - 9, width: 18, height: 18)
-    label.frame = CGRect(
-      x: isLayoutRightToLeft ? 12 : 38, y: 8, width: max(1, rect.width - 50),
-      height: rect.height - 16)
+    let width = min(limit.width ?? 600, 600)
+    let size = super.preferredSize(in: .init(width: width))
+    return CGSize(width: min(width, size.width), height: max(34, size.height))
   }
 }
 
@@ -495,10 +373,10 @@ final class BrowserDesignPopover: NSObject {
   private var dismissed: (() -> Void)?
 
   func present(
-    _ content: BrowserPlatformView, from source: BrowserPlatformView, anchor: CGRect, size: CGSize,
-    above: Bool, focus: BrowserPlatformView? = nil, dismissed: (() -> Void)? = nil
+    _ content: NativeView, from source: NativeView, anchor: CGRect, size: CGSize,
+    above: Bool, focus: NativeView? = nil, dismissed: (() -> Void)? = nil
   ) {
-    guard !isPresented, source.window != nil else { return }
+    guard !isPresented, source.isAttachedToWindow else { return }
     self.dismissed = dismissed
     let controller = NativeViewController()
     content.frame = CGRect(origin: .zero, size: size)
@@ -513,7 +391,9 @@ final class BrowserDesignPopover: NSObject {
       popover.show(relativeTo: anchor, of: source, preferredEdge: above ? .minY : .maxY)
       if let focus { content.window?.makeFirstResponder(focus) }
     #else
-      guard let presenter = BrowserSheets.presenter(of: source) else { return }
+      guard let presenter = source.containingController ?? source.window?.rootViewController else {
+        return
+      }
       self.controller = controller
       if focus != nil && source.traitCollection.horizontalSizeClass == .compact {
         controller.modalPresentationStyle = .pageSheet
@@ -584,48 +464,32 @@ final class BrowserDesignPopover: NSObject {
 
 final class BrowserDesignToolButtons: NativeLayoutView {
   private let observation = NativeObservation()
-  private let buttons: [BrowserButton]
+  private let row = NativeStack(.horizontal, alignment: .fill)
+  private let buttons: [NativeButton]
 
   init(tools: BrowserDesignTools) {
     buttons = BrowserDesignTool.allCases.map { tool in
-      let button = BrowserButton(
-        tool.title, icon: tool.systemImage,
-        identifier: "browser.design.\(tool.rawValue)", style: .plain
+      let button = NativeButton.plain(
+        tool.title, symbol: tool.systemImage, id: "browser.design.\(tool.rawValue)"
       ) { tools.toggle(tool) }
+      button.setHelp(tool.help)
       #if os(macOS)
-        button.toolTip = tool.help
         button.setButtonType(.pushOnPushOff)
-      #else
-        button.accessibilityHint = tool.help
       #endif
       return button
     }
     super.init(frame: .zero)
-    for button in buttons { addSubview(button) }
+    for button in buttons { row.append(button, share: 1) }
+    addSubview(row)
     observation.bind {
       tools.tool
     } update: { [weak self] selected in
       guard let self else { return }
       for (button, tool) in zip(buttons, BrowserDesignTool.allCases) {
-        #if os(macOS)
-          button.state = selected == tool ? .on : .off
-          button.contentTintColor = selected == tool ? .controlAccentColor : .labelColor
-        #else
-          button.isSelected = selected == tool
-          button.configuration?.baseForegroundColor = selected == tool ? .tintColor : .label
-        #endif
+        let active = selected == tool
+        button.setSelected(active)
+        button.setTint(active ? .controlAccent : .primaryLabel)
       }
-    }
-  }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
-  override func arrange(in rect: CGRect) {
-    let width = rect.width / CGFloat(max(1, buttons.count))
-    for (index, button) in buttons.enumerated() {
-      let slot = isLayoutRightToLeft ? buttons.count - index - 1 : index
-      button.frame = CGRect(x: CGFloat(slot) * width, y: 0, width: width, height: rect.height)
     }
   }
 }

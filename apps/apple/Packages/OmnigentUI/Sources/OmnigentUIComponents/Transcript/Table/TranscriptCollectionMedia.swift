@@ -1,5 +1,6 @@
 #if os(iOS)
   import CoreText
+  import OmnigentCoreFFI
   import OmnigentPlatform
   import UIKit
 

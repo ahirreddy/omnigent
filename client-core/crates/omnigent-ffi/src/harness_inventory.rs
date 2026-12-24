@@ -8,6 +8,7 @@ pub use omnigent_core::harness_inventory::{
 };
 
 use omnigent_core::mcp_tools as mcp;
+pub use omnigent_core::mcp_tools::{McpConnection, McpTool};
 
 use crate::client::ClientCore;
 use crate::errors::CoreError;
@@ -75,30 +76,6 @@ impl From<InventoryMcpServer> for McpRow {
     }
 }
 
-/// How the host's connection to an MCP server went.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum McpConnection {
-    /// It answered with its tools.
-    Connected,
-    /// It needs a sign-in the harness's credentials can't stand in for.
-    NeedsAuth,
-    /// It couldn't be reached.
-    Unreachable,
-    /// It didn't answer in time.
-    Timeout,
-    /// Its configuration can't be probed.
-    Unsupported,
-}
-
-/// One tool an MCP server offers.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct McpTool {
-    /// Its name.
-    pub name: String,
-    /// What it does.
-    pub description: Option<String>,
-}
-
 /// An MCP tool probe's outcome, or why the host couldn't probe.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum McpToolsRead {
@@ -123,21 +100,8 @@ impl From<mcp::McpToolsRead> for McpToolsRead {
     fn from(read: mcp::McpToolsRead) -> Self {
         match read {
             mcp::McpToolsRead::Probed(found) => Self::Probed {
-                tools: found
-                    .tools
-                    .into_iter()
-                    .map(|tool| McpTool {
-                        name: tool.name,
-                        description: tool.description,
-                    })
-                    .collect(),
-                connection: match found.connection {
-                    mcp::McpConnection::Connected => McpConnection::Connected,
-                    mcp::McpConnection::NeedsAuth => McpConnection::NeedsAuth,
-                    mcp::McpConnection::Unreachable => McpConnection::Unreachable,
-                    mcp::McpConnection::Timeout => McpConnection::Timeout,
-                    mcp::McpConnection::Unsupported => McpConnection::Unsupported,
-                },
+                tools: found.tools,
+                connection: found.connection,
                 truncated: found.truncated,
             },
             mcp::McpToolsRead::RouteMissing => Self::RouteMissing,

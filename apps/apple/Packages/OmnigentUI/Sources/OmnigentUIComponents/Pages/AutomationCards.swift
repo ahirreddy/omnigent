@@ -16,51 +16,25 @@ struct AutomationCardRegion {
   }
 }
 
-#if os(macOS)
+extension AutomationCardRegion: NativeControlConfiguration {
+  typealias Coordinator = Void
+  typealias Control = AutomationCards
+  func makeControl(context: Context) -> AutomationCards { AutomationCards(frame: .zero) }
 
-  typealias AutomationPlatformView = NSView
-
-  extension AutomationCardRegion: NativeControlConfiguration {
-    typealias Coordinator = Void
-    typealias Control = AutomationCards
-    func makeControl(context: Context) -> AutomationCards { AutomationCards(frame: .zero) }
-
-    func measure(_ proposal: ControlSizeLimit, control nsView: AutomationCards, context: Context)
-      -> CGSize?
-    {
-      guard let width = proposal.width else { return nil }
-      return CGSize(width: width, height: rowsHeight(MacAutomationCard.height))
-    }
-
-    func refresh(_ view: AutomationCards, context: Context) {
-      view.show(self, environment: context.environment)
-    }
+  func measure(_ proposal: ControlSizeLimit, control view: AutomationCards, context: Context)
+    -> CGSize?
+  {
+    guard let width = proposal.width else { return nil }
+    return CGSize(width: width, height: rowsHeight(AutomationCardView.height))
   }
-#else
 
-  typealias AutomationPlatformView = UIView
-
-  extension AutomationCardRegion: NativeControlConfiguration {
-    typealias Coordinator = Void
-    typealias Control = AutomationCards
-    func makeControl(context: Context) -> AutomationCards { AutomationCards(frame: .zero) }
-
-    func measure(
-      _ proposal: ControlSizeLimit, control uiView: AutomationCards, context: Context
-    ) -> CGSize? {
-      guard let width = proposal.width else { return nil }
-      let height = AutomationTouchCard.height(for: uiView.traitCollection)
-      return CGSize(width: width, height: rowsHeight(height))
-    }
-
-    func refresh(_ view: AutomationCards, context: Context) {
-      view.show(self, environment: context.environment)
-    }
+  func refresh(_ view: AutomationCards, context: Context) {
+    view.show(self, environment: context.environment)
   }
-#endif
+}
 
 /// Reuses card hosts at fixed document positions within the page's single scroll view.
-final class AutomationCards: AutomationPlatformView {
+final class AutomationCards: NativeLayoutView {
   private var region: AutomationCardRegion?
   private var environment = NativeViewContext()
   private var hosts: [String: AutomationCardHost] = [:]
@@ -70,26 +44,24 @@ final class AutomationCards: AutomationPlatformView {
   func show(_ next: AutomationCardRegion, environment: NativeViewContext) {
     region = next
     self.environment = environment
-    arrange(refresh: true)
+    arrangeCards(refresh: true)
+  }
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    attachmentDidChange = { [weak self] _ in self?.observeViewport() }
+  }
+
+  override func arrange(in rect: CGRect) {
+    observeViewport()
+    arrangeCards()
   }
 
   #if os(macOS)
     private weak var clip: NSClipView?
-    override var isFlipped: Bool { true }
-
-    override func viewDidMoveToWindow() {
-      super.viewDidMoveToWindow()
-      observeViewport()
-    }
-
-    override func layout() {
-      super.layout()
-      observeViewport()
-      arrange()
-    }
 
     private func observeViewport() {
-      let next = unsafe window == nil ? nil : enclosingScrollView?.contentView
+      let next = isAttachedToWindow ? enclosingScrollView?.contentView : nil
       guard next !== clip else { return }
       let center = NotificationCenter.default
       if let clip {
@@ -104,63 +76,28 @@ final class AutomationCards: AutomationPlatformView {
       }
     }
 
-    @objc private func scrolled() { arrange() }
+    @objc private func scrolled() { arrangeCards() }
 
     private var viewport: CGRect? { clip.map { convert($0.bounds, from: $0) } }
   #else
-    private let material = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
-    private let contours = CAShapeLayer()
     private weak var scroll: UIScrollView?
     private var position: NSKeyValueObservation?
-
-    override func didMoveToWindow() {
-      super.didMoveToWindow()
-      observeViewport()
-    }
-
-    override func layoutSubviews() {
-      super.layoutSubviews()
-      observeViewport()
-      arrange()
-    }
 
     private func observeViewport() {
       var ancestor = superview
       while let view = ancestor, !(view is UIScrollView) { ancestor = view.superview }
-      let next = window == nil ? nil : ancestor as? UIScrollView
+      let next = isAttachedToWindow ? ancestor as? UIScrollView : nil
       guard next !== scroll else { return }
       scroll = next
       position = next?.observe(\.bounds) { [weak self] _, _ in
-        MainActor.assumeIsolated { self?.arrange() }
+        MainActor.assumeIsolated { self?.arrangeCards() }
       }
-    }
-
-    private func drawMaterial(for range: Range<Int>, pitch: CGFloat, gap: CGFloat) {
-      if material.superview == nil {
-        material.isUserInteractionEnabled = false
-        material.accessibilityElementsHidden = true
-        material.layer.mask = contours
-        insertSubview(material, at: 0)
-      }
-      let height = max(0, CGFloat(range.count) * pitch - gap)
-      material.frame = CGRect(
-        x: 0, y: CGFloat(range.lowerBound) * pitch, width: bounds.width, height: height)
-      let path = UIBezierPath()
-      for index in 0..<range.count {
-        let rect = CGRect(x: 0, y: CGFloat(index) * pitch, width: bounds.width, height: pitch - gap)
-        path.append(UIBezierPath(roundedRect: rect, cornerRadius: AutomationStyle.cardRadius))
-      }
-      CATransaction.begin()
-      CATransaction.setDisableActions(true)
-      contours.frame = material.bounds
-      contours.path = path.cgPath
-      CATransaction.commit()
     }
 
     private var viewport: CGRect? { scroll.map { convert($0.bounds, from: $0) } }
   #endif
 
-  private func arrange(refresh: Bool = false) {
+  private func arrangeCards(refresh: Bool = false) {
     guard let region, !region.rows.isEmpty, let viewport,
       bounds.width > 0, bounds.height > 0
     else { return }
@@ -179,9 +116,6 @@ final class AutomationCards: AutomationPlatformView {
       range = start..<end
     }
     guard refresh || range != drawnRange || drawnSize != bounds.size else { return }
-    #if os(iOS)
-      drawMaterial(for: range, pitch: pitch, gap: gap)
-    #endif
     drawnSize = bounds.size
     drawnRange = range
     let wanted = Set(region.rows[range].map(\.id))
@@ -203,8 +137,8 @@ final class AutomationCards: AutomationPlatformView {
         let card = AutomationRowView(row: row, actions: region.actions(row))
         card.update(host.view, in: environment)
       }
-      let frame = CGRect(x: 0, y: CGFloat(index) * pitch, width: bounds.width, height: pitch - gap)
-      if host.view.frame != frame { host.view.frame = frame }
+      host.view.place(
+        x: 0, y: CGFloat(index) * pitch, width: bounds.width, height: pitch - gap)
       hosts[row.id] = host
     }
     for host in spare { host.view.removeFromSuperview() }
@@ -328,11 +262,7 @@ struct AutomationRowView {
   let row: AutomationRow
   let actions: Actions
 
-  #if os(macOS)
-    typealias Card = MacAutomationCard
-  #else
-    typealias Card = AutomationTouchCard
-  #endif
+  typealias Card = AutomationCardView
 
   func makeView(in context: NativeViewContext = .init()) -> Card {
     let view = Card(frame: .zero)
@@ -341,11 +271,7 @@ struct AutomationRowView {
   }
 
   func update(_ view: Card, in context: NativeViewContext) {
-    #if os(macOS)
-      view.show(row: row, actions: actions, rightToLeft: context.isRightToLeft)
-    #else
-      view.show(row: row, actions: actions, layoutDirection: context.layoutDirection)
-    #endif
+    view.show(row: row, actions: actions, rightToLeft: context.isRightToLeft)
   }
 }
 
@@ -409,7 +335,7 @@ struct AutomationLoadingRow {
       .horizontal, spacing: Theme.Spacing.small,
       insets: .init(horizontal: 0, vertical: verticalPadding))
     row.appendSpace()
-    row.append(inspectorSpinner())
+    row.append(NativeSpinner(size: .small))
     row.append(contentLabel(title, font: context.font(.body), color: .secondaryText))
     row.appendSpace()
     row.describeContent(title)

@@ -28,9 +28,6 @@ import Security
     private(set) var pendingHost: String?
 
     /// Creates the setup, or `nil` when this edition cannot run local processes.
-    /// - Parameters:
-    ///   - manager: The app's local server manager.
-    ///   - showLogs: Opens the Server Logs window.
     public init?(manager: LocalServerManager, showLogs: (@MainActor () -> Void)? = nil) {
       guard manager.capability.isAvailable else { return nil }
       self.manager = manager
@@ -105,11 +102,6 @@ import Security
     }
 
     /// Maps the manager's state onto the setup screens'.
-    /// - Parameters:
-    ///   - cli: The CLI lookup.
-    ///   - server: The server.
-    ///   - log: Recent output lines.
-    /// - Returns: The screens' state.
     nonisolated static func state(cli: LocalCLIState, server: LocalServerStatus, log: [String])
       -> LocalSetupState
     {
@@ -155,7 +147,6 @@ public struct ExternalURLOpener {
   public var open: @MainActor (URL) async -> Bool
 
   /// Creates an opener.
-  /// - Parameter open: Opens a URL; returns whether the system accepted it.
   public init(open: @escaping @MainActor (URL) async -> Bool) {
     self.open = open
   }
@@ -260,8 +251,6 @@ extension DatabricksOAuthSettings {
 
   /// The Databricks workspace OAuth client this build carries, or `nil` when the bundle has
   /// none (Databricks servers then offer no native sign-in, which the sign-in screen says).
-  /// - Parameter bundle: Normally `.main`.
-  /// - Returns: The settings.
   public static func bundled(_ bundle: Bundle = .main) -> Self? {
     guard let clientID = bundle.object(forInfoDictionaryKey: clientIDKey) as? String,
       let redirect = bundle.object(forInfoDictionaryKey: redirectURLKey) as? String,
@@ -298,8 +287,6 @@ public enum KeychainModeSelection {
   }
 
   /// Picks the storage for this build.
-  /// - Returns: The data-protection keychain, or for a Mac build without a team credential
-  ///   files when the data-protection keychain is not entitled.
   public static func current() -> Choice {
     #if os(macOS)
       #if DEBUG

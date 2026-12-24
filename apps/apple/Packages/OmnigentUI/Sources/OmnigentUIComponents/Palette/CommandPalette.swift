@@ -32,7 +32,7 @@ public final class CommandPalette: NativeLayoutView {
   private var searchFocused = true
   private let context: NativeViewContext
   private var locale: Locale { context.locale }
-  private var pane: BoundControl<PaletteSurface>?
+  private let surfaceView = CommandPaletteView()
   private var visibleSections: [PaletteSection] = []
   private var results: [PaletteEntry] = []
   private var searchTask: Task<Void, Never>?
@@ -42,16 +42,6 @@ public final class CommandPalette: NativeLayoutView {
   private var attached = false
 
   /// Creates the palette with resolved, window-local actions.
-  /// - Parameters:
-  ///   - state: Loaded sessions and servers.
-  ///   - commands: Commands.
-  ///   - findsSessions: Opens scoped to sessions, searching by name (Option-Command-S).
-  ///   - initialQuery: Text to search for when the palette opens.
-  ///   - search: Server-side session search, debounced as the query changes.
-  ///   - recent: Server-side archive-inclusive recent sessions.
-  ///   - sessionActions: Actions for the highlighted session.
-  ///   - context: Presentation and locale for the originating scene.
-  ///   - perform: Executes a destination.
   public init(
     state: PaletteViewState, commands: [PaletteEntry], findsSessions: Bool = false,
     initialQuery: String = "",
@@ -70,6 +60,7 @@ public final class CommandPalette: NativeLayoutView {
     query = initialQuery
     scope = findsSessions ? .sessions : .all
     super.init(frame: .zero)
+    addSubview(surfaceView)
     attachmentDidChange = { [weak self] in self?.setAttached($0) }
     reload(reset: true)
   }
@@ -163,27 +154,8 @@ public final class CommandPalette: NativeLayoutView {
     render()
   }
 
-  private func searchField() -> SearchField {
-    var field = SearchField(
-      placeholder,
-      text: NativeValue(
-        get: { [weak self] in self?.query ?? "" }, set: { [weak self] in self?.edit($0) }),
-      identifier: "palette-search",
-      isFocused: NativeValue(
-        get: { [weak self] in self?.searchFocused == true },
-        set: { [weak self] in self?.searchFocused = $0 }),
-      submit: { [weak self] in self?.submit() },
-      escape: { [weak self] in
-        self?.escape()
-        return true
-      })
-    field.moveSelection = { [weak self] in self?.move(forward: $0) }
-    return field
-  }
-
   /// A repeated arrow key changes only the highlight and scroll position, without re-ranking.
   private func render() {
-    let field = searchField()
     let list = PaletteResultList(
       sections: visibleSections, query: query,
       quickPick: state.quickPickAvailable && state.usesFuzzySearch,
@@ -193,7 +165,15 @@ public final class CommandPalette: NativeLayoutView {
       }, activate: { [weak self] in self?.activate($0) })
     let backAction: (() -> Void)? = parents.isEmpty ? nil : { [weak self] in self?.back() }
     let source = PaletteSurface(
-      searchField: field, list: list, scope: page == .root ? scope : nil,
+      query: query, placeholder: placeholder, searchFocused: searchFocused,
+      onQueryChange: { [weak self] in self?.edit($0) },
+      onSubmit: { [weak self] in self?.submit() },
+      onEscape: { [weak self] in
+        self?.escape()
+        return true
+      },
+      onMoveSelection: { [weak self] in self?.move(forward: $0) },
+      list: list, scope: page == .root ? scope : nil,
       contextTitle: state.scope, unavailableAction: unavailableAction(in: results),
       empty: emptyState(hasResults: !results.isEmpty), back: backAction,
       dismiss: context.dismiss,
@@ -202,13 +182,7 @@ public final class CommandPalette: NativeLayoutView {
         self?.reload(reset: true)
       }, showActions: actions(in: results, selection: cursor.id), locale: locale,
       switchRecent: switchRecent)
-    if let pane {
-      pane.apply(source, in: context)
-    } else {
-      let view = source.makeView(in: context)
-      pane = view
-      addSubview(view)
-    }
+    surfaceView.update(source, environment: context)
   }
   private func move(forward: Bool) {
     cursor.move(forward: forward, in: results)
@@ -405,7 +379,13 @@ struct PaletteEmptyState: Equatable {
 
 /// Shared presentation and actions for the native command palette.
 struct PaletteSurface {
-  let searchField: SearchField
+  let query: String
+  let placeholder: String
+  let searchFocused: Bool
+  let onQueryChange: (String) -> Void
+  let onSubmit: () -> Void
+  let onEscape: () -> Bool
+  let onMoveSelection: (Bool) -> Void
   let list: PaletteResultList
   let scope: PaletteScope?
   let contextTitle: String
@@ -420,13 +400,11 @@ struct PaletteSurface {
 
   func handle(_ input: String, modifiers: ShortcutModifiers) -> Bool {
     if modifiers.isEmpty {
-      if input == ShortcutKey.escape.input {
-        return searchField.escape?() ?? false
-      }
+      if input == ShortcutKey.escape.input { return onEscape() }
       guard input == ShortcutKey.upArrow.input || input == ShortcutKey.downArrow.input else {
         return false
       }
-      searchField.moveSelection?(input == ShortcutKey.downArrow.input)
+      onMoveSelection(input == ShortcutKey.downArrow.input)
       return true
     }
     if modifiers == .control, let switchRecent, input == "[" || input == "]" {
@@ -483,19 +461,12 @@ extension PaletteBreadcrumb {
   func attributedCaption(font: PlatformFont) -> NSAttributedString {
     let result = NSMutableAttributedString()
     func symbol(_ name: String) {
+      guard let image = NativeImage.symbol(name, pointSize: font.pointSize) else { return }
       let attachment = NSTextAttachment()
-      #if os(macOS)
-        guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil) else {
-          return
-        }
-        attachment.image = image.withSymbolConfiguration(
-          .init(pointSize: font.pointSize, weight: .regular))
-      #else
-        guard
-          let image = UIImage(
-            systemName: name, withConfiguration: UIImage.SymbolConfiguration(font: font))
-        else { return }
+      #if os(iOS)
         attachment.image = image.imageFlippedForRightToLeftLayoutDirection()
+      #else
+        attachment.image = image
       #endif
       result.append(NSAttributedString(attachment: attachment))
     }

@@ -61,7 +61,6 @@ public final class RemoteVideoRenderer {
   }
 
   /// Decodes and shows `frame`, or drops it while waiting for a keyframe.
-  /// - Parameter frame: The access unit.
   public func enqueue(_ frame: VideoFrame) {
     recoverIfNeeded()
     let renderer = layer.sampleBufferRenderer
@@ -104,8 +103,7 @@ public final class RemoteVideoRenderer {
     }
   }
 
-  /// The colour along the top edge of the picture on screen, when it is uniform.
-  /// - Returns: The colour, or `nil` for a busy edge or no picture.
+  /// The colour along the top edge of the picture on screen, or `nil` for a busy edge or no picture.
   public func sampleTopEdge() -> RemoteEdgeColor? {
     guard let buffer = layer.sampleBufferRenderer.displayedPixelBuffer() else { return nil }
     return RemoteEdgeColor.sample(buffer)
@@ -187,19 +185,12 @@ nonisolated public struct RemoteEdgeColor: Hashable, Sendable {
   /// Whether light text reads better on it.
   public var isDark: Bool { luminance < 0.5 }
 
-  /// Whether two samples are close enough that the tint should not change.
-  /// - Parameter other: The other colour.
-  /// - Returns: Whether they differ by less than 2% on every channel.
+  /// Whether two samples differ by less than 2% on every channel.
   public func isClose(to other: Self) -> Bool {
     abs(red - other.red) < 0.02 && abs(green - other.green) < 0.02 && abs(blue - other.blue) < 0.02
   }
 
-  /// The top edge's colour, when most of the top rows share one colour; `nil` for a busy edge
-  /// (an image, a gradient), where the bars keep their own material.
-  /// - Parameters:
-  ///   - pixelBuffer: A decoded frame (biplanar 4:2:0 YCbCr or 32-bit BGRA).
-  ///   - rows: How many pixel rows from the top to read.
-  /// - Returns: The colour.
+  /// The top edge's uniform colour from a biplanar YCbCr or BGRA pixel buffer, or `nil` if busy.
   public static func sample(_ pixelBuffer: CVPixelBuffer, rows: Int = 4) -> Self? {
     let width = CVPixelBufferGetWidth(pixelBuffer)
     let height = CVPixelBufferGetHeight(pixelBuffer)
@@ -337,9 +328,6 @@ nonisolated public enum RemoteVideoError: Error, Hashable, Sendable, CustomStrin
 /// one `CMSampleBuffer` per AVCC access unit, marked to display immediately.
 nonisolated public enum H264SampleBuffers {
   /// The format description for a keyframe's parameter sets (4-byte NAL lengths).
-  /// - Parameter parameterSets: SPS and PPS.
-  /// - Returns: The description; its dimensions are the coded picture size.
-  /// - Throws: ``RemoteVideoError/badParameterSets(_:)``.
   public static func formatDescription(_ parameterSets: H264ParameterSets) throws(RemoteVideoError)
     -> CMVideoFormatDescription
   {
@@ -355,14 +343,7 @@ nonisolated public enum H264SampleBuffers {
     }
   }
 
-  /// A ready sample buffer for one access unit, with `DisplayImmediately` set so the layer shows
-  /// it on arrival instead of scheduling it against a timebase.
-  /// - Parameters:
-  ///   - avcc: NAL units with 4-byte big-endian lengths.
-  ///   - format: The stream's format description.
-  ///   - presentationMicroseconds: Host capture time.
-  /// - Returns: The sample buffer.
-  /// - Throws: ``RemoteVideoError/sampleBufferFailed(_:)``.
+  /// A ready sample buffer for one access unit, marked `DisplayImmediately`.
   public static func sampleBuffer(
     avcc: Data, format: CMVideoFormatDescription, presentationMicroseconds: UInt64
   ) throws(RemoteVideoError) -> CMSampleBuffer {
@@ -407,8 +388,6 @@ nonisolated public struct HardwareDecodeReport: Hashable, Sendable, CustomString
   }
 
   /// Probes `format` with a session that requires the hardware decoder.
-  /// - Parameter format: An H.264 format description.
-  /// - Returns: The report.
   public static func probe(_ format: CMVideoFormatDescription) -> Self {
     let supported = VTIsHardwareDecodeSupported(kCMVideoCodecType_H264)
     var session: VTDecompressionSession?

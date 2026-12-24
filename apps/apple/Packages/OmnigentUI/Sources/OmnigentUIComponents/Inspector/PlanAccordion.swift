@@ -83,17 +83,10 @@ private final class PlanContent: NativeLayoutView {
     line.append(contentIcon(expanded ? "chevron.down" : "chevron.up", size: 12))
     toggle.content = line
     toggle.button.isEnabled = context.isEnabled
-    toggle.button.describeContent("Plan, \(progress)")
-    let value = expanded ? "Expanded" : "Collapsed"
-    let hint = expanded ? "Hides the plan steps" : "Shows the plan steps"
-    #if os(macOS)
-      toggle.button.setAccessibilityValue(value)
-      toggle.button.setAccessibilityHelp(hint)
-      toggle.button.toolTip = expanded ? "Hide the plan" : "Show the plan"
-    #else
-      toggle.button.accessibilityValue = value
-      toggle.button.accessibilityHint = hint
-    #endif
+    toggle.button.configureAccessibility(
+      label: "Plan, \(progress)", value: expanded ? "Expanded" : "Collapsed",
+      help: expanded ? "Hides the plan steps" : "Shows the plan steps")
+    toggle.button.setToolTip(expanded ? "Hide the plan" : "Show the plan")
     divider.isHidden = !expanded
     steps.isHidden = !expanded
     if expanded { updateChecklist() }
@@ -182,41 +175,21 @@ struct PlanChecklist {
   let verticalInset: CGFloat
 }
 
-#if os(macOS)
-  extension PlanChecklist: NativeControlConfiguration {
-    typealias Coordinator = Void
-    typealias Control = PlanChecklistScroll
-    func makeControl(context: Context) -> PlanChecklistScroll { PlanChecklistScroll(frame: .zero) }
-    func refresh(_ view: PlanChecklistScroll, context: Context) {
-      view.update(self, style: PlanChecklistStyle(context.environment))
-    }
-    func measure(
-      _ proposal: ControlSizeLimit, control nsView: PlanChecklistScroll, context: Context
-    )
-      -> CGSize?
-    {
-      nsView.size(at: proposal.width)
-    }
+extension PlanChecklist: NativeControlConfiguration {
+  typealias Coordinator = Void
+  typealias Control = PlanChecklistScroll
+  func makeControl(context: Context) -> PlanChecklistScroll { PlanChecklistScroll(frame: .zero) }
+  func refresh(_ view: PlanChecklistScroll, context: Context) {
+    view.update(self, style: PlanChecklistStyle(context.environment))
   }
-#else
-  extension PlanChecklist: NativeControlConfiguration {
-    typealias Coordinator = Void
-    typealias Control = PlanChecklistScroll
-    func makeControl(context: Context) -> PlanChecklistScroll { PlanChecklistScroll(frame: .zero) }
-    func refresh(_ view: PlanChecklistScroll, context: Context) {
-      view.update(self, style: PlanChecklistStyle(context.environment))
-    }
-    func measure(
-      _ proposal: ControlSizeLimit, control uiView: PlanChecklistScroll, context: Context
-    )
-      -> CGSize?
-    {
-      uiView.size(at: proposal.width)
-    }
+  func measure(_ proposal: ControlSizeLimit, control view: PlanChecklistScroll, context: Context)
+    -> CGSize?
+  {
+    view.size(at: proposal.width)
   }
-#endif
+}
 
-private final class PlanChecklistDocument: PlanChecklistViewBase {
+private final class PlanChecklistDocument: NativeView {
   #if os(macOS)
     override var isFlipped: Bool { true }
   #endif
@@ -344,14 +317,6 @@ final class PlanChecklistScroll: PlanChecklistScrollBase {
 
 // MARK: - PlanChecklistStep
 
-#if os(macOS)
-  typealias PlanChecklistViewBase = NSView
-  typealias PlanSymbol = NSImage
-#else
-  typealias PlanChecklistViewBase = UIView
-  typealias PlanSymbol = UIImage
-#endif
-
 extension SectionReading.TodoState {
   var accessibilityValue: String {
     switch self {
@@ -380,13 +345,7 @@ struct PlanChecklistStyle: Equatable {
   let rtl: Bool
 
   init(_ environment: NativeViewContext) {
-    #if os(macOS)
-      let size = NSFont.preferredFont(forTextStyle: .callout).pointSize
-    #else
-      let traits = UITraitCollection(
-        preferredContentSizeCategory: environment.dynamicTypeSize.category)
-      let size = UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traits).pointSize
-    #endif
+    let size = environment.font(.callout).pointSize
     let bold = environment.legibilityWeight == .bold
     font = .systemFont(ofSize: size, weight: bold ? .semibold : .regular)
     activeFont = .systemFont(ofSize: size, weight: bold ? .bold : .medium)
@@ -394,13 +353,13 @@ struct PlanChecklistStyle: Equatable {
     secondary = NativeColor.secondaryText.resolved(in: environment)
     tertiary = MessageTextPlatform.labelColors(isDark: environment.colorScheme == .dark).tertiary
     completed = Theme.running.resolve(in: environment)
-    rtl = environment.layoutDirection == .rightToLeft
+    rtl = environment.isRightToLeft
   }
 }
 
 struct PlanStepAppearance {
   let attributes: [NSAttributedString.Key: Any]
-  let symbol: PlanSymbol?
+  let symbol: NativeImage?
   let symbolWidth: CGFloat
   let rtl: Bool
   let accessibilityValue: String
@@ -420,17 +379,11 @@ struct PlanStepAppearance {
     accessibilityValue = state.accessibilityValue
     let tint =
       completed ? style.completed : (state == .pending ? style.tertiary : style.primary)
-    #if os(macOS)
-      symbol = NSImage(systemSymbolName: state.symbolName, accessibilityDescription: nil)?
-        .withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors: [tint]))
-    #else
-      symbol = UIImage(systemName: state.symbolName)?.withTintColor(
-        tint, renderingMode: .alwaysOriginal)
-    #endif
+    symbol = NativeImage.symbol(state.symbolName, pointSize: style.font.pointSize, tint: tint)
   }
 }
 
-final class PlanChecklistStep: PlanChecklistViewBase {
+final class PlanChecklistStep: NativeView {
   private var title = NSAttributedString(string: "")
   private var stepAppearance: PlanStepAppearance?
   private var measuredWidth: CGFloat?
@@ -442,21 +395,13 @@ final class PlanChecklistStep: PlanChecklistViewBase {
     title = NSAttributedString(string: todo.text, attributes: appearance.attributes)
     measuredWidth = nil
     naturalSize = nil
-    #if os(macOS)
-      setAccessibilityElement(true)
-      setAccessibilityRole(.staticText)
-      setAccessibilityLabel(todo.text)
-      setAccessibilityValue(appearance.accessibilityValue)
-      needsDisplay = true
-    #else
+    #if os(iOS)
       isOpaque = false
       contentMode = .redraw
-      isAccessibilityElement = true
-      accessibilityTraits = .staticText
-      accessibilityLabel = todo.text
-      accessibilityValue = appearance.accessibilityValue
-      setNeedsDisplay()
     #endif
+    configureAccessibility(
+      label: todo.text, value: appearance.accessibilityValue, role: .staticText, isElement: true)
+    setNeedsRedraw()
   }
 
   #if os(macOS)

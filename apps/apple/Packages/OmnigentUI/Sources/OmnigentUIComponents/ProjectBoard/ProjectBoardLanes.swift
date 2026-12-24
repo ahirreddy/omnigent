@@ -150,11 +150,7 @@ final class ProjectBoardLanes: NativeLayoutView {
       tabs.scrollView.showsHorizontalScrollIndicator = false
       viewport.scrollView.delegate = self
     #else
-      let clip = viewport.scrollView.contentView
-      clip.postsBoundsChangedNotifications = true
-      NotificationCenter.default.addObserver(
-        self, selector: #selector(scrolled),
-        name: NSView.boundsDidChangeNotification, object: clip)
+      viewport.scrolled = { [weak self] _ in self?.scrolled() }
     #endif
   }
 
@@ -205,14 +201,10 @@ final class ProjectBoardLanes: NativeLayoutView {
     guard let board, let kind = board.state.card(id)?.lane,
       let lane = lanes.first(where: { $0.lane == kind })
     else { return }
-    #if os(macOS)
-      strip.scrollToVisible(lane.frame)
+    #if os(iOS)
+      if paged { select(kind, animated: false) } else { viewport.reveal(lane.frame) }
     #else
-      if paged {
-        select(kind, animated: false)
-      } else {
-        viewport.scrollView.scrollRectToVisible(lane.frame, animated: false)
-      }
+      viewport.reveal(lane.frame)
     #endif
     for item in lanes { item.focus(id) }
   }
@@ -356,26 +348,19 @@ final class ProjectBoardLaneView: NativeLayoutView {
     header.append(count)
     addSubview(header)
     addSubview(viewport)
-    identify("project-board-lane-\(lane.rawValue)")
+    configureAccessibility(
+      id: "project-board-lane-\(lane.rawValue)", label: lane.title, role: .group)
+    title.configureAccessibility(role: .header)
     outline.fillColor = nil
     outline.lineWidth = 1.5
     outline.zPosition = 1
+    viewport.scrolled = { [weak self] _ in self?.mountCards() }
     #if os(macOS)
       wantsLayer = true
       layer?.addSublayer(outline)
-      setAccessibilityRole(.group)
-      setAccessibilityLabel(lane.title)
       registerForDraggedTypes([.string])
-      let clip = viewport.scrollView.contentView
-      clip.postsBoundsChangedNotifications = true
-      NotificationCenter.default.addObserver(
-        self, selector: #selector(mountCards),
-        name: NSView.boundsDidChangeNotification, object: clip)
     #else
       layer.addSublayer(outline)
-      accessibilityLabel = lane.title
-      title.accessibilityTraits.insert(.header)
-      viewport.scrollView.delegate = self
       addInteraction(UIDropInteraction(delegate: self))
     #endif
     attachmentDidChange = { [weak self] _ in self?.mountCards() }
@@ -392,11 +377,7 @@ final class ProjectBoardLaneView: NativeLayoutView {
     count.font = context.font(.callout)
     count.setContent(String(column.cards.count))
     let label = column.cards.count == 1 ? "1 session" : "\(column.cards.count) sessions"
-    #if os(macOS)
-      count.setAccessibilityLabel(label)
-    #else
-      count.accessibilityLabel = label
-    #endif
+    count.configureAccessibility(label: label)
     let tint = lane.tint.resolve(in: context)
     icon.content = contentIcon(lane.systemImage, color: tint)
     cards.show(column, board: board)
@@ -417,13 +398,7 @@ final class ProjectBoardLaneView: NativeLayoutView {
     outline.strokeColor = border.cgColor
     outline.lineDashPattern = targeted ? nil : [5, 4]
     let radius = board.isPaged ? 0 : Theme.Radius.large
-    #if os(macOS)
-      layer?.backgroundColor = color.cgColor
-      layer?.cornerRadius = radius
-    #else
-      backgroundColor = color
-      layer.cornerRadius = radius
-    #endif
+    setSurface(background: color, cornerRadius: radius)
     cards.refreshHighlights()
   }
 
@@ -456,11 +431,7 @@ final class ProjectBoardLaneView: NativeLayoutView {
       cards.focus(nil)
       return
     }
-    #if os(macOS)
-      cards.scrollToVisible(frame)
-    #else
-      viewport.scrollView.scrollRectToVisible(frame, animated: false)
-    #endif
+    viewport.reveal(frame)
     mountCards()
     cards.focus(id)
   }
@@ -501,9 +472,7 @@ final class ProjectBoardLaneView: NativeLayoutView {
 }
 
 #if os(iOS)
-  extension ProjectBoardLaneView: UIScrollViewDelegate, UIDropInteractionDelegate {
-    func scrollViewDidScroll(_ scrollView: UIScrollView) { mountCards() }
-
+  extension ProjectBoardLaneView: UIDropInteractionDelegate {
     private func localID(_ session: any UIDropSession) -> String? {
       guard let payload = session.items.first?.localObject as? String else { return nil }
       return ProjectBoardDrag.cardID(payload)

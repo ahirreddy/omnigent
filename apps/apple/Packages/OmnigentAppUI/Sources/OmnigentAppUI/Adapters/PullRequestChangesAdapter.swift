@@ -15,11 +15,6 @@ import OmnigentWorkspaceUI
 /// ``PullRequestChangesView``, with the web Changes tab's rules and wording.
 enum PullRequestChangesAdapter {
   /// The Changes tab, watching review threads and local comments while it shows.
-  /// - Parameters:
-  ///   - panel: The session's panel store.
-  ///   - canEdit: The caller can change the session.
-  ///   - openCommitInTab: Opens a commit in its own native tab when the window supports it.
-  /// - Returns: The view.
   static func view(
     _ panel: SessionPanelStore, canEdit: Bool, openCommitInTab: (@MainActor (String) -> Void)? = nil
   ) -> @MainActor (NativeView?, NativeViewContext) -> NativeView {
@@ -309,11 +304,7 @@ private struct ChangesPage: PageAdapter {
     let changes = PullRequestChangesView(
       state: PullRequestChangesAdapter.state(panel, canEdit: canEdit, in: context),
       actions: commands)
-    if let view = local.body.content {
-      changes.update(view, in: context)
-    } else {
-      local.body.content = changes.makeView(in: context)
-    }
+    local.body.mount(changes, in: context)
     page.show(local.column)
     page.load("stack", key: panel.desiredStackDiff) { [panel] in await panel.loadStackDiff() }
     page.load("threads", key: panel.openPullRequest) { [panel] in await Self.watch(panel) }

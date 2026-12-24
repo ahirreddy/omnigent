@@ -12,8 +12,7 @@
     /// Where the finger is, in any view's coordinates.
     public var point = CGPoint.zero
 
-    /// A tap at a point.
-    /// - Parameter point: Where the finger is.
+    /// A tap at `point`.
     public init(at point: CGPoint = .zero) {
       self.point = point
       super.init(target: nil, action: nil)
@@ -137,11 +136,7 @@
     private let typed: String
     private let flags: UIKeyModifierFlags
 
-    /// A key.
-    /// - Parameters:
-    ///   - typed: The characters the key types, empty for keys that type nothing.
-    ///   - usage: The key's HID usage.
-    ///   - flags: The modifiers held.
+    /// A key with the given typed text, HID usage, and modifier flags.
     public init(_ typed: String, _ usage: UIKeyboardHIDUsage, _ flags: UIKeyModifierFlags = []) {
       self.typed = typed
       self.usage = usage
@@ -167,8 +162,7 @@
   nonisolated public final class ScriptedPress: UIPress {
     private let pressedKey: UIKey?
 
-    /// A press.
-    /// - Parameter key: The key pressed, if the press is a keyboard's.
+    /// A press carrying `key`, or `nil` for a non-keyboard press.
     public init(key: UIKey?) {
       pressedKey = key
       super.init()

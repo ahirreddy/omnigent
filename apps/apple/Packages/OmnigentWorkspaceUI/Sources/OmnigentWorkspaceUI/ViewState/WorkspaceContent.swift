@@ -612,10 +612,6 @@ nonisolated public struct WorkspaceMarkdownPreview: Sendable {
     public let level: Int
 
     /// Creates a group.
-    /// - Parameters:
-    ///   - id: The group's position.
-    ///   - title: Its heading, if any.
-    ///   - level: Its heading level.
     public init(id: Int, title: String? = nil, level: Int = 0) {
       self.id = id
       self.title = title
@@ -629,9 +625,6 @@ nonisolated public struct WorkspaceMarkdownPreview: Sendable {
   public let render: @MainActor @Sendable (Group, NativeViewContext) -> NativeView
 
   /// Creates the preview from its groups and their native renderer.
-  /// - Parameters:
-  ///   - groups: Groups in file order.
-  ///   - render: Renders a visible group using its current view environment.
   public init(
     groups: [Group], render: @escaping @MainActor @Sendable (Group, NativeViewContext) -> NativeView
   ) {
@@ -652,11 +645,6 @@ public struct WorkspaceMarkdownRenderer: Equatable {
   public let render: @MainActor (String, NativeViewContext) -> NativeView
 
   /// A renderer.
-  /// - Parameters:
-  ///   - id: Names the renderer; equal ids are the same renderer.
-  ///   - preparePreview: Prepares large previews off the UI thread, in independently drawn groups.
-  ///   - renderMatches: Renders Markdown with every visible occurrence of a Find query marked.
-  ///   - render: Renders Markdown text.
   public init(
     id: String, preparePreview: (@Sendable (String) async -> WorkspaceMarkdownPreview?)? = nil,
     renderMatches: (@MainActor (String, String, NativeViewContext) -> NativeView)? = nil,

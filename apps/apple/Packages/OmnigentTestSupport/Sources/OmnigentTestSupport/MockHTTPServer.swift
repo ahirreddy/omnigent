@@ -48,19 +48,12 @@ public final class MockHTTPServer: Sendable {
     self.core = core
   }
 
-  /// Starts a server.
-  /// - Parameter handler: Answers each request.
-  /// - Returns: The running server. Stop it with ``stop()``.
-  /// - Throws: The listener's error when it cannot bind a port.
+  /// Starts a server answering each request with `handler`. Stop it with ``stop()``.
   public static func start(handler: @escaping Handler) async throws -> MockHTTPServer {
     let core = HTTPConnectionCore(handler: handler)
-    let parameters = NWParameters.tcp
-    parameters.acceptLocalOnly = true
-    parameters.requiredInterfaceType = .loopback
-    let listener = try NWListener(using: parameters, on: .any)
-    let queue = DispatchQueue(label: "omnigent.test.mock-http")
-    let port = try await ListenerStart.start(listener, queue: queue) { connection in
-      let box = ConnectionBox(connection)
+    let (listener, port) = try await ListenerStart.startLoopback(
+      queueLabel: "omnigent.test.mock-http"
+    ) { box, queue in
       Task { await core.serve(box, queue: queue) }
     }
     return MockHTTPServer(listener: listener, port: port, core: core)
@@ -202,55 +195,4 @@ private final class HTTPConnectionCore: Sendable {
 extension Logger {
   /// Logs test-server connection events.
   static let mockHTTP = Logger(subsystem: "ai.omnigent.test-support", category: "mock-http")
-}
-
-/// Owns one accepted connection. `NWConnection` is not `Sendable`, but this wrapper only calls
-/// its thread-safe `start`, `receive`, `send`, and `cancel`, and each connection is used by a
-/// single serving task.
-final class ConnectionBox: @unchecked Sendable {
-  let connection: NWConnection
-
-  init(_ connection: NWConnection) {
-    self.connection = connection
-  }
-
-  /// The next bytes received. Empty when the peer closed the connection.
-  func receive() async throws -> Data {
-    try await withCheckedThrowingContinuation { continuation in
-      connection.receive(
-        minimumIncompleteLength: 1, maximumLength: 65_536,
-        completion: Self.receiveHandler(continuation))
-    }
-  }
-
-  private static func receiveHandler(
-    _ continuation: CheckedContinuation<Data, any Error>
-  ) -> @Sendable (Data?, NWConnection.ContentContext?, Bool, NWError?) -> Void {
-    { content, _, _, error in
-      if let error {
-        continuation.resume(throwing: error)
-      } else {
-        // Empty data means the peer closed the connection, or sent nothing this round.
-        continuation.resume(returning: content ?? Data())
-      }
-    }
-  }
-
-  /// Sends `data` and waits until it has been handed to the network.
-  func send(_ data: Data) async throws {
-    try await withCheckedThrowingContinuation { continuation in
-      connection.send(content: data, completion: .contentProcessed(continuation.resumeOnSend))
-    }
-  }
-}
-
-extension CheckedContinuation where T == Void, E == any Error {
-  /// Resumes with success, or with the send error.
-  func resumeOnSend(_ error: NWError?) {
-    if let error {
-      resume(throwing: error)
-    } else {
-      resume()
-    }
-  }
 }

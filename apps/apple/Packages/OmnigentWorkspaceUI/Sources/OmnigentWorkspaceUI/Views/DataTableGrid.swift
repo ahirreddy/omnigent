@@ -141,15 +141,13 @@ import OmnigentPlatform
       let source = data.shown[row]
       let mark = data.highlight(source, field)
       let number = metadata.type == .number
-      label.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+      label.font = .monospacedDigit(size: NSFont.systemFontSize)
       label.alignment = number != context.isRightToLeft ? .right : .left
       label.lineBreakMode = .byTruncatingTail
       label.value = data.table.cell(source, field)
-      label.toolTip = label.value
-      label.textColor = mark == .current ? .black : .labelColor
-      label.wantsLayer = true
-      label.layer?.cornerRadius = 3
-      label.layer?.backgroundColor = mark.fill.cgColor
+      label.setToolTip(label.value)
+      label.textColor = mark == .current ? .black : .primaryLabel
+      label.setSurface(background: mark.fill, cornerRadius: 3)
     }
   }
 
@@ -166,13 +164,7 @@ import OmnigentPlatform
       let index = column(at: point)
       let column = tableColumns.indices.contains(index) ? tableColumns[index] : nil
       guard let commands = commands?(row(at: point), column), !commands.isEmpty else { return nil }
-      let menu = NSMenu()
-      for command in commands {
-        menu.addItem(
-          WorkspaceMenuItem(
-            title: command.title, symbol: command.symbol, perform: command.perform))
-      }
-      return menu
+      return NativeMenu.makeNSMenu(commands)
     }
   }
 #endif
@@ -326,16 +318,7 @@ import OmnigentPlatform
   extension DataTableRows {
     func menu(row: Int, column: Int?) -> UIContextMenuConfiguration {
       let commands = copyCommands(row: row, column: column)
-      return UIContextMenuConfiguration(actionProvider: { _ in
-        UIMenu(
-          children: commands.map { command in
-            UIAction(
-              title: command.title, image: command.symbol.flatMap { UIImage(systemName: $0) }
-            ) { _ in
-              command.perform()
-            }
-          })
-      })
+      return UIContextMenuConfiguration(actionProvider: { _ in NativeMenu.makeUIMenu(commands) })
     }
   }
 
@@ -613,21 +596,12 @@ import OmnigentPlatform
 
   private final class RecordField: UITableViewCell {
     private let name = WorkspaceLabel(style: .small, secondary: true)
-    private let icon = UIImageView()
-    private let value = UITextView()
+    private let icon = NativeIcon()
+    private let value = NativeSelectableText()
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
       super.init(style: style, reuseIdentifier: reuseIdentifier)
-      value.font = .preferredFont(forTextStyle: .body)
-      value.adjustsFontForContentSizeCategory = true
-      value.textContainerInset = .zero
-      value.textContainer.lineFragmentPadding = 0
-      value.isEditable = false
-      value.isSelectable = true
-      value.isScrollEnabled = false
-      value.backgroundColor = .clear
-      icon.contentMode = .scaleAspectFit
-      for child in [icon, name, value] as [UIView] {
+      for child in [icon, name, value] as [NativeView] {
         contentView.addSubview(child)
         child.translatesAutoresizingMaskIntoConstraints = false
       }
@@ -650,9 +624,9 @@ import OmnigentPlatform
 
     func show(_ field: DataTableColumn, text: String) {
       name.value = field.name
-      icon.image = UIImage(systemName: field.type.symbol)
+      icon.show(symbol: field.type.symbol)
       value.text = displayText(text)
-      value.textColor = value.text == text ? .label : .tertiaryLabel
+      value.textColor = value.text == text ? .primaryLabel : .tertiaryLabel
     }
   }
 #endif

@@ -11,7 +11,7 @@ internal import OmnigentPlatform
 final class BrowserDrawLayer: BrowserToolLayer {
   private let canvas: BrowserDesignCanvas
   private lazy var dock = BrowserDrawDock(tools: tools) { [weak self] in self?.send() }
-  private var draft: BrowserTextField?
+  private var draft: NativeTextField?
   private var origin = CGPoint.zero
   private var following: Task<Void, Never>?
 
@@ -47,9 +47,6 @@ final class BrowserDrawLayer: BrowserToolLayer {
     attachmentDidChange = { [weak self] attached in self?.follow(attached) }
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
   /// Read the viewport only while Draw is attached. Engines can scroll without an input event.
   private func follow(_ attached: Bool) {
     following?.cancel()
@@ -74,31 +71,27 @@ final class BrowserDrawLayer: BrowserToolLayer {
       return
     }
     origin = point
-    let field = BrowserTextField("Type, then Return", identifier: "browser.design.textMark")
+    let field = NativeTextField(
+      "Type, then Return", id: "browser.design.textMark", verbatim: false)
     draft = field
     field.font = .systemFont(ofSize: 15, weight: .semibold)
-    field.submit = { [weak self] in self?.commit() }
-    field.cancel = { [weak self] in self?.cancel() }
-    field.commandSubmit = { [weak self] in self?.send() }
-    field.focusChanged = { [weak self, weak field] focused in
-      if !focused && self?.draft === field { self?.commit(returnFocus: false) }
+    field.submitted = { [weak self] in self?.commit() }
+    field.escaped = { [weak self] in self?.cancel() }
+    field.ended = { [weak self, weak field] in
+      if self?.draft === field { self?.commit(returnFocus: false) }
     }
     addSubview(field)
     positionDraft()
     colorDraft()
-    #if os(macOS)
-      window?.makeFirstResponder(field)
-    #else
-      field.becomeFirstResponder()
-    #endif
+    field.focus()
   }
 
   private func colorDraft() {
     let color = tools.colors[.text] ?? .red
     #if os(macOS)
-      draft?.textColor = NSColor(cgColor: color.cgColor)
+      draft?.textField.textColor = NSColor(cgColor: color.cgColor)
     #else
-      draft?.textColor = UIColor(cgColor: color.cgColor)
+      draft?.textField.textColor = UIColor(cgColor: color.cgColor)
     #endif
   }
 
@@ -109,15 +102,15 @@ final class BrowserDrawLayer: BrowserToolLayer {
       let height: CGFloat = 44
     #endif
     let width = min(220, bounds.width)
-    draft?.frame = CGRect(
-      x: min(origin.x, bounds.width - width), y: max(0, min(bounds.height - height, origin.y - 12)),
-      width: width, height: height)
+    draft?.place(
+      x: min(origin.x, bounds.width - width),
+      y: max(0, min(bounds.height - height, origin.y - 12)), width: width, height: height)
   }
 
   private func removeDraft(returnFocus: Bool = false) {
     guard let field = draft else { return }
     draft = nil
-    field.focusChanged = nil
+    field.ended = nil
     field.removeFromSuperview()
     guard returnFocus else { return }
     #if os(macOS)
@@ -142,6 +135,27 @@ final class BrowserDrawLayer: BrowserToolLayer {
     Task { [tools] in await tools.sendDrawing() }
   }
 
+  #if os(macOS)
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+      if draft != nil, event.charactersIgnoringModifiers == "\r",
+        event.modifierFlags.intersection([.command, .option, .shift, .control]) == .command
+      {
+        send()
+        return true
+      }
+      return super.performKeyEquivalent(with: event)
+    }
+  #else
+    override var keyCommands: [UIKeyCommand]? {
+      let base = super.keyCommands ?? []
+      guard draft != nil else { return base }
+      return [UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(sendFromKey))]
+        + base
+    }
+
+    @objc private func sendFromKey() { send() }
+  #endif
+
   override func arrange(in rect: CGRect) {
     input.place(in: rect)
     canvas.place(in: rect)
@@ -153,7 +167,7 @@ final class BrowserDrawLayer: BrowserToolLayer {
         traitCollection.horizontalSizeClass == .compact
         ? max(0, rect.height - size.height - 12) : 12
     #endif
-    dock.frame = CGRect(
+    dock.place(
       x: floor(rect.midX - size.width / 2), y: top, width: size.width, height: size.height)
     positionDraft()
   }
@@ -178,16 +192,9 @@ final class BrowserDesignCanvas: NativeLayoutView {
       _ = tools.marks
       _ = tools.drawing
       _ = tools.viewport
-      #if os(macOS)
-        self?.needsDisplay = true
-      #else
-        self?.setNeedsDisplay()
-      #endif
+      self?.setNeedsRedraw()
     }
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   #if os(macOS)
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -213,51 +220,43 @@ final class BrowserDesignCanvas: NativeLayoutView {
 final class BrowserDrawDock: BrowserDesignBar {
   private let tools: BrowserDesignTools
   private let observation = NativeObservation()
+  private let shapes = NativeSegmentsBase()
   private let swatch = BrowserDesignSwatch()
   private let palette = BrowserDesignPopover()
-  private let undo = BrowserButton(
-    "Undo", icon: "arrow.uturn.backward", identifier: "browser.design.undo", style: .plain)
-  private let note = BrowserTextField("Add a note for the agent", identifier: "browser.design.note")
-  private let send = BrowserButton(
-    "Send to Agent", identifier: "browser.design.send", style: .primary)
-  private let close: BrowserButton
-  #if os(macOS)
-    private let shapes = NSSegmentedControl()
-  #else
-    private let shapes = UISegmentedControl()
-  #endif
+  private let undo = NativeButton.plain(
+    "Undo", symbol: "arrow.uturn.backward", id: "browser.design.undo")
+  private let note = NativeTextField(
+    "Add a note for the agent", id: "browser.design.note", verbatim: false)
+  private let send = NativeButton.bordered(
+    "Send to Agent", role: .primary, id: "browser.design.send")
+  private let close: NativeButton
 
-  init(tools: BrowserDesignTools, send perform: @escaping () -> Void) {
+  init(tools: BrowserDesignTools, send perform: @escaping @MainActor () -> Void) {
     self.tools = tools
     close = Self.closeButton(.draw, close: tools.close)
-    super.init(frame: .zero)
+    super.init(content: nil)
     configureShapes()
-    swatch.button.pressed = { [weak self] in self?.chooseColor() }
-    undo.pressed = tools.undo
-    undo.browserHelp("Undo the last mark")
-    note.edit = { tools.note = $0 }
-    note.submit = { if tools.drawingBlocked == nil { perform() } }
-    note.cancel = tools.close
-    send.pressed = perform
-    for child in [shapes, swatch, undo, note, send, close] as [BrowserPlatformView] {
-      addSubview(child)
+    swatch.button.onPress = { [weak self] in self?.chooseColor() }
+    undo.onPress = tools.undo
+    undo.setHelp("Undo the last mark")
+    note.changed = { tools.note = $0 }
+    note.submitted = { if tools.drawingBlocked == nil { perform() } }
+    note.escaped = tools.close
+    send.onPress = perform
+    for child in [shapes, swatch, undo, note, send, close] as [NativeView] {
+      contentView.addSubview(child)
     }
     attachmentDidChange = { [weak self] attached in if !attached { self?.palette.close() } }
     observation.observe { [weak self] in self?.apply() }
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
   private func configureShapes() {
-    shapes.browserID("browser.design.shape")
+    shapes.identify("browser.design.shape", label: "Shape")
     #if os(macOS)
       shapes.segmentCount = BrowserDesignMarkKind.allCases.count
-      shapes.setAccessibilityLabel("Shape")
       shapes.target = self
       shapes.action = #selector(selectShape)
     #else
-      shapes.accessibilityLabel = "Shape"
       shapes.addTarget(self, action: #selector(selectShape), for: .valueChanged)
     #endif
     for (index, kind) in BrowserDesignMarkKind.allCases.enumerated() {
@@ -309,9 +308,9 @@ final class BrowserDrawDock: BrowserDesignBar {
     undo.isEnabled = tools.undoBlocked == nil
     note.value = tools.note
     note.isEnabled = !tools.isPreparing
-    send.setLabel(tools.isPreparing ? "Capturing…" : "Send to Agent")
+    send.setTitle(tools.isPreparing ? "Capturing…" : "Send to Agent")
     send.isEnabled = tools.drawingBlocked == nil
-    send.browserHelp(tools.drawingBlocked ?? "Send the marked-up page to the session's agent")
+    send.setHelp(tools.drawingBlocked ?? "Send the marked-up page to the session's agent")
     requestLayout()
   }
 
@@ -355,9 +354,8 @@ final class BrowserDrawDock: BrowserDesignBar {
     let sendWidth = min(width * 0.55, max(108, ceil(send.intrinsicContentSize.width) + 6))
     var offset: CGFloat = 12
     var top: CGFloat = small ? 8 : floor((rect.height - height) / 2)
-    func item(_ child: BrowserPlatformView, _ span: CGFloat) {
-      child.frame = CGRect(
-        x: rtl ? rect.width - offset - span : offset, y: top, width: span, height: height)
+    func item(_ child: NativeView, _ span: CGFloat) {
+      child.place(x: rtl ? rect.width - offset - span : offset, y: top, width: span, height: height)
       offset += span + gap
     }
     item(shapes, shape)
@@ -377,53 +375,33 @@ final class BrowserDrawDock: BrowserDesignBar {
 }
 
 final class BrowserDesignSwatch: NativeLayoutView {
-  let button = BrowserButton("", style: .plain)
-  private let fill = BrowserPlatformView()
-  private let ring = BrowserPlatformView()
+  let button = NativeButton.plain("")
+  private let fill = NativeView()
+  private let ring = NativeView()
 
   init() {
     super.init(frame: .zero)
-    #if os(macOS)
-      fill.wantsLayer = true
-      ring.wantsLayer = true
-    #else
+    #if os(iOS)
       fill.isUserInteractionEnabled = false
       ring.isUserInteractionEnabled = false
     #endif
-    for child in [ring, fill, button] as [BrowserPlatformView] { addSubview(child) }
+    for child in [ring, fill, button] as [NativeView] { addSubview(child) }
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   func show(_ color: BrowserDesignMarkColor, label: String, selected: Bool = false) {
     ring.isHidden = !selected
-    #if os(macOS)
-      guard let dot = fill.layer, let outline = ring.layer else { return }
-      dot.borderColor = NSColor.separatorColor.cgColor
-      outline.borderColor = NSColor.controlAccentColor.cgColor
-      button.setAccessibilityLabel(label)
-      button.setAccessibilitySelected(selected)
-      button.toolTip = label
-    #else
-      let dot = fill.layer
-      let outline = ring.layer
-      dot.borderColor = UIColor.separator.cgColor
-      outline.borderColor = UIColor.tintColor.cgColor
-      button.accessibilityLabel = label
-      button.isSelected = selected
-    #endif
-    dot.backgroundColor = color.cgColor
-    dot.cornerRadius = 8
-    dot.borderWidth = 1
-    outline.cornerRadius = 12
-    outline.borderWidth = 2
+    fill.setSurface(
+      background: NativeColor(cgColor: color.cgColor), border: .separator, borderWidth: 1,
+      cornerRadius: 8)
+    ring.setSurface(border: .controlAccent, borderWidth: 2, cornerRadius: 12)
+    button.configureAccessibility(label: label, selected: selected)
+    button.setToolTip(label)
   }
 
   override func arrange(in rect: CGRect) {
-    ring.frame = CGRect(x: rect.midX - 12, y: rect.midY - 12, width: 24, height: 24)
-    fill.frame = ring.frame.insetBy(dx: 4, dy: 4)
-    button.frame = rect
+    ring.place(x: rect.midX - 12, y: rect.midY - 12, width: 24, height: 24)
+    fill.place(in: ring.frame.insetBy(dx: 4, dy: 4))
+    button.place(in: rect)
   }
 }
 
@@ -441,13 +419,10 @@ final class BrowserDesignPalette: NativeLayoutView {
     for color in BrowserDesignMarkColor.allCases {
       let swatch = BrowserDesignSwatch()
       swatch.show(color, label: color.title, selected: selection == color)
-      swatch.button.pressed = { choose(color) }
+      swatch.button.onPress = { choose(color) }
       row.append(swatch, fixed: side)
     }
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     CGSize(
@@ -515,12 +490,10 @@ extension BrowserDesignInputLayer {
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
-
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
-      // The tool takes the keys from the page as it opens.
       window?.makeFirstResponder(self)
     }
 
@@ -540,35 +513,19 @@ extension BrowserDesignInputLayer {
       tracking = area
     }
 
-    override func resetCursorRects() {
-      addCursorRect(bounds, cursor: cursor)
-    }
-
-    override func cursorUpdate(with event: NSEvent) {
-      cursor.set()
-    }
-
-    override func mouseMoved(with event: NSEvent) {
-      handlers.move(point(of: event))
-    }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: cursor) }
+    override func cursorUpdate(with event: NSEvent) { cursor.set() }
+    override func mouseMoved(with event: NSEvent) { handlers.move(point(of: event)) }
 
     override func mouseDown(with event: NSEvent) {
       window?.makeFirstResponder(self)
       handlers.press(point(of: event))
     }
 
-    override func mouseDragged(with event: NSEvent) {
-      handlers.drag(point(of: event))
-    }
-
-    override func mouseUp(with event: NSEvent) {
-      handlers.release(point(of: event))
-    }
-
+    override func mouseDragged(with event: NSEvent) { handlers.drag(point(of: event)) }
+    override func mouseUp(with event: NSEvent) { handlers.release(point(of: event)) }
     override func rightMouseDown(with event: NSEvent) {}
-
     override func otherMouseDown(with event: NSEvent) {}
-
     override func menu(for event: NSEvent) -> NSMenu? { nil }
 
     override func scrollWheel(with event: NSEvent) {
@@ -578,15 +535,10 @@ extension BrowserDesignInputLayer {
     }
 
     override func keyDown(with event: NSEvent) {
-      // Escape leaves the tool; other keys stop here rather than reach the page.
-      if event.keyCode == Self.escapeKeyCode { handlers.escape() }
+      if event.keyCode == 53 { handlers.escape() }
     }
 
-    override func cancelOperation(_ sender: Any?) {
-      handlers.escape()
-    }
-
-    private static let escapeKeyCode: UInt16 = 53
+    override func cancelOperation(_ sender: Any?) { handlers.escape() }
 
     private func point(of event: NSEvent) -> CGPoint {
       convert(event.locationInWindow, from: nil)
@@ -629,7 +581,6 @@ extension BrowserDesignInputLayer {
 
     override func didMoveToWindow() {
       super.didMoveToWindow()
-      // The tool takes a keyboard's keys from the page as it opens.
       if window != nil { becomeFirstResponder() }
     }
 

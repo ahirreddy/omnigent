@@ -2,50 +2,39 @@ public import OmnigentPlatform
 
 #if os(macOS)
   public import AppKit
-#else
-  public import UIKit
-#endif
-
-#if os(macOS)
   /// AppKit text field configured for displaying content.
   public typealias ContentLabel = NSTextField
   /// AppKit button that supports pointer presses and accessibility activation.
   public typealias ContentButton = MacPressButton
 #else
+  public import UIKit
   /// UIKit label for displaying content.
   public typealias ContentLabel = UILabel
   /// UIKit button that delivers its primary action to accessibility clients.
   public typealias ContentButton = TouchPrimaryActionButton
 #endif
 
-/// A label that is measured at its final wrapping width.
+/// Creates a label measured at its final wrapping width.
 @MainActor
 public func contentLabel(
   _ text: String, font: NativeFont, color: NativeColor = .primaryText,
   lines: Int = 0, selectable: Bool = false
 ) -> ContentLabel {
+  let label = NativeLabel(text, font: font, lines: lines)
+  label.textColor = color
   #if os(macOS)
-    let label = NSTextField(labelWithString: text)
-    label.maximumNumberOfLines = lines
-    label.cell?.wraps = lines != 1
     label.cell?.isScrollable = false
     label.isSelectable = selectable
-  #else
-    let label = UILabel()
-    label.text = text
-    label.numberOfLines = lines
   #endif
-  label.lineBreakMode = lines == 1 ? .byTruncatingTail : .byWordWrapping
-  label.font = font
-  label.textColor = color
   return label
 }
 
-/// One native control, retaining its action as long as it is on screen.
+/// Action button retaining its handler while mounted.
 @MainActor public final class ContentAction: ContentButton {
-  /// The current action, replaceable while the button remains mounted.
+  /// Replaceable action invoked when pressed.
   public var invoke: @MainActor () -> Void
-  /// Creates a labeled action, optionally displaying only its symbol.
+
+  /// Creates a labeled action button, optionally displaying only its symbol.
   public init(
     _ label: String, symbol: String? = nil, iconOnly: Bool = false,
     in context: NativeViewContext, action: @escaping @MainActor () -> Void
@@ -61,7 +50,6 @@ public func contentLabel(
         imagePosition = iconOnly ? .imageOnly : .imageLeading
       }
       contentTintColor = context.controlAccent
-      setAccessibilityLabel(label)
       if iconOnly { toolTip = label }
       target = self
       self.action = #selector(pressed)
@@ -70,16 +58,16 @@ public func contentLabel(
       style.title = iconOnly ? nil : label
       style.image = symbol.flatMap { UIImage(systemName: $0) }
       style.imagePadding = 5
-      style.contentInsets = .init(top: 4, leading: 6, bottom: 4, trailing: 6)
+      style.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6)
       configuration = style
       tintColor = context.controlAccent
-      accessibilityLabel = label
       addTarget(self, action: #selector(pressed), for: .primaryActionTriggered)
     #endif
+    configureAccessibility(label: label)
     isEnabled = context.isEnabled
   }
 
-  /// An action button requires a handler supplied by its owner.
+  /// Unavailable coder initializer.
   @available(*, unavailable)
   public required init?(coder: NSCoder) { nil }
 
@@ -97,13 +85,24 @@ public func contentLabel(
     #endif
     return CGSize(width: max(minimum, size.width), height: max(minimum, size.height))
   }
+
+  func setPresentation(title: String? = nil, symbol: String? = nil) {
+    #if os(macOS)
+      if let title { self.title = title }
+      if let symbol { image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
+    #else
+      if let title { configuration?.title = title }
+      if let symbol { configuration?.image = UIImage(systemName: symbol) }
+    #endif
+    (contentParent as? NativeLayoutView)?.invalidateMeasurement()
+  }
 }
 
-/// Rebinds just the subtree reading observable state.
+/// Rebinds only the subtree reading observable state.
 @MainActor public final class ObservedContent: NativeSlot {
   private let observation = NativeObservation()
 
-  /// Renders once and replaces the content only when the observed value changes.
+  /// Renders once and replaces content only when the observed value changes.
   public init<Value: Equatable>(
     reading read: @escaping @MainActor () -> Value,
     render: @escaping @MainActor (Value) -> NativeView?
@@ -112,23 +111,23 @@ public func contentLabel(
     observation.bind(read) { [weak self] value in self?.content = render(value) }
   }
 
-  /// Renders again when a property read during rendering changes.
+  /// Re-renders when any property read during rendering changes.
   public init(_ render: @escaping @MainActor () -> NativeView?) {
     super.init(frame: .zero)
     observation.observe { [weak self] in self?.content = render() }
   }
 
-  /// Observed content requires a render closure.
+  /// Unavailable coder initializer.
   @available(*, unavailable)
   public required init?(coder: NSCoder) { nil }
 }
 
-/// A container that fixes either dimension while measuring the other from its child.
+/// Container that fixes either dimension while measuring the other from its child.
 @MainActor public final class SizedContent: NativeSlot {
   let width: CGFloat?
   let height: CGFloat?
 
-  /// Constrains the supplied view to the specified width, height or both.
+  /// Constrains the supplied view to the requested width, height, or both.
   public init(_ view: NativeView, width: CGFloat? = nil, height: CGFloat? = nil) {
     self.width = width
     self.height = height
@@ -136,7 +135,7 @@ public func contentLabel(
     content = view
   }
 
-  /// A size constraint requires a child view supplied in code.
+  /// Unavailable coder initializer.
   @available(*, unavailable)
   public required init?(coder: NSCoder) { nil }
 
@@ -149,40 +148,21 @@ public func contentLabel(
   }
 }
 
-/// Creates a tinted system symbol within a square of the requested size.
+/// Creates a tinted SF Symbol inside a square of the requested size.
 @MainActor public func contentIcon(
   _ name: String, size: CGFloat = 16, color: NativeColor = .secondaryText
 ) -> NativeView {
-  #if os(macOS)
-    let icon = NSImageView()
-    icon.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)
-    icon.symbolConfiguration = .init(pointSize: size, weight: .regular)
-    icon.contentTintColor = color
-    icon.imageScaling = .scaleProportionallyUpOrDown
-  #else
-    let icon = UIImageView(
-      image: UIImage(
-        systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: size)))
-    icon.tintColor = color
-    icon.contentMode = .scaleAspectFit
-  #endif
-  return SizedContent(icon, width: size, height: size)
+  SizedContent(
+    NativeIcon(symbol: name, pointSize: size, tintColor: color), width: size, height: size)
 }
 
-/// Draws a horizontal or vertical separator.
+/// Creates a horizontal or vertical hairline separator.
 @MainActor public func contentDivider(vertical: Bool = false) -> NativeView {
-  let line = NativeView(frame: .zero)
-  #if os(macOS)
-    line.wantsLayer = true
-    line.layer?.backgroundColor = NSColor.separatorColor.cgColor
-  #else
-    line.backgroundColor = .separator
-  #endif
-  return vertical ? SizedContent(line, width: 1) : SizedContent(line, height: 1)
+  NativeRule(vertical ? .vertical : .horizontal)
 }
 
 extension NativeView {
-  /// Sets the accessibility identifier and returns the same view for layout.
+  /// Sets the accessibility identifier and returns the same view.
   @discardableResult public func named(_ identifier: String) -> Self {
     identify(identifier)
     return self
@@ -196,6 +176,18 @@ extension NativeView {
       accessibilityHint = hint
     #endif
   }
+
+  /// Immediate parent in the native view hierarchy.
+  public var contentParent: NativeView? {
+    #if os(macOS)
+      unsafe superview
+    #else
+      superview
+    #endif
+  }
+
+  /// Whether the view currently belongs to a window.
+  public var contentIsAttached: Bool { isAttachedToWindow }
 }
 
 extension ContentLabel {
@@ -209,11 +201,11 @@ extension ContentLabel {
   }
 }
 
-/// Builds a menu button whose entries are read when the user opens it.
+/// Builds a menu button whose entries are evaluated when opened.
 @MainActor public func contentMenu(
   _ title: String, symbol: String? = "ellipsis", iconOnly: Bool = true,
-  sectionTitle: String? = nil,
-  in context: NativeViewContext, entries: @escaping @MainActor () -> [TabMenuEntry]
+  sectionTitle: String? = nil, in context: NativeViewContext,
+  entries: @escaping @MainActor () -> [TabMenuEntry]
 ) -> ContentAction {
   let button = ContentAction(title, symbol: symbol, iconOnly: iconOnly, in: context) {}
   #if os(macOS)
@@ -239,30 +231,11 @@ extension ContentLabel {
   return button
 }
 
-extension NativeView {
-  /// The immediate parent in the native view hierarchy.
-  public var contentParent: NativeView? {
-    #if os(macOS)
-      return unsafe superview
-    #else
-      return superview
-    #endif
-  }
-  /// Whether the view currently belongs to a window.
-  public var contentIsAttached: Bool {
-    #if os(macOS)
-      return unsafe window != nil
-    #else
-      return window != nil
-    #endif
-  }
-}
-
-/// Makes a single composite label clickable without adding a constraint or rebuilding its children.
+/// Makes a composite view clickable as a single labeled activation target.
 public final class PressableContent: NativeSlot {
   let button: ContentAction
 
-  /// Makes the entire view a single labeled activation target.
+  /// Wraps `view` under an invisible button with the given label and action.
   public init(
     _ view: NativeView, label: String, in context: NativeViewContext,
     action: @escaping @MainActor () -> Void
@@ -281,7 +254,7 @@ public final class PressableContent: NativeSlot {
     addSubview(button)
   }
 
-  /// The target requires content and an action supplied in code.
+  /// Unavailable coder initializer.
   @available(*, unavailable)
   public required init?(coder: NSCoder) { nil }
 
@@ -294,8 +267,7 @@ public final class PressableContent: NativeSlot {
 /// Binds a disclosure button to expansion state and builds details when opened.
 @MainActor public func contentDisclosure(
   _ title: String, identifier: String? = nil, expanded: NativeValue<Bool>,
-  in context: NativeViewContext,
-  detail: @escaping @MainActor () -> NativeView
+  in context: NativeViewContext, detail: @escaping @MainActor () -> NativeView
 ) -> NativeView {
   ObservedContent(
     reading: { expanded.value },
@@ -303,17 +275,13 @@ public final class PressableContent: NativeSlot {
       let stack = NativeStack(.vertical, spacing: Theme.Spacing.small)
       let button = ContentAction(
         title, symbol: open ? "chevron.down" : "chevron.right", in: context
-      ) {
-        expanded.value.toggle()
-      }
+      ) { expanded.value.toggle() }
       #if os(macOS)
         button.alignment = .left
-        button.setAccessibilityValue(open ? "Expanded" : "Collapsed")
       #else
         button.contentHorizontalAlignment = .leading
-        button.accessibilityValue = open ? "Expanded" : "Collapsed"
       #endif
-      button.identify(identifier)
+      button.configureAccessibility(id: identifier, value: open ? "Expanded" : "Collapsed")
       stack.append(button)
       if open { stack.append(detail()) }
       return stack
@@ -333,17 +301,36 @@ public final class PressableContent: NativeSlot {
   return line
 }
 
-/// Creates a copy action with an optional visible label.
+/// Creates a copy action with an optional visible label and brief copied feedback.
 @MainActor public func contentCopy(
   _ text: String, label: String = "Copy", showsLabel: Bool = false, in context: NativeViewContext
 ) -> ContentAction {
-  CopyButton(text: text, label: label, showsLabel: showsLabel).makeView(in: context)
+  let button = ContentAction(label, symbol: "doc.on.doc", iconOnly: !showsLabel, in: context) {}
+  let copy = context.copyWithConfirmation
+  var restore: Task<Void, Never>?
+  func show(_ copied: Bool, on target: ContentAction) {
+    let title = copied ? "Copied" : label
+    target.configureAccessibility(label: title)
+    if !showsLabel { target.explain(title) }
+    target.setPresentation(
+      title: showsLabel ? title : nil, symbol: copied ? "checkmark" : "doc.on.doc")
+  }
+  button.invoke = { [weak button] in
+    guard let button else { return }
+    copy(text, confirmation: "Copied")
+    show(true, on: button)
+    restore?.cancel()
+    restore = Task { [weak button] in
+      do { try await Task.sleep(for: Theme.Timing.pause(.seconds(2))) } catch { return }
+      if let button { show(false, on: button) }
+    }
+  }
+  return button
 }
 
 #if os(macOS)
   /// Keeps the responder in place while tracking a press in a hosted view.
   public class MacPressButton: NSButton {
-    /// Some AppKit containers expose the cell itself to assistive clients.
     final class AccessibleCell: NSButtonCell {
       override func accessibilityPerformPress() -> Bool {
         (unsafe controlView as? MacPressButton)?.accessibilityPerformPress() ?? false
@@ -391,7 +378,6 @@ public final class PressableContent: NativeSlot {
     }
   }
 
-  /// The first menu item is the pull-down face. Populate the commands when AppKit requests them.
   final class MacDeferredMenuButton: NSPopUpButton, NSMenuDelegate {
     var entries: (() -> [TabMenuEntry])? { didSet { needsItems = true } }
     private var needsItems = true
@@ -413,9 +399,7 @@ public final class PressableContent: NativeSlot {
   }
 
   typealias MacTableRowChanges = NativeTableRowDiff
-#endif
-
-#if os(iOS)
+#else
   /// Routes VoiceOver activation to the same primary action as a tap.
   public class TouchPrimaryActionButton: UIButton {
     public override func accessibilityActivate() -> Bool {

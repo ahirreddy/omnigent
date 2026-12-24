@@ -298,11 +298,7 @@ func requestSectionHeading(
   let heading = contentLabel(
     title.uppercased(), font: context.font(.caption1, weight: .semibold),
     color: .secondaryText)
-  #if os(macOS)
-    heading.setAccessibilityRole(.init(rawValue: "AXHeading"))
-  #else
-    heading.accessibilityTraits.insert(.header)
-  #endif
+  heading.configureAccessibility(role: .header)
   let row = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
   row.append(heading, share: 1)
   if let trailing { row.append(trailing) }

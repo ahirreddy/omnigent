@@ -5,7 +5,6 @@ public import OmnigentCoreFFI
 /// list itself changes through the core's events.
 extension SessionListStore {
   /// Shows `error` where edit failures show, for a sidebar action that failed elsewhere.
-  /// - Parameter error: The failure.
   public func reportFailure(_ error: CoreError) {
     setEditError(error)
   }
@@ -17,20 +16,12 @@ extension SessionListStore {
 
   /// Renames `sessionID` (edit permission). The title is trimmed and must be 1 to 120
   /// characters; the list updates from the core's acknowledgement.
-  /// - Parameters:
-  ///   - sessionID: The session.
-  ///   - title: The new title.
-  /// - Returns: Whether the rename was saved; a failure is in ``editError``.
   @discardableResult
   public func rename(_ sessionID: String, to title: String) async -> Bool {
     await edit(sessionID, .title(title: title))
   }
 
   /// Pins or unpins `sessionID` (view permission). A pin is stamped with the current time.
-  /// - Parameters:
-  ///   - sessionID: The session.
-  ///   - pinned: Pin or unpin.
-  /// - Returns: Whether the change was saved; a failure is in ``editError``.
   @discardableResult
   public func setPinned(_ sessionID: String, _ pinned: Bool) async -> Bool {
     await edit(sessionID, .pinned(pinned: pinned))
@@ -38,21 +29,12 @@ extension SessionListStore {
 
   /// Mutes or unmutes `sessionID` for the caller alone (view permission, servers that offer
   /// `sessionMute`): a muted session sends no notifications and shows no unread.
-  /// - Parameters:
-  ///   - sessionID: The session.
-  ///   - muted: Mute or unmute.
-  /// - Returns: Whether the change was saved; a failure is in ``editError``.
   @discardableResult
   public func setMuted(_ sessionID: String, _ muted: Bool) async -> Bool {
     await edit(sessionID, .muted(muted: muted))
   }
 
   /// Archives or restores `sessionID` (owner permission).
-  /// - Parameters:
-  ///   - sessionID: The session.
-  ///   - archived: Archive or restore.
-  ///   - deleteWorktree: When archiving, also remove its git worktree (the branch is kept).
-  /// - Returns: Whether the change was saved; a failure is in ``editError``.
   @discardableResult
   public func setArchived(_ sessionID: String, _ archived: Bool, deleteWorktree: Bool = false)
     async -> Bool
@@ -64,11 +46,6 @@ extension SessionListStore {
 
   /// Archives or restores `sessionIDs` (owner permission) as one change of the list, with the
   /// writes side by side: one refused session does not hold back the others.
-  /// - Parameters:
-  ///   - sessionIDs: The sessions.
-  ///   - archived: Archive or restore.
-  ///   - deletingWorktrees: When archiving, the sessions whose git worktree is removed too.
-  /// - Returns: The sessions that were not saved; the first failure is in ``editError``.
   @discardableResult
   public func setArchived(
     _ sessionIDs: [String], _ archived: Bool, deletingWorktrees: Set<String> = []
@@ -91,29 +68,18 @@ extension SessionListStore {
   }
 
   /// Marks `sessionID` unread, or read.
-  /// - Parameters:
-  ///   - sessionID: The session.
-  ///   - unread: Unread or read.
-  /// - Returns: Whether the mark was saved.
   @discardableResult
   public func setUnread(_ sessionID: String, _ unread: Bool) async -> Bool {
     await perform { core in try await core.setSessionUnread(sessionId: sessionID, unread: unread) }
   }
 
   /// Ends the live process of `sessionID`; the transcript stays.
-  /// - Parameter sessionID: The session.
-  /// - Returns: Whether the stop was sent.
   @discardableResult
   public func stop(_ sessionID: String) async -> Bool {
     await perform { core in try await core.stopSession(sessionId: sessionID) }
   }
 
   /// Deletes `sessionID` and its history (owner), after the automation that runs from it.
-  /// - Parameters:
-  ///   - sessionID: The session.
-  ///   - automation: The automation that runs from it, deleted first; a failure keeps the
-  ///     session.
-  /// - Returns: Whether it was deleted.
   @discardableResult
   public func delete(_ sessionID: String, automation: String? = nil) async -> Bool {
     await whileDeparting([sessionID]) {
@@ -126,11 +92,6 @@ extension SessionListStore {
 
   /// Deletes `sessionID` and its history, and with `deleteBranch` its worktree's local git
   /// branch (irreversible), after the automation that runs from it.
-  /// - Parameters:
-  ///   - sessionID: The session.
-  ///   - deleteBranch: Also delete the branch.
-  ///   - automation: The automation that runs from it, deleted first.
-  /// - Returns: Whether it was deleted.
   @discardableResult
   public func delete(_ sessionID: String, deleteBranch: Bool, automation: String? = nil) async
     -> Bool
@@ -144,8 +105,6 @@ extension SessionListStore {
   }
 
   /// Leaves `sessionID`, shared with the caller.
-  /// - Parameter sessionID: The session.
-  /// - Returns: Whether the caller left it.
   @discardableResult
   public func leave(_ sessionID: String) async -> Bool {
     await whileDeparting([sessionID]) {
@@ -155,10 +114,6 @@ extension SessionListStore {
 
   /// Files `sessionID` into `project`, or removes it from its project. A label-only project
   /// is promoted to a first-class one first, as the web does.
-  /// - Parameters:
-  ///   - sessionID: The session.
-  ///   - project: The project, or `nil`.
-  /// - Returns: Whether it moved.
   @discardableResult
   public func move(_ sessionID: String, to project: ProjectSummary?) async -> Bool {
     var projectID = project?.id
@@ -173,10 +128,6 @@ extension SessionListStore {
   }
 
   /// Creates an empty project.
-  /// - Parameters:
-  ///   - name: Its name.
-  ///   - icon: An emoji icon, or `nil`.
-  /// - Returns: The project, or `nil` on failure.
   @discardableResult
   public func createProject(named name: String, icon: String? = nil) async -> ProjectSummary? {
     var created: ProjectSummary?
@@ -199,11 +150,6 @@ extension SessionListStore {
   }
 
   /// Renames `project` when `name` differs and sets its icon when `icon` differs.
-  /// - Parameters:
-  ///   - project: The project.
-  ///   - name: The name.
-  ///   - icon: The emoji icon, or `nil` for the folder.
-  /// - Returns: Whether every change was saved.
   @discardableResult
   public func editProject(_ project: ProjectSummary, name: String, icon: String?) async -> Bool {
     var current = project
@@ -220,10 +166,6 @@ extension SessionListStore {
   }
 
   /// Sorts projects by name, or keeps `projects` (their order on screen) as the manual order.
-  /// - Parameters:
-  ///   - mode: The sort mode.
-  ///   - projects: The projects in display order, saved for a manual order.
-  /// - Returns: Whether it saved.
   @discardableResult
   public func setProjectSortMode(_ mode: ProjectSortMode, projects: [ProjectSummary]) async
     -> Bool
@@ -239,10 +181,6 @@ extension SessionListStore {
   }
 
   /// Renames `project` and re-files its sessions.
-  /// - Parameters:
-  ///   - project: The project.
-  ///   - name: The new name.
-  /// - Returns: The renamed project, or `nil` on failure.
   @discardableResult
   public func renameProject(_ project: ProjectSummary, to name: String) async -> ProjectSummary? {
     var renamed: ProjectSummary?
@@ -254,8 +192,6 @@ extension SessionListStore {
   }
 
   /// Deletes `project` after archiving and unfiling its sessions (never deleting them).
-  /// - Parameter project: The project.
-  /// - Returns: Whether it was deleted.
   @discardableResult
   public func deleteProject(_ project: ProjectSummary) async -> Bool {
     let deleted = await perform { core in try await core.deleteProject(project: project) }
@@ -264,10 +200,6 @@ extension SessionListStore {
   }
 
   /// Moves `sessionID` into `targetID`'s slot of the Pinned section, pinning it if needed.
-  /// - Parameters:
-  ///   - sessionID: The dragged session.
-  ///   - targetID: The pinned session it was dropped on.
-  /// - Returns: Whether every write was saved.
   @discardableResult
   public func movePin(_ sessionID: String, slotOf targetID: String) async -> Bool {
     await perform { core in try await core.movePin(sessionId: sessionID, targetId: targetID) }
@@ -275,16 +207,12 @@ extension SessionListStore {
 
   /// Puts the pinned sessions named in `sessionIDs` into that order, in the slots they hold now
   /// in the Pinned section; pins that are not named keep their place.
-  /// - Parameter sessionIDs: The pinned sessions, in their new order.
-  /// - Returns: Whether every write was saved.
   @discardableResult
   public func setPinOrder(_ sessionIDs: [String]) async -> Bool {
     await perform { core in try await core.setPinOrder(sessionIds: sessionIDs) }
   }
 
   /// Saves `projects` as the project order (promoting label-only ones), then re-reads them.
-  /// - Parameter projects: The projects, in their new order.
-  /// - Returns: Whether the order was saved.
   @discardableResult
   public func saveProjectOrder(_ projects: [ProjectSummary]) async -> Bool {
     let previous = self.projects
@@ -296,9 +224,6 @@ extension SessionListStore {
   }
 
   /// Records whether `sessionID`'s composer holds a draft.
-  /// - Parameters:
-  ///   - sessionID: The session.
-  ///   - hasDraft: Whether it does.
   public func setDraft(_ sessionID: String, _ hasDraft: Bool) {
     guard draftSessionIDs.contains(sessionID) != hasDraft else { return }
     if hasDraft {
@@ -310,37 +235,25 @@ extension SessionListStore {
 
   /// The visible session ids in each project, in display order: sessions the viewer owns that
   /// carry the project's id or legacy label (the core's `projectMembers`).
-  /// - Parameter sessions: The sessions to group, in display order.
-  /// - Returns: One id list per entry of ``projects``.
   public func members(of sessions: [SessionSummary]) -> [[String]] {
     projectMembers(projects: projects, sessions: sessions, viewerId: viewerID)
   }
 
   /// Whether the viewer owns `session` (an unreported owner counts as the viewer's).
-  /// - Parameter session: The session.
-  /// - Returns: Whether it is the viewer's own.
   public func isOwned(_ session: SessionSummary) -> Bool {
     sessionIsOwnedBy(session: session, viewerId: viewerID)
   }
 
   /// Sessions on the server whose title, or message content, matches `query` (archived
   /// included), beyond the loaded list.
-  /// - Parameters:
-  ///   - query: The search text.
-  ///   - inMessages: Match message content instead of titles; previews are the snippets.
-  ///   - limit: The most to return.
-  /// - Returns: The matches, most recent first.
-  /// - Throws: The core's error.
   public func search(_ query: String, inMessages: Bool, limit: UInt32 = 10) async throws(CoreError)
     -> [SessionSummary]
   {
     guard let core else {
       throw .InvalidState(message: "Connect to a server before searching sessions.")
     }
-    do {
-      return try await core.searchSessions(query: query, inMessages: inMessages, limit: limit)
-    } catch {
-      throw coreError(error)
+    return try await mapCoreError {
+      try await core.searchSessions(query: query, inMessages: inMessages, limit: limit)
     }
   }
 
@@ -365,9 +278,6 @@ extension SessionListStore {
 
   /// Offers the edit that just failed again, in the alert for ``editError``. Without a failure
   /// on record there is nothing to offer it beside.
-  /// - Parameters:
-  ///   - title: The alert's title, naming what failed.
-  ///   - run: Makes the edit again.
   public func offerRetry(_ title: String, _ run: @escaping () -> Void) {
     guard editError != nil else { return }
     editRetry = EditRetry(title: title, run: run)
@@ -389,10 +299,6 @@ extension SessionListStore {
 
   /// Moves `sessionID` into the nest of `destinationID`, or out of its own with `nil`. The rows
   /// of both nests change once the server answers.
-  /// - Parameters:
-  ///   - sessionID: The session.
-  ///   - destinationID: A session of the nest it joins, or `nil`.
-  /// - Returns: Whether it moved; a failure is in ``editError``.
   @discardableResult
   public func moveToNest(_ sessionID: String, destinationID: String?) async -> Bool {
     await perform { core in
@@ -401,22 +307,14 @@ extension SessionListStore {
   }
 
   /// A page of sessions not archived whose title matches `query`, for the Nests picker.
-  /// - Parameters:
-  ///   - query: The search text.
-  ///   - after: The cursor of the page to read; `nil` for the first.
-  ///   - limit: The most to return.
-  /// - Returns: The matches, most recent first, and the next page's cursor.
-  /// - Throws: The core's error.
   public func searchTitles(_ query: String, after: String?, limit: UInt32 = 20)
     async throws(CoreError) -> SessionSearchPage
   {
     guard let core else {
       throw .InvalidState(message: "Connect to a server before searching sessions.")
     }
-    do {
-      return try await core.searchSessionTitles(query: query, after: after, limit: limit)
-    } catch {
-      throw coreError(error)
+    return try await mapCoreError {
+      try await core.searchSessionTitles(query: query, after: after, limit: limit)
     }
   }
 
@@ -424,10 +322,6 @@ extension SessionListStore {
   /// the list (the bulk bar's Move to project). A label-only project is promoted first. A nested
   /// family member moves with its representative, which must be among them
   /// (`sessionsCanMoveTogether`); otherwise every move is refused before any request.
-  /// - Parameters:
-  ///   - sessionIDs: The sessions.
-  ///   - project: The project, or `nil`.
-  /// - Returns: The sessions that did not move; the first failure is in ``editError``.
   @discardableResult
   public func move(_ sessionIDs: [String], to project: ProjectSummary?) async -> Set<String> {
     guard let core else {
@@ -455,52 +349,41 @@ extension SessionListStore {
   // MARK: - Repository & Folder Projects
 
   /// Makes a project from a repository: cloned onto a host first, or saved for a sandbox.
-  /// - Returns: The project, or the words to show in the sheet; nothing goes to ``editError``.
   public func createRepositoryProject(_ request: RepositoryProjectRequest) async -> Result<
     ProjectSummary, CoreError
   > {
-    guard let core else {
-      return .failure(.InvalidState(message: "Connect to a server before creating a project."))
-    }
-    do {
+    await createProjectAction { core in
       let project = try await core.createRepositoryProject(request: request)
       await loadProjects()
-      return .success(project)
-    } catch {
-      return .failure(coreError(error))
+      return project
     }
   }
 
   /// Creates the folder `~/<name>` on a host for a new project's working directory.
-  /// - Returns: The folder's absolute path, or the words to show in the sheet.
   public func createProjectFolder(hostID: String, name: String) async -> Result<
     String, CoreError
   > {
-    guard let core else {
-      return .failure(.InvalidState(message: "Connect to a server before creating a project."))
-    }
-    do {
-      return .success(try await core.createProjectFolder(hostId: hostID, name: name))
-    } catch {
-      return .failure(coreError(error))
-    }
+    await createProjectAction { try await $0.createProjectFolder(hostId: hostID, name: name) }
   }
 
   /// Makes a project whose sessions start on a host, in a working directory when one is given.
-  /// - Returns: The project, or the words to show in the sheet; nothing goes to ``editError``.
   public func createFolderProject(_ request: FolderProjectRequest) async -> Result<
     ProjectSummary, CoreError
   > {
+    await createProjectAction { core in
+      let project = try await core.createFolderProject(request: request)
+      await loadProjects()
+      return project
+    }
+  }
+
+  private func createProjectAction<Value>(_ body: (ClientCore) async throws -> Value) async
+    -> Result<Value, CoreError>
+  {
     guard let core else {
       return .failure(.InvalidState(message: "Connect to a server before creating a project."))
     }
-    do {
-      let project = try await core.createFolderProject(request: request)
-      await loadProjects()
-      return .success(project)
-    } catch {
-      return .failure(coreError(error))
-    }
+    return await coreResult { try await body(core) }
   }
 }
 
@@ -530,9 +413,6 @@ struct ListStatusExpectation {
   }
 
   /// One that records on `list` for `sessionID`.
-  /// - Parameters:
-  ///   - list: The session list; held weakly.
-  ///   - sessionID: The session.
   init(list: SessionListStore, sessionID: String) {
     record = { [weak list] status in
       guard let list, let token = list.expect(status, for: sessionID) else {
@@ -543,8 +423,6 @@ struct ListStatusExpectation {
   }
 
   /// Shows `status` for the session until its next server row.
-  /// - Parameter status: The expected status.
-  /// - Returns: The way to take it back.
   func expect(_ status: SessionListStatus) -> Pending {
     record?(status) ?? Pending {}
   }

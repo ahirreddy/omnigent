@@ -10,6 +10,7 @@ import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents
+@testable import OmnigentUITestSupport
 
 #if os(macOS)
   import AppKit
@@ -18,8 +19,6 @@ import Testing
   import OmnigentViewTesting
   import OmnigentViewTextReading
   import OmnigentWorkspaceUI
-
-  @testable import OmnigentUITestSupport
 #endif
 
 @Suite("Inspector cross-platform rules: defaults, status line and section reading")

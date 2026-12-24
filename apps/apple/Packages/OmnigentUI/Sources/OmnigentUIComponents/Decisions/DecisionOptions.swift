@@ -8,58 +8,33 @@ import OmnigentPlatform
 #endif
 
 #if os(macOS)
-  typealias DecisionOptionsBase = NSView
   private typealias OptionButton = MacDecisionButton
 #else
-  typealias DecisionOptionsBase = UIView
   private typealias OptionButton = UIButton
 #endif
 
 /// Both the inline question and compact dock send the exact answer supplied by the agent.
-struct DecisionOptions {
+struct DecisionOptions: NativeControlConfiguration {
   let options: [String]
   let cardID: String
   let expanded: Bool
   let enabled: Bool
   let act: (DecisionResponse) -> Void
 
+  typealias Coordinator = Void
+  typealias Control = DecisionOptionsView
+  func makeControl(context: Context) -> DecisionOptionsView { DecisionOptionsView(frame: .zero) }
+  func refresh(_ view: DecisionOptionsView, context: Context) {
+    view.update(self, environment: context.environment)
+  }
+  func measure(_ proposal: ControlSizeLimit, control view: DecisionOptionsView, context: Context)
+    -> CGSize?
+  {
+    view.size(at: proposal.width)
+  }
 }
 
-#if os(macOS)
-  extension DecisionOptions: NativeControlConfiguration {
-    typealias Coordinator = Void
-    typealias Control = DecisionOptionsView
-    func makeControl(context: Context) -> DecisionOptionsView { DecisionOptionsView(frame: .zero) }
-    func refresh(_ view: DecisionOptionsView, context: Context) {
-      view.update(self, environment: context.environment)
-    }
-    func measure(
-      _ proposal: ControlSizeLimit, control nsView: DecisionOptionsView, context: Context
-    )
-      -> CGSize?
-    {
-      nsView.size(at: proposal.width)
-    }
-  }
-#else
-  extension DecisionOptions: NativeControlConfiguration {
-    typealias Coordinator = Void
-    typealias Control = DecisionOptionsView
-    func makeControl(context: Context) -> DecisionOptionsView { DecisionOptionsView(frame: .zero) }
-    func refresh(_ view: DecisionOptionsView, context: Context) {
-      view.update(self, environment: context.environment)
-    }
-    func measure(
-      _ proposal: ControlSizeLimit, control uiView: DecisionOptionsView, context: Context
-    )
-      -> CGSize?
-    {
-      uiView.size(at: proposal.width)
-    }
-  }
-#endif
-
-final class DecisionOptionsView: DecisionOptionsBase {
+final class DecisionOptionsView: NativeLayoutView {
   private var buttons: [OptionButton] = []
   private var answers: [String] = []
   private var prefix = ""
@@ -86,13 +61,10 @@ final class DecisionOptionsView: DecisionOptionsBase {
     let cancelID =
       expanded ? "\(environment.decisionIDPrefix)decision-cancel-\(request.cardID)" : nil
     #if os(macOS)
-      let size = NSFont.systemFontSize(for: expanded ? .large : .regular)
-      let nextFont = NSFont.systemFont(ofSize: size)
+      let nextFont = NSFont.systemFont(
+        ofSize: NSFont.systemFontSize(for: expanded ? .large : .regular))
     #else
-      let traits = UITraitCollection(
-        preferredContentSizeCategory: environment.dynamicTypeSize.category)
-      let nextFont = UIFont.preferredFont(
-        forTextStyle: expanded ? .body : .subheadline, compatibleWith: traits)
+      let nextFont = environment.font(expanded ? .body : .subheadline)
     #endif
     let rtl = environment.layoutDirection == .rightToLeft
     guard
@@ -118,13 +90,8 @@ final class DecisionOptionsView: DecisionOptionsBase {
         button(at: index), title: answer, identifier: identifier, cancels: cancels,
         environment: environment)
     }
-    #if os(macOS)
-      needsLayout = true
-    #else
-      setNeedsLayout()
-    #endif
     layoutCache = nil
-    invalidateIntrinsicContentSize()
+    invalidateMeasurement()
   }
 
   private func button(at index: Int) -> OptionButton {
@@ -156,14 +123,12 @@ final class DecisionOptionsView: DecisionOptionsBase {
       button.controlSize = expanded ? .large : .regular
       button.font = cancels ? .preferredFont(forTextStyle: .callout) : font
       button.identify(identifier, title: answer)
-      button.setAccessibilityLabel(answer)
+      button.configureAccessibility(label: answer)
       button.alignment = expanded ? (rightToLeft ? .right : .left) : .center
     #else
-      let traits = UITraitCollection(
-        preferredContentSizeCategory: environment.dynamicTypeSize.category)
       button.isEnabled = enabled
       var title = AttributedString(answer)
-      title.font = cancels ? .preferredFont(forTextStyle: .callout, compatibleWith: traits) : font
+      title.font = cancels ? environment.font(.callout) : font
       var configuration = cancels ? UIButton.Configuration.plain() : .gray()
       configuration.titleLineBreakMode = .byWordWrapping
       configuration.contentInsets = .init(top: 4, leading: 12, bottom: 4, trailing: 12)
@@ -171,7 +136,7 @@ final class DecisionOptionsView: DecisionOptionsBase {
       configuration.attributedTitle = title
       button.configuration = configuration
       button.contentHorizontalAlignment = expanded ? (rightToLeft ? .right : .left) : .center
-      button.accessibilityIdentifier = identifier
+      button.identify(identifier)
     #endif
   }
 
@@ -237,26 +202,17 @@ final class DecisionOptionsView: DecisionOptionsBase {
     return result
   }
 
-  private func placeButtons() {
-    for (button, frame) in zip(buttons, layout(at: bounds.width).frames) {
-      var frame = frame
-      if rightToLeft { frame.origin.x = bounds.width - frame.maxX }
-      button.frame = frame
-    }
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    size(at: limit.width)
   }
 
-  #if os(macOS)
-    override var isFlipped: Bool { true }
-    override func layout() {
-      super.layout()
-      placeButtons()
+  override func arrange(in rect: CGRect) {
+    for (button, frame) in zip(buttons, layout(at: rect.width).frames) {
+      var frame = frame
+      if rightToLeft { frame.origin.x = rect.width - frame.maxX }
+      button.place(in: frame)
     }
-  #else
-    override func layoutSubviews() {
-      super.layoutSubviews()
-      placeButtons()
-    }
-  #endif
+  }
 }
 
 /// One request in one line, plus the agent or session: "Run `cargo test -p omnigent-core auth`"
@@ -280,7 +236,7 @@ struct DecisionSummaryRow {
         phase == .pending || isFailed, values.dynamicTypeSize == .large,
         values.layoutWidth != .compact
       {
-        row = MacApprovalSummaryRow(row: self, summary: summary, codeFont: MessageCodeFont())
+        row = DecisionApprovalSummaryRow(row: self, summary: summary, codeFont: MessageCodeFont())
           .makeView(in: values)
       } else {
         row = adaptiveRow(summary, in: values)
@@ -289,7 +245,7 @@ struct DecisionSummaryRow {
       if showsActions, summary.answersInline, case .choice(_, let options) = card.kind,
         phase == .pending || isFailed
       {
-        row = MobileDecisionChoiceRow(row: self, summary: summary, options: options).makeView(
+        row = DecisionChoiceSummaryRow(row: self, summary: summary, options: options).makeView(
           in: values)
       } else {
         row = adaptiveRow(summary, in: values)
@@ -323,12 +279,8 @@ struct DecisionSummaryRow {
     let target = PressableContent(row, label: label, in: values, action: open)
     target.button.explain(showsActions ? "Shows the full request" : "Selects this request")
     let id = showsActions ? "decision-open" : "decision-select"
-    target.button.identify("\(values.decisionIDPrefix)\(id)-\(card.id)")
-    #if os(macOS)
-      target.button.setAccessibilitySelected(isSelected)
-    #else
-      if isSelected { target.button.accessibilityTraits.insert(.selected) }
-    #endif
+    target.button.configureAccessibility(
+      id: "\(values.decisionIDPrefix)\(id)-\(card.id)", selected: isSelected)
     guard let actions = trailing(summary, in: values) else { return target }
     return ContentPair(target, actions)
   }
@@ -354,11 +306,11 @@ struct DecisionSummaryRow {
         row.append(reject.named("\(prefix)approval-decline-\(card.id)"))
         let shortcut = values.decisionShortcutCardID
         row.append(
-          ApproveButton(
-            title: "Approve", cardID: card.id, isEnabled: canRespond,
-            ownsShortcut: values.decisionShortcutIsLive && shortcut == card.id,
-            identifier: "\(prefix)approval-approve-\(card.id)", controlSize: .regular,
-            isProminent: shortcut == nil || shortcut == card.id
+          DecisionActionButton(
+            title: "Approve", enabled: canRespond,
+            shortcut: values.decisionShortcutIsLive && shortcut == card.id,
+            identifier: "\(prefix)approval-approve-\(card.id)", size: .regular,
+            prominent: shortcut == nil || shortcut == card.id
           ) { act(.approve) }.makeView(in: values))
         return row
       case .choice(_, let options):
@@ -384,7 +336,7 @@ struct SummaryText {
   let summary: DecisionSummary
 
   func makeView(in context: NativeViewContext) -> NativeView {
-    let label = contentLabel(summary.lead, font: Theme.Typography.label, lines: 1)
+    let label = NativeLabel(summary.lead, font: Theme.Typography.label, lines: 1)
     label.lineBreakMode = .byTruncatingMiddle
     if let code = summary.code {
       let text = NSMutableAttributedString(
@@ -392,11 +344,7 @@ struct SummaryText {
       text.append(
         NSAttributedString(
           string: code, attributes: [.font: DecisionCode.font(context.layoutWidth)]))
-      #if os(macOS)
-        label.attributedStringValue = text
-      #else
-        label.attributedText = text
-      #endif
+      label.attributedText = text
     }
     return label
   }

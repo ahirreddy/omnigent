@@ -142,7 +142,7 @@ private final class UsagePage: NativeLayoutView {
     } else if state.isLoading {
       status.content = NativeStack(
         insets: .init(Theme.Spacing.section), alignment: .center,
-        views: [inspectorSpinner()])
+        views: [NativeSpinner(size: .small)])
     } else {
       status.content = nil
       let chart =
@@ -216,8 +216,8 @@ private final class UsagePage: NativeLayoutView {
     let card = context.formSection()
     card.spacing = Theme.Spacing.extraSmall
     card.append(context.formDetail("Total cost"))
-    let font = NativeFont.monospacedDigitSystemFont(
-      ofSize: context.font(.title1).pointSize, weight: .semibold)
+    let font = NativeFont.monospacedDigit(
+      size: context.font(.title1).pointSize, weight: .semibold)
     card.append(contentLabel(state.totalText, font: font).named("usage-total"))
     card.append(
       context.formDetail(
@@ -384,23 +384,17 @@ private final class UsagePlot: NativeLayoutView {
     self.format = format
     self.context = context
     super.init(frame: .zero)
-    identify("usage-daily-chart")
     callout.isHidden = true
     addSubview(callout)
     let values = data.points.map { "\(dayLabel($0.date)), \(format($0.cost))" }.joined(
       separator: ". ")
-    describeContent("Daily cost")
+    configureAccessibility(
+      id: "usage-daily-chart", label: "Daily cost", value: values, role: .image, isElement: true)
     #if os(macOS)
-      setAccessibilityElement(true)
-      setAccessibilityRole(.image)
-      setAccessibilityValue(values)
       postsFrameChangedNotifications = true
     #else
       isOpaque = false
       contentMode = .redraw
-      isAccessibilityElement = true
-      accessibilityTraits = .image
-      accessibilityValue = values
       callout.isUserInteractionEnabled = false
       addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(selectDay)))
       addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(selectDay)))
@@ -444,20 +438,12 @@ private final class UsagePlot: NativeLayoutView {
       width: max(0, rect.width - reserve), height: max(0, rect.height - 2 * line))
     if area != plot {
       plot = area
-      redraw()
+      setNeedsRedraw()
     }
     guard let selected else { return }
     let size = callout.contentSizeThatFits(width: rect.width)
     let start = max(0, min(rect.width - size.width, center(selected.offset) - size.width / 2))
     callout.place(in: CGRect(x: start, y: 0, width: size.width, height: size.height))
-  }
-
-  private func redraw() {
-    #if os(macOS)
-      needsDisplay = true
-    #else
-      setNeedsDisplay()
-    #endif
   }
 
   override func draw(_ rect: CGRect) {
@@ -528,11 +514,10 @@ private final class UsagePlot: NativeLayoutView {
       box.append(
         contentLabel(
           format(point.cost),
-          font: .monospacedDigitSystemFont(
-            ofSize: context.font(.callout).pointSize, weight: .medium)))
+          font: .monospacedDigit(size: context.font(.callout).pointSize, weight: .medium)))
       return box
     }
-    redraw()
+    setNeedsRedraw()
     requestLayout()
   }
 

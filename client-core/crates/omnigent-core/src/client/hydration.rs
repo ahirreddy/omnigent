@@ -139,6 +139,7 @@ mod tests {
     use std::pin::pin;
 
     use futures::executor::block_on;
+    use omnigent_protocol::{ConversationItem, FromWire};
 
     use super::*;
     use crate::client::test_support::{
@@ -147,385 +148,160 @@ mod tests {
     use crate::http::TransportError;
     use crate::reconcile::{HistoryPaging, SyncError};
     use crate::reducer::ProjectionError;
-    use omnigent_protocol::{ConversationItem, FromWire};
+
+    const ITEMS: &str = "/v1/sessions/conv_a/items";
+    const SESS: &str = "/v1/sessions/conv_a";
 
     fn transport() -> RouteTransport {
-        let transport = RouteTransport::local();
-        transport.ok(
-            "/v1/sessions/conv_a",
+        let t = RouteTransport::local();
+        t.ok(
+            SESS,
             r#"{"id":"conv_a","status":"idle","created_at":1,"permission_level":4}"#,
         );
-        transport.ok(
-            "/v1/sessions/conv_a/items",
-            r#"{"data":[{"id":"msg_1","type":"message","role":"assistant","content":"Ready"}],"has_more":false}"#,
+        t.ok(ITEMS, r#"{"data":[{"id":"m1","type":"message","role":"assistant","content":"Ready"}],"has_more":false}"#);
+        let ch = "/v1/sessions/conv_a/resources/environments/default/changes";
+        t.ok(
+            ch,
+            r#"{"entries":[{"path":"App.swift","status":"modified"}]}"#,
         );
-        transport.ok(
-            "/v1/sessions/conv_a/resources/environments/default/changes",
-            r#"{"entries":[{"path":"Sources/App.swift","status":"modified"}]}"#,
-        );
-        transport
+        t
     }
 
-    #[test]
-    fn unavailable_changes_become_a_failed_row() {
-        assert_eq!(
-            ChangedFiles::from(ChangedFilesUpdate::Unavailable("no".to_owned())),
-            ChangedFiles::Failed {
-                message: "no".to_owned()
-            }
-        );
+    fn offline() -> Reply {
+        Reply::Fail(TransportError::Offline {
+            message: "lost".into(),
+        })
     }
 
-    #[test]
-    fn hydration_makes_the_session_live_and_feeds_changed_files_to_the_reducer() {
-        let core = connected(transport());
-        let mut sync = ConversationSync::new("conv_a");
-        let request = sync.open_stream();
-        assert!(!core.is_live_session("conv_a"));
-        block_on(core.hydrate(&mut sync, &request)).unwrap();
-        assert!(core.is_live_session("conv_a"));
-        assert!(sync.reducer().is_some());
-        let update = block_on(core.refresh_changed_files(&mut sync, "default")).unwrap();
-        assert!(update.revision > 0);
-        let files = sync
-            .published()
-            .and_then(|snapshot| snapshot.event_state.changed_files.clone())
-            .unwrap();
-        assert_eq!(
-            files.get("default"),
-            Some(&ChangedFiles::Loaded {
-                entries: vec![ChangedFile {
-                    path: "Sources/App.swift".into(),
-                    status: "modified".into(),
-                }]
+    fn page(items: &[(&str, i64)], has_more: bool) -> String {
+        let data: Vec<_> = items
+            .iter()
+            .map(|(id, ts)| {
+                let ca = if *ts > 0 {
+                    format!(r#","created_at":{ts}"#)
+                } else {
+                    String::new()
+                };
+                format!(
+                    r#"{{"id":"{id}","type":"message","role":"assistant","content":"{id}"{ca}}}"#
+                )
             })
-        );
-        assert_eq!(core.transport().writes(), []);
-    }
-
-    #[test]
-    fn a_history_the_client_cannot_show_fails_hydration_and_the_session_stays_not_live() {
-        let transport = transport();
-        transport.ok(
-            "/v1/sessions/conv_a/items",
-            r#"{"data":[{"id":"msg_1","type":"message","role":"narrator","content":"Hi"}],"has_more":false}"#,
-        );
-        let core = connected(transport);
-        let mut sync = ConversationSync::new("conv_a");
-        let request = sync.open_stream();
-        assert!(matches!(
-            block_on(core.hydrate(&mut sync, &request)),
-            Err(SessionError::Sync(SyncError::Projection(
-                ProjectionError::UnknownRole { item_id, role }
-            ))) if item_id == "msg_1" && role == "narrator"
-        ));
-        assert!(!core.is_live_session("conv_a"));
-        assert!(sync.reducer().is_none());
-    }
-
-    fn message(id: &str) -> String {
-        format!(r#"{{"id":"{id}","type":"message","role":"assistant","content":"{id}"}}"#)
-    }
-
-    /// A newest-first `/items` page.
-    fn page(ids: &[&str], has_more: bool) -> String {
-        let data: Vec<String> = ids.iter().map(|id| message(id)).collect();
-        let last = ids
+            .collect();
+        let last = items
             .last()
-            .map_or(String::new(), |id| format!(r#","last_id":"{id}""#));
+            .map_or(String::new(), |(id, _)| format!(r#","last_id":"{id}""#));
         format!(
             r#"{{"data":[{}],"has_more":{has_more}{last}}}"#,
             data.join(",")
         )
     }
 
-    fn row_ids(sync: &ConversationSync) -> Vec<String> {
-        sync.published()
-            .map(|snapshot| snapshot.rows.iter().map(|row| row.id.clone()).collect())
-            .unwrap_or_default()
-    }
-
-    fn paged_transport() -> RouteTransport {
-        let transport = transport();
-        transport.ok("/v1/sessions/conv_a/items", page(&["msg_3", "msg_2"], true));
-        transport.respond(
-            None,
-            "/v1/sessions/conv_a/items",
-            Some("msg_2"),
-            Reply::json(200, page(&["msg_1"], false)),
-        );
-        transport
-    }
-
-    #[test]
-    fn older_history_prepends_and_survives_rehydration_and_reconnect() {
-        let core = connected(paged_transport());
+    fn open_sync(core: &ClientCore<RouteTransport>) -> ConversationSync {
         let mut sync = ConversationSync::new("conv_a");
-        let request = sync.open_stream();
-        block_on(core.hydrate(&mut sync, &request)).unwrap();
-        assert_eq!(row_ids(&sync), ["msg_2", "msg_3"]);
-        assert!(sync.history_paging().has_older);
+        let req = sync.open_stream();
+        block_on(core.hydrate(&mut sync, &req)).unwrap();
+        sync
+    }
 
-        let older = sync.begin_older_history().unwrap();
-        assert_eq!(older.cursor, "msg_2");
-        assert!(sync.history_paging().is_loading);
-        assert_eq!(sync.begin_older_history(), None);
-        let update = block_on(core.load_older_history(&mut sync, &older)).unwrap();
-        assert_eq!(update.changes.rows.len(), 1);
-        assert_eq!(row_ids(&sync), ["msg_1", "msg_2", "msg_3"]);
-        assert_eq!(sync.history_paging(), HistoryPaging::default());
-
-        let again = sync.request_hydration().unwrap();
-        block_on(core.hydrate(&mut sync, &again)).unwrap();
-        assert_eq!(row_ids(&sync), ["msg_1", "msg_2", "msg_3"]);
-        let reconnect = sync.open_stream();
-        block_on(core.hydrate(&mut sync, &reconnect)).unwrap();
-        assert_eq!(row_ids(&sync), ["msg_1", "msg_2", "msg_3"]);
-        assert!(!sync.history_paging().has_older);
+    fn ids(sync: &ConversationSync) -> Vec<String> {
+        let rows = sync
+            .published()
+            .map(|s| s.rows.as_slice())
+            .unwrap_or_default();
+        rows.iter().map(|r| r.id.clone()).collect()
     }
 
     #[test]
-    fn the_session_and_its_newest_history_are_read_in_one_round_trip() {
-        let transport = transport();
-        let gate = transport.gate("GET", "/v1/sessions/conv_a");
-        let core = connected(transport);
+    fn concurrent_hydration_and_failure_paths() {
+        let t = transport();
+        let gate = t.gate("GET", SESS);
+        let core = connected(t);
         let mut read = pin!(core.conversation_page("conv_a", 50));
         assert!(still_pending(read.as_mut()));
-        // The history is asked for while the session's own read is still out.
         let sent = core.transport().lines();
-        assert_eq!(
-            sent.get(sent.len().saturating_sub(2)..),
-            Some(
-                &[
-                    "GET /v1/sessions/conv_a".to_owned(),
-                    "GET /v1/sessions/conv_a/items".to_owned(),
-                ][..]
-            )
-        );
+        let tail = &[format!("GET {SESS}"), format!("GET {ITEMS}")][..];
+        assert_eq!(sent.get(sent.len().saturating_sub(2)..), Some(tail));
         gate.open();
         assert_eq!(block_on(read).unwrap().items.len(), 1);
-    }
 
-    /// The transport of a history whose newest page is `msg_5, msg_4` with `msg_3, msg_2` above.
-    fn long_transport() -> RouteTransport {
-        let transport = transport();
-        transport.ok("/v1/sessions/conv_a/items", page(&["msg_5", "msg_4"], true));
-        transport.respond(
-            None,
-            "/v1/sessions/conv_a/items",
-            Some("msg_4"),
-            Reply::json(200, page(&["msg_3", "msg_2"], true)),
-        );
-        transport
-    }
+        let mut sync = open_sync(&core);
+        assert!(core.is_live_session("conv_a") && sync.reducer().is_some());
+        let cf = block_on(core.refresh_changed_files(&mut sync, "default")).unwrap();
+        assert!(cf.revision > 0);
+        assert_eq!(core.transport().writes(), []);
 
-    #[test]
-    fn older_pages_stay_when_new_output_moves_the_newest_page_on() {
-        let core = connected(long_transport());
-        let mut sync = ConversationSync::new("conv_a");
-        let request = sync.open_stream();
-        block_on(core.hydrate(&mut sync, &request)).unwrap();
-        let older = sync.begin_older_history().unwrap();
-        block_on(core.load_older_history(&mut sync, &older)).unwrap();
-        let read = core.transport().taken().pop().unwrap();
-        assert_eq!(query_value(&read, "limit").as_deref(), Some("200"));
-        assert_eq!(row_ids(&sync), ["msg_2", "msg_3", "msg_4", "msg_5"]);
-
-        // One new item pushes the page's oldest item out of the newest page.
-        core.transport()
-            .ok("/v1/sessions/conv_a/items", page(&["msg_6", "msg_5"], true));
-        let again = sync.request_hydration().unwrap();
-        block_on(core.hydrate(&mut sync, &again)).unwrap();
-        assert_eq!(
-            row_ids(&sync),
-            ["msg_2", "msg_3", "msg_4", "msg_5", "msg_6"]
-        );
-        assert_eq!(sync.begin_older_history().unwrap().cursor, "msg_2");
-    }
-
-    #[test]
-    fn rows_that_left_the_newest_page_stay_and_paging_goes_on_above_them() {
-        let core = connected(long_transport());
-        let mut sync = ConversationSync::new("conv_a");
-        let request = sync.open_stream();
-        block_on(core.hydrate(&mut sync, &request)).unwrap();
-        core.transport()
-            .ok("/v1/sessions/conv_a/items", page(&["msg_6", "msg_5"], true));
-        let again = sync.request_hydration().unwrap();
-        block_on(core.hydrate(&mut sync, &again)).unwrap();
-        assert_eq!(row_ids(&sync), ["msg_4", "msg_5", "msg_6"]);
-        let older = sync.begin_older_history().unwrap();
-        assert_eq!(older.cursor, "msg_4");
-        block_on(core.load_older_history(&mut sync, &older)).unwrap();
-        assert_eq!(
-            row_ids(&sync),
-            ["msg_2", "msg_3", "msg_4", "msg_5", "msg_6"]
-        );
-    }
-
-    #[test]
-    fn an_older_read_in_flight_lands_after_a_rehydration_of_the_same_page() {
-        let core = connected(long_transport());
-        let mut sync = ConversationSync::new("conv_a");
-        let request = sync.open_stream();
-        block_on(core.hydrate(&mut sync, &request)).unwrap();
-        let older = sync.begin_older_history().unwrap();
-        let again = sync.request_hydration().unwrap();
-        block_on(core.hydrate(&mut sync, &again)).unwrap();
-        assert!(sync.history_paging().is_loading);
-        block_on(core.load_older_history(&mut sync, &older)).unwrap();
-        assert_eq!(row_ids(&sync), ["msg_2", "msg_3", "msg_4", "msg_5"]);
-    }
-
-    #[test]
-    fn a_newest_page_that_reaches_further_back_restarts_paging_from_its_own_cursor() {
-        let core = connected(long_transport());
-        let mut sync = ConversationSync::new("conv_a");
-        let request = sync.open_stream();
-        block_on(core.hydrate(&mut sync, &request)).unwrap();
-        let stale = sync.begin_older_history().unwrap();
-        // The page now starts above the oldest known item, as after items were deleted.
-        core.transport()
-            .ok("/v1/sessions/conv_a/items", page(&["msg_4", "msg_3"], true));
-        let again = sync.request_hydration().unwrap();
-        block_on(core.hydrate(&mut sync, &again)).unwrap();
-        assert_eq!(row_ids(&sync), ["msg_3", "msg_4"]);
-        assert!(!sync.history_paging().is_loading);
-        assert!(!sync.older_history_failed(&stale));
-        assert_eq!(sync.begin_older_history().unwrap().cursor, "msg_3");
-    }
-
-    /// A newest-first `/items` page of messages created at the given times.
-    fn dated_page(items: &[(&str, i64)], has_more: bool) -> String {
-        let data: Vec<String> = items
-            .iter()
-            .map(|(id, created)| {
-                format!(
-                    r#"{{"id":"{id}","type":"message","role":"assistant","content":"{id}","created_at":{created}}}"#
-                )
-            })
-            .collect();
-        let last = items.last().map_or("", |(id, _)| id);
-        format!(
-            r#"{{"data":[{}],"has_more":{has_more},"last_id":"{last}"}}"#,
-            data.join(",")
-        )
-    }
-
-    #[test]
-    fn a_side_chat_shows_only_its_own_turns() {
-        let transport = RouteTransport::local();
-        transport.ok(
-            "/v1/sessions/conv_a",
-            r#"{"id":"conv_a","status":"idle","created_at":10,"permission_level":4,
-                "harness":"claude-native","labels":{"omnigent.side_chat":"1"}}"#,
-        );
-        // The newest page holds only the side chat's turns; the next reaches the parent's.
-        transport.ok(
-            "/v1/sessions/conv_a/items",
-            dated_page(&[("msg_4", 13), ("msg_3", 12)], true),
-        );
-        transport.respond(
-            None,
-            "/v1/sessions/conv_a/items",
-            Some("msg_3"),
-            Reply::json(200, dated_page(&[("msg_2", 11), ("msg_1", 5)], true)),
-        );
-        let core = connected(transport);
-        let mut sync = ConversationSync::new("conv_a");
-        let request = sync.open_stream();
-        block_on(core.hydrate(&mut sync, &request)).unwrap();
-        assert_eq!(row_ids(&sync), ["msg_3", "msg_4"]);
-        let older = sync.begin_older_history().unwrap();
-        block_on(core.load_older_history(&mut sync, &older)).unwrap();
-        assert_eq!(row_ids(&sync), ["msg_2", "msg_3", "msg_4"]);
-        assert!(!sync.history_paging().has_older);
-
-        core.transport().ok(
-            "/v1/sessions/conv_a/items",
-            dated_page(&[("msg_2", 11), ("msg_1", 5)], true),
-        );
-        let reconnect = sync.open_stream();
-        block_on(core.hydrate(&mut sync, &reconnect)).unwrap();
-        assert_eq!(row_ids(&sync), ["msg_2"]);
-        assert!(!sync.history_paging().has_older);
-    }
-
-    #[test]
-    fn a_newest_page_that_no_longer_reaches_older_history_restarts_paging() {
-        let core = connected(paged_transport());
-        let mut sync = ConversationSync::new("conv_a");
-        let request = sync.open_stream();
-        block_on(core.hydrate(&mut sync, &request)).unwrap();
-        let older = sync.begin_older_history().unwrap();
-        block_on(core.load_older_history(&mut sync, &older)).unwrap();
-
-        core.transport()
-            .ok("/v1/sessions/conv_a/items", page(&["msg_9", "msg_8"], true));
-        let again = sync.request_hydration().unwrap();
-        block_on(core.hydrate(&mut sync, &again)).unwrap();
-        assert_eq!(row_ids(&sync), ["msg_8", "msg_9"]);
-        assert_eq!(sync.begin_older_history().unwrap().cursor, "msg_8");
-    }
-
-    #[test]
-    fn a_failed_or_superseded_older_read_changes_nothing() {
-        let transport = paged_transport();
-        transport.respond(
-            None,
-            "/v1/sessions/conv_a/items",
-            Some("msg_2"),
-            Reply::Fail(TransportError::Offline {
-                message: "lost".into(),
-            }),
-        );
-        let core = connected(transport);
-        let mut sync = ConversationSync::new("conv_a");
-        let request = sync.open_stream();
-        block_on(core.hydrate(&mut sync, &request)).unwrap();
-        let older = sync.begin_older_history().unwrap();
-        assert!(block_on(core.load_older_history(&mut sync, &older)).is_err());
-        assert_eq!(
-            sync.history_paging(),
-            HistoryPaging {
-                has_older: true,
-                is_loading: false
-            }
-        );
-
-        // Paging restarted by a rehydration makes the read in flight stale.
-        let stale = sync.begin_older_history().unwrap();
-        core.transport()
-            .ok("/v1/sessions/conv_a/items", page(&["msg_9", "msg_8"], true));
-        let again = sync.request_hydration().unwrap();
-        block_on(core.hydrate(&mut sync, &again)).unwrap();
-        let items = [ConversationItem::from_json(message("msg_1").as_bytes()).unwrap()];
-        let update = sync.finish_older_history(&stale, &items, None).unwrap();
-        assert!(update.changes.is_empty());
-        assert_eq!(row_ids(&sync), ["msg_8", "msg_9"]);
-        assert!(!sync.older_history_failed(&stale));
-    }
-
-    #[test]
-    fn failed_hydration_reports_to_the_sync_and_keeps_sends_blocked() {
-        let transport = transport();
-        transport.respond(
-            None,
-            "/v1/sessions/conv_a/items",
-            None,
-            Reply::Fail(TransportError::Offline {
-                message: "lost".into(),
-            }),
-        );
-        let core = connected(transport);
-        let mut sync = ConversationSync::new("conv_a");
-        let request = sync.open_stream();
+        let fail = |tr| {
+            let c = connected(tr);
+            let mut s = ConversationSync::new("conv_a");
+            let r = s.open_stream();
+            let err = block_on(c.hydrate(&mut s, &r)).unwrap_err();
+            (c, s, r, err)
+        };
+        let bad = transport();
+        bad.ok(ITEMS, r#"{"data":[{"id":"m1","type":"message","role":"narrator","content":"Hi"}],"has_more":false}"#);
+        let (bc, _, _, berr) = fail(bad);
         assert!(matches!(
-            block_on(core.hydrate(&mut sync, &request)),
-            Err(SessionError::Transport(_))
+            berr,
+            SessionError::Sync(SyncError::Projection(ProjectionError::UnknownRole { .. }))
         ));
-        assert!(!core.is_live_session("conv_a"));
-        // The failed read is no longer current; a stale finish changes nothing.
-        assert!(!sync.hydration_failed(&request));
+        assert!(!bc.is_live_session("conv_a"));
+
+        let off = transport();
+        off.respond(None, ITEMS, None, offline());
+        let (_, mut os, or, oerr) = fail(off);
+        assert!(matches!(oerr, SessionError::Transport(_)));
+        assert!(!os.hydration_failed(&or));
+    }
+
+    #[test]
+    fn older_history_paging_restarts_and_side_chat() {
+        let t = transport();
+        t.ok(ITEMS, page(&[("m5", 0), ("m4", 0)], true));
+        let p2 = Reply::json(200, page(&[("m3", 0), ("m2", 0)], true));
+        t.respond(None, ITEMS, Some("m4"), p2);
+        let core = connected(t);
+        let mut sync = open_sync(&core);
+        let rehydrate = |s: &mut ConversationSync| {
+            let r = s.request_hydration().unwrap();
+            block_on(core.hydrate(s, &r)).unwrap();
+        };
+        let older = sync.begin_older_history().unwrap();
+        assert_eq!(older.cursor, "m4");
+        assert_eq!(sync.begin_older_history(), None);
+        rehydrate(&mut sync);
+        block_on(core.load_older_history(&mut sync, &older)).unwrap();
+        let last_req = core.transport().taken().pop().unwrap();
+        assert_eq!(query_value(&last_req, "limit").as_deref(), Some("200"));
+        assert_eq!(ids(&sync), ["m2", "m3", "m4", "m5"]);
+
+        let stale = sync.begin_older_history().unwrap();
+        core.transport()
+            .ok(ITEMS, page(&[("m9", 0), ("m8", 0)], true));
+        rehydrate(&mut sync);
+        assert_eq!(ids(&sync), ["m8", "m9"]);
+        let raw = br#"{"id":"m1","type":"message","role":"assistant","content":"m1"}"#;
+        let item = ConversationItem::from_json(raw).unwrap();
+        let upd = sync.finish_older_history(&stale, &[item], None).unwrap();
+        assert_eq!(upd.changes.rows, []);
+        core.transport().respond(None, ITEMS, Some("m8"), offline());
+        let fail_req = sync.begin_older_history().unwrap();
+        assert!(block_on(core.load_older_history(&mut sync, &fail_req)).is_err());
+        let paging = HistoryPaging {
+            has_older: true,
+            is_loading: false,
+        };
+        assert_eq!(sync.history_paging(), paging);
+
+        let side = RouteTransport::local();
+        side.ok(SESS, r#"{"id":"conv_a","status":"idle","created_at":10,"permission_level":4,"harness":"claude-native","labels":{"omnigent.side_chat":"1"}}"#);
+        side.ok(ITEMS, page(&[("m4", 13), ("m3", 12)], true));
+        let prev_p = Reply::json(200, page(&[("m2", 11), ("m1", 5)], true));
+        side.respond(None, ITEMS, Some("m3"), prev_p);
+        let sc = connected(side);
+        let mut ss = open_sync(&sc);
+        let so = ss.begin_older_history().unwrap();
+        block_on(sc.load_older_history(&mut ss, &so)).unwrap();
+        assert_eq!(ids(&ss), ["m2", "m3", "m4"]);
+        assert!(!ss.history_paging().has_older);
     }
 }

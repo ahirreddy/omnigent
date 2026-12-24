@@ -43,17 +43,6 @@ enum WorkspaceTextStyle {
   }
 }
 
-extension NativeLabelBase {
-  /// A manually positioned AppKit field needs the cell's horizontal insets, too.
-  var workspaceLineWidth: CGFloat {
-    #if os(macOS)
-      ceil(cell?.cellSize.width ?? intrinsicContentSize.width)
-    #else
-      intrinsicContentSize.width
-    #endif
-  }
-}
-
 extension NativeLabel {
   convenience init(
     _ value: String = "", style: WorkspaceTextStyle, secondary: Bool = false, lines: Int = 0
@@ -158,8 +147,6 @@ public enum WorkspaceTheme {
   static var animates = !UserDefaults.standard.bool(forKey: "OmnigentDisableAnimations")
 
   /// Background of added lines.
-  /// - Parameter scheme: The color scheme.
-  /// - Returns: The color.
   public static func addedBackground(_ scheme: InterfaceScheme) -> NativeColor {
     scheme == .dark
       ? rgb(red: 0.16, green: 0.33, blue: 0.20).withAlphaComponent(0.55)
@@ -167,8 +154,6 @@ public enum WorkspaceTheme {
   }
 
   /// Background of removed lines.
-  /// - Parameter scheme: The color scheme.
-  /// - Returns: The color.
   public static func removedBackground(_ scheme: InterfaceScheme) -> NativeColor {
     scheme == .dark
       ? rgb(red: 0.42, green: 0.16, blue: 0.18).withAlphaComponent(0.55)
@@ -180,15 +165,11 @@ public enum WorkspaceTheme {
     case .added: addedBackground(scheme)
     case .removed: removedBackground(scheme)
     case .context: .clear
-    case nil: secondary.withAlphaComponent(0.06)
+    case nil: NativeColor.secondaryLabel.withAlphaComponent(0.06)
     }
   }
 
   /// The stronger tint marking the changed span of a paired line.
-  /// - Parameters:
-  ///   - kind: Added or removed.
-  ///   - scheme: The color scheme.
-  /// - Returns: The color.
   public static func spanBackground(_ kind: DiffLineKind, _ scheme: InterfaceScheme) -> NativeColor
   {
     switch kind {
@@ -199,16 +180,12 @@ public enum WorkspaceTheme {
   }
 
   /// Background of hunk headers.
-  /// - Parameter scheme: The color scheme.
-  /// - Returns: The color.
   public static func hunkBackground(_ scheme: InterfaceScheme) -> NativeColor {
     scheme == .dark
       ? rgb(red: 0.17, green: 0.20, blue: 0.30) : rgb(red: 0.93, green: 0.95, blue: 1.0)
   }
 
   /// Gutter background.
-  /// - Parameter scheme: The color scheme.
-  /// - Returns: The color.
   public static func gutterBackground(_ scheme: InterfaceScheme) -> NativeColor {
     scheme == .dark
       ? NativeColor.white.withAlphaComponent(0.03) : NativeColor.black.withAlphaComponent(0.025)
@@ -220,16 +197,8 @@ public enum WorkspaceTheme {
     case .created: .systemGreen
     case .modified: .systemOrange
     case .deleted: .systemRed
-    case .unknown: secondary
+    case .unknown: .secondaryLabel
     }
-  }
-
-  private static var secondary: NativeColor {
-    #if os(macOS)
-      .secondaryLabelColor
-    #else
-      .secondaryLabel
-    #endif
   }
 
   /// The highlight of a search match.
@@ -238,10 +207,6 @@ public enum WorkspaceTheme {
   }
 
   /// The color of a syntax token.
-  /// - Parameters:
-  ///   - token: The token class.
-  ///   - scheme: The color scheme.
-  /// - Returns: The color.
   public static func tokenColor(_ token: SyntaxToken, _ scheme: InterfaceScheme) -> NativeColor {
     let (dark, light): (NativeColor, NativeColor) =
       switch token {
@@ -281,7 +246,7 @@ extension WorkspaceFailure {
   }
 }
 
-// MARK: - Path Menu & AppKit Support
+// MARK: - Path Menu
 
 /// The path context menu shared by tree rows, search results and changed files.
 struct PathMenu {
@@ -372,94 +337,27 @@ struct PathMenu {
     return groups
   }
 
-  var listActions: [NativeListAction] {
-    var actions: [NativeListAction] = []
+  var menuItems: [NativeMenuItem] {
+    var items: [NativeMenuItem] = []
     for (groupIndex, group) in commandGroups.enumerated() {
-      for (itemIndex, command) in group.enumerated() {
-        actions.append(
-          NativeListAction(
-            title: command.title, symbol: command.symbol, identifier: command.identifier,
-            isDestructive: command.isDestructive, isEnabled: command.isEnabled,
-            separatorBefore: groupIndex > 0 && itemIndex == 0, perform: command.perform))
+      for (itemIndex, var command) in group.enumerated() {
+        if groupIndex > 0 && itemIndex == 0 { command.separatorBefore = true }
+        items.append(command)
       }
     }
-    return actions
+    return items
   }
-}
 
-#if os(macOS)
-  extension PathMenu {
-    var macMenu: NSMenu {
-      let menu = NSMenu()
-      for group in commandGroups {
-        if !menu.items.isEmpty { menu.addItem(.separator()) }
-        for command in group {
-          menu.addItem(
-            WorkspaceMenuItem(
-              title: command.title, symbol: command.symbol, identifier: command.identifier,
-              perform: command.perform))
-        }
-      }
-      return menu
+  var listActions: [NativeListAction] {
+    menuItems.map { item in
+      NativeListAction(
+        title: item.title, symbol: item.symbol, identifier: item.identifier,
+        isDestructive: item.isDestructive, isEnabled: item.isEnabled,
+        separatorBefore: item.separatorBefore, perform: item.perform)
     }
   }
 
-  nonisolated final class WorkspaceMenuItem: NSMenuItem {
-    private let performAction: @MainActor () -> Void
-
-    @MainActor init(
-      title: String, symbol: String? = nil, identifier: String? = nil,
-      perform: @escaping @MainActor () -> Void
-    ) {
-      performAction = perform
-      super.init(title: title, action: #selector(choose), keyEquivalent: "")
-      target = self
-      image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
-      if let identifier {
-        self.identifier = NSUserInterfaceItemIdentifier(identifier)
-        setAccessibilityIdentifier(identifier)
-      }
-    }
-
-    @available(*, unavailable)
-    required init(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
-    @MainActor @objc private func choose() { performAction() }
-  }
-
-  class WorkspacePathTableView: NSTableView {
-    var pathMenu: ((Int) -> NSMenu?)?
-
-    override func menu(for event: NSEvent) -> NSMenu? {
-      let index = row(at: convert(event.locationInWindow, from: nil))
-      return pathMenu?(index)
-    }
-
-    override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?)
-      -> Bool
-    {
-      if let button = responder as? NSButton, button.isDescendant(of: self) { return true }
-      return super.validateProposedFirstResponder(responder, for: event)
-    }
-  }
-
-#elseif os(iOS)
-  extension PathMenu {
-    var mobileConfiguration: UIContextMenuConfiguration {
-      UIContextMenuConfiguration(identifier: path as any NSCopying, previewProvider: nil) { _ in
-        UIMenu(
-          children: commandGroups.map { group in
-            UIMenu(
-              options: .displayInline,
-              children: group.map { command in
-                UIAction(
-                  title: command.title, image: command.symbol.flatMap(UIImage.init(systemName:))
-                ) { _ in command.perform() }
-              })
-          })
-      }
-    }
-
+  #if os(iOS)
     var mobileAccessibilityActions: [UIAccessibilityCustomAction] {
       commandGroups.joined().map { command in
         UIAccessibilityCustomAction(name: command.title) { _ in
@@ -468,5 +366,5 @@ struct PathMenu {
         }
       }
     }
-  }
-#endif
+  #endif
+}

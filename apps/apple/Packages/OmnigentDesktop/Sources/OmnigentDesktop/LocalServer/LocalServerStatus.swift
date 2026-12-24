@@ -36,10 +36,6 @@ nonisolated public struct LocalServerEndpoint: Equatable, Sendable {
   public var manifest: LocalServerManifest?
 
   /// Creates an endpoint, or `nil` when `port` is outside 1...65535.
-  /// - Parameters:
-  ///   - port: The loopback port.
-  ///   - pid: The PID.
-  ///   - manifest: The manifest.
   public init?(port: Int, pid: Int32?, manifest: LocalServerManifest?) {
     guard let url = Self.loopbackURL(port: port) else { return nil }
     self.url = url
@@ -49,8 +45,6 @@ nonisolated public struct LocalServerEndpoint: Equatable, Sendable {
   }
 
   /// `http://127.0.0.1:<port>`, the URL the CLI records and prints.
-  /// - Parameter port: The port.
-  /// - Returns: The URL, or `nil` when `port` is outside 1...65535.
   public static func loopbackURL(port: Int) -> URL? {
     guard (1...65_535).contains(port) else { return nil }
     var components = URLComponents()
@@ -222,13 +216,6 @@ nonisolated public struct LocalServerRecord: Codable, Equatable, Sendable {
   public var recordedAt: Date
 
   /// Creates a record.
-  /// - Parameters:
-  ///   - kind: Which process.
-  ///   - process: Its identity.
-  ///   - port: The server port.
-  ///   - serverURL: The host's server.
-  ///   - commandLine: The command line.
-  ///   - recordedAt: When.
   public init(
     kind: Kind, process: LocalProcessIdentity, port: Int? = nil, serverURL: URL? = nil,
     commandLine: String, recordedAt: Date = Date()
@@ -248,14 +235,11 @@ nonisolated public struct LocalServerRecordStore: Sendable {
   public let directory: URL
 
   /// Creates a store.
-  /// - Parameter directory: The directory; created on first write.
   public init(directory: URL) {
     self.directory = directory
   }
 
   /// `~/Library/Application Support/<bundle identifier>/LocalServer`.
-  /// - Parameter bundleIdentifier: Normally `Bundle.main.bundleIdentifier`.
-  /// - Returns: The store.
   public static func applicationSupport(bundleIdentifier: String?) -> Self {
     let base = URL.applicationSupportDirectory
       .appending(path: bundleIdentifier ?? "ai.omnigent.desktop", directoryHint: .isDirectory)
@@ -263,16 +247,11 @@ nonisolated public struct LocalServerRecordStore: Sendable {
   }
 
   /// The file for a kind.
-  /// - Parameter kind: The kind.
-  /// - Returns: Its URL.
   public func fileURL(_ kind: LocalServerRecord.Kind) -> URL {
     directory.appending(path: "\(kind.rawValue).json")
   }
 
   /// Reads a record.
-  /// - Parameter kind: Which.
-  /// - Returns: The record, or `nil` when none is stored.
-  /// - Throws: `LocalServerError.recordFailed` when the file exists but cannot be read.
   public func read(_ kind: LocalServerRecord.Kind) throws(LocalServerError) -> LocalServerRecord? {
     let url = fileURL(kind)
     let data: Data
@@ -291,8 +270,6 @@ nonisolated public struct LocalServerRecordStore: Sendable {
   }
 
   /// Writes a record atomically, readable only by the user.
-  /// - Parameter record: The record.
-  /// - Throws: `LocalServerError.recordFailed`.
   public func write(_ record: LocalServerRecord) throws(LocalServerError) {
     let url = fileURL(record.kind)
     do {
@@ -309,8 +286,6 @@ nonisolated public struct LocalServerRecordStore: Sendable {
   }
 
   /// Deletes a record; a missing one is not an error.
-  /// - Parameter kind: Which.
-  /// - Throws: `LocalServerError.recordFailed`.
   public func remove(_ kind: LocalServerRecord.Kind) throws(LocalServerError) {
     let url = fileURL(kind)
     do {
@@ -335,15 +310,11 @@ nonisolated public struct CanonicalServerRecord: Equatable, Sendable {
   public var modified: Date
 
   /// The pidfile path.
-  /// - Parameter dataDirectory: The CLI data directory, normally `~/.omnigent`.
-  /// - Returns: The path.
   public static func fileURL(dataDirectory: URL) -> URL {
     dataDirectory.appending(path: "local_server.pid")
   }
 
   /// Parses the two-line format. Like the CLI, a malformed file counts as no record.
-  /// - Parameter text: The file contents.
-  /// - Returns: `(pid, port)`, or `nil` when malformed.
   public static func parse(_ text: String) -> (pid: Int32, port: Int)? {
     let lines = text.split(whereSeparator: \.isNewline).map {
       $0.trimmingCharacters(in: .whitespaces)
@@ -355,9 +326,6 @@ nonisolated public struct CanonicalServerRecord: Equatable, Sendable {
   }
 
   /// Reads the pidfile.
-  /// - Parameter dataDirectory: The CLI data directory.
-  /// - Returns: The record, or `nil` when missing or malformed.
-  /// - Throws: `LocalServerError.recordFailed` when it exists but cannot be read.
   public static func read(dataDirectory: URL) throws(LocalServerError) -> Self? {
     let url = fileURL(dataDirectory: dataDirectory)
     let text: String
@@ -482,8 +450,6 @@ nonisolated public enum LocalServerCapability: Equatable, Sendable {
   ///
   /// The app should pass its edition's capability explicitly; this is the fallback for code that
   /// has no edition, such as the example app and tests.
-  /// - Parameter environment: Normally `ProcessInfo.processInfo.environment`.
-  /// - Returns: The capability.
   public static func detect(
     environment: [String: String] = ProcessInfo.processInfo.environment
   ) -> Self {
@@ -562,7 +528,6 @@ public final class LocalServerPreferences {
   }
 
   /// Loads settings.
-  /// - Parameter defaults: The store; tests pass a private suite.
   public init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
     cliPath = defaults.string(forKey: Key.cliPath).flatMap { $0.isEmpty ? nil : $0 }
@@ -583,10 +548,6 @@ public final class LocalServerPreferences {
   }
 
   /// The data directory in effect: the setting, else `OMNIGENT_DATA_DIR`, else `~/.omnigent`.
-  /// - Parameters:
-  ///   - environment: The app's environment.
-  ///   - home: The home directory.
-  /// - Returns: The directory.
   public func effectiveDataDirectory(environment: [String: String], home: URL) -> URL {
     let configured =
       dataDirectory
@@ -612,10 +573,6 @@ nonisolated public struct LocalRestartPolicy: Equatable, Sendable {
   public var stableUptime: Duration
 
   /// Creates a policy.
-  /// - Parameters:
-  ///   - delays: Backoff delays.
-  ///   - maximumAttempts: Attempts before giving up.
-  ///   - stableUptime: Uptime that resets the count.
   public init(
     delays: [Duration] = [.seconds(1), .seconds(2), .seconds(4), .seconds(8), .seconds(16)],
     maximumAttempts: Int = 5, stableUptime: Duration = .seconds(60)
@@ -626,18 +583,12 @@ nonisolated public struct LocalRestartPolicy: Equatable, Sendable {
   }
 
   /// The delay before restart `attempt`, or `nil` once attempts are exhausted.
-  /// - Parameter attempt: 1 for the first restart after a crash.
-  /// - Returns: The delay.
   public func delay(forAttempt attempt: Int) -> Duration? {
     guard attempt >= 1, attempt <= maximumAttempts else { return nil }
     return delays[min(attempt, delays.count) - 1]
   }
 
   /// The attempt number for a new crash.
-  /// - Parameters:
-  ///   - previousAttempts: Consecutive crashes so far.
-  ///   - uptime: How long the process ran, or `nil` when it never became ready.
-  /// - Returns: The new consecutive count.
   public func attempt(after previousAttempts: Int, uptime: Duration?) -> Int {
     guard let uptime, uptime >= stableUptime else { return previousAttempts + 1 }
     return 1

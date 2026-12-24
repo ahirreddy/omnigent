@@ -66,6 +66,10 @@ impl PullRequestAttachment {
 
 /// Why `content_type` of `size` bytes cannot be attached, or `None` when it can.
 #[must_use]
+#[cfg_attr(
+    feature = "uniffi",
+    uniffi::export(name = "pull_request_attachment_problem")
+)]
 pub fn attachment_problem(file_name: &str, content_type: &str, size: u64) -> Option<String> {
     let name = if file_name.is_empty() {
         "the file"

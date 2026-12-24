@@ -208,12 +208,11 @@ private final class RequestDetailContent: NativeLayoutView {
           string: String(text[run.range].characters),
           attributes: [.font: font, .foregroundColor: NativeColor.secondaryText]))
     }
-    let label = contentLabel("", font: context.font(.body), selectable: true)
+    let label = NativeLabel("", font: context.font(.body))
     #if os(macOS)
-      label.attributedStringValue = rendered
-    #else
-      label.attributedText = rendered
+      label.isSelectable = true
     #endif
+    label.attributedText = rendered
     return label
   }
 

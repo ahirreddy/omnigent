@@ -218,7 +218,6 @@ public final class SessionPanelStore {
   }
 
   /// One read of the linked pull requests and their live conditions.
-  /// - Returns: Whether a live read found the session's host offline.
   @discardableResult
   private func readPullRequests() async -> Bool {
     await loadFeatures()
@@ -226,11 +225,8 @@ public final class SessionPanelStore {
     generation += 1
     let current = generation
     if pullRequests.value == nil { pullRequests = .loading }
-    let result: CreationLoad<SessionPullRequests>
-    do {
-      result = .loaded(try await core.sessionPullRequests(sessionId: sessionID))
-    } catch {
-      result = .failed(coreError(error))
+    let result: CreationLoad<SessionPullRequests> = await .fetch {
+      try await core.sessionPullRequests(sessionId: sessionID)
     }
     if current == generation, pullRequests != result { pullRequests = result }
     guard current == generation else { return false }
@@ -251,8 +247,6 @@ public final class SessionPanelStore {
 
 extension ConnectionStore {
   /// The right panel's server data for `sessionID`.
-  /// - Parameter sessionID: The session.
-  /// - Returns: The store, or `nil` when the core did not start.
   public func makePanelStore(_ sessionID: String) -> SessionPanelStore? {
     guard let core else { return nil }
     let store = SessionPanelStore(sessionID: sessionID, core: core)
@@ -449,9 +443,6 @@ extension SessionPanelStore {
 
   /// Points the session's agent at `target`. The choice shows at once and is put back when
   /// the server refuses it.
-  /// - Parameter target: The browser.
-  /// - Returns: Why the change failed (`forbidden` for `local` from anyone but the owner of an
-  ///   unshared session); `nil` once it is saved.
   public func setBrowserTarget(_ target: BrowserTarget) async -> CoreError? {
     let previous = browserTarget
     browserTarget = target
@@ -777,7 +768,6 @@ nonisolated public enum PullRequestWatcher: Hashable, Sendable {
 /// What the poll waits on; a test passes one it fires by hand.
 nonisolated public protocol PullRequestPollTimer: Sendable {
   /// Waits `duration`, returning early when the task is cancelled.
-  /// - Parameter duration: How long to wait.
   func wait(_ duration: Duration) async
 }
 
@@ -801,9 +791,6 @@ nonisolated struct PullRequestPollProgress: Equatable, Sendable {
 /// offline. Only watchers on screen poll (``watch(_:resumed:)``).
 extension SessionPanelStore {
   /// Keeps the session's PRs fresh until the calling task is cancelled.
-  /// - Parameters:
-  ///   - watcher: Who is watching.
-  ///   - resumed: The watcher shows again after being hidden, so it re-reads first.
   public func watch(_ watcher: PullRequestWatcher, resumed: Bool = false) async {
     if resumed, !Task.isCancelled { await refreshForWatcher(watcher) }
     guard !Task.isCancelled else { return }

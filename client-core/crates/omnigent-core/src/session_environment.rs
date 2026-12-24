@@ -8,6 +8,7 @@ use crate::deeplink::LOOPBACK_HOSTS;
 
 /// A session's environment.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum SessionEnvironment {
     /// No host: the server runs it itself ("Local machine").
     LocalMachine,

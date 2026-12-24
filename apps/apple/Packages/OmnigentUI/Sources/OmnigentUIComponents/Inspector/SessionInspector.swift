@@ -8,22 +8,13 @@ public import OmnigentPlatform
   public import UIKit
 #endif
 
-#if os(macOS)
-  private typealias SessionControl = MacSessionInspector
-#else
-  private typealias SessionControl = MobileSessionInspector
-#endif
-
 /// The session inspector: configuration, usage, plan, viewers, changed files, subagents,
 /// environment, other sections the core reports, and the lifecycle history.
 public struct SessionInspectorView {
   private let sections: SessionInspectorSections
   private let actions: ConversationActions
 
-  /// Creates the inspector.
-  /// - Parameters:
-  ///   - state: The conversation.
-  ///   - actions: Host actions (`openSession` for subagents).
+  /// Creates the session inspector for `state` and `actions`.
   public init(state: ConversationViewState, actions: ConversationActions = ConversationActions()) {
     sections = SessionInspectorSections(state)
     self.actions = actions
@@ -47,7 +38,7 @@ public struct SessionInspectorView {
 }
 
 private final class SessionInspectorContent: NativeLayoutView {
-  private let panel: BoundControl<SessionControl>
+  private let panel: BoundControl<SessionInspectorList>
   private var observer: NativeDefaultsObservation?
   private var wrapsCode: Bool
   private static let wrap = NativeValue(
@@ -56,12 +47,10 @@ private final class SessionInspectorContent: NativeLayoutView {
 
   init(sections: SessionInspectorSections, in context: NativeViewContext) {
     wrapsCode = Self.wrap.value
-    panel = SessionControl(sections: sections, wrap: Self.wrap).makeView(in: context)
+    panel = SessionInspectorList(sections: sections, wrap: Self.wrap).makeView(in: context)
     super.init(frame: .zero)
     addSubview(panel)
-    #if os(macOS)
-      identify("session-inspector")
-    #endif
+    identify("session-inspector")
     observer = NativeDefaultsObservation(.standard) { [weak self] in
       guard let self, self.wrapsCode != Self.wrap.value else { return }
       self.show(self.panel.configuration.sections, in: self.panel.context.environment)
@@ -70,7 +59,7 @@ private final class SessionInspectorContent: NativeLayoutView {
 
   func show(_ sections: SessionInspectorSections, in context: NativeViewContext) {
     wrapsCode = Self.wrap.value
-    panel.apply(SessionControl(sections: sections, wrap: Self.wrap), in: context)
+    panel.apply(SessionInspectorList(sections: sections, wrap: Self.wrap), in: context)
   }
 }
 
@@ -377,11 +366,7 @@ public struct SessionHeaderView {
     if showsTitle {
       let text = NativeStack(spacing: Theme.Spacing.tiny)
       let title = contentLabel(state.header.title, font: context.font(.headline), lines: 1)
-      #if os(macOS)
-        title.setAccessibilityRole(.init(rawValue: "AXHeading"))
-      #else
-        title.accessibilityTraits.insert(.header)
-      #endif
+      title.configureAccessibility(role: .header)
       text.append(title)
       if let project = state.projectName {
         text.append(
@@ -462,15 +447,11 @@ public struct SessionHeaderView {
       )
       .makeView(in: context)
       #if os(macOS)
-        avatar.wantsLayer = true
-        avatar.layer?.borderColor = NSColor.windowBackgroundColor.cgColor
-        avatar.layer?.borderWidth = 1.5
-        avatar.layer?.cornerRadius = 12
+        let borderColor = NSColor.windowBackgroundColor
       #else
-        avatar.layer.borderColor = UIColor.systemBackground.cgColor
-        avatar.layer.borderWidth = 1.5
-        avatar.layer.cornerRadius = 12
+        let borderColor = UIColor.systemBackground
       #endif
+      avatar.setSurface(border: borderColor, borderWidth: 1.5, cornerRadius: 12, continuous: false)
       stack.append(avatar)
     }
     if viewers.count > 4 {
@@ -592,8 +573,7 @@ nonisolated public struct SessionStatusLine: Hashable, Sendable {
   /// The line, for example `Waiting for you · 7 requests`.
   public var text: String
 
-  /// The line for `state`.
-  /// - Parameter state: The conversation.
+  /// Summarizes the current conversation status into one line.
   public init(_ state: ConversationViewState) {
     let header = state.header
     let transcript = state.transcriptStatus ?? TranscriptStatus(rows: state.rows)
@@ -663,10 +643,9 @@ nonisolated public struct SessionStatusLine: Hashable, Sendable {
   }
 }
 
-// MARK: - MacSessionChangedFiles
+// MARK: - SessionChangedFilesList
 
-/// Cross-platform changed-files list backed by ``NativeListView`` (embedded non-scrolling inside
-/// macOS Session Info, or scrolling standalone in Changed Files fallback).
+/// Cross-platform changed-files list backed by ``NativeListView``.
 struct SessionChangedFilesList: NativeControlConfiguration {
   let files: [SectionReading.ChangedFile]
   var scrolls = false
@@ -679,161 +658,52 @@ struct SessionChangedFilesList: NativeControlConfiguration {
   }
 
   func refresh(_ view: SessionChangedFilesView, context: Context) {
-    view.show(files, in: context.environment)
+    view.show(files)
   }
 }
 
 final class SessionChangedFilesView: NativeLayoutView {
   let list: NativeListView<Int, Int>
   private var files: [SectionReading.ChangedFile] = []
-  #if os(iOS)
-    private let styleContext = MobileSessionContext()
-  #endif
 
   init(scrolls: Bool) {
-    #if os(macOS)
-      let height = ceil(NSFont.preferredFont(forTextStyle: .body).pointSize) + 16
-      list = NativeListView(style: .plain, scrolls: scrolls, rowHeight: .fixed(height))
-    #else
-      list = NativeListView(
-        style: .plain, scrolls: scrolls, rowHeight: .automatic(estimated: 44))
-    #endif
+    let height = max(28, ceil(NativeFont.preferredFont(forTextStyle: .body).pointSize) + 16)
+    list = NativeListView(style: .plain, scrolls: scrolls, rowHeight: .fixed(height))
     super.init(frame: .zero)
     addSubview(list)
     list.selectionMode = .none
     list.highlightStyle = .none
     list.showsSeparators = true
+    list.tableView.configureAccessibility(label: "Changed Files")
     #if os(macOS)
       list.tableView.gridColor = .separatorColor
-      list.tableView.setAccessibilityLabel("Changed Files")
-      list.reuseID = { _ in "session-file" }
-      list.makeRow = { _ in MacSessionFileCell() }
-      list.configureRow = { [weak self] view, index, _ in
-        guard let self, self.files.indices.contains(index), let cell = view as? MacSessionFileCell
-        else { return }
-        cell.show(self.files[index])
-      }
-    #else
-      list.tableView.accessibilityLabel = "Changed Files"
-      list.reuseID = { _ in "info" }
-      list.makeUIKitCell = { _, key in UITableViewCell(style: .default, reuseIdentifier: key) }
-      list.configureUIKitCell = { [weak self] cell, index, _ in
-        guard let self, self.files.indices.contains(index) else { return }
-        MobileSessionRows.Content.file(self.files[index])
-          .configureCell(cell, context: self.styleContext)
-      }
     #endif
+    list.reuseID = { _ in "session-file" }
+    list.makeRow = { _ in SessionFileRowView() }
+    list.configureRow = { [weak self] view, index, state in
+      guard let self, self.files.indices.contains(index), let cell = view as? SessionFileRowView
+      else { return }
+      cell.show(self.files[index], width: state.width)
+    }
+    list.contextMenu = { [weak self] index in
+      guard let self, self.files.indices.contains(index) else { return [] }
+      let path = self.files[index].path
+      return [
+        NativeListAction(title: String(localized: "Copy Path"), symbol: "doc.on.doc") {
+          Pasteboard.copy(path)
+        }
+      ]
+    }
   }
 
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     list.scrolls ? super.preferredSize(in: limit) : list.preferredSize(in: limit)
   }
 
-  func show(_ next: [SectionReading.ChangedFile], in environment: NativeViewContext = .init()) {
-    #if os(iOS)
-      _ = styleContext.update(environment, wrapsCode: false, setCodeWrap: { _ in })
-    #endif
+  func show(_ next: [SectionReading.ChangedFile]) {
     guard files != next else { return }
     files = next
     list.apply(rows: Array(next.indices))
     invalidateMeasurement()
   }
 }
-
-#if os(macOS)
-  final class MacSessionFileCell: NSTableCellView {
-    private let status = NSTextField(labelWithString: "")
-    private let name = NSTextField(labelWithString: "")
-    private let folder = NSTextField(labelWithString: "")
-    private var file: SectionReading.ChangedFile?
-
-    override init(frame: NSRect) {
-      super.init(frame: frame)
-      status.alignment = .center
-      status.font = .monospacedSystemFont(
-        ofSize: NSFont.preferredFont(forTextStyle: .caption1).pointSize, weight: .bold)
-      name.font = .preferredFont(forTextStyle: .body)
-      folder.font = .preferredFont(forTextStyle: .caption1)
-      folder.textColor = .tertiaryLabelColor
-      name.lineBreakMode = .byTruncatingTail
-      folder.lineBreakMode = .byTruncatingHead
-      for label in [status, name, folder] {
-        label.maximumNumberOfLines = 1
-        label.setAccessibilityElement(false)
-        addSubview(label)
-      }
-      setAccessibilityElement(true)
-      setAccessibilityRole(.staticText)
-      let action = NSAccessibilityCustomAction(name: "Copy Path") { [weak self] in
-        self?.copyPath() ?? false
-      }
-      setAccessibilityCustomActions([action])
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
-    func show(_ file: SectionReading.ChangedFile) {
-      guard self.file != file else { return }
-      self.file = file
-      let url = URL(filePath: file.path)
-      status.stringValue = file.letter
-      name.stringValue = url.lastPathComponent
-      folder.stringValue = url.deletingLastPathComponent().relativePath
-      switch file.letter {
-      case "A": status.textColor = .systemGreen
-      case "D": status.textColor = .systemRed
-      case "R": status.textColor = .systemPurple
-      default: status.textColor = .systemOrange
-      }
-      toolTip = file.path
-      setAccessibilityLabel("\(file.path), \(file.status)")
-      needsLayout = true
-    }
-
-    override func layout() {
-      super.layout()
-      let gap = Theme.Spacing.small
-      let nameStart = 14 + gap
-      let space = max(0, bounds.width - nameStart - gap)
-      let nameWidth = min(
-        name.intrinsicContentSize.width, max(0.6 * space, space - folder.intrinsicContentSize.width)
-      )
-      func place(_ field: NSTextField, position: CGFloat, width: CGFloat) {
-        let height = ceil(field.intrinsicContentSize.height)
-        field.frame = CGRect(
-          x: userInterfaceLayoutDirection == .rightToLeft
-            ? bounds.width - position - width : position,
-          y: floor((bounds.height - height) / 2), width: width, height: height)
-      }
-      place(status, position: 0, width: 14)
-      place(name, position: nameStart, width: nameWidth)
-      place(folder, position: nameStart + nameWidth + gap, width: space - nameWidth)
-    }
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-      // The row owns its Copy Path menu, including secondary clicks over its labels.
-      super.hitTest(point) == nil ? nil : self
-    }
-
-    override func menu(for event: NSEvent) -> NSMenu? {
-      guard let file else { return nil }
-      let menu = NSMenu()
-      let item = menu.addItem(
-        withTitle: "Copy Path", action: #selector(copyMenuPath(_:)), keyEquivalent: "")
-      item.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil)
-      item.representedObject = file.path
-      item.target = self
-      return menu
-    }
-
-    @objc private func copyMenuPath(_ sender: NSMenuItem) {
-      if let path = sender.representedObject as? String { Pasteboard.copy(path) }
-    }
-
-    private func copyPath() -> Bool {
-      guard let file else { return false }
-      return Pasteboard.write(file.path)
-    }
-  }
-#endif

@@ -16,6 +16,7 @@ pub const fn is_run_launching(run: &WorkflowRun) -> bool {
 
 /// The session's turn, delegated work, work left running between turns, or its sandbox launch.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export(name = "is_workflow_run_working"))]
 pub fn is_run_working(run: &WorkflowRun) -> bool {
     is_run_launching(run)
         || (run.is_current
@@ -89,6 +90,7 @@ pub struct RunState {
 /// A finished run first, then a question for the user; a working session shows its progress;
 /// otherwise a failed step or session says so, and a run that stopped partway shows its count.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export(name = "describe_workflow_run"))]
 pub fn describe_run(run: &WorkflowRun, session_working: bool) -> RunState {
     let RunProgress {
         total,
@@ -177,6 +179,7 @@ pub fn plan_run_control(
 /// The run button a run's row shows, when the caller owns its workflow and the run is its
 /// session's current one, not archived.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export(name = "workflow_run_control"))]
 pub fn run_control(
     run: &WorkflowRun,
     session_working: bool,
@@ -208,6 +211,7 @@ pub fn run_starter_shown(run: &WorkflowRun, parent_session_id: Option<&str>) -> 
 /// A run's descendants from its first page and `more` pages, each run once; a later copy of
 /// a run wins in its first place.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn merge_descendant_runs(run: &WorkflowRun, more: &[WorkflowRun]) -> Vec<WorkflowRun> {
     let mut merged: Vec<WorkflowRun> = Vec::new();
     for descendant in run.descendant_runs.iter().chain(more) {
@@ -221,6 +225,7 @@ pub fn merge_descendant_runs(run: &WorkflowRun, more: &[WorkflowRun]) -> Vec<Wor
 
 /// Whether "Ran N workflows" starts open: the run or one below it works or waits for input.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export(name = "descendant_runs_active"))]
 pub fn descendants_active(run: &WorkflowRun, descendants: &[WorkflowRun]) -> bool {
     is_run_working(run)
         || run.descendant_runs_active

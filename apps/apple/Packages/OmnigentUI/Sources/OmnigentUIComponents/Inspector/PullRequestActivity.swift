@@ -360,15 +360,9 @@ struct PullRequestActivityLayout {
 
 // MARK: - PullRequestActivityStyle
 
-#if os(macOS)
-  typealias ActivityPlatformView = NSView
-  typealias ActivityPlatformImage = NSImage
-  typealias ActivityPlatformButton = NSButton
-#else
-  typealias ActivityPlatformView = UIView
-  typealias ActivityPlatformImage = UIImage
-  typealias ActivityPlatformButton = UIButton
-#endif
+typealias ActivityPlatformView = NativeView
+typealias ActivityPlatformImage = NativeImage
+typealias ActivityPlatformButton = ContentButton
 
 struct PullRequestActivityStyle: Equatable {
   let caption: PlatformFont
@@ -381,22 +375,15 @@ struct PullRequestActivityStyle: Equatable {
   let rtl: Bool
 
   init(_ environment: NativeViewContext) {
-    #if os(macOS)
-      caption = .preferredFont(forTextStyle: .caption1)
-      let callout = PlatformFont.preferredFont(forTextStyle: .callout)
-    #else
-      let traits = UITraitCollection(
-        preferredContentSizeCategory: environment.dynamicTypeSize.category)
-      caption = .preferredFont(forTextStyle: .caption1, compatibleWith: traits)
-      let callout = PlatformFont.preferredFont(forTextStyle: .callout, compatibleWith: traits)
-    #endif
+    caption = environment.font(.caption1)
+    let callout = environment.font(.callout)
     author = .systemFont(ofSize: caption.pointSize, weight: .medium)
     commentAuthor = .systemFont(ofSize: callout.pointSize, weight: .semibold)
-    code = .monospacedSystemFont(ofSize: caption.pointSize, weight: .regular)
+    code = .monospaced(size: caption.pointSize, weight: .regular)
     primary = ThemeColor.primary.resolve(in: environment)
     secondary = ThemeColor.secondary.resolve(in: environment)
     link = ThemeColor.link.resolve(in: environment)
-    rtl = environment.layoutDirection == .rightToLeft
+    rtl = environment.isRightToLeft
   }
 
   func text(_ string: String, font: PlatformFont, color: PlatformColor, wrap: Bool = false)
@@ -429,62 +416,30 @@ struct PullRequestActivityStyle: Equatable {
     return line
   }
 
-  func symbol(_ name: String, color: PlatformColor) -> ActivityPlatformImage? {
-    #if os(macOS)
-      NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(
-        .init(paletteColors: [color]))
-    #else
-      UIImage(systemName: name)?.withTintColor(color, renderingMode: .alwaysOriginal)
-    #endif
+  func symbol(_ name: String, color: PlatformColor) -> NativeImage? {
+    NativeImage.symbol(name, pointSize: caption.pointSize, tint: color)
   }
 }
 
 // MARK: - PullRequestActivityView
 
-#if os(macOS)
-  typealias PullRequestActivityRepresentable = NativeControlConfiguration
-#else
-  typealias PullRequestActivityRepresentable = NativeControlConfiguration
-#endif
-
-struct PullRequestActivityView: PullRequestActivityRepresentable {
+struct PullRequestActivityView: NativeControlConfiguration {
   let activity: PullRequestActivity
   let provider: String
   let open: (@MainActor (URL) -> Void)?
 
-  #if os(macOS)
-    func measure(
-      _ proposal: ControlSizeLimit, control nsView: PullRequestActivityFace, context: Context
-    ) -> CGSize? {
-      fittedSize(proposal, view: nsView)
-    }
+  typealias Coordinator = Void
+  typealias Control = PullRequestActivityFace
 
-    typealias Coordinator = Void
-    typealias Control = PullRequestActivityFace
-    func makeControl(context: Context) -> PullRequestActivityFace {
-      PullRequestActivityFace(frame: .zero)
-    }
-    func refresh(_ view: PullRequestActivityFace, context: Context) {
-      view.show(activity, provider: provider, style: .init(context.environment), open: open)
-    }
-  #else
-    func measure(
-      _ proposal: ControlSizeLimit, control uiView: PullRequestActivityFace, context: Context
-    ) -> CGSize? {
-      fittedSize(proposal, view: uiView)
-    }
+  func makeControl(context: Context) -> PullRequestActivityFace {
+    PullRequestActivityFace(frame: .zero)
+  }
 
-    typealias Coordinator = Void
-    typealias Control = PullRequestActivityFace
-    func makeControl(context: Context) -> PullRequestActivityFace {
-      PullRequestActivityFace(frame: .zero)
-    }
-    func refresh(_ view: PullRequestActivityFace, context: Context) {
-      view.show(activity, provider: provider, style: .init(context.environment), open: open)
-    }
-  #endif
+  func refresh(_ view: PullRequestActivityFace, context: Context) {
+    view.show(activity, provider: provider, style: .init(context.environment), open: open)
+  }
 
-  private func fittedSize(_ proposal: ControlSizeLimit, view: PullRequestActivityFace)
+  func measure(_ proposal: ControlSizeLimit, control view: PullRequestActivityFace, context: Context)
     -> CGSize?
   {
     guard let content = view.content else { return nil }

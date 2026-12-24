@@ -1,7 +1,11 @@
+import Foundation
+import OmnigentCoreFFI
+import OmnigentPlatform
+
 #if os(macOS)
   import AppKit
-  import OmnigentCoreFFI
-  import OmnigentPlatform
+#else
+  import UIKit
 #endif
 
 /// The table keeps only rows visible through the current folder expansion.
@@ -716,5 +720,369 @@ struct PullRequestOutlineRows {
         super.keyDown(with: event)
       }
     }
+  }
+#else
+
+  // MARK: - iOS Check Outline
+
+  struct PullRequestCheckOutline: NativeControlConfiguration {
+    let groups: [PullRequestCheckGroup]
+    @NativeValue var expanded: Set<PullRequestCheckGroup.Bucket>
+    let open: (@MainActor (URL) -> Void)?
+
+    typealias Coordinator = Void
+    typealias Control = MobilePullRequestCheckListView
+
+    func makeControl(context: Context) -> MobilePullRequestCheckListView {
+      MobilePullRequestCheckListView(frame: .zero)
+    }
+
+    func refresh(_ view: MobilePullRequestCheckListView, context: Context) {
+      view.update(self, environment: context.environment)
+    }
+  }
+
+  final class MobilePullRequestCheckListView: NativeLayoutView {
+    private let list = NativeListView<Int, PullRequestCheckRow>(
+      style: .plain, scrolls: false, rowHeight: .automatic(estimated: 32))
+    private var model: PullRequestCheckOutline?
+    private var palette: [PullRequestCheckGroup.Bucket: UIColor] = [:]
+    private var font = UIFont.preferredFont(forTextStyle: .body)
+
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      list.showsSeparators = false
+      list.selectionMode = .none
+      list.activationPolicy = .singleClick
+      list.tableView.accessibilityLabel = "Checks"
+      list.rowHeight = .measured(estimated: 32) { [weak self] row, width in
+        guard let self, let group = self.group(for: row) else { return 32 }
+        let title = row.job?.name ?? "\(group.count) \(group.bucket.rawValue)"
+        return MobilePullRequestCheckRowView.height(
+          title, isGroup: row.job == nil, width: width, font: self.font)
+      }
+      list.makeRow = { _ in MobilePullRequestCheckRowView(frame: .zero) }
+      list.configureRow = { [weak self] view, row, _ in
+        guard let self, let group = self.group(for: row),
+          let cell = view as? MobilePullRequestCheckRowView
+        else { return }
+        cell.show(
+          row, group: group, expanded: self.model?.expanded.contains(group.bucket) == true,
+          color: self.palette[group.bucket], font: self.font)
+        cell.press = { [weak self] in self?.activate(row) ?? false }
+      }
+      list.canSelect = { [weak self] row in self?.isActionable(row) ?? false }
+      list.onActivate = { [weak self] row, _ in _ = self?.activate(row) }
+      addSubview(list)
+    }
+
+    func update(_ next: PullRequestCheckOutline, environment: NativeViewContext) {
+      model = next
+      font = environment.font(.body)
+      palette = next.groups.reduce(into: [:]) {
+        $0[$1.bucket] = PullRequestChecksSection.color($1.bucket).resolve(in: environment)
+      }
+      list.apply(rows: PullRequestCheckRow.visible(in: next.groups, expanded: next.expanded))
+      invalidateMeasurement()
+    }
+
+    override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+      list.preferredSize(in: limit)
+    }
+
+    private func group(for row: PullRequestCheckRow) -> PullRequestCheckGroup? {
+      model?.groups.first { $0.bucket == row.bucket }
+    }
+
+    private func isActionable(_ row: PullRequestCheckRow) -> Bool {
+      if let run = row.job { return run.url != nil }
+      return group(for: row)?.runs.isEmpty == false
+    }
+
+    private func activate(_ row: PullRequestCheckRow) -> Bool {
+      guard isActionable(row), let model else { return false }
+      if let url = row.job?.url {
+        model.open?(url)
+      } else {
+        var next = model.expanded
+        if !next.insert(row.bucket).inserted { next.remove(row.bucket) }
+        model.expanded = next
+        list.apply(rows: PullRequestCheckRow.visible(in: model.groups, expanded: next))
+        invalidateMeasurement()
+      }
+      return true
+    }
+  }
+
+  private final class MobilePullRequestCheckRowView: NativeLayoutView {
+    private static let iconWidth: CGFloat = 18
+    private static let indent = Theme.Spacing.extraSmall + iconWidth + Theme.Spacing.extraSmall
+    private let label = NativeLabel()
+    private let icon = NativeIcon()
+    private let disclosure = NativeIcon()
+    private var showsGroup = false
+    var press: (() -> Bool)?
+
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      for view in [label, icon, disclosure] as [NativeView] {
+        view.configureAccessibility(isElement: false)
+        addSubview(view)
+      }
+      isAccessibilityElement = true
+    }
+
+    static func height(_ title: String, isGroup: Bool, width: CGFloat, font: UIFont) -> CGFloat {
+      let trailing = isGroup ? iconWidth + Theme.Spacing.extraSmall : 0
+      let available = max(1, width - indent - trailing)
+      let bounds = title.boundingRect(
+        with: CGSize(width: available, height: .greatestFiniteMagnitude),
+        options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font],
+        context: nil)
+      return ceil(max(font.lineHeight, bounds.height)) + 2 * Theme.Spacing.extraSmall
+    }
+
+    func show(
+      _ row: PullRequestCheckRow, group: PullRequestCheckGroup, expanded: Bool, color: UIColor?,
+      font: UIFont
+    ) {
+      let run = row.job
+      showsGroup = run == nil
+      let title = run?.name ?? "\(group.count) \(group.bucket.rawValue)"
+      let actionable = run.map { $0.url != nil } ?? !group.runs.isEmpty
+      label.value = title
+      label.font = font
+      label.textColor = showsGroup ? color ?? .label : (actionable ? .label : .tertiaryLabel)
+      icon.isHidden = !showsGroup
+      disclosure.isHidden = !showsGroup || !actionable
+      if showsGroup {
+        icon.show(symbol: PullRequestChecksSection.symbol(group.bucket), pointSize: 13, tintColor: color)
+        disclosure.show(
+          symbol: expanded ? "chevron.down" : "chevron.forward", pointSize: 12,
+          tintColor: .secondaryLabel)
+      }
+      configureAccessibility(
+        label: title, value: showsGroup && actionable ? (expanded ? "Expanded" : "Collapsed") : nil,
+        help: run?.url?.absoluteString, role: showsGroup ? .button : .link)
+      if !actionable { accessibilityTraits.insert(.notEnabled) }
+      requestLayout()
+    }
+
+    override func arrange(in rect: CGRect) {
+      let rtl = isLayoutRightToLeft
+      let trailing = showsGroup ? Self.iconWidth + Theme.Spacing.extraSmall : 0
+      let inset = Theme.Spacing.extraSmall
+      label.place(
+        x: rtl ? trailing : Self.indent, y: inset,
+        width: rect.width - Self.indent - trailing, height: rect.height - 2 * inset)
+      guard showsGroup else { return }
+      let far = max(0, rect.width - Self.iconWidth)
+      icon.place(x: rtl ? far : 0, y: 0, width: Self.iconWidth, height: rect.height)
+      disclosure.place(x: rtl ? 0 : far, y: 0, width: Self.iconWidth, height: rect.height)
+    }
+
+    override func accessibilityActivate() -> Bool { press?() ?? false }
+  }
+
+  // MARK: - iOS File Outline
+
+  struct PullRequestFileOutline: NativeControlConfiguration {
+    let files: [PullRequestTreeFile]
+    let activePath: String?
+    let viewedPaths: Set<String>
+    @NativeValue var collapsed: Set<String>
+    let jump: (@MainActor (String) -> Void)?
+
+    typealias Coordinator = Void
+    typealias Control = MobilePullRequestFileOutlineView
+
+    func makeControl(context: Context) -> MobilePullRequestFileOutlineView {
+      MobilePullRequestFileOutlineView(frame: .zero)
+    }
+
+    func refresh(_ view: MobilePullRequestFileOutlineView, context: Context) {
+      view.update(self, environment: context.environment)
+    }
+  }
+
+  final class MobilePullRequestFileOutlineView: NativeLayoutView {
+    let list = NativeListView<Int, String>(style: .plain, rowHeight: .automatic(estimated: 30))
+    private var outline = PullRequestOutlineRows()
+    private var rowsByID: [String: PullRequestOutlineRows.Row] = [:]
+    private var source: PullRequestFileOutline?
+    private var style = MobilePullRequestOutlineRowView.Style(.init())
+
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      addSubview(list)
+      list.showsSeparators = false
+      list.selectionMode = .none
+      list.activationPolicy = .singleClick
+      list.tableView.accessibilityLabel = "Changed files"
+      list.makeRow = { _ in MobilePullRequestOutlineRowView(frame: .zero) }
+      list.configureRow = { [weak self] view, id, _ in
+        guard let self, let source = self.source, let row = self.rowsByID[id],
+          let cell = view as? MobilePullRequestOutlineRowView
+        else { return }
+        cell.press = { [weak self] in self?.activate(id: id) ?? false }
+        cell.show(row, source: source, collapsed: self.outline.collapsed, style: self.style)
+      }
+      list.onActivate = { [weak self] id, _ in _ = self?.activate(id: id) }
+    }
+
+    func update(_ next: PullRequestFileOutline, environment: NativeViewContext) {
+      source = next
+      style = .init(environment)
+      let changed = outline.update(files: next.files, collapsed: next.collapsed)
+      rowsByID = Dictionary(
+        outline.rows.map { ($0.node.id, $0) }, uniquingKeysWith: { first, _ in first })
+      if changed {
+        list.apply(rows: outline.rows.map(\.node.id), forceReload: true)
+      } else {
+        list.reconfigureVisible()
+      }
+    }
+
+    private func activate(id: String) -> Bool {
+      guard let source, let index = outline.rows.firstIndex(where: { $0.node.id == id }) else {
+        return false
+      }
+      switch outline.rows[index].node {
+      case .file(_, let file):
+        guard let jump = source.jump else { return false }
+        jump(file.path)
+      case .folder:
+        guard outline.toggle(row: index) != nil else { return false }
+        source.collapsed = outline.collapsed
+        rowsByID = Dictionary(
+          outline.rows.map { ($0.node.id, $0) }, uniquingKeysWith: { first, _ in first })
+        list.apply(rows: outline.rows.map(\.node.id))
+      }
+      return true
+    }
+  }
+
+  private final class MobilePullRequestOutlineRowView: NativeLayoutView {
+    struct Style: Equatable {
+      let fileFont: UIFont
+      let folderFont: UIFont
+      let statFont: UIFont
+      let added: UIColor
+      let removed: UIColor
+      let selection: UIColor
+
+      init(_ environment: NativeViewContext) {
+        fileFont = environment.font(.callout)
+        folderFont = .systemFont(ofSize: fileFont.pointSize, weight: .medium)
+        statFont = .monospacedDigit(size: environment.font(.caption1).pointSize, weight: .regular)
+        added = ThemeColor.diffAdded.resolve(in: environment)
+        removed = ThemeColor.diffRemoved.resolve(in: environment)
+        selection = Theme.selection.resolve(in: environment)
+      }
+    }
+
+    private let mark = NativeIcon()
+    private let glyph = NativeIcon()
+    private let name = NativeLabel(lines: 1)
+    private let added = NativeLabel(lines: 1)
+    private let removed = NativeLabel(lines: 1)
+    private var depth = 0
+    var press: (() -> Bool)?
+
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      isAccessibilityElement = true
+      for view in [mark, glyph, name, added, removed] as [NativeView] {
+        view.configureAccessibility(isElement: false)
+        addSubview(view)
+      }
+    }
+
+    func show(
+      _ row: PullRequestOutlineRows.Row, source: PullRequestFileOutline, collapsed: Set<String>,
+      style: Style
+    ) {
+      depth = row.depth
+      added.font = style.statFont
+      removed.font = style.statFont
+      added.textColor = style.added
+      removed.textColor = style.removed
+      switch row.node {
+      case .folder(let title, let path, _):
+        let expanded = !collapsed.contains(path)
+        setToolTip(path)
+        mark.show(
+          symbol: expanded ? "chevron.down" : "chevron.forward",
+          pointSize: style.statFont.pointSize, tintColor: .secondaryLabel)
+        glyph.show(symbol: "folder", pointSize: style.fileFont.pointSize, tintColor: .secondaryLabel)
+        name.value = title
+        name.font = style.folderFont
+        name.textColor = .label
+        name.lineBreakMode = .byTruncatingHead
+        added.isHidden = true
+        removed.isHidden = true
+        setSurface(background: nil)
+        configureAccessibility(
+          id: "pr-tree-folder-\(path)", label: title,
+          value: expanded ? "Expanded" : "Collapsed", role: .button, selected: false)
+      case .file(let title, let file):
+        let viewed = source.viewedPaths.contains(file.path)
+        let active = source.activePath == file.path
+        setToolTip(file.path)
+        mark.show(
+          symbol: viewed ? "checkmark" : nil, pointSize: style.statFont.pointSize,
+          tintColor: .secondaryLabel)
+        glyph.show(
+          symbol: PullRequestFileGlyph.symbol(file.kind), pointSize: style.fileFont.pointSize,
+          tintColor: PullRequestFileGlyph.color(file.kind))
+        name.value = title
+        name.font = style.fileFont
+        name.textColor = viewed ? .secondaryLabel : .label
+        name.lineBreakMode = .byTruncatingMiddle
+        added.value = file.added.map { "+\($0)" } ?? ""
+        removed.value = file.removed.map { "−\($0)" } ?? ""
+        added.isHidden = file.added == nil
+        removed.isHidden = file.removed == nil
+        setSurface(
+          background: active ? style.selection : nil, cornerRadius: Theme.Radius.small / 2)
+        configureAccessibility(
+          id: "pr-tree-file-\(file.path)", label: viewed ? "Viewed, \(file.path)" : file.path,
+          value: [added.isHidden ? nil : added.value, removed.isHidden ? nil : removed.value]
+            .compactMap { $0 }.joined(separator: " "),
+          role: .button, selected: active)
+        if source.jump == nil { accessibilityTraits.insert(.notEnabled) }
+      }
+      requestLayout()
+    }
+
+    override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+      CGSize(width: limit.width ?? bounds.width, height: max(30, name.font.lineHeight + 8))
+    }
+
+    override func arrange(in rect: CGRect) {
+      let gap = Theme.Spacing.extraSmall
+      let indent = CGFloat(depth) * 10 + 8
+      let midY = rect.midY
+      let markW: CGFloat = 12
+      let glyphW: CGFloat = 16
+      let removedW: CGFloat = removed.isHidden ? 0 : removed.lineWidth
+      let addedW: CGFloat = added.isHidden ? 0 : added.lineWidth
+      let trailing = Theme.Spacing.small
+      var rightEdge = rect.width - trailing
+      if !removed.isHidden {
+        removed.place(x: rightEdge - removedW, y: midY - 8, width: removedW, height: 16)
+        rightEdge -= removedW + gap
+      }
+      if !added.isHidden {
+        added.place(x: rightEdge - addedW, y: midY - 8, width: addedW, height: 16)
+        rightEdge -= addedW + gap
+      }
+      mark.place(x: indent, y: midY - 6, width: markW, height: 12)
+      glyph.place(x: indent + markW + gap, y: midY - 8, width: glyphW, height: 16)
+      let nameX = indent + markW + gap + glyphW + gap
+      name.place(x: nameX, y: Theme.Spacing.tiny, width: rightEdge - nameX, height: rect.height - 2 * Theme.Spacing.tiny)
+    }
+
+    override func accessibilityActivate() -> Bool { press?() ?? false }
   }
 #endif

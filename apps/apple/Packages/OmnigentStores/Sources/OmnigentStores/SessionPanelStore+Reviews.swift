@@ -33,13 +33,6 @@ nonisolated public struct ReviewThreadDraft: Equatable, Sendable {
   public var baseSha: String?
 
   /// Creates a draft.
-  /// - Parameters:
-  ///   - path: File.
-  ///   - side: Side.
-  ///   - start: First line.
-  ///   - end: Last line.
-  ///   - hunk: The hunk.
-  ///   - body: Comment.
   public init(
     path: String, side: ReviewSide, start: UInt64, end: UInt64, hunk: Int = 0, body: String = ""
   ) {
@@ -114,7 +107,6 @@ extension SessionPanelStore {
   }
 
   /// Reads a thread's older comments.
-  /// - Parameter threadID: The thread.
   public func loadOlderReviewComments(_ threadID: String) async {
     guard let url = openPullRequest,
       let thread = reviewThreads.value?.threads.first(where: { $0.id == threadID }),
@@ -136,16 +128,11 @@ extension SessionPanelStore {
   }
 
   /// Keeps a reply's text while it is written.
-  /// - Parameters:
-  ///   - text: The reply.
-  ///   - threadID: Its thread.
   public func setReviewReply(_ text: String, for threadID: String) {
     if reviewReplies[threadID] != text { reviewReplies[threadID] = text.isEmpty ? nil : text }
   }
 
   /// Replies to a thread with its draft.
-  /// - Parameter threadID: The thread.
-  /// - Returns: Whether the reply was posted.
   @discardableResult
   public func replyToReviewThread(_ threadID: String) async -> Bool {
     guard canPublishReviewComment, let url = openPullRequest, let body = reviewReplies[threadID]
@@ -165,9 +152,6 @@ extension SessionPanelStore {
   /// Starts writing a thread on lines of one side at the revision on screen; a draft's text
   /// and destination stay when the lines change. A first draft goes where the last one went,
   /// or wherever `destination` says when only one place takes comments.
-  /// - Parameters:
-  ///   - lines: The lines.
-  ///   - destination: Where it must go.
   public func selectReviewLines(
     _ lines: ReviewThreadDraft, destination: ReviewCommentDestination? = nil
   ) {
@@ -186,7 +170,6 @@ extension SessionPanelStore {
   }
 
   /// Sends the new comment to the provider or to the agent, and remembers the choice.
-  /// - Parameter destination: Where it goes.
   public func setNewReviewThreadDestination(_ destination: ReviewCommentDestination) {
     guard pendingEdit != .reviewComment, newReviewThread != nil else { return }
     newReviewThread?.destination = destination
@@ -211,7 +194,6 @@ extension SessionPanelStore {
   }
 
   /// Keeps the new thread's text while it is written.
-  /// - Parameter text: The comment.
   public func setNewReviewThreadBody(_ text: String) {
     if newReviewThread?.body != text { newReviewThread?.body = text }
   }
@@ -224,7 +206,6 @@ extension SessionPanelStore {
 
   /// Posts the new thread at the revision on screen, to the provider or as a local comment for
   /// the agent.
-  /// - Returns: Whether it was posted.
   @discardableResult
   public func startReviewThread() async -> Bool {
     if newReviewThreadIsStale {
@@ -368,10 +349,9 @@ extension SessionPanelStore {
       reviewReplies.removeAll()
     }
     privateReviewScope = scope
-    let answer: CreationLoad<PendingReviewPage>
-    do {
-      answer = .loaded(try await core.pendingPullRequestReview(sessionId: sessionID, prUrl: url))
-    } catch { answer = .failed(coreError(error)) }
+    let answer: CreationLoad<PendingReviewPage> = await .fetch {
+      try await core.pendingPullRequestReview(sessionId: sessionID, prUrl: url)
+    }
     guard generation == reviewReadGeneration, scope == reviewScope else { return }
     if privateReview != answer { privateReview = answer }
     if let token, let page = answer.value, let key = writeKey(url) {
@@ -558,8 +538,6 @@ extension SessionPanelStore {
   }
 
   /// Whether a local comment was written at another revision than the patch on screen.
-  /// - Parameter comment: The comment.
-  /// - Returns: Whether it is from an earlier revision.
   public func isEarlier(_ comment: LocalReviewComment) -> Bool {
     let revision = reviewRevision
     return comment.anchor.headSha != revision.head || comment.anchor.baseSha != revision.base
@@ -580,7 +558,6 @@ extension SessionPanelStore {
   }
 
   /// Posts the new thread's draft as a local comment and attaches it to the composer.
-  /// - Returns: Whether it was posted.
   private func startLocalComment() async -> Bool {
     guard let url = openPullRequest, let draft = newReviewThread else { return false }
     guard offersLocalComments else {
@@ -605,10 +582,6 @@ extension SessionPanelStore {
   }
 
   /// Changes a local comment's text.
-  /// - Parameters:
-  ///   - id: The comment.
-  ///   - body: The new text.
-  /// - Returns: Whether it changed.
   @discardableResult
   public func editLocalComment(_ id: String, body: String) async -> Bool {
     let edited = await edit(.reviewComment) { core, session in
@@ -620,8 +593,6 @@ extension SessionPanelStore {
   }
 
   /// Deletes a local comment and takes it off the composer.
-  /// - Parameter id: The comment.
-  /// - Returns: Whether it was deleted.
   @discardableResult
   public func deleteLocalComment(_ id: String) async -> Bool {
     let deleted: Void? = await edit(.reviewComment) { core, session in
@@ -635,7 +606,6 @@ extension SessionPanelStore {
 
   /// Shows `comment` in its pull request's Changes tab: the PR opens, filters that would hide
   /// the file clear, and the diff scrolls to the comment once it is read.
-  /// - Parameter comment: The comment.
   public func revealLocalComment(_ comment: LocalReviewComment) async {
     localCommentTarget = comment
     opensChangesTab = true

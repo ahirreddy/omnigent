@@ -9,17 +9,12 @@ public import OmnigentCoreFFI
 public protocol BrowserActionPerforming: AnyObject {
   /// Runs a claimed action and returns its `result` object (`{ok, error?, data?, data_url?}`)
   /// as JSON. Called only after this client won the claim.
-  /// - Parameter request: The action.
-  /// - Returns: The result object's JSON.
-  /// - Throws: When no result could be produced; the store then posts `{ok: false, error}`.
   func perform(_ request: BrowserActionRequest) async throws -> Data
 }
 
 extension BrowserActionRequest {
   /// The raw event object `{"type": "browser.action_request", "action_id", "action", "args"}`,
   /// for `AgentBrowserActionRequest(eventJSON:conversationID:)`.
-  /// - Returns: The JSON bytes.
-  /// - Throws: When `argsJson` is not JSON.
   public func eventJSON() throws -> Data {
     let args = try JSONSerialization.jsonObject(with: Data(argsJson.utf8))
     let event: [String: Any] = [
@@ -101,7 +96,6 @@ public final class BrowserActionStore {
   }
 
   /// Handles one request: claim, perform, post. Returns when it is finished.
-  /// - Parameter request: The action, from `CoreEvent.browserActionRequested`.
   public func handle(_ request: BrowserActionRequest) async {
     let isDevTools = request.action.hasPrefix(Self.devToolsActionPrefix)
     guard let performer = isDevTools ? self.devToolsPerformer : self.performer else {
@@ -170,8 +164,6 @@ public final class BrowserActionStore {
   }
 
   /// The JSON of a failure to post in place of a result.
-  /// - Parameter failure: The failure.
-  /// - Returns: The JSON, or the error when it can't be encoded.
   static func failureJSON(_ failure: some Encodable) -> Result<String, CoreError> {
     do {
       // JSONEncoder always writes UTF-8.

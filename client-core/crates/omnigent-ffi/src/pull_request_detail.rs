@@ -227,17 +227,6 @@ pub struct PullRequestAttachment {
     pub markdown: String,
 }
 
-/// Why a file of `content_type` and `size` bytes cannot be attached; `None` when it can.
-#[uniffi::export]
-#[must_use]
-pub fn pull_request_attachment_problem(
-    file_name: String,
-    content_type: String,
-    size: u64,
-) -> Option<String> {
-    edits::attachment_problem(&file_name, &content_type, size)
-}
-
 /// The users and teams a review can be requested from.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct ReviewCandidates {

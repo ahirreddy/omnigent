@@ -15,10 +15,7 @@ public struct ForkSheet {
   fileprivate let state: ForkViewState
   fileprivate let actions: ForkActions
 
-  /// Creates the dialog.
-  /// - Parameters:
-  ///   - state: Choices.
-  ///   - actions: Fork and cancel.
+  /// Creates the fork dialog.
   public init(state: ForkViewState, actions: ForkActions) {
     self.state = state
     self.actions = actions

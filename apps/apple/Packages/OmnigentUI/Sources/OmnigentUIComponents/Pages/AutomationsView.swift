@@ -283,7 +283,7 @@ private final class AutomationsPage: AdaptivePage {
       button.isEnabled = context.isEnabled && !shared.isLoadingMore
       let bar = NativeStack(.horizontal, spacing: Theme.Spacing.small)
       bar.appendSpace()
-      if shared.isLoadingMore { bar.append(inspectorSpinner()) }
+      if shared.isLoadingMore { bar.append(NativeSpinner(size: .small)) }
       bar.append(button.named("automations-shared-more"))
       bar.appendSpace()
       more.content = bar
@@ -390,11 +390,7 @@ public struct AutomationsIntro {
   fileprivate let steps: [Step]
   fileprivate let appName: String
   fileprivate let dismiss: @MainActor () -> Void
-  /// Creates the guide.
-  /// - Parameters:
-  ///   - steps: The steps, from ``steps(sessionModes:sandboxes:)``.
-  ///   - appName: The product name.
-  ///   - dismiss: Close the guide for good.
+  /// Creates the first-visit guide with ordered steps and dismissal handler.
   public init(steps: [Step], appName: String = "Omnigent", dismiss: @escaping @MainActor () -> Void)
   {
     self.steps = steps
@@ -402,12 +398,7 @@ public struct AutomationsIntro {
     self.dismiss = dismiss
   }
 
-  /// The steps the server supports: continuing one session needs `sessionModes`.
-  /// - Parameters:
-  ///   - sessionModes: Automations can continue one session across runs.
-  ///   - sandboxes: The server offers managed sandboxes.
-  ///   - triggers: The Jira, Slack and GitHub trigger templates are offered.
-  /// - Returns: The steps, in order.
+  /// Returns the steps supported by the server's capabilities.
   public static func steps(sessionModes: Bool, sandboxes: Bool, triggers: Bool = false) -> [Step] {
     var steps = [
       Step(
@@ -528,14 +519,11 @@ private final class AutomationGuide: AdaptivePage {
       line.backdrop = ThemeBackdrop(
         .card(tint: .selection), in: context, radius: Theme.Radius.large)
     }
-    let number = contentLabel(
-      "\(offset + 1)", font: context.font(.caption1, weight: .medium),
-      color: selected ? context.controlAccent : .secondaryText)
-    #if os(macOS)
-      number.alignment = .center
-    #else
-      number.textAlignment = .center
-    #endif
+    let number = NativeLabel(
+      "\(offset + 1)", font: context.font(.caption1, weight: .medium), secondary: !selected,
+      lines: 1)
+    if selected { number.textColor = context.controlAccent }
+    number.align(.center)
     let badge = NativeStack(insets: .init(5), views: [number])
     badge.backdrop = ThemeBackdrop(.card(stroke: .border), in: context, radius: 13)
     line.append(SizedContent(badge, width: 26, height: 26))
@@ -554,12 +542,8 @@ private final class AutomationGuide: AdaptivePage {
       self?.index = offset
       self?.render()
     }
-    action.button.identify("automations-intro-step-\(step.id)")
-    #if os(macOS)
-      action.button.setAccessibilitySelected(selected)
-    #else
-      if selected { action.button.accessibilityTraits.insert(.selected) }
-    #endif
+    action.button.configureAccessibility(
+      id: "automations-intro-step-\(step.id)", selected: selected)
     return action
   }
 

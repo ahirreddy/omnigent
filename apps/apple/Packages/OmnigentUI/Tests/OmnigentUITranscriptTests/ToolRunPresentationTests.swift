@@ -8,11 +8,10 @@ import Foundation
 import Testing
 
 @testable import OmnigentUIComponents
+@testable import OmnigentUITestSupport
 
 #if os(macOS) || os(iOS)
   import OmnigentPlatform
-
-  @testable import OmnigentUITestSupport
 #endif
 
 #if os(macOS)

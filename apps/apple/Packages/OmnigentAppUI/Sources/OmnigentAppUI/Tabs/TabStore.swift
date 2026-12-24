@@ -103,9 +103,6 @@ public final class TabStore {
   @ObservationIgnored public var willClose: (@MainActor (AppTab) -> AppTab)?
 
   /// Creates a store.
-  /// - Parameters:
-  ///   - snapshot: Restored tabs.
-  ///   - tilingEnabled: Whether the window supports arranging tabs into nested panes.
   public init(_ snapshot: TabWindowSnapshot = TabWindowSnapshot(), tilingEnabled: Bool = false) {
     self.tilingEnabled = tilingEnabled
     tabs = []
@@ -160,30 +157,23 @@ public final class TabStore {
   }
 
   /// The tab with `id`.
-  /// - Parameter id: Tab id.
-  /// - Returns: The tab.
   public func tab(_ id: String) -> AppTab? {
     tabs.first { $0.id == id }
   }
 
   /// Whether a tab can be closed, torn off or replaced: every tab but a session's primary chat.
-  /// - Parameter id: The tab.
-  /// - Returns: `false` for a primary chat or a tab that is not open.
   public func canClose(_ id: String) -> Bool {
     guard let tab = tab(id) else { return false }
     return !tab.content.isPrimaryChat
   }
 
   /// The pane showing a tab, when the window is split.
-  /// - Parameter id: The tab.
-  /// - Returns: Its pane, or `nil` when the window is not split.
   public func pane(of id: String) -> TabPane? {
     guard let split else { return nil }
     return split.trailing.contains(id) ? .trailing : .leading
   }
 
   /// Replaces every tab with a restored window, for example once the window learns its server.
-  /// - Parameter snapshot: The restored tabs.
   public func restore(_ snapshot: TabWindowSnapshot) {
     let previous = tabs
     load(snapshot)
@@ -195,14 +185,6 @@ public final class TabStore {
 
   /// Opens `content`, or focuses the tab already showing it when the content is one per
   /// window (a session's chat, a terminal). A new tab opens in the focused pane.
-  /// - Parameters:
-  ///   - content: What to show.
-  ///   - placement: Where a new tab goes.
-  ///   - select: Select it (otherwise it opens in the background).
-  ///   - title: A title to show before the content is built.
-  ///   - browserState: Browser restore state.
-  ///   - browserLinkSessionID: The nested conversation a browser link belongs to.
-  /// - Returns: The tab.
   @discardableResult
   public func open(
     _ content: AppTabContent, placement: Placement = .afterSelected, select: Bool = true,
@@ -233,10 +215,6 @@ public final class TabStore {
   /// Shows `content` in the selected tab when it is the new-tab page or `replaceable` allows its
   /// kind, focuses an existing tab for one-per-window content, and otherwise opens a tab. A
   /// primary chat is never replaced, so another session's chat opens beside it.
-  /// - Parameters:
-  ///   - content: What to show.
-  ///   - replaceable: Whether the selected tab's content may be replaced.
-  /// - Returns: The tab.
   @discardableResult
   public func navigate(
     to content: AppTabContent, replacing replaceable: (AppTabContent) -> Bool = { _ in false }
@@ -252,12 +230,6 @@ public final class TabStore {
   /// Changes what a tab shows, keeping its place and pinning. A one-per-window content that is
   /// already open elsewhere is focused instead, and this tab closes when it was a new-tab page.
   /// A primary chat keeps its content: `content` opens in a tab of its own instead.
-  /// - Parameters:
-  ///   - id: The tab.
-  ///   - content: The new content.
-  ///   - title: A title to show until the content is built.
-  ///   - browserState: Browser restore state.
-  /// - Returns: The tab now showing `content`, or `nil` when `id` is not open.
   @discardableResult
   public func replace(
     _ id: String, with content: AppTabContent, title: String? = nil, browserState: Data? = nil
@@ -288,10 +260,6 @@ public final class TabStore {
   }
 
   /// Updates a tab's cached title or browser state (for the strip and the next restore).
-  /// - Parameters:
-  ///   - id: The tab.
-  ///   - title: The current title.
-  ///   - browserState: The current browser restore state; `nil` leaves it.
   public func record(_ id: String, title: String?, browserState: Data? = nil) {
     guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
     var tab = tabs[index]
@@ -309,7 +277,6 @@ public final class TabStore {
 
   /// Records which tabs are busy (a turn running, a page loading, a terminal printing). A tab
   /// out of view whose work stopped since the last call becomes unread.
-  /// - Parameter current: The busy tabs now.
   public func noteBusy(_ current: Set<String>) {
     guard current != busy else { return }
     let settled = busy.subtracting(current).subtracting(visibleIDs)
@@ -320,7 +287,6 @@ public final class TabStore {
   }
 
   /// Adds tabs that came from another window (a tear-off) and selects the first.
-  /// - Parameter moved: The tabs, in order.
   public func adopt(_ moved: [AppTab]) {
     for tab in moved where !tabs.contains(where: { $0.id == tab.id }) {
       insert(tab, placement: .end)
@@ -331,7 +297,6 @@ public final class TabStore {
   // MARK: Selecting
 
   /// Selects a tab, focusing its pane in a split window, and builds its content.
-  /// - Parameter id: The tab.
   public func select(_ id: String) {
     guard tabs.contains(where: { $0.id == id }) else { return }
     if !materialized.contains(id) { materialized.insert(id) }
@@ -351,7 +316,6 @@ public final class TabStore {
   }
 
   /// Selects by position, 0-based; 8 or more selects the last tab (Command-9).
-  /// - Parameter position: The position.
   public func select(position: Int) {
     guard !tabs.isEmpty else { return }
     let index = position >= 8 ? tabs.count - 1 : position
@@ -408,7 +372,6 @@ extension TabStore {
 
   /// Closes a tab, remembering it for Reopen Closed Tab. The tab to its right is selected, or
   /// the one to its left when it was last. A primary chat stays open.
-  /// - Parameter id: The tab.
   public func close(_ id: String) {
     guard canClose(id), let index = tabs.firstIndex(where: { $0.id == id }) else { return }
     if let child = tabs[index].content.discoverableChildID { dismissedSideChats.insert(child) }
@@ -417,7 +380,6 @@ extension TabStore {
 
   /// Closes a tab the user asked to close. A shell tab asks first (``closingShell``), since
   /// closing it ends the shell, as the web's "Close shell?".
-  /// - Parameter id: The tab.
   public func requestClose(_ id: String) {
     if case .terminal = tab(id)?.content {
       if closingShell == nil { closingShell = id }
@@ -436,8 +398,6 @@ extension TabStore {
   }
 
   /// Closes a confirmed shell tab. Reopen Closed Tab does not offer it: its shell is gone.
-  /// - Parameter id: The tab.
-  /// - Returns: The shell's session and terminal, to end it.
   @discardableResult
   public func closeShell(_ id: String) -> (sessionID: String, terminalID: String)? {
     closingShell = nil
@@ -449,7 +409,6 @@ extension TabStore {
   }
 
   /// Closes every unpinned tab except `id` and the primary chats.
-  /// - Parameter id: The tab to keep.
   public func closeOthers(_ id: String) {
     guard tab(id) != nil else { return }
     requestCloseGroup(tabs.filter { $0.id != id })
@@ -462,7 +421,6 @@ extension TabStore {
   }
 
   /// Closes the unpinned tabs to the right of `id`, except the primary chats.
-  /// - Parameter id: The tab.
   public func closeToRight(_ id: String) {
     guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
     requestCloseGroup(Array(tabs[(index + 1)...]))
@@ -494,14 +452,12 @@ extension TabStore {
   }
 
   /// Closes every closable tab whose content matches, for example a deleted terminal.
-  /// - Parameter matches: Which contents to close.
   public func closeAll(where matches: (AppTabContent) -> Bool) {
     for tab in tabs where matches(tab.content) { close(tab.id) }
   }
 
   /// Removes the sessions' tabs, their primary chats among them, without remembering them:
   /// the sessions were archived or deleted.
-  /// - Parameter sessionIDs: The sessions.
   public func removeSessions(_ sessionIDs: Set<String>) {
     let before = closed.count
     closed.removeAll { $0.content.sessionID.map(sessionIDs.contains) ?? false }
@@ -516,8 +472,6 @@ extension TabStore {
   }
 
   /// Reopens the most recently closed tab, or a specific tab from history.
-  /// - Parameter id: The closed tab to select. Omitting it selects the most recent tab.
-  /// - Returns: The reopened tab, or `nil` when its history entry is gone.
   @discardableResult
   public func reopenClosed(_ id: String? = nil) -> AppTab? {
     guard let id = id ?? closed.last?.id,
@@ -536,8 +490,6 @@ extension TabStore {
 
   /// Removes a tab without remembering it, for a tear-off; the other window adopts it. A
   /// primary chat cannot leave.
-  /// - Parameter id: The tab.
-  /// - Returns: The tab, or `nil` when it is not open or cannot leave.
   public func detach(_ id: String) -> AppTab? {
     guard canClose(id), let index = tabs.firstIndex(where: { $0.id == id }) else { return nil }
     let tab = tabs[index]
@@ -549,9 +501,6 @@ extension TabStore {
 
   /// Pins or unpins a tab. Pinning moves it to the end of its pane's pinned tabs; unpinning to
   /// the start of the others.
-  /// - Parameters:
-  ///   - id: The tab.
-  ///   - pinned: Pinned.
   public func setPinned(_ id: String, _ pinned: Bool) {
     guard let index = tabs.firstIndex(where: { $0.id == id }), tabs[index].isPinned != pinned
     else { return }
@@ -566,9 +515,6 @@ extension TabStore {
   /// Moves a tab to `index` in the strip (its final position), kept within its pane and pin
   /// group. A primary chat brings its session's tabs in that group along; a session's other
   /// tabs never pass its primary chat.
-  /// - Parameters:
-  ///   - id: The tab.
-  ///   - index: The final position.
   public func move(_ id: String, to index: Int) {
     guard let tab = tab(id) else { return }
     let before = tabs.map(\.id)
@@ -588,10 +534,6 @@ extension TabStore {
   }
 
   /// Opens a copy of a tab right after it. A primary chat has no copy.
-  /// - Parameters:
-  ///   - id: The tab.
-  ///   - browser: For a browser tab, the new page's id and state from the browser host.
-  /// - Returns: The copy.
   @discardableResult
   public func duplicate(_ id: String, browser: (id: UUID, state: Data?)? = nil) -> AppTab? {
     guard canClose(id), let index = tabs.firstIndex(where: { $0.id == id }) else { return nil }

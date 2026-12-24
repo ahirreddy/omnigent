@@ -290,11 +290,7 @@ private final class DataTableBar: WorkspaceSurface {
     columns = table.columns
     summary.value = table.summary
     matching.value = count == table.rows.count ? "" : "\(count.formatted()) matching"
-    #if os(macOS)
-      matching.textColor = .controlAccentColor
-    #else
-      matching.textColor = tintColor
-    #endif
+    matching.textColor = .controlAccent
     display(matching, when: !matching.value.isEmpty)
     filter.show(
       "Filter", symbol: "line.3.horizontal.decrease.circle", iconOnly: compact,
@@ -404,12 +400,8 @@ private final class DataTableFilterRow: WorkspaceSurface {
     field.isEnabled = context.isEnabled
     button.isEnabled = context.isEnabled
     button.rename("Remove the filter on \(name)")
-    #if os(macOS)
-      field.setAccessibilityLabel("Filter \(name)")
-      button.toolTip = "Remove this filter"
-    #else
-      field.accessibilityLabel = "Filter \(name)"
-    #endif
+    field.configureAccessibility(label: "Filter \(name)")
+    button.setToolTip("Remove this filter")
   }
 
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {

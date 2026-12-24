@@ -30,22 +30,11 @@ public final class ProjectSettingsStore {
   public func load() async {
     settings = .loading
     catalog = .loading
-    do {
-      settings = .loaded(try await core.projectSettings(project: project))
-    } catch {
-      settings = .failed(coreError(error))
-    }
-    do {
-      catalog = .loaded(try await core.creationCatalog())
-    } catch {
-      catalog = .failed(coreError(error))
-    }
+    settings = await .fetch { try await core.projectSettings(project: project) }
+    catalog = await .fetch { try await core.creationCatalog() }
   }
 
   /// Loads `agentID`'s models on `hostID`; a newer request supersedes an older one.
-  /// - Parameters:
-  ///   - agentID: The agent, or `nil` for none (no models).
-  ///   - hostID: The host to ask.
   public func loadModels(agentID: String?, hostID: String?) async {
     modelsGeneration += 1
     let generation = modelsGeneration
@@ -54,21 +43,14 @@ public final class ProjectSettingsStore {
       return
     }
     models = .loading
-    let result: CreationLoad<[ModelChoice]>
-    do {
-      result = .loaded(try await core.creationModels(agentId: agentID, hostId: hostID))
-    } catch {
-      result = .failed(coreError(error))
+    let result: CreationLoad<[ModelChoice]> = await .fetch {
+      try await core.creationModels(agentId: agentID, hostId: hostID)
     }
     guard generation == modelsGeneration else { return }
     models = result
   }
 
   /// Saves `settings`, keeping any other stored keys.
-  /// - Parameters:
-  ///   - settings: The defaults.
-  ///   - alwaysUseWorktree: Settings › Git's global worktree default.
-  /// - Returns: Whether it saved.
   public func save(_ settings: ProjectSettings, alwaysUseWorktree: Bool) async -> Bool {
     guard case .loaded = self.settings, !isSaving else { return false }
     isSaving = true
@@ -87,8 +69,6 @@ public final class ProjectSettingsStore {
 
 extension ConnectionStore {
   /// A store for `project`'s Project settings sheet.
-  /// - Parameter project: The project.
-  /// - Returns: The store, or `nil` when the core did not start.
   public func projectSettings(_ project: ProjectSummary) -> ProjectSettingsStore? {
     core.map { ProjectSettingsStore(core: $0, project: project) }
   }
@@ -110,16 +90,11 @@ public final class ProjectBoardPreviews {
   @ObservationIgnored private let core: ClientCore?
 
   /// Creates the store.
-  /// - Parameter core: The core the replies are read through.
   public init(core: ClientCore?) {
     self.core = core
   }
 
   /// Reads `sessionID`'s preview unless it is working or was read for this `updatedAt` already.
-  /// - Parameters:
-  ///   - sessionID: The card's head.
-  ///   - updatedAt: Its last activity, Unix seconds.
-  ///   - isWorking: A turn is in progress.
   public func load(_ sessionID: String, updatedAt: Int64, isWorking: Bool) async {
     guard !isWorking, stamps[sessionID] != updatedAt, let core else { return }
     stamps[sessionID] = updatedAt

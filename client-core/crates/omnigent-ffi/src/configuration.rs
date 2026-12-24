@@ -4,21 +4,13 @@
 //! [`crate::client::ClientCore`] methods; the rules are `omnigent_core::config::session`'s.
 
 use omnigent_core::config::session as core;
+pub use omnigent_core::config::session::ReasoningChoice;
 pub use omnigent_core::creation::HarnessReadiness;
 
 use crate::client::ClientCore;
 use crate::errors::CoreError;
 use crate::sandbox_state::SandboxLaunch;
 use crate::sessions::SessionSummary;
-
-/// A reasoning effort a model supports.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct ReasoningChoice {
-    /// The effort value, for example `high`.
-    pub reasoning_effort: String,
-    /// Description.
-    pub description: Option<String>,
-}
 
 /// One model-picker row (a session's `model_options`, or a host's model preview).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
@@ -190,24 +182,6 @@ pub struct ConfigurationLabels {
     pub identity: String,
 }
 
-impl From<core::ReasoningChoice> for ReasoningChoice {
-    fn from(choice: core::ReasoningChoice) -> Self {
-        Self {
-            reasoning_effort: choice.reasoning_effort,
-            description: choice.description,
-        }
-    }
-}
-
-impl From<ReasoningChoice> for core::ReasoningChoice {
-    fn from(choice: ReasoningChoice) -> Self {
-        Self {
-            reasoning_effort: choice.reasoning_effort,
-            description: choice.description,
-        }
-    }
-}
-
 impl From<core::ModelChoice> for ModelChoice {
     fn from(choice: core::ModelChoice) -> Self {
         Self {
@@ -220,9 +194,7 @@ impl From<core::ModelChoice> for ModelChoice {
             hidden: choice.hidden,
             is_default: choice.is_default,
             default_reasoning_effort: choice.default_reasoning_effort,
-            supported_reasoning_efforts: choice
-                .supported_reasoning_efforts
-                .map(|efforts| efforts.into_iter().map(Into::into).collect()),
+            supported_reasoning_efforts: choice.supported_reasoning_efforts,
         }
     }
 }
@@ -237,9 +209,7 @@ impl From<ModelChoice> for core::ModelChoice {
             hidden: choice.hidden,
             is_default: choice.is_default,
             default_reasoning_effort: choice.default_reasoning_effort,
-            supported_reasoning_efforts: choice
-                .supported_reasoning_efforts
-                .map(|efforts| efforts.into_iter().map(Into::into).collect()),
+            supported_reasoning_efforts: choice.supported_reasoning_efforts,
         }
     }
 }

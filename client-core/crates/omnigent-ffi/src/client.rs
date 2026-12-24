@@ -360,7 +360,7 @@ impl Inner {
         SignInContext {
             base_url: resolved.endpoint.base_url().to_owned(),
             server_name: resolved.discovery.server_name.clone(),
-            mode: resolved.mode.clone().into(),
+            mode: resolved.mode.clone(),
             methods: connection::sign_in_methods(resolved, &self.config),
         }
     }
@@ -464,7 +464,7 @@ impl Inner {
             server_name: resolved.discovery.server_name.clone(),
             account_id: server.scope.account_id(),
             user_id: server.user_id.clone(),
-            mode: resolved.mode.clone().into(),
+            mode: resolved.mode.clone(),
         };
         {
             let mut auth = lock(&self.auth);

@@ -523,12 +523,6 @@ nonisolated public struct AttentionSession: Identifiable, Hashable, Sendable {
   public var updatedAt: Date
 
   /// Creates a session row.
-  /// - Parameters:
-  ///   - id: Session ID.
-  ///   - title: Title.
-  ///   - serverURL: Server URL.
-  ///   - reason: Why it is listed.
-  ///   - updatedAt: Last change.
   public init(id: String, title: String, serverURL: URL, reason: Reason, updatedAt: Date) {
     self.id = id
     self.title = title
@@ -557,19 +551,12 @@ public final class FakeMenuBarSessionSource: MenuBarSessionSource {
   public var unreadCount: Int
 
   /// Creates a source.
-  /// - Parameters:
-  ///   - sessions: Sessions that need the user.
-  ///   - unreadCount: Unread conversations.
   public init(sessions: [AttentionSession] = [], unreadCount: Int = 0) {
     sessionsNeedingAttention = sessions
     self.unreadCount = unreadCount
   }
 
   /// Three representative sessions on `serverURL`.
-  /// - Parameters:
-  ///   - serverURL: Their server.
-  ///   - now: The reference time.
-  /// - Returns: A populated source.
   public static func sample(serverURL: URL, now: Date = Date()) -> FakeMenuBarSessionSource {
     FakeMenuBarSessionSource(
       sessions: [
@@ -597,7 +584,6 @@ final class DeferredObservedValue<Value: Equatable> {
   @ObservationIgnored private let read: () -> Value
 
   /// Reads the value now and starts following its sources.
-  /// - Parameter read: Computes the value from observable state.
   init(_ read: @escaping () -> Value) {
     self.read = read
     value = read()

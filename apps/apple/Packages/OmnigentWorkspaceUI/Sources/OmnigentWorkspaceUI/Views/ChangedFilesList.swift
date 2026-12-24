@@ -15,13 +15,7 @@ public struct ChangedFilesList: WorkspaceScreen {
   fileprivate let sandbox: WorkspaceListSandbox
   fileprivate let onOpen: (ChangedFile) -> Void
 
-  /// A list.
-  /// - Parameters:
-  ///   - model: The changes state.
-  ///   - source: Used for absolute paths.
-  ///   - actions: Host hooks.
-  ///   - sandbox: Whether the session sandbox can serve reads.
-  ///   - onOpen: Opens a file's diff.
+  /// Creates a changed-files list screen.
   public init(
     model: ChangesModel, source: any WorkspaceDataSource, actions: WorkspaceActions,
     sandbox: WorkspaceListSandbox = .available, onOpen: @escaping (ChangedFile) -> Void
@@ -194,7 +188,7 @@ struct ChangedFilesContent {
 
 /// Cross-platform changed-files table backed by ``NativeListView``.
 final class ChangedFilesTable: NativeLayoutView {
-  let list: NativeListView<Int, Int>
+  let list = NativeListView<Int, Int>(style: .plain, scrolls: true)
   private var files: [ChangedFile] = []
   private var currentSelection: String?
   private var hasUpdated = false
@@ -207,11 +201,9 @@ final class ChangedFilesTable: NativeLayoutView {
     private var minimumHeight: CGFloat = 44
     private var baseRowHeight: CGFloat = 44
     private var nestedRowHeight: CGFloat = 60
-    private var reveal = WorkspaceTableReveal()
   #endif
 
   override init(frame: CGRect) {
-    list = NativeListView<Int, Int>(style: .plain, scrolls: true)
     super.init(frame: frame)
     addSubview(list)
     configureList()
@@ -219,55 +211,60 @@ final class ChangedFilesTable: NativeLayoutView {
 
   private func configureList() {
     list.selectionMode = .single(allowsEmpty: true)
+    list.allowsInnerControlFocus = true
+    list.preserveScrollAnchor = true
+    list.reuseID = { _ in "changed-file" }
+    list.tableView.configureAccessibility(
+      id: "workspace.changes.list", label: String(localized: "Changed files"))
     list.contextMenu = { [weak self] row in
       guard let self, files.indices.contains(row), let source else { return [] }
       return PathMenu(file: files[row], source: source, actions: actions).listActions
     }
+    list.makeRow = { _ in ChangedFileRowView(frame: .zero) }
+    list.configureRow = { [weak self] view, row, state in
+      guard let self, let cell = view as? ChangedFileRowView, files.indices.contains(row) else {
+        return
+      }
+      cell.show(files[row], download: actions.download, isSelected: state.isSelected)
+      #if os(iOS)
+        cell.menu = { [weak self] file in self?.pathMenu(for: file) }
+        cell.press = { [weak self] in
+          guard let self, files.indices.contains(row) else { return false }
+          activateRow(row)
+          return true
+        }
+      #endif
+    }
+    list.onSelectionChanged = { [weak self] selected in
+      guard let self, !updating else { return }
+      let path = selected.first.flatMap { files.indices.contains($0) ? files[$0].path : nil }
+      select?(path)
+    }
+    list.onKeyDown = { [weak self] key in
+      switch key {
+      case .up:
+        self?.move?(-1)
+        return true
+      case .down:
+        self?.move?(1)
+        return true
+      default: return false
+      }
+    }
     #if os(macOS)
-      list.reuseID = { _ in "changed-file" }
       list.rowHeight = .measured(estimated: 30) { [weak self] row, _ in
         guard let self, files.indices.contains(row) else { return 30 }
         return files[row].path.contains("/") ? 34 : 26
       }
-      list.makeRow = { _ in MacChangedFileCell() }
-      list.configureRow = { [weak self] view, row, _ in
-        guard let self, let cell = view as? MacChangedFileCell, files.indices.contains(row) else {
-          return
-        }
-        cell.show(files[row], download: actions.download)
-      }
-      list.onSelectionChanged = { [weak self] selected in
-        guard let self, !updating else { return }
-        let path = selected.first.flatMap { files.indices.contains($0) ? files[$0].path : nil }
-        select?(path)
-      }
-      list.tableView.setAccessibilityLabel("Changed files")
     #else
       list.showsSeparators = true
-      list.reuseID = { _ in "file" }
       list.activationPolicy = .singleClick
-      list.rowHeight = .measured(estimated: 44) { [weak self] row, _ in
-        guard let self, files.indices.contains(row) else { return 44 }
-        return files[row].path.contains("/") ? nestedRowHeight : baseRowHeight
-      }
       list.tableView.estimatedRowHeight = 0
       list.tableView.sectionHeaderHeight = 0
       list.tableView.sectionFooterHeight = 0
-      list.tableView.accessibilityLabel = String(localized: "Changed files")
-      list.tableView.accessibilityIdentifier = "workspace.changes.list"
-      list.makeUIKitCell = { _, id in MobileChangedFileCell(style: .default, reuseIdentifier: id) }
-      list.configureUIKitCell = { [weak self] cell, row, _ in
-        guard let self, let cell = cell as? MobileChangedFileCell, files.indices.contains(row)
-        else { return }
-        cell.show(files[row])
-        cell.menu = { [weak self] file in self?.pathMenu(for: file) }
-        cell.press = { [weak self, weak cell] in
-          guard let self, let cell, let index = list.tableView.indexPath(for: cell) else {
-            return false
-          }
-          activateRow(index.row)
-          return true
-        }
+      list.rowHeight = .measured(estimated: 44) { [weak self] row, _ in
+        guard let self, files.indices.contains(row) else { return 44 }
+        return files[row].path.contains("/") ? nestedRowHeight : baseRowHeight
       }
       list.onActivate = { [weak self] row, _ in
         guard let self, !updating else { return }
@@ -297,15 +294,6 @@ final class ChangedFilesTable: NativeLayoutView {
         self.minimumHeight = minimumHeight
         updateTouchHeights()
       }
-      let visible = changed ? list.tableView.indexPathsForVisibleRows ?? [] : []
-      let anchor = visible.first.flatMap { index in
-        old.indices.contains(index.row)
-          ? (
-            old[index.row].path,
-            list.tableView.rectForRow(at: index).minY - list.tableView.contentOffset.y
-          )
-          : nil
-      }
     #endif
 
     let heightsChanged =
@@ -319,34 +307,12 @@ final class ChangedFilesTable: NativeLayoutView {
     list.apply(sections: sections)
     if heightsChanged { list.invalidateRowHeights() }
 
-    #if os(iOS)
-      if changed, !moved, let (path, offset) = anchor, let first = visible.first,
-        heightsChanged || !files.indices.contains(first.row) || files[first.row].path != path,
-        let row = files.firstIndex(where: { $0.path == path })
-      {
-        restoreViewport(row: row, offset: offset)
-      }
-    #endif
-
     let targetRow = next.selection.flatMap { path in files.firstIndex { $0.path == path } }
     list.setSelection(targetRow.map { [$0] } ?? [])
-    if moved, let targetRow {
-      #if os(macOS)
-        list.reveal(targetRow, position: .nearest)
-      #else
-        reveal.reveal(IndexPath(row: targetRow, section: 0), in: list.tableView)
-        setNeedsLayout()
-      #endif
-    }
+    if moved, let targetRow { list.reveal(targetRow, position: .nearest) }
   }
 
-  override func arrange(in rect: CGRect) {
-    list.place(in: rect)
-    #if os(iOS)
-      list.tableView.layoutIfNeeded()
-      reveal.didLayout(tableView: list.tableView)
-    #endif
-  }
+  override func arrange(in rect: CGRect) { list.place(in: rect) }
 
   #if os(iOS)
     private func pathMenu(for file: ChangedFile) -> PathMenu? {
@@ -356,7 +322,7 @@ final class ChangedFilesTable: NativeLayoutView {
 
     private func activateRow(_ row: Int) {
       guard files.indices.contains(row) else { return }
-      becomeFirstResponder()
+      list.requestFocus()
       list.setSelection([row])
       select?(files[row].path)
     }
@@ -375,85 +341,13 @@ final class ChangedFilesTable: NativeLayoutView {
       let badgeHeight = max(16, ceil(smallHeight) + 3)
       let scale = max(1, traitCollection.displayScale)
       func rowHeight(_ textHeight: CGFloat) -> CGFloat {
-        // Match the plain list's vertical insets plus the row's own padding.
         max(minimumHeight, ceil((max(badgeHeight, textHeight) + 34) * scale) / scale)
       }
       baseRowHeight = rowHeight(nameHeight)
       nestedRowHeight = rowHeight(nameHeight + smallHeight)
     }
-
-    private func restoreViewport(row: Int, offset: CGFloat) {
-      let tableView = list.tableView
-      tableView.layoutIfNeeded()
-      let proposedOffset = tableView.rectForRow(at: IndexPath(row: row, section: 0)).minY - offset
-      let low = -tableView.adjustedContentInset.top
-      let high = max(
-        low,
-        tableView.contentSize.height - tableView.bounds.height
-          + tableView.adjustedContentInset.bottom)
-      tableView.setContentOffset(
-        CGPoint(x: 0, y: min(high, max(low, proposedOffset))), animated: false)
-    }
-
-    override var canBecomeFirstResponder: Bool { true }
-    override var keyCommands: [UIKeyCommand] {
-      [
-        (UIKeyCommand.inputUpArrow, #selector(previousFile)),
-        (UIKeyCommand.inputDownArrow, #selector(nextFile)),
-      ].map { input, action in
-        let key = UIKeyCommand(input: input, modifierFlags: [], action: action)
-        key.wantsPriorityOverSystemBehavior = true
-        return key
-      }
-    }
-
-    @objc private func previousFile() { move?(-1) }
-    @objc private func nextFile() { move?(1) }
   #endif
 }
-
-#if os(iOS)
-  /// Keeps the selected table row visible after deferred layout or keyboard viewport shrinkage.
-  @MainActor
-  struct WorkspaceTableReveal {
-    private var viewportHeight: CGFloat = 0
-    private var pendingReveal = false
-
-    mutating func reveal(_ index: IndexPath, in tableView: UITableView, headerHeight: CGFloat = 0) {
-      if viewportHeight > 0 {
-        scrollIntoView(index, in: tableView, headerHeight: headerHeight)
-      } else {
-        pendingReveal = true
-      }
-    }
-
-    mutating func didLayout(tableView: UITableView, headerHeight: CGFloat = 0) {
-      let viewport = tableView.bounds.inset(by: tableView.adjustedContentInset)
-      let previousHeight = viewportHeight
-      viewportHeight = viewport.height
-      guard viewport.height > 0, let index = tableView.indexPathForSelectedRow else { return }
-      // A newly presented keyboard can shrink the table after selection was already revealed.
-      let row = tableView.rectForRow(at: index)
-      let wasVisible = row.minY < viewport.minY + previousHeight && row.maxY > viewport.minY
-      if pendingReveal || (viewport.height < previousHeight && wasVisible) {
-        pendingReveal = false
-        scrollIntoView(index, in: tableView, headerHeight: headerHeight)
-      }
-    }
-
-    private func scrollIntoView(
-      _ index: IndexPath, in tableView: UITableView, headerHeight: CGFloat
-    ) {
-      let viewport = tableView.bounds.inset(by: tableView.adjustedContentInset)
-      let row = tableView.rectForRow(at: index)
-      if row.minY < viewport.minY + max(0, headerHeight) {
-        tableView.scrollToRow(at: index, at: .top, animated: false)
-      } else if row.maxY > viewport.maxY {
-        tableView.scrollToRow(at: index, at: .bottom, animated: false)
-      }
-    }
-  }
-#endif
 
 // MARK: - Summary
 
@@ -475,7 +369,7 @@ final class ChangeSummary: WorkspaceSurface {
     for label in [title, added, removed] { addSubview(label) }
     #if os(macOS)
       title.font = .systemFont(ofSize: 12, weight: .semibold)
-      added.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+      added.font = .monospaced(size: 11)
       removed.font = added.font
     #else
       title.font = .preferredFont(forTextStyle: .subheadline)
@@ -523,18 +417,18 @@ final class ChangeSummary: WorkspaceSurface {
       }
       leading += span
     }
-    place(title, title.workspaceLineWidth)
+    place(title, title.lineWidth)
     leading += 10
     for (icon, label) in badges where !label.value.isEmpty {
-      let size = label.workspaceLineWidth
+      let size = label.lineWidth
       fit(18 + size)
       place(icon, 14)
       leading += 4
       place(label, size)
       leading += 10
     }
-    let plus = added.workspaceLineWidth
-    let minus = removed.workspaceLineWidth
+    let plus = added.lineWidth
+    let minus = removed.lineWidth
     fit(plus + minus + 4)
     leading = max(leading, end - plus - minus - 4)
     place(added, plus)
@@ -544,264 +438,139 @@ final class ChangeSummary: WorkspaceSurface {
   }
 }
 
-#if os(macOS)
-  // MARK: - macOS Cell
+// MARK: - Row View
 
-  final class MacChangedFileCell: NSTableCellView {
-    private let badge = NSTextField(labelWithString: "")
-    private let name = NSTextField(labelWithString: "")
-    private let folder = NSTextField(labelWithString: "")
-    private let counts = NSTextField(labelWithString: "")
-    let downloadButton = NSButton()
-    private(set) var file: ChangedFile?
-    private var download: ((String) -> Void)?
-
-    override init(frame: NSRect) {
-      super.init(frame: frame)
-      badge.font = .monospacedSystemFont(ofSize: 10, weight: .bold)
-      badge.alignment = .center
-      badge.wantsLayer = true
-      badge.layer?.cornerRadius = 4
-      name.font = .systemFont(ofSize: 12)
-      folder.font = .systemFont(ofSize: 10)
-      folder.textColor = .secondaryLabelColor
-      counts.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
-      for field in [badge, name, folder, counts] {
-        field.maximumNumberOfLines = 1
-        field.lineBreakMode = field === folder ? .byTruncatingHead : .byTruncatingTail
-        field.setAccessibilityElement(false)
-        addSubview(field)
-      }
-      downloadButton.image = NSImage(
-        systemSymbolName: "arrow.down.circle", accessibilityDescription: nil)
-      downloadButton.imagePosition = .imageOnly
-      downloadButton.title = ""
-      downloadButton.isBordered = false
-      downloadButton.bezelStyle = .regularSquare
-      downloadButton.target = self
-      downloadButton.action = #selector(downloadFile)
-      addSubview(downloadButton)
-      setAccessibilityElement(true)
-      setAccessibilityRole(.group)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
-    func show(_ file: ChangedFile, download: ((String) -> Void)?) {
-      self.download = download
-      let hidesDownload = file.status == .deleted || download == nil
-      if downloadButton.isHidden != hidesDownload {
-        downloadButton.isHidden = hidesDownload
-        needsLayout = true
-      }
-      guard self.file != file else { return }
-      self.file = file
-      let title = WorkspacePaths.name(of: file.path)
-      badge.stringValue = file.status.badge
-      updateBadge()
-      var attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12)]
-      if file.status == .deleted { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
-      name.attributedStringValue = NSAttributedString(string: title, attributes: attrs)
-      folder.stringValue = WorkspacePaths.directory(of: file.path)
-      folder.isHidden = folder.stringValue.isEmpty
-      let changes = NSMutableAttributedString()
-      if let added = file.linesAdded { appendCount("+\(added)", color: .systemGreen, to: changes) }
-      if let removed = file.linesRemoved {
-        appendCount("-\(removed)", color: .systemRed, to: changes)
-      }
-      counts.attributedStringValue = changes
-      setAccessibilityLabel("\(file.status.label) \(file.path)")
-      setAccessibilityValue(changes.string)
-      downloadButton.toolTip = "Download " + title
-      downloadButton.setAccessibilityLabel("Download " + title)
-      downloadButton.setAccessibilityIdentifier("workspace.row.download." + file.path)
-      needsLayout = true
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-      super.viewDidChangeEffectiveAppearance()
-      updateBadge()
-    }
-
-    private func updateBadge() {
-      guard let file else { return }
-      let color = WorkspaceTheme.statusColor(file.status)
-      badge.textColor = color
-      effectiveAppearance.performAsCurrentDrawingAppearance {
-        badge.layer?.backgroundColor = color.withAlphaComponent(0.14).cgColor
-      }
-    }
-
-    private func appendCount(_ value: String, color: NSColor, to text: NSMutableAttributedString) {
-      if text.length > 0 { text.append(NSAttributedString(string: " ")) }
-      text.append(
-        NSAttributedString(
-          string: value,
-          attributes: [
-            .foregroundColor: color,
-            .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
-          ]))
-    }
-
-    @objc private func downloadFile() {
-      if let file, file.status != .deleted { download?(file.path) }
-    }
-
-    override func layout() {
-      super.layout()
-      let start: CGFloat = 8
-      let end = bounds.width - start
-      let nameStart = start + 24
-      func place(
-        _ view: NSView, x leading: CGFloat, y bottom: CGFloat, width: CGFloat, height: CGFloat
-      ) {
-        view.frame = CGRect(
-          x: userInterfaceLayoutDirection == .rightToLeft
-            ? bounds.width - leading - width : leading,
-          y: floor(bottom), width: max(0, width), height: height)
-      }
-      place(badge, x: start, y: (bounds.height - 16) / 2, width: 16, height: 16)
-      var trailing = end
-      if !downloadButton.isHidden {
-        trailing -= 20
-        place(downloadButton, x: trailing, y: (bounds.height - 20) / 2, width: 20, height: 20)
-        trailing -= 4
-      }
-      let countWidth = min(counts.workspaceLineWidth, max(0, trailing - nameStart))
-      place(
-        counts, x: trailing - countWidth, y: (bounds.height - 16) / 2, width: countWidth, height: 16
-      )
-      let textWidth = max(0, trailing - countWidth - 4 - nameStart)
-      let hasFolder = !folder.isHidden
-      let top = hasFolder ? (bounds.height - 27) / 2 : (bounds.height - 16) / 2
-      place(
-        name, x: nameStart, y: isFlipped ? top : bounds.height - top - 16, width: textWidth,
-        height: 16)
-      if hasFolder {
-        place(
-          folder, x: nameStart, y: isFlipped ? top + 15 : bounds.height - top - 27,
-          width: textWidth, height: 12)
-      }
-    }
-  }
-#endif
-
-#if os(iOS)
-  // MARK: - iOS Cell
-
-  final class MobileChangedFileCell: UITableViewCell {
-    private let badge = UILabel()
-    private let name = UILabel()
-    private let folder = UILabel()
-    private let counts = UILabel()
-    private var file: ChangedFile?
+final class ChangedFileRowView: NativeLayoutView {
+  private let badge = WorkspaceLabel(lines: 1)
+  private let name = WorkspaceLabel(lines: 1)
+  private let folder = WorkspaceLabel(secondary: true, lines: 1)
+  private let counts = WorkspaceLabel(lines: 1)
+  let downloadButton = WorkspaceButton("", symbol: "arrow.down.circle", iconOnly: true)
+  private(set) var file: ChangedFile?
+  private var download: ((String) -> Void)?
+  #if os(iOS)
     var menu: ((ChangedFile) -> PathMenu?)?
     var press: (() -> Bool)?
+  #endif
 
-    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
-      super.init(style: style, reuseIdentifier: reuseIdentifier)
-      for label in [badge, name, folder, counts] {
-        label.adjustsFontForContentSizeCategory = true
-        label.isAccessibilityElement = false
-        contentView.addSubview(label)
-      }
-      badge.textAlignment = .center
-      badge.font = UIFontMetrics(forTextStyle: .caption2).scaledFont(
-        for: .monospacedSystemFont(ofSize: 10, weight: .bold))
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    badge.align(.center)
+    badge.font = .monospaced(size: 10, weight: .bold)
+    name.font = .systemFont(ofSize: 12)
+    folder.font = .systemFont(ofSize: 10)
+    folder.lineBreakMode = .byTruncatingHead
+    counts.font = .monospaced(size: 11)
+    #if os(iOS)
       badge.clipsToBounds = true
-      badge.layer.cornerRadius = 4
+      badge.font = UIFontMetrics(forTextStyle: .caption2).scaledFont(for: .monospaced(size: 10, weight: .bold))
       name.font = .preferredFont(forTextStyle: .caption1)
       folder.font = UIFontMetrics(forTextStyle: .caption2).scaledFont(for: .systemFont(ofSize: 10))
-      folder.textColor = .secondaryLabel
-      folder.lineBreakMode = .byTruncatingHead
-      counts.font = UIFontMetrics(forTextStyle: .caption2).scaledFont(
-        for: .monospacedSystemFont(ofSize: 11, weight: .regular))
-      isAccessibilityElement = true
+      counts.font = UIFontMetrics(forTextStyle: .caption2).scaledFont(for: .monospaced(size: 11))
       accessibilityCustomActionsBlock = { [weak self] in
         guard let self, let file else { return [] }
         return menu?(file)?.mobileAccessibilityActions ?? []
       }
+    #endif
+    for field in [badge, name, folder, counts] {
+      field.configureAccessibility(isElement: false)
+      addSubview(field)
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
-    func show(_ next: ChangedFile) {
-      guard file != next else { return }
-      file = next
-      let color = WorkspaceTheme.statusColor(next.status)
-      badge.text = next.status.badge
-      badge.textColor = color
-      badge.backgroundColor = color.withAlphaComponent(0.14)
-      let attributes: [NSAttributedString.Key: Any] =
-        next.status == .deleted
-        ? [.strikethroughStyle: NSUnderlineStyle.single.rawValue] : [:]
-      name.attributedText = NSAttributedString(
-        string: WorkspacePaths.name(of: next.path), attributes: attributes)
-      folder.text = WorkspacePaths.directory(of: next.path)
-      folder.isHidden = folder.text?.isEmpty ?? true
-      let changes = NSMutableAttributedString()
-      if let added = next.linesAdded {
-        changes.append(
-          NSAttributedString(
-            string: "+\(added)", attributes: [.foregroundColor: UIColor.systemGreen]))
-      }
-      if let removed = next.linesRemoved {
-        if changes.length > 0 { changes.append(NSAttributedString(string: " ")) }
-        changes.append(
-          NSAttributedString(
-            string: "-\(removed)", attributes: [.foregroundColor: UIColor.systemRed]))
-      }
-      counts.attributedText = changes
-      accessibilityLabel = "\(next.status.label) \(next.path)"
-      accessibilityValue = changes.length > 0 ? changes.string : nil
-      accessibilityIdentifier = "workspace.changes.row." + next.path
-      updateTraits()
-      setNeedsLayout()
+    downloadButton.invoke = { [weak self] in
+      if let file = self?.file, file.status != .deleted { self?.download?(file.path) }
     }
-
-    override func layoutSubviews() {
-      super.layoutSubviews()
-      let bounds = contentView.bounds
-      let leading = contentView.directionalLayoutMargins.leading
-      let trailing = contentView.directionalLayoutMargins.trailing
-      let badgeWidth = max(16, ceil(badge.font.lineHeight) + 3)
-      let start = leading + badgeWidth + 8
-      let available = max(0, bounds.width - start - trailing)
-      let countWidth = min(available * 0.5, max(0, ceil(counts.intrinsicContentSize.width)))
-      let textWidth = max(0, available - countWidth - (countWidth > 0 ? 8 : 0))
-      let nameHeight = ceil(name.font.lineHeight)
-      let folderHeight = folder.isHidden ? 0 : ceil(folder.font.lineHeight)
-      let top = floor((bounds.height - nameHeight - folderHeight) / 2)
-      func place(
-        _ label: UILabel, at leadingEdge: CGFloat, y verticalOffset: CGFloat, width: CGFloat,
-        height: CGFloat
-      ) {
-        let origin =
-          effectiveUserInterfaceLayoutDirection == .rightToLeft
-          ? bounds.width - leadingEdge - width : leadingEdge
-        label.frame = CGRect(x: origin, y: verticalOffset, width: width, height: height)
-      }
-      place(
-        badge, at: leading, y: floor((bounds.height - badgeWidth) / 2), width: badgeWidth,
-        height: badgeWidth)
-      place(name, at: start, y: top, width: textWidth, height: nameHeight)
-      place(folder, at: start, y: top + nameHeight, width: textWidth, height: folderHeight)
-      place(
-        counts, at: bounds.width - trailing - countWidth, y: 0, width: countWidth,
-        height: bounds.height)
-    }
-
-    override func setSelected(_ selected: Bool, animated: Bool) {
-      super.setSelected(selected, animated: animated)
-      updateTraits()
-    }
-
-    private func updateTraits() {
-      accessibilityTraits = isSelected ? [.button, .selected] : .button
-    }
-
-    override func accessibilityActivate() -> Bool { press?() ?? false }
+    addSubview(downloadButton)
+    configureAccessibility(role: .group, isElement: true)
   }
-#endif
+
+  func show(_ file: ChangedFile, download: ((String) -> Void)?, isSelected: Bool) {
+    self.download = download
+    let hidesDownload = file.status == .deleted || download == nil
+    if downloadButton.isHidden != hidesDownload {
+      downloadButton.isHidden = hidesDownload
+      requestLayout()
+    }
+    configureAccessibility(selected: isSelected)
+    guard self.file != file else { return }
+    self.file = file
+    let title = WorkspacePaths.name(of: file.path)
+    badge.value = file.status.badge
+    updateBadge()
+    var attrs: [NSAttributedString.Key: Any] = [.font: name.font ?? NativeFont.systemFont(ofSize: 12)]
+    if file.status == .deleted { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+    name.attributedText = NSAttributedString(string: title, attributes: attrs)
+    folder.value = WorkspacePaths.directory(of: file.path)
+    folder.isHidden = folder.value.isEmpty
+    let changes = NSMutableAttributedString()
+    let countFont = counts.font ?? NativeFont.monospaced(size: 11)
+    if let added = file.linesAdded {
+      changes.append(
+        NSAttributedString(
+          string: "+\(added)", attributes: [.foregroundColor: NativeColor.systemGreen, .font: countFont]))
+    }
+    if let removed = file.linesRemoved {
+      if changes.length > 0 { changes.append(NSAttributedString(string: " ")) }
+      changes.append(
+        NSAttributedString(
+          string: "-\(removed)", attributes: [.foregroundColor: NativeColor.systemRed, .font: countFont]))
+    }
+    counts.attributedText = changes
+    configureAccessibility(
+      id: "workspace.changes.row." + file.path, label: "\(file.status.label) \(file.path)",
+      value: changes.string, selected: isSelected)
+    let downloadTitle = "Download " + title
+    downloadButton.identify("workspace.row.download." + file.path, label: downloadTitle)
+    downloadButton.setToolTip(downloadTitle)
+    requestLayout()
+  }
+
+  #if os(macOS)
+    override func viewDidChangeEffectiveAppearance() {
+      super.viewDidChangeEffectiveAppearance()
+      updateBadge()
+    }
+  #else
+    override func accessibilityActivate() -> Bool { press?() ?? false }
+  #endif
+
+  private func updateBadge() {
+    guard let file else { return }
+    let color = WorkspaceTheme.statusColor(file.status)
+    badge.textColor = color
+    badge.setSurface(background: color.withAlphaComponent(0.14), cornerRadius: 4)
+  }
+
+  override func arrange(in rect: CGRect) {
+    let rtl = isLayoutRightToLeft
+    let start: CGFloat = 8
+    let end = rect.width - start
+    let badgeSide = max(16, ceil(badge.font?.lineHeight ?? 13) + 3)
+    let nameStart = start + badgeSide + 8
+    func place(_ view: NativeView, leading: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat) {
+      view.place(
+        x: rtl ? rect.width - leading - width : leading, y: floor(y), width: max(0, width),
+        height: height)
+    }
+    place(badge, leading: start, y: (rect.height - badgeSide) / 2, width: badgeSide, height: badgeSide)
+    var trailing = end
+    if !downloadButton.isHidden {
+      trailing -= 20
+      place(downloadButton, leading: trailing, y: (rect.height - 20) / 2, width: 20, height: 20)
+      trailing -= 4
+    }
+    let countWidth = min(counts.lineWidth, max(0, trailing - nameStart))
+    let countHeight = max(16, ceil(counts.font?.lineHeight ?? 16))
+    place(
+      counts, leading: trailing - countWidth, y: (rect.height - countHeight) / 2, width: countWidth,
+      height: countHeight)
+    let textWidth = max(0, trailing - countWidth - 4 - nameStart)
+    let nameHeight = max(16, ceil(name.font?.lineHeight ?? 16))
+    let folderHeight = folder.isHidden ? 0 : max(12, ceil(folder.font?.lineHeight ?? 12))
+    let totalText = nameHeight + folderHeight
+    let top = (rect.height - totalText) / 2
+    place(name, leading: nameStart, y: top, width: textWidth, height: nameHeight)
+    if !folder.isHidden {
+      place(folder, leading: nameStart, y: top + nameHeight, width: textWidth, height: folderHeight)
+    }
+  }
+}

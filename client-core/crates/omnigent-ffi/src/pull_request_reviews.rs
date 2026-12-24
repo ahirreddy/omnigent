@@ -1,20 +1,13 @@
 //! A pull request's inline review threads: read, replied to and started through the session's
 //! host. The decoding and checks are `omnigent_core::pull_request_detail::reviews`'.
 
-use omnigent_core::pull_request_detail::reviews as core;
 pub use omnigent_core::pull_request_detail::reviews::{
     ReviewAnchor, ReviewComment, ReviewCommentPage, ReviewSide, ReviewThread, ReviewThreadsPage,
+    review_comment_problem,
 };
 
 use crate::client::ClientCore;
 use crate::errors::CoreError;
-
-/// Why `body` cannot be posted as a review comment; `None` when it can.
-#[uniffi::export]
-#[must_use]
-pub fn review_comment_problem(body: String) -> Option<String> {
-    core::review_comment_problem(&body)
-}
 
 #[uniffi::export]
 impl ClientCore {

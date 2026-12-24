@@ -22,25 +22,21 @@ public final class MockWebSocketServer: Sendable {
     self.core = core
   }
 
-  /// Starts a server.
-  /// - Parameter echoPrefix: When set, each received text frame is echoed as `prefix + text`.
-  /// - Returns: The running server. Stop it with ``stop()``.
-  /// - Throws: The listener's error when it cannot bind a port.
+  /// Starts a server, echoing frames prefixed with `echoPrefix` when set. Stop it with ``stop()``.
   public static func start(echoPrefix: String? = nil) async throws -> MockWebSocketServer {
-    let parameters = NWParameters.tcp
-    parameters.acceptLocalOnly = true
-    parameters.requiredInterfaceType = .loopback
-    let webSocket = NWProtocolWebSocket.Options(.version13)
-    webSocket.autoReplyPing = true
-    parameters.defaultProtocolStack.applicationProtocols.insert(webSocket, at: 0)
-    let listener = try NWListener(using: parameters, on: .any)
-    let queue = DispatchQueue(label: "omnigent.test.mock-websocket")
-    let core = WebSocketConnectionCore(echoPrefix: echoPrefix, queue: queue)
-    let port = try await ListenerStart.start(listener, queue: queue) { connection in
-      let box = ConnectionBox(connection)
-      core.add(box)
-      Task { await core.serve(box) }
-    }
+    let core = WebSocketConnectionCore(echoPrefix: echoPrefix)
+    let (listener, port) = try await ListenerStart.startLoopback(
+      queueLabel: "omnigent.test.mock-websocket",
+      configure: { parameters in
+        let webSocket = NWProtocolWebSocket.Options(.version13)
+        webSocket.autoReplyPing = true
+        parameters.defaultProtocolStack.applicationProtocols.insert(webSocket, at: 0)
+      },
+      onConnection: { box, queue in
+        core.add(box)
+        Task { await core.serve(box, queue: queue) }
+      }
+    )
     return MockWebSocketServer(listener: listener, port: port, core: core)
   }
 
@@ -54,20 +50,7 @@ public final class MockWebSocketServer: Sendable {
     core.texts.withLock { $0 }
   }
 
-  /// Every binary frame received so far, in arrival order.
-  public var receivedBinaries: [Data] {
-    core.binaries.withLock { $0 }
-  }
-
-  /// The close codes of every close frame the clients sent, in arrival order. A close frame
-  /// without a code is recorded as 1005.
-  public var receivedCloseCodes: [UInt16] {
-    core.closeCodes.withLock { $0 }
-  }
-
   /// Sends one text frame to every connected client.
-  /// - Parameter text: The frame's text.
-  /// - Throws: The network error when a frame cannot be sent.
   public func sendText(_ text: String) async throws {
     for box in core.connections.withLock({ $0 }) {
       try await box.sendFrame(opcode: .text, content: Data(text.utf8))
@@ -82,10 +65,6 @@ public final class MockWebSocketServer: Sendable {
   }
 
   /// Sends a close frame to every connected client.
-  /// - Parameters:
-  ///   - code: The application close code.
-  ///   - reason: The reason text.
-  /// - Throws: The network error when a frame cannot be sent.
   public func sendClose(code: UInt16, reason: String) async throws {
     for box in core.connections.withLock({ $0 }) {
       try await box.sendFrame(opcode: .close, content: Data(reason.utf8), closeCode: code)
@@ -109,22 +88,18 @@ public final class MockWebSocketServer: Sendable {
 /// the listener's handler can capture it.
 private final class WebSocketConnectionCore: Sendable {
   let echoPrefix: String?
-  let queue: DispatchQueue
   let connections = Mutex<[ConnectionBox]>([])
   let texts = Mutex<[String]>([])
-  let binaries = Mutex<[Data]>([])
-  let closeCodes = Mutex<[UInt16]>([])
 
-  init(echoPrefix: String?, queue: DispatchQueue) {
+  init(echoPrefix: String?) {
     self.echoPrefix = echoPrefix
-    self.queue = queue
   }
 
   func add(_ box: ConnectionBox) {
     connections.withLock { $0.append(box) }
   }
 
-  func serve(_ box: ConnectionBox) async {
+  func serve(_ box: ConnectionBox, queue: DispatchQueue) async {
     defer { connections.withLock { $0.removeAll { $0 === box } } }
     box.connection.start(queue: queue)
     while true {
@@ -146,14 +121,12 @@ private final class WebSocketConnectionCore: Sendable {
           guard await echo(.text, Data((echoPrefix + text).utf8), on: box) else { return }
         }
       case .binary:
-        binaries.withLock { $0.append(frame.content) }
         if let echoPrefix {
           guard await echo(.binary, Data(echoPrefix.utf8) + frame.content, on: box) else {
             return
           }
         }
       case .close:
-        closeCodes.withLock { $0.append(frame.closeCode ?? 1005) }
         box.connection.cancel()
         return
       default:
@@ -189,8 +162,6 @@ extension ConnectionBox {
   struct Frame: Sendable {
     let opcode: NWProtocolWebSocket.Opcode
     let content: Data
-    /// The close code of a close frame, when the frame carried one.
-    let closeCode: UInt16?
   }
 
   /// Receives the next complete message, with its opcode.
@@ -201,14 +172,11 @@ extension ConnectionBox {
           continuation.resume(throwing: error)
           return
         }
-        let definition = NWProtocolWebSocket.definition
-        let metadata = context?.protocolMetadata(definition: definition)
-        let webSocketMetadata = metadata as? NWProtocolWebSocket.Metadata
+        let metadata =
+          context?.protocolMetadata(definition: NWProtocolWebSocket.definition)
+          as? NWProtocolWebSocket.Metadata
         continuation.resume(
-          returning: Frame(
-            opcode: webSocketMetadata?.opcode ?? .cont,
-            content: content ?? Data(),
-            closeCode: webSocketMetadata.flatMap(Self.closeCodeValue)))
+          returning: Frame(opcode: metadata?.opcode ?? .cont, content: content ?? Data()))
       }
     }
   }
@@ -222,24 +190,6 @@ extension ConnectionBox {
       metadata.closeCode = .applicationCode(closeCode)
     }
     let context = NWConnection.ContentContext(identifier: "frame", metadata: [metadata])
-    try await withCheckedThrowingContinuation { continuation in
-      connection.send(
-        content: content,
-        contentContext: context,
-        isComplete: true,
-        completion: .contentProcessed(continuation.resumeOnSend))
-    }
-  }
-
-  /// The numeric close code carried by a WebSocket metadata value, when there is one.
-  fileprivate static func closeCodeValue(_ metadata: NWProtocolWebSocket.Metadata) -> UInt16? {
-    switch metadata.closeCode {
-    case .protocolCode(let defined):
-      defined.rawValue
-    case .applicationCode(let code), .privateCode(let code):
-      code
-    @unknown default:
-      nil
-    }
+    try await send(content, context: context)
   }
 }

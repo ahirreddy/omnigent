@@ -143,10 +143,6 @@ struct ConversationContainer: PageContent {
       terminal: { context in harnessTerminal.makeView(in: context) })
   }
 
-  var ownPanelWorkspace: WorkspaceBrowserModel? {
-    tabRoutes?.windowPanel == nil && showsWorkspaceFiles ? workspace : nil
-  }
-
   /// The chat's own panel: whether it shows, by the chat's choice or else the default where
   /// it is a column. The window's panel is not this one.
   var showsInspector: NativeValue<Bool> {
@@ -406,7 +402,6 @@ extension ConversationContainer {
 
   /// A send into a session bound to no host opens Resume on a Machine first, as the web's
   /// does; the draft stays and is sent once the session starts.
-  /// - Returns: Whether the send waits for the sheet.
   func holdsSendForResume(_ sheets: SessionLivenessSheets) -> Bool {
     guard let header = conversation.header, LivenessAdapter.resumesOnMachine(header),
       LivenessAdapter.liveness(header, runnerUnavailable: conversation.runnerUnavailable != nil)
@@ -449,9 +444,7 @@ extension ConversationContainer {
       },
       browse: { hostID, path in
         do throws(CoreError) {
-          return .success(
-            NewSessionAdapter.listing(
-              try await conversation.hostDirectory(hostID: hostID, path: path)))
+          return .success(try await conversation.hostDirectory(hostID: hostID, path: path))
         } catch {
           return .failure(FolderBrowseError(message: error.message))
         }
@@ -628,7 +621,10 @@ extension ConversationContainer {
       openHarness = { focus in openSettingsAt(.harness(url: serverURL, focus: focus)) }
     }
     extras.dismissQuickAnswer = ComposerAdapter.dismissQuickAnswer(conversation)
-    extras.shellHint = { draft in ComposerAdapter.shellHint(conversation, draft: draft) }
+    extras.shellHint = { draft in
+      conversation.composer.shellInput(
+        text: draft, permissionLevel: conversation.header?.permissionLevel)
+    }
     extras.mcp = ComposerAdapter.mcpActions(
       conversation.composer.mcp, signIn: { url in await signInOpener.open(url) },
       openSettings: openSettings, openHarness: openHarness)
@@ -689,8 +685,6 @@ extension ConversationContainer {
 
   /// The session's split, where its owner may split the Terminal view: the server offers it,
   /// the session is terminal-first with its agent's pane up, and the width is not compact.
-  /// - Parameter isRegularWidth: The window is wide enough for panes (always on a Mac).
-  /// - Returns: The split, or `nil` to show the agent's pane alone.
   func terminalSplitPanes(isRegularWidth: Bool) -> TerminalSplitPanes? {
     guard offersTerminalSplit, isRegularWidth, let terminals, isSessionOwner,
       case .ready = terminals.terminals.harness
@@ -700,8 +694,6 @@ extension ConversationContainer {
 
   /// The split kept on screen while the agent's terminal is down, as the web keeps its saved
   /// panes: one whose shell the session still lists. Its agent pane says it's unavailable.
-  /// - Parameter isRegularWidth: The window is wide enough for panes (always on a Mac).
-  /// - Returns: The split, or `nil` to show the stopped state alone.
   func keptTerminalSplit(isRegularWidth: Bool) -> TerminalSplitPanes? {
     guard offersTerminalSplit, isRegularWidth, let terminals, isSessionOwner else { return nil }
     switch terminals.terminals.harness {
@@ -716,10 +708,6 @@ extension ConversationContainer {
 
   /// The toolbar's and menus' split actions; `nil` where the split isn't offered or the agent
   /// declares no shells.
-  /// - Parameters:
-  ///   - isRegularWidth: The window is wide enough for panes.
-  ///   - report: Shows a failure.
-  /// - Returns: The controls.
   func terminalSplitControls(
     isRegularWidth: Bool, report: @escaping @MainActor (String) -> Void
   ) -> TerminalSplitControls? {

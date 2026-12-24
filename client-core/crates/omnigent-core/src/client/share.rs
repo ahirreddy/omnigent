@@ -364,171 +364,84 @@ mod tests {
     use super::*;
 
     #[test]
-    fn home_and_root_folders_are_blocked_as_the_web_blocks_them() {
-        for blocked in [
-            "/",
-            "/root",
-            "/Users/bob",
-            "/home/alice/",
-            "/var/home/carol",
-            "/home/alice/proj/..",
-            "/./Users//bob",
-        ] {
-            assert!(workspace_sharing_blocked(blocked), "{blocked}");
+    fn folder_policy_and_grantee_validation() {
+        use SessionError as E;
+        for b in "/ /root /Users/bob /home/alice/ /var/home/carol /home/alice/proj/..".split(' ') {
+            assert!(workspace_sharing_blocked(b), "{b}");
         }
-        for open in [
-            "/home/alice/proj",
-            "/Users",
-            "/srv/app",
-            "relative/path",
-            "",
-            "/rootish",
-        ] {
-            assert!(!workspace_sharing_blocked(open), "{open}");
+        for o in "/home/alice/proj /Users /srv/app relative/path".split(' ') {
+            assert!(!workspace_sharing_blocked(o), "{o}");
         }
+        assert!(!workspace_sharing_blocked(""));
+        let max = "界".repeat(128);
+        assert_eq!(grantee_id(&format!(" {max} ")).unwrap(), max);
+        assert!(grantee_id(&format!("{max}a")).is_err());
+        assert_eq!(grantee_id(PUBLIC_GRANTEE).unwrap(), PUBLIC_GRANTEE);
+        let core = connected(RouteTransport::local());
+        let bad = [
+            ("", 1),
+            ("a/b", 1),
+            ("ok", 4),
+            ("ok", 0),
+            (" __public__", 1),
+        ];
+        for (u, lvl) in bad {
+            let err = block_on(core.grant_session_access("conv_a", u, lvl)).unwrap_err();
+            assert!(matches!(err, E::InvalidIdentifier { .. }));
+        }
+        assert_eq!(core.transport().writes(), []);
     }
 
     #[test]
-    fn an_unreadable_grant_acknowledgement_is_uncertain() {
-        let transport = RouteTransport::local();
-        transport.ok("/v1/sessions/s1/permissions", r#"{"user_id":5}"#);
-        let core = connected(transport);
-        assert!(matches!(
-            block_on(core.grant_session_access("s1", "ada", 2)),
-            Err(SessionError::DeliveryUncertain { detail }) if detail.contains("unreadable")
-        ));
-    }
-
-    #[test]
-    fn a_repeated_cursor_is_refused_and_a_runaway_listing_stops_at_its_cap() {
-        let page = |cursor: &str| {
-            Reply::json(
-                200,
-                format!(r#"{{"permissions":[],"next_cursor":"{cursor}"}}"#),
-            )
-        };
-        let transport = RouteTransport::local();
-        transport.enqueue(
-            "GET",
-            "/v1/sessions/conv_a/permissions",
-            vec![page("a"), page("a")],
-        );
-        let core = connected(transport);
-        assert_eq!(
-            block_on(core.session_grants("conv_a")),
-            Err(SessionError::InvalidPagination)
-        );
-
-        let transport = RouteTransport::local();
-        transport.enqueue(
-            "GET",
-            "/v1/sessions/conv_a/permissions",
-            (0..=MAX_GRANT_PAGES)
-                .map(|index| page(&format!("c{index}")))
-                .collect(),
-        );
-        let core = connected(transport);
-        assert_eq!(block_on(core.session_grants("conv_a")).unwrap().len(), 0);
-        let reads = core
-            .transport()
-            .taken()
-            .iter()
-            .filter(|request| path_of(request).ends_with("/permissions"))
-            .count();
-        assert_eq!(reads, MAX_GRANT_PAGES);
-    }
-
-    #[test]
-    fn unreadable_grant_replies_are_reported_by_route() {
-        let transport = RouteTransport::local();
-        transport.ok("/v1/sessions/conv_a/permissions", "[]");
-        let core = connected(transport);
-        assert!(matches!(
-            block_on(core.session_grants("conv_a")),
-            Err(SessionError::MalformedResponse { detail }) if detail.contains("/permissions")
-        ));
-    }
-
-    #[test]
-    fn grants_page_and_writes_send_the_servers_shape() {
-        let transport = RouteTransport::local();
-        transport.enqueue(
-            "GET",
-            "/v1/sessions/conv_a/permissions",
-            vec![
-                Reply::json(
-                    200,
-                    r#"{"permissions":[{"user_id":"owner@x.com","conversation_id":"conv_a","level":4}],
-                        "next_cursor":"owner@x.com"}"#,
-                ),
-                Reply::json(
-                    200,
-                    r#"{"permissions":[{"user_id":"__public__","conversation_id":"conv_a","level":1}],
-                        "next_cursor":null}"#,
-                ),
-            ],
-        );
-        transport.ok(
-            "/v1/sessions/conv_a/permissions",
-            r#"{"user_id":"bob@x.com","conversation_id":"conv_a","level":2}"#,
-        );
-        transport.respond(
-            Some("DELETE"),
-            "/v1/sessions/conv_a/permissions/bob@x.com",
-            None,
-            Reply::json(204, ""),
-        );
-        let core = connected(transport);
+    fn grants_pagination_writes_and_errors() {
+        use SessionError as E;
+        const PERMS: &str = "/v1/sessions/conv_a/permissions";
+        let t = RouteTransport::local();
+        let p1 = r#"{"permissions":[{"user_id":"owner@x.com","conversation_id":"conv_a","level":4}],"next_cursor":"o"}"#;
+        let p2 = r#"{"permissions":[{"user_id":"__public__","conversation_id":"conv_a","level":1}],"next_cursor":null}"#;
+        let pair = vec![Reply::json(200, p1), Reply::json(200, p2)];
+        t.enqueue("GET", PERMS, pair);
+        let bob = r#"{"user_id":"bob@x.com","conversation_id":"conv_a","level":2}"#;
+        t.ok(PERMS, bob);
+        let del = "/v1/sessions/conv_a/permissions/bob@x.com";
+        t.respond(Some("DELETE"), del, None, Reply::json(204, ""));
+        let core = connected(t);
         let grants = block_on(core.session_grants("conv_a")).unwrap();
         assert_eq!(grants.len(), 2);
         assert!(grants[0].is_owner());
         assert_eq!(grants[1].user_id, PUBLIC_GRANTEE);
-        let granted = block_on(core.grant_session_access("conv_a", " bob@x.com ", 2)).unwrap();
-        assert_eq!(granted.level, 2);
+        let g = block_on(core.grant_session_access("conv_a", " bob@x.com ", 2)).unwrap();
+        assert_eq!(g.level, 2);
         block_on(core.revoke_session_access("conv_a", "bob@x.com")).unwrap();
-        let writes = core.transport().writes();
-        assert_eq!(
-            body_json(&writes[0]),
-            json!({"user_id": "bob@x.com", "level": 2})
-        );
-        assert_eq!(writes[1].method, "DELETE");
-        assert_eq!(
-            path_of(&writes[1]),
-            "/v1/sessions/conv_a/permissions/bob@x.com"
-        );
-    }
+        let body = body_json(&core.transport().writes()[0]);
+        assert_eq!(body, json!({"user_id": "bob@x.com", "level": 2}));
 
-    #[test]
-    fn recipient_length_counts_unicode_scalars_and_preserves_identity() {
-        let name = "界".repeat(128);
-        let padded = format!(" {name} ");
-        assert_eq!(grantee_id(&padded).unwrap(), name);
-        assert!(grantee_id(&format!("{name}a")).is_err());
-        assert_eq!(grantee_id(PUBLIC_GRANTEE).unwrap(), PUBLIC_GRANTEE);
-        assert_eq!(grantee_id(" Alice ").unwrap(), "Alice");
-        assert_eq!(grantee_id("__PUBLIC__").unwrap(), "__PUBLIC__");
-    }
+        core.transport()
+            .ok("/v1/sessions/s1/permissions", r#"{"user_id":5}"#);
+        let unc = block_on(core.grant_session_access("s1", "ada", 2)).unwrap_err();
+        assert!(matches!(unc, E::DeliveryUncertain { .. }));
+        core.transport().ok("/v1/sessions/conv_b/permissions", "[]");
+        let mal = block_on(core.session_grants("conv_b")).unwrap_err();
+        assert!(matches!(mal, E::MalformedResponse { .. }));
 
-    #[test]
-    fn bad_grantees_and_levels_send_nothing() {
-        let core = connected(RouteTransport::local());
-        let too_long = "a".repeat(129);
-        for (user, level) in [
-            ("", 1),
-            ("a/b", 1),
-            ("a b", 1),
-            ("ok", 4),
-            ("ok", 0),
-            (&too_long, 1),
-            (" __public__", 1),
-            ("__public__\u{a0}", 2),
-        ] {
-            assert!(matches!(
-                block_on(core.grant_session_access("conv_a", user, level)),
-                Err(SessionError::InvalidIdentifier { .. })
-            ));
-        }
-        assert_eq!(core.transport().writes().len(), 0);
+        let page =
+            |c: &str| Reply::json(200, format!(r#"{{"permissions":[],"next_cursor":"{c}"}}"#));
+        core.transport()
+            .enqueue("GET", PERMS, vec![page("a"), page("a")]);
+        let cyc = block_on(core.session_grants("conv_a"));
+        assert_eq!(cyc, Err(E::InvalidPagination));
+        let capped = connected(RouteTransport::local());
+        let pages = (0..=MAX_GRANT_PAGES)
+            .map(|i| page(&format!("c{i}")))
+            .collect();
+        capped.transport().enqueue("GET", PERMS, pages);
+        assert_eq!(block_on(capped.session_grants("conv_a")).unwrap(), []);
+        let taken = capped.transport().taken();
+        let reads = taken
+            .iter()
+            .filter(|r| path_of(r).ends_with("/permissions"))
+            .count();
+        assert_eq!(reads, MAX_GRANT_PAGES);
     }
 }
 

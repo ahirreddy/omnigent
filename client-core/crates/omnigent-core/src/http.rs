@@ -4,7 +4,8 @@ use std::fmt;
 use std::future::Future;
 
 /// One HTTP header. Names compare case-insensitively.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct HttpHeader {
     /// Header name as sent or received.
     pub name: String,
@@ -25,7 +26,8 @@ impl HttpHeader {
 /// A request the core asks the host to send.
 ///
 /// `Debug` redacts the query string, credential headers and the body, which can carry tokens.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct HttpRequest {
     /// HTTP method, upper case.
     pub method: String,
@@ -40,7 +42,8 @@ pub struct HttpRequest {
 /// The final response to an [`HttpRequest`], whatever its status.
 ///
 /// `Debug` redacts credential headers and the body, which can carry tokens.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct HttpResponse {
     /// HTTP status code.
     pub status: u16,
@@ -68,6 +71,24 @@ const SENSITIVE_HEADERS: [&str; 5] = [
     "proxy-authorization",
     "x-omnigent-code-verifier",
 ];
+
+impl fmt::Debug for HttpHeader {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let sensitive = SENSITIVE_HEADERS
+            .iter()
+            .any(|name| self.name.eq_ignore_ascii_case(name));
+        let value = if sensitive {
+            "<redacted>"
+        } else {
+            self.value.as_str()
+        };
+        formatter
+            .debug_struct("HttpHeader")
+            .field("name", &self.name)
+            .field("value", &value)
+            .finish()
+    }
+}
 
 struct RedactedHeaders<'a>(&'a [HttpHeader]);
 
@@ -130,7 +151,8 @@ impl fmt::Debug for HttpResponse {
 
 /// Why the host could not produce an HTTP response. Any status code, including 4xx/5xx, is a
 /// response, not a transport error.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Error))]
 pub enum TransportError {
     /// No connection to the server was made, so nothing was sent: no network path, or the
     /// server refused the connection or could not be found.
@@ -179,6 +201,15 @@ impl fmt::Display for TransportError {
 }
 
 impl std::error::Error for TransportError {}
+
+#[cfg(feature = "uniffi")]
+impl From<uniffi::UnexpectedUniFFICallbackError> for TransportError {
+    fn from(error: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        Self::Other {
+            message: format!("unexpected transport error: {}", error.reason),
+        }
+    }
+}
 
 /// Sends one request and returns the final response.
 ///

@@ -39,15 +39,7 @@ public struct DecisionCardView {
   fileprivate let externalDraft: NativeValue<FormDraft>?
   fileprivate let initiallyExpanded: Bool
 
-  /// Creates a card.
-  /// - Parameters:
-  ///   - card: The card.
-  ///   - phase: Where it stands.
-  ///   - isReadOnly: The caller cannot respond.
-  ///   - style: Full card, or one compact row that expands in place.
-  ///   - context: The agent or session, shown on the compact row ("Codex · Auth refresh").
-  ///   - respond: Sends a response; `nil` shows the card read-only.
-  ///   - validate: The core's form validator; returns the first problem and its field.
+  /// Creates a decision card for full or compact inline presentation.
   public init(
     card: DecisionCard, phase: DecisionPhase = .pending, isReadOnly: Bool = false,
     style: DecisionCardStyle = .full, context: String? = nil,
@@ -245,10 +237,9 @@ public struct DecisionCardView {
                 .named("\(prefix)decision-form-validation-\(card.id)"))
           }
           let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
-          let submit = ApproveButton(
-            title: "Submit", cardID: card.id, isEnabled: canRespond && result.blocked == nil,
-            ownsShortcut: false, identifier: "\(prefix)decision-form-submit-\(card.id)",
-            isProminent: true
+          let submit = DecisionActionButton(
+            title: "Submit", enabled: canRespond && result.blocked == nil, shortcut: false,
+            identifier: "\(prefix)decision-form-submit-\(card.id)", size: .large, prominent: true
           ) {
             guard canRespond, state.current().blocked == nil else { return }
             act(draft.value.response(for: fields))
@@ -285,9 +276,9 @@ public struct DecisionCardView {
     if responds {
       let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
       row.append(
-        ApproveButton(
-          title: "Done", cardID: card.id, isEnabled: canRespond, ownsShortcut: false,
-          identifier: "\(prefix)decision-page-done-\(card.id)", isProminent: true
+        DecisionActionButton(
+          title: "Done", enabled: canRespond, shortcut: false,
+          identifier: "\(prefix)decision-page-done-\(card.id)", size: .large, prominent: true
         ) { act(.approve) }.makeView(in: usable))
       row.append(
         ContentAction("Decline", in: usable) { act(.decline) }
@@ -619,11 +610,11 @@ struct ApprovalControls {
     let shortcut = context.decisionShortcutCardID
     if let title = availability.approveTitle {
       row.addSubview(
-        ApproveButton(
-          title: title, cardID: card.id, isEnabled: canRespond,
-          ownsShortcut: context.decisionShortcutIsLive && shortcut == card.id && !composing,
-          identifier: id("approve", plan: "approve", in: context),
-          isProminent: shortcut == nil || shortcut == card.id
+        DecisionActionButton(
+          title: title, enabled: canRespond,
+          shortcut: context.decisionShortcutIsLive && shortcut == card.id && !composing,
+          identifier: id("approve", plan: "approve", in: context), size: .large,
+          prominent: shortcut == nil || shortcut == card.id
         ) { act(.approve) }.makeView(in: context))
     }
     if availability.canReject {
@@ -671,22 +662,10 @@ struct ApprovalControls {
     _ title: String, identifier: String, borderless: Bool, hint: String? = nil,
     in context: NativeViewContext, action: @escaping @MainActor () -> Void
   ) -> NativeView {
-    #if os(macOS)
-      return MacDecisionActionButton(
-        title: title, enabled: canRespond, shortcut: false,
-        identifier: identifier, large: true, prominent: false, borderless: borderless, hint: hint,
-        action: action
-      ).makeView(in: context)
-    #else
-      let button = ContentAction(title, in: context, action: action)
-      var style: UIButton.Configuration = borderless ? .plain() : .bordered()
-      style.title = title
-      style.buttonSize = .large
-      button.configuration = style
-      button.isEnabled = canRespond && context.isEnabled
-      button.explain(hint)
-      return button.named(identifier)
-    #endif
+    DecisionActionButton(
+      title: title, enabled: canRespond, shortcut: false, identifier: identifier,
+      size: .large, prominent: false, borderless: borderless, hint: hint, action: action
+    ).makeView(in: context)
   }
 
   private func feedbackComposer(in context: NativeViewContext) -> NativeView {
@@ -728,38 +707,6 @@ struct ApprovalControls {
       }.named(id("feedback-cancel", plan: "feedback-cancel", in: context)))
     stack.append(row)
     return stack
-  }
-}
-
-struct ApproveButton {
-  enum Size { case small, regular, large }
-  let title: String
-  let cardID: String
-  let isEnabled: Bool
-  let ownsShortcut: Bool
-  let identifier: String
-  var controlSize: Size = .large
-  let isProminent: Bool
-  let action: @MainActor () -> Void
-
-  func makeView(in context: NativeViewContext) -> NativeView {
-    #if os(macOS)
-      return MacDecisionActionButton(
-        title: title, enabled: isEnabled, shortcut: ownsShortcut, identifier: identifier,
-        large: controlSize == .large, prominent: isProminent, action: action
-      ).makeView(in: context)
-    #else
-      let button = ContentAction(title, in: context, action: action)
-      var configuration: UIButton.Configuration = isProminent ? .filled() : .bordered()
-      configuration.title = title
-      configuration.buttonSize =
-        controlSize == .large ? .large : (controlSize == .regular ? .medium : .small)
-      configuration.baseBackgroundColor = isProminent ? Theme.accent.resolve(in: context) : nil
-      button.configuration = configuration
-      button.isEnabled = isEnabled && context.isEnabled
-      button.explain(ownsShortcut ? "\(title) (Command-Return)" : title)
-      return button.named(identifier)
-    #endif
   }
 }
 

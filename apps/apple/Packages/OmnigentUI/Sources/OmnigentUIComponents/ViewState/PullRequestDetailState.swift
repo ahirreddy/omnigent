@@ -190,17 +190,11 @@ nonisolated extension PullRequestComment: @retroactive Identifiable {
     get { url.flatMap(URL.init(string:)) }
     set { url = newValue?.absoluteString }
   }
-
-  /// Creates a comment row from UI values.
-  public init(id: String, author: String, date: Date?, body: String, url: URL?) {
-    self.init(
-      publication: nil, author: author, body: body,
-      createdAt: date?.formatted(.iso8601), url: url?.absoluteString)
-  }
 }
 
 /// The open PR's header, Summary and Comments, backed by the core's ``PullRequestDetail`` and
 /// ``PullRequestCapabilities``.
+@dynamicMemberLookup
 nonisolated public struct PullRequestDetailViewState: Hashable, Sendable {
   /// Core pull request detail payload.
   public var detail: PullRequestDetail
@@ -224,32 +218,24 @@ nonisolated public struct PullRequestDetailViewState: Hashable, Sendable {
   private var reviewerOverrides: [PullRequestChip]?
   private var requestedReviewerOverrides: Set<String>?
 
-  /// The PR page.
-  public var url: String {
-    get { detail.url }
-    set { detail.url = newValue }
-  }
-  /// The title.
-  public var title: String {
-    get { detail.title }
-    set { detail.title = newValue }
-  }
   /// "#7", or "!7" on Azure DevOps.
   public var numberLabel: String { "\(numberPrefix)\(detail.number)" }
-  /// Live condition from the core.
-  public var condition: PullRequestCondition {
-    get { detail.condition }
-    set { detail.condition = newValue }
-  }
   /// The status chip.
   public var status: PullRequestSummary.Status {
     get { detail.condition.summaryStatus }
     set { detail.condition = PullRequestCondition(newValue) }
   }
-  /// Markdown description.
-  public var body: String? {
-    get { detail.body }
-    set { detail.body = newValue }
+
+  /// Forwards mutable core pull request detail properties.
+  public subscript<Value>(dynamicMember keyPath: WritableKeyPath<PullRequestDetail, Value>) -> Value
+  {
+    get { detail[keyPath: keyPath] }
+    set { detail[keyPath: keyPath] = newValue }
+  }
+
+  /// Forwards read-only core pull request detail properties.
+  public subscript<Value>(dynamicMember keyPath: KeyPath<PullRequestDetail, Value>) -> Value {
+    detail[keyPath: keyPath]
   }
   /// Checks per bucket, empty buckets left out.
   public var checks: [PullRequestCheckGroup] {
@@ -347,25 +333,10 @@ nonisolated public struct PullRequestDetailViewState: Hashable, Sendable {
       }
     }
   }
-  /// Conversation comments, oldest first.
-  public var comments: [PullRequestCommentRow] {
-    get { detail.comments }
-    set { detail.comments = newValue }
-  }
-  /// Some comments could not be read.
-  public var commentsPartial: Bool {
-    get { detail.commentsPartial }
-    set { detail.commentsPartial = newValue }
-  }
   /// Commits and force pushes, oldest first.
   public var timeline: [PullRequestTimelineRow] {
     get { detail.timelineEvents }
     set { detail.timelineEvents = newValue }
-  }
-  /// Some commit and push history could not be read.
-  public var timelinePartial: Bool {
-    get { detail.timelinePartial }
-    set { detail.timelinePartial = newValue }
   }
   /// The title and description can be edited.
   public var canEditDetails: Bool {
@@ -391,11 +362,6 @@ nonisolated public struct PullRequestDetailViewState: Hashable, Sendable {
   public var canComment: Bool {
     get { capabilities.commentPosting }
     set { capabilities.commentPosting = newValue }
-  }
-  /// The PR's author, whom the provider refuses as a reviewer.
-  public var author: String? {
-    get { detail.author }
-    set { detail.author = newValue }
   }
   /// The reviewers with a pending request, by chip id.
   public var requestedReviewers: Set<String> {
@@ -436,31 +402,13 @@ nonisolated public struct PullRequestDetailViewState: Hashable, Sendable {
     }
   }
 
-  /// Creates a detail with nothing editable.
-  public init(
-    url: String, title: String, numberLabel: String, status: PullRequestSummary.Status,
+  init(
+    detail: PullRequestDetail, capabilities: PullRequestCapabilities, numberPrefix: String,
     context: String, providerName: String
   ) {
-    let digits = numberLabel.drop(while: { !$0.isNumber })
-    let prefix = String(numberLabel.prefix(numberLabel.count - digits.count))
-    let number = UInt64(digits) ?? 0
-    let checks = PullRequestChecks(
-      passing: 0, failing: 0, pending: 0, cancelled: 0, skipped: 0, total: 0, partial: false,
-      runs: [])
-    self.detail = PullRequestDetail(
-      number: number, title: title, url: url, status: .open,
-      condition: PullRequestCondition(status), author: nil, baseRef: nil, headRef: nil,
-      headSha: nil, baseSha: nil, body: nil, checks: checks, checksSupported: true, comments: [],
-      commentsPartial: false, timelineEvents: [], timelinePartial: false, reviewers: nil,
-      labels: nil, mergeStateStatus: nil, reportsMergeState: false, autoMergeMethod: nil,
-      headRepositoryUrl: nil)
-    self.capabilities = PullRequestCapabilities(
-      labelEditing: false, merging: false, commentPosting: false, reviewerEditing: false,
-      detailsEditing: false, attachmentUploads: false, reviewThreads: false,
-      reviewThreadReplies: false, reviewThreadCreation: false, commitHistory: false,
-      lineCounts: false, linkedPrDiff: false, accountSwitching: false, baseRemoteSelection: false,
-      mergeAsAccount: false)
-    self.numberPrefix = prefix.isEmpty ? "#" : prefix
+    self.detail = detail
+    self.capabilities = capabilities
+    self.numberPrefix = numberPrefix
     self.context = context
     self.providerName = providerName
   }
@@ -530,9 +478,9 @@ nonisolated public struct PullRequestDetailViewState: Hashable, Sendable {
 extension PullRequestDetailViewState {
   /// Comments and commit activity in one feed, by time; without activity, the comments' own
   /// order stands. Entries with no time go last.
-  public var feed: [PullRequestFeedEntry] {
+  var feed: [PullRequestFeedEntry] {
     let entries =
-      comments.map(PullRequestFeedEntry.comment) + timeline.map(PullRequestFeedEntry.event)
+      self.comments.map(PullRequestFeedEntry.comment) + timeline.map(PullRequestFeedEntry.event)
     guard !timeline.isEmpty else { return entries }
     let dates = entries.map { $0.date ?? .distantFuture }
     return entries.indices.sorted { left, right in
@@ -809,27 +757,17 @@ nonisolated extension PullRequestTimelineEvent: @retroactive Identifiable {
     get { url.flatMap(URL.init(string:)) }
     set { url = newValue?.absoluteString }
   }
-
-  /// Creates a timeline row from UI values.
-  public init(
-    id: String, kind: TimelineEventKind, author: String, date: Date?, sha: String?,
-    message: String?, url: URL?
-  ) {
-    self.init(
-      id: id, kind: kind, author: author, createdAt: date?.formatted(.iso8601),
-      url: url?.absoluteString, sha: sha, message: message)
-  }
 }
 
 /// One entry of the Comments tab's chronological feed.
-nonisolated public enum PullRequestFeedEntry: Hashable, Sendable, Identifiable {
+nonisolated enum PullRequestFeedEntry: Hashable, Sendable, Identifiable {
   /// A conversation comment.
   case comment(PullRequestCommentRow)
   /// A commit or force push.
   case event(PullRequestTimelineRow)
 
   /// Stable id.
-  public var id: String {
+  var id: String {
     switch self {
     case .comment(let comment): "comment-\(comment.id)"
     case .event(let event): "event-\(event.id)"
@@ -837,7 +775,7 @@ nonisolated public enum PullRequestFeedEntry: Hashable, Sendable, Identifiable {
   }
 
   /// When it happened; `nil` sorts last.
-  public var date: Date? {
+  var date: Date? {
     switch self {
     case .comment(let comment): comment.date
     case .event(let event): event.date
@@ -865,8 +803,6 @@ nonisolated public indirect enum PullRequestFileTree: Hashable, Sendable {
   }
 
   /// The tree of `files`.
-  /// - Parameter files: The files, in list order.
-  /// - Returns: The top-level nodes.
   public static func build(_ files: [PullRequestTreeFile]) -> [Self] {
     let root = Folder(name: "", path: "")
     for file in files {

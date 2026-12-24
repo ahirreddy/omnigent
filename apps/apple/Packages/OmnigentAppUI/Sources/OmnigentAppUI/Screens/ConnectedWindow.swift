@@ -449,9 +449,7 @@ extension RecentSessionsSwitching {
       } else if pending != nil {
         if overlay == nil {
           let loading = LoadingCaptionView(title: String(localized: "Loading sessions…"))
-          loading.wantsLayer = true
-          loading.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-          loading.layer?.cornerRadius = 10
+          loading.setSurface(background: .windowBackgroundColor, cornerRadius: 10, continuous: false)
           overlay = loading
         }
       } else {

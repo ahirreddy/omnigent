@@ -2,6 +2,7 @@ import Foundation
 import Testing
 
 @testable import OmnigentUIComponents
+@testable import OmnigentUITestSupport
 
 #if os(macOS)
   import AppKit
@@ -10,8 +11,6 @@ import Testing
   import OmnigentViewTesting
   import OmnigentViewTextReading
   import OmnigentWorkspaceUI
-
-  @testable import OmnigentUITestSupport
 #endif
 
 @Suite("Pull request cross-platform rules: review fences, reviewers, commits and drafts")

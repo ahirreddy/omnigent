@@ -26,14 +26,6 @@ nonisolated extension PullRequestCommit: @retroactive Identifiable {
     return numbers.isEmpty ? nil : "Head of \(numbers.joined(separator: ", "))"
   }
 
-  /// Creates a commit row from UI values.
-  public init(
-    sha: String, title: String, author: String?, date: Date?, headOf: [CommitHeadOf] = []
-  ) {
-    self.init(
-      sha: sha, title: title, author: author, date: date?.formatted(.iso8601), headOf: headOf)
-  }
-
   /// Commits whose id, title or author contains `query`, ignoring case (the web's
   /// `filterCommits`).
   public static func filter(_ commits: [Self], query: String) -> [Self] {
@@ -343,13 +335,6 @@ nonisolated extension ReviewComment: @retroactive Identifiable {
     get { minimized }
     set { minimized = newValue }
   }
-
-  /// Creates a review comment from UI values.
-  public init(id: String, author: String, date: Date?, body: String, url: URL?, hidden: Bool) {
-    self.init(
-      publication: nil, id: id, author: author, body: body,
-      createdAt: date?.formatted(.iso8601), url: url?.absoluteString, minimized: hidden)
-  }
 }
 
 /// An inline review conversation, embedding the core's ``ReviewThread`` plus UI-only fields.
@@ -364,7 +349,7 @@ nonisolated public struct PullRequestReviewThreadState: Hashable, Sendable, Iden
   public var showsOriginalContext = false
   /// The lines a suggestion in the conversation replaces; `nil` when they can't be read.
   public var suggestionSource: PullRequestSuggestionSource?
-  private var lineLabelOverride: String?
+  var lineLabelOverride: String?
 
   /// Stable id.
   public var id: String { thread.id }
@@ -426,18 +411,6 @@ nonisolated public struct PullRequestReviewThreadState: Hashable, Sendable, Iden
     self.reply = reply
     self.showsOriginalContext = showsOriginalContext
     self.suggestionSource = suggestionSource
-  }
-
-  /// Creates a conversation from UI values.
-  public init(id: String, lineLabel: String, comments: [PullRequestReviewCommentRow]) {
-    let page = ReviewCommentPage(comments: comments, hasMore: false, nextCursor: nil, warning: nil)
-    self.thread = ReviewThread(
-      id: id, path: "", side: nil, line: nil, startLine: nil, startSide: nil, originalLine: nil,
-      originalStartLine: nil, onFile: true, resolved: false, outdated: false,
-      canChangeResolution: false, canReply: false, diffHunk: "", comments: page)
-    self.canReply = false
-    self.reply = ""
-    self.lineLabelOverride = lineLabel
   }
 }
 

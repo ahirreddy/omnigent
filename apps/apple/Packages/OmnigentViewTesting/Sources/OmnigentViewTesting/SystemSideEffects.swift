@@ -16,8 +16,6 @@
     public struct Record: Equatable, Sendable {
       /// URLs and applications it tried to open.
       public var openedURLs: [URL] = []
-      /// Files it tried to reveal in Finder.
-      public var revealedURLs: [URL] = []
       /// Titles of the windows it tried to show.
       public var shownWindowTitles: [String] = []
       /// Messages of the alerts it tried to show.
@@ -26,12 +24,6 @@
       public var suppressibleAlertMessages: [String] = []
       /// How many open or save panels it tried to show.
       public var panelCount = 0
-      /// How many menus it tried to pop up.
-      public var poppedUpMenuCount = 0
-      /// How many times it tried to bring the app forward.
-      public var activationCount = 0
-      /// How many times it tried to quit the app.
-      public var terminationCount = 0
     }
 
     private typealias OpenedHandler = @convention(block) (NSRunningApplication?, NSError?) -> Void
@@ -85,14 +77,7 @@
       pasteboard.clearContents()
     }
 
-    /// Sets how alerts and panels answer. Alerts default to their first button, panels to Cancel.
-    /// A sheet's window answers first when a test set its own with `answer(alert:panel:for:)`.
-    /// - Parameters:
-    ///   - alert: What an alert returns.
-    ///   - panel: What an open or save panel returns.
-    ///   - panelURL: The file an open or save panel holds, as if the person chose it.
-    ///   - opensFail: Whether opening a URL or app reports a failure instead of succeeding.
-    ///   - ticksSuppression: Whether an alert's "do not ask again" box is ticked before it answers.
+    /// Sets how alerts, panels, and workspace opens answer until the next `reset()`.
     public static func answer(
       alert: NSApplication.ModalResponse = .alertFirstButtonReturn,
       panel: NSApplication.ModalResponse = .cancel,
@@ -131,26 +116,18 @@
       state.withLockUnchecked { change(&$0.record) }
     }
 
-    /// Ends the test process as a failed run, when tests can't safely go on. It exits rather than
-    /// crashes, so a test can watch it happen.
-    /// - Parameter message: Why, for the run's log.
+    /// Ends the test process as a failed run, when tests can't safely go on.
     static func failRun(_ message: String) -> Never {
       FileHandle.standardError.write(Data("\(message)\n".utf8))
       exit(70)
     }
 
     /// Fails the run unless the shield was asked for: a stopped run loop would end the run.
-    /// - Parameter isRequested: Whether the test bundle's load asked for it.
     static func requireShield(isRequested: Bool) {
       guard isRequested else { failRun("The runner loop shield didn't start.") }
     }
 
     /// The method to replace. A selector this SDK lacks must fail the test run, not leak through.
-    /// - Parameters:
-    ///   - owner: The class.
-    ///   - name: The selector's name.
-    ///   - isClassMethod: Whether it is a class method.
-    /// - Returns: The method.
     static func method(_ owner: AnyClass, _ name: String, isClassMethod: Bool = false) -> Method {
       let selector = NSSelectorFromString(name)
       let found =
@@ -200,9 +177,7 @@
       replace(
         NSWorkspace.self, "openURLs:withApplicationAtURL:configuration:completionHandler:",
         with: openWith)
-      let reveal: @convention(c) (NSWorkspace, Selector, NSArray) -> Void = { _, _, urls in
-        Self.note { $0.revealedURLs.append(contentsOf: urls.compactMap { $0 as? URL }) }
-      }
+      let reveal: @convention(c) (NSWorkspace, Selector, NSArray) -> Void = { _, _, _ in }
       replace(NSWorkspace.self, "activateFileViewerSelectingURLs:", with: reveal)
     }
 
@@ -248,18 +223,12 @@
       // A destructive button ignores clicks in an inactive app, and a test never activates.
       let isActive: @convention(c) (NSApplication, Selector) -> Bool = { _, _ in true }
       replace(NSApplication.self, "isActive", with: isActive)
-      let terminate: @convention(c) (NSApplication, Selector, AnyObject?) -> Void = { _, _, _ in
-        Self.note { $0.terminationCount += 1 }
-      }
-      replace(NSApplication.self, "terminate:", with: terminate)
-      let activate: @convention(c) (NSApplication, Selector) -> Void = { _, _ in
-        Self.note { $0.activationCount += 1 }
-      }
-      replace(NSApplication.self, "activate", with: activate)
-      let activateIgnoring: @convention(c) (NSApplication, Selector, Bool) -> Void = { _, _, _ in
-        Self.note { $0.activationCount += 1 }
-      }
-      replace(NSApplication.self, "activateIgnoringOtherApps:", with: activateIgnoring)
+      let noOpObject: @convention(c) (NSApplication, Selector, AnyObject?) -> Void = { _, _, _ in }
+      replace(NSApplication.self, "terminate:", with: noOpObject)
+      let noOp: @convention(c) (NSApplication, Selector) -> Void = { _, _ in }
+      replace(NSApplication.self, "activate", with: noOp)
+      let noOpBool: @convention(c) (NSApplication, Selector, Bool) -> Void = { _, _, _ in }
+      replace(NSApplication.self, "activateIgnoringOtherApps:", with: noOpBool)
     }
 
     static let menuIntercepted = Notification.Name("OmnigentViewTesting.menuIntercepted")
@@ -280,17 +249,13 @@
               name: Self.menuIntercepted, object: window, userInfo: ["menu": unsafe opened])
           }
         }
-        Self.note { $0.poppedUpMenuCount += 1 }
         guard let title = Self.state.withLock({ $0.menuChoice }) else { return false }
         return Self.choose(title, in: menu)
       }
       replace(NSMenu.self, "popUpMenuPositioningItem:atLocation:inView:", with: popUp)
     }
 
-    /// Whether a process exit came from the test runner's run loop returning, not from the runner
-    /// deciding the result: AppKit can stop that loop, and it would then exit 0 mid-run.
-    /// - Parameter callStack: The symbols of the exiting call stack.
-    /// - Returns: Whether the exit ends the test run early.
+    /// Whether a process exit came from the test runner's run loop returning mid-run.
     static func endsRunEarly(callStack: [String]) -> Bool {
       let fromRunLoop = callStack.contains { $0.contains("swift_task_asyncMainDrainQueue") }
       let fromRunner = callStack.contains { $0.contains("SwiftPMGeneratedTestRunner") }
@@ -303,7 +268,6 @@
     }
 
     /// Fails the run when an exit ended it early, and otherwise lets the exit go on.
-    /// - Parameter callStack: The symbols of the exiting call stack.
     static func endRunIfEarly(callStack: [String]) {
       guard endsRunEarly(callStack: callStack) else { return }
       // coverage:off _exit skips coverage's write at exit; the test falsePassFailsTheRun runs this
@@ -339,6 +303,119 @@
         original(window, selector, 0)
       }
       unsafe method_setImplementation(setAlpha, unsafeBitCast(keepTransparent, to: IMP.self))
+    }
+  }
+
+  extension SystemSideEffects {
+    private typealias PanelSheet =
+      @convention(c) (NSSavePanel, Selector, NSWindow?, ResponseHandler?) -> Void
+    private typealias PanelURL = @convention(c) (NSSavePanel, Selector) -> NSURL?
+
+    /// Makes an alert sheet open for real on its window until the next `reset()`.
+    public static func showAlertSheets() {
+      state.withLock { $0.showsAlertSheets = true }
+    }
+
+    /// Makes a popped-up menu choose its item titled `title` until the next `reset()`.
+    public static func chooseFromMenus(_ title: String) {
+      state.withLock { $0.menuChoice = title }
+    }
+
+    static func choose(_ title: String, in menu: NSMenu) -> Bool {
+      nonisolated(unsafe) let opened = menu
+      return MainActor.assumeIsolated {
+        var pending = [unsafe opened]
+        while let next = pending.popLast() {
+          if let index = next.items.firstIndex(where: { $0.title == title }) {
+            next.performActionForItem(at: index)
+            return true
+          }
+          pending.append(contentsOf: next.items.compactMap(\.submenu))
+        }
+        return false
+      }
+    }
+
+    static func installPanels() {
+      let run: @convention(c) (NSSavePanel, Selector) -> Int = { _, _ in
+        Self.note { $0.panelCount += 1 }
+        return Self.state.withLock { $0.panelResponse.rawValue }
+      }
+      replace(NSSavePanel.self, "runModal", with: run)
+      replace(NSOpenPanel.self, "runModal", with: run)
+      let sheet: PanelSheet = { _, _, window, done in
+        Self.note { $0.panelCount += 1 }
+        done?(Self.panelResponse(for: window).rawValue)
+      }
+      replace(NSSavePanel.self, "beginSheetModalForWindow:completionHandler:", with: sheet)
+      let begin: @convention(c) (NSSavePanel, Selector, ResponseHandler?) -> Void = { _, _, done in
+        Self.note { $0.panelCount += 1 }
+        done?(Self.state.withLock { $0.panelResponse.rawValue })
+      }
+      replace(NSSavePanel.self, "beginWithCompletionHandler:", with: begin)
+      installPanelChoice()
+      let chosenURLs: @convention(c) (NSOpenPanel, Selector) -> NSArray = { _, _ in
+        let urls = Self.state.withLock { $0.panelURL }.map { [$0 as NSURL] } ?? []
+        return urls as NSArray
+      }
+      replace(NSOpenPanel.self, "URLs", with: chosenURLs)
+    }
+
+    private static func installPanelChoice() {
+      let saveMethod = unsafe method(NSSavePanel.self, "URL")
+      let chosen: PanelURL = { panel, selector in
+        if let url = Self.state.withLock({ $0.panelURL }) { return url as NSURL }
+        guard let original = unsafe Self.originalPanelURL else { return nil }
+        return unsafe unsafeBitCast(original, to: PanelURL.self)(panel, selector)
+      }
+      unsafe originalPanelURL = method_setImplementation(
+        saveMethod, unsafeBitCast(chosen, to: IMP.self))
+    }
+
+    final class WindowAnswer: Sendable {
+      let alert: NSApplication.ModalResponse
+      let panel: NSApplication.ModalResponse
+
+      init(alert: NSApplication.ModalResponse, panel: NSApplication.ModalResponse) {
+        self.alert = alert
+        self.panel = panel
+      }
+    }
+
+    private nonisolated(unsafe) static let answerKey = UnsafeMutableRawPointer.allocate(
+      byteCount: 1, alignment: 1)
+
+    /// Sets per-window alert and panel sheet responses that outlast `reset()`.
+    @MainActor
+    public static func answer(
+      alert: NSApplication.ModalResponse = .alertFirstButtonReturn,
+      panel: NSApplication.ModalResponse = .cancel,
+      for window: NSWindow
+    ) {
+      let answer = WindowAnswer(alert: alert, panel: panel)
+      unsafe objc_setAssociatedObject(
+        window, answerKey, answer, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    }
+
+    static func windowAnswer(for window: NSWindow?) -> WindowAnswer? {
+      MainActor.assumeIsolated {
+        var current = window
+        while let candidate = current {
+          if let answer = unsafe objc_getAssociatedObject(candidate, answerKey) as? WindowAnswer {
+            return answer
+          }
+          current = candidate.sheetParent
+        }
+        return nil
+      }
+    }
+
+    static func alertResponse(for window: NSWindow?) -> NSApplication.ModalResponse {
+      windowAnswer(for: window)?.alert ?? state.withLock { $0.alertResponse }
+    }
+
+    static func panelResponse(for window: NSWindow?) -> NSApplication.ModalResponse {
+      windowAnswer(for: window)?.panel ?? state.withLock { $0.panelResponse }
     }
   }
 #endif

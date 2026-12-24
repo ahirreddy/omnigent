@@ -30,16 +30,14 @@
 
     @Test func pairedClientForwardsOnlyConfiguredServerAndRotationDisconnects() async throws {
       let body = Data((0..<32_768).map { UInt8(truncatingIfNeeded: $0) })
-      let parameters = NWParameters.tcp
-      parameters.requiredInterfaceType = .loopback
-      let listener = try NWListener(using: parameters)
-      defer { listener.cancel() }
       let received = Mutex(0)
-      let queue = DispatchQueue(label: "test.phone-relay.echo")
-      let port = try await ListenerStart.start(listener, queue: queue) { connection in
-        connection.start(queue: queue)
-        Self.echo(connection) { count in received.withLock { $0 += count } }
+      let (listener, port) = try await ListenerStart.startLoopback(
+        queueLabel: "test.phone-relay.echo"
+      ) { box, queue in
+        box.connection.start(queue: queue)
+        Self.echo(box.connection) { count in received.withLock { $0 += count } }
       }
+      defer { listener.cancel() }
       let serverURL = try #require(URL(string: "https://server.example:\(port)"))
       let relay = MacPhoneRelay(loopback: true)
       defer { relay.stop() }

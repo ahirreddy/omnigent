@@ -54,6 +54,7 @@ pub fn host_method_permission(method: &str) -> Option<Option<&'static str>> {
 
 /// The host methods `permissions` grant, sorted: the `capabilities` of `init`.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export(name = "extension_granted_methods"))]
 pub fn granted_host_methods(permissions: &[String]) -> Vec<String> {
     let mut granted: Vec<String> = HOST_METHODS
         .iter()
@@ -213,6 +214,7 @@ fn envelope(identity: &ExtensionIdentity, kind: &str) -> Map<String, Value> {
 
 /// `init`, naming the host methods the page may call.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export(name = "extension_init_message"))]
 pub fn init_message(identity: &ExtensionIdentity, capabilities: &[String]) -> String {
     let unique: BTreeSet<&String> = capabilities.iter().collect();
     let mut message = envelope(identity, "init");
@@ -246,6 +248,7 @@ pub fn response_message(
 
 /// A failed answer to `request_id`; the message is cut to 512 characters.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export(name = "extension_error_message"))]
 pub fn error_response_message(
     identity: &ExtensionIdentity,
     request_id: &str,
@@ -273,6 +276,7 @@ pub fn event_message(identity: &ExtensionIdentity, event: &str, value: &Value) -
 
 /// `dispose`: the page is going away.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export(name = "extension_dispose_message"))]
 pub fn dispose_message(identity: &ExtensionIdentity) -> String {
     Value::Object(envelope(identity, "dispose")).to_string()
 }

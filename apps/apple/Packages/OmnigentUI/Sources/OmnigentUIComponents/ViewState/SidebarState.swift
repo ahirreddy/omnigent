@@ -80,11 +80,6 @@ nonisolated public struct SessionDisplayOptions: Hashable, Sendable, Codable {
   public var details: Set<SessionRowDetail>
 
   /// Creates options.
-  /// - Parameters:
-  ///   - show: Show scope.
-  ///   - groupBy: Grouping.
-  ///   - sortBy: Sort.
-  ///   - details: Row details.
   public init(
     show: SessionShowScope = .all, groupBy: SessionGrouping = .default,
     sortBy: SessionSort = .updated, details: Set<SessionRowDetail> = [.updated]
@@ -143,15 +138,6 @@ nonisolated public struct SessionRowInfo: Hashable, Sendable {
   public var pullRequestsSynced = false
 
   /// Creates row info.
-  /// - Parameters:
-  ///   - harness: Harness id.
-  ///   - environment: Environment.
-  ///   - repo: Repository.
-  ///   - branch: Branch.
-  ///   - createdAt: Created, Unix seconds.
-  ///   - isShared: Shared with me.
-  ///   - hasDraft: Has a draft.
-  ///   - isDisconnected: Disconnected.
   public init(
     harness: String? = nil, environment: String? = nil, repo: String? = nil, branch: String? = nil,
     createdAt: Int64? = nil, isShared: Bool = false, hasDraft: Bool = false,
@@ -243,18 +229,6 @@ nonisolated public struct SidebarViewState: Hashable, Sendable {
   public var projectBoards = false
 
   /// Creates sidebar state.
-  /// - Parameters:
-  ///   - list: Sessions.
-  ///   - rowInfo: Per-session facts.
-  ///   - projects: Projects.
-  ///   - inboxCount: Inbox count.
-  ///   - showsCanvas: Canvas is available.
-  ///   - display: Display options.
-  ///   - quickFilter: Quick filter.
-  ///   - servers: Servers.
-  ///   - currentServerID: Current server.
-  ///   - undo: Undo banner.
-  ///   - pinLimit: Pin cap.
   public init(
     list: SessionListViewState, rowInfo: [String: SessionRowInfo] = [:],
     projects: [SessionProject] = [], inboxCount: Int = 0, showsCanvas: Bool = true,
@@ -285,8 +259,6 @@ nonisolated public struct SidebarViewState: Hashable, Sendable {
   public var pinnedCount: Int { list.sessions.count { $0.isPinned && !$0.isNestedMember } }
 
   /// The sort `group` shows: the one chosen for it, or its default.
-  /// - Parameter group: Pinned, or a project.
-  /// - Returns: The sort in effect.
   public func sort(of group: SessionGroup) -> SessionGroupSort {
     groupSorts.sort(of: group, listSort: display.sortBy)
   }
@@ -369,16 +341,6 @@ public struct SidebarActions {
   public var retryPages: (@MainActor () -> Void)?
 
   /// Creates actions.
-  /// - Parameters:
-  ///   - sessions: Session actions.
-  ///   - setDisplay: Display options.
-  ///   - setQuickFilter: Quick filter.
-  ///   - switchServer: Switch server.
-  ///   - addServer: Add a server.
-  ///   - openServerSettings: Server settings.
-  ///   - undo: Undo.
-  ///   - dismissUndo: Dismiss undo.
-  ///   - viewArchived: View archived.
   public init(
     sessions: SessionListActions, setDisplay: (@MainActor (SessionDisplayOptions) -> Void)? = nil,
     setQuickFilter: (@MainActor (SessionFilter?) -> Void)? = nil,
@@ -415,12 +377,6 @@ nonisolated public struct ServerChoice: Hashable, Sendable, Identifiable {
   public var isOrganization: Bool
 
   /// Creates a server choice.
-  /// - Parameters:
-  ///   - id: Id.
-  ///   - name: Name.
-  ///   - url: URL.
-  ///   - isConnected: Connected.
-  ///   - isOrganization: Provided by the organization.
   public init(
     id: String, name: String, url: String, isConnected: Bool = true, isOrganization: Bool = false
   ) {
@@ -454,10 +410,6 @@ nonisolated public struct UndoBanner: Hashable, Sendable, Identifiable {
   public var note: String?
 
   /// Creates a banner.
-  /// - Parameters:
-  ///   - id: Id.
-  ///   - kind: What happened.
-  ///   - note: A caveat.
   public init(id: String, kind: Kind, note: String? = nil) {
     self.id = id
     self.kind = kind
@@ -529,11 +481,6 @@ nonisolated public struct SidebarRowContent: Hashable, Sendable {
   public var requests: Int?
 
   /// Creates a row's content.
-  /// - Parameters:
-  ///   - session: The session.
-  ///   - info: Facts the summary lacks.
-  ///   - isUnread: Unread.
-  ///   - requests: Pending decisions.
   public init(
     session: SessionSummary, info: SessionRowInfo = SessionRowInfo(), isUnread: Bool = false,
     requests: Int? = nil
@@ -556,10 +503,6 @@ nonisolated public struct SidebarCounts: Hashable, Sendable {
   public var filters: [SessionFilter: Int]
 
   /// Creates counts.
-  /// - Parameters:
-  ///   - inbox: The Inbox badge.
-  ///   - inboxIsAtLeast: The Inbox holds at least that many.
-  ///   - filters: The quick filters' counts.
   public init(inbox: Int = 0, inboxIsAtLeast: Bool = false, filters: [SessionFilter: Int] = [:]) {
     self.inbox = inbox
     self.inboxIsAtLeast = inboxIsAtLeast
@@ -591,12 +534,6 @@ public struct SidebarLive {
   private var readFilterCount: (@MainActor (SessionFilter) -> Int?)?
 
   /// Creates the readers.
-  /// - Parameters:
-  ///   - rowSource: The store shared by equivalent row readers across sidebar updates.
-  ///   - row: One session's row.
-  ///   - counts: The top rows' counts.
-  ///   - inboxBadge: A reader that observes just the Inbox.
-  ///   - filterCount: A reader that observes just the given filter.
   public init(
     rowSource: AnyObject? = nil,
     row: @escaping @MainActor (_ sessionID: String, _ showsDraft: Bool) -> SidebarRowContent?,
@@ -624,8 +561,6 @@ public struct SidebarLive {
 
 extension SidebarViewState {
   /// A session's row as this state has it: what is drawn without ``SidebarLive``.
-  /// - Parameter session: The session.
-  /// - Returns: Its row.
   public func rowContent(_ session: SessionSummary) -> SidebarRowContent {
     SidebarRowContent(
       session: session, info: rowInfo[session.id] ?? SessionRowInfo(),
@@ -644,7 +579,6 @@ nonisolated public struct SidebarArrangement: Equatable, Sendable {
   private var rows: [[String]]
 
   /// The arrangement `state` draws.
-  /// - Parameter state: The sidebar's state.
   public init(_ state: SidebarViewState) {
     let index = SidebarFamilies.Index(state.list.sessions)
     let sections = SidebarSections.sections(state, index: index)
@@ -673,12 +607,6 @@ nonisolated public struct SidebarPaging: Hashable, Sendable {
   public var loadingProjects: Set<String>
 
   /// Creates paging state.
-  /// - Parameters:
-  ///   - hasMore: More sessions exist.
-  ///   - isLoading: A page is loading.
-  ///   - loadedProjects: Folders whose first page was read.
-  ///   - projectsWithMore: Folders with members left.
-  ///   - loadingProjects: Folders reading a page.
   public init(
     hasMore: Bool = false, isLoading: Bool = false, loadedProjects: Set<String> = [],
     projectsWithMore: Set<String> = [], loadingProjects: Set<String> = []
@@ -699,11 +627,6 @@ nonisolated enum ProjectFolderPaging {
 
   /// The folder's rows: `shown` of its loaded sessions, rounded up to keep the open session
   /// visible (the web never leaves it hidden).
-  /// - Parameters:
-  ///   - count: Loaded members.
-  ///   - shown: Rows Show more has revealed.
-  ///   - selectedIndex: The open session's index among the members, if it is one.
-  /// - Returns: How many rows to list.
   static func visibleCount(count: Int, shown: Int, selectedIndex: Int?) -> Int {
     var limit = max(shown, pageSize)
     if let selectedIndex, selectedIndex >= limit {

@@ -113,17 +113,6 @@ nonisolated public struct UsageSessionRow: Hashable, Sendable, Identifiable {
   public init(_ usage: SessionUsage) {
     self.usage = usage
   }
-
-  /// Creates a row from individual values.
-  public init(
-    id: String, title: String, model: String, harness: String, updatedAt: Date, costUSD: Double,
-    costText: String? = nil
-  ) {
-    let models = model.isEmpty ? [] : [OmnigentCoreFFI.ModelCost(model: model, costUsd: costUSD)]
-    self.usage = SessionUsage(
-      id: id, title: title, createdAt: 0, updatedAt: Int64(updatedAt.timeIntervalSince1970),
-      costUsd: costUSD, models: models, harness: harness)
-  }
 }
 
 /// The Usage page.
@@ -257,11 +246,6 @@ nonisolated public struct McpServersPanelState: Hashable, Sendable {
     public var error: String?
 
     /// Creates a row.
-    /// - Parameters:
-    ///   - id: Unique id.
-    ///   - name: Name.
-    ///   - detail: Plugin and URL host, or description.
-    ///   - symbol: Leading symbol.
     public init(id: String, name: String, detail: String? = nil, symbol: Symbol = .idle) {
       self.id = id
       self.name = name
@@ -282,12 +266,6 @@ nonisolated public struct McpServersPanelState: Hashable, Sendable {
   public var isLoading: Bool
 
   /// Creates the panel.
-  /// - Parameters:
-  ///   - rows: Servers.
-  ///   - status: Status line.
-  ///   - failure: Unmatched reconnect failure.
-  ///   - isLoading: Not read yet.
-  ///   - scopeID: The session binding to read.
   public init(
     rows: [Row] = [], status: String? = nil, failure: String? = nil, isLoading: Bool = false,
     scopeID: UUID? = nil
@@ -315,10 +293,6 @@ public struct McpServersPanelActions {
   public var openSettings: (@MainActor () -> Void)?
 
   /// Creates actions.
-  /// - Parameters:
-  ///   - watch: Reads the panel while it shows.
-  ///   - perform: A row's button.
-  ///   - openSettings: Go to Settings.
   public init(
     watch: (@MainActor () async -> Void)? = nil,
     perform: (@MainActor (McpServersPanelState.Action) -> Void)? = nil,

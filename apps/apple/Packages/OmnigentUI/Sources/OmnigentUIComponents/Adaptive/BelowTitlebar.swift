@@ -560,29 +560,4 @@
       itemWidth = constraint
     }
   }
-
-  struct TitlebarStripAnchor: NativeControlConfiguration {
-    let space: TitlebarStripSpace
-    let isSidebarHidden: Bool
-    /// The strip's width, so a change to it updates the item.
-    let width: CGFloat
-
-    typealias Coordinator = Void
-    typealias Control = TitlebarStripAnchorView
-    func makeControl(context: Context) -> TitlebarStripAnchorView {
-      let view = TitlebarStripAnchorView()
-      refresh(view, context: context)
-      return view
-    }
-
-    func refresh(_ view: TitlebarStripAnchorView, context: Context) {
-      view.space = space
-      view.isSidebarHidden = isSidebarHidden
-      view.sizeItem()
-    }
-
-    static func releaseControl(_ view: TitlebarStripAnchorView, coordinator: ()) {
-      view.cancelOffer()
-    }
-  }
 #endif

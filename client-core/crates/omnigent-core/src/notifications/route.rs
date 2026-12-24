@@ -167,6 +167,7 @@ impl NotificationScope {
 
 /// What a notification is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum NotificationKind {
     /// `approval`: a session is waiting for a decision.
     Approval,

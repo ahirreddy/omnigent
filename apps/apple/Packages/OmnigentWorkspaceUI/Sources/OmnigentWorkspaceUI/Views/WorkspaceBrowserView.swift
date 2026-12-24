@@ -13,10 +13,7 @@ public struct WorkspaceBrowserView: WorkspaceScreen {
   let model: WorkspaceBrowserModel
   let actions: WorkspaceActions
 
-  /// A browser.
-  /// - Parameters:
-  ///   - model: The browser state.
-  ///   - actions: Host hooks.
+  /// Creates a workspace browser screen.
   public init(model: WorkspaceBrowserModel, actions: WorkspaceActions = .none) {
     self.model = model
     self.actions = actions
@@ -169,10 +166,7 @@ public struct WorkspacePanel: WorkspaceScreen {
   fileprivate let model: WorkspaceBrowserModel
   fileprivate let actions: WorkspaceActions
 
-  /// A panel.
-  /// - Parameters:
-  ///   - model: The browser state.
-  ///   - actions: Host hooks.
+  /// Creates a workspace panel screen.
   public init(model: WorkspaceBrowserModel, actions: WorkspaceActions = .none) {
     self.model = model
     self.actions = actions
@@ -397,8 +391,8 @@ final class RevisionForm: WorkspaceSurface {
   private let baseMenu = WorkspaceMenuButton()
   private let headMenu = WorkspaceMenuButton()
   private let issue = WorkspaceLabel(style: .caption, secondary: true)
-  private let cancel = WorkspaceButton("Cancel")
-  private let compare = WorkspaceButton("Compare", id: "workspace.revision.compare")
+  private let cancel = WorkspaceButton("Cancel", role: .cancel)
+  private let compare = WorkspaceButton("Compare", role: .primary, id: "workspace.revision.compare")
   private var branches: [WorkspaceRevision] = []
   private var commits: [WorkspaceRevision] = []
   private var fetch: Task<Void, Never>?
@@ -412,10 +406,6 @@ final class RevisionForm: WorkspaceSurface {
     base.changed = { [weak self] _ in self?.validate() }
     cancel.invoke = { [weak self] in self?.close() }
     compare.invoke = { [weak self] in self?.choose() }
-    #if os(macOS)
-      cancel.keyEquivalent = "\u{1b}"
-      compare.keyEquivalent = "\r"
-    #endif
     for field in [base, head] {
       field.escaped = close
       field.submitted = { [weak self] in self?.choose() }
@@ -607,31 +597,18 @@ class WorkspaceDocumentHeader: WorkspaceSurface {
   private let title = WorkspaceLabel(style: .heading, lines: 1)
   private let controls = WorkspaceControlRow(frame: .zero)
   private var subtitle: NativeView?
-  #if os(macOS)
-    private let path = WorkspaceLabel(style: .caption, secondary: true, lines: 1)
-  #else
-    private let path = UITextView()
-  #endif
+  private let path = NativeSelectableText(
+    font: .preferredFont(forTextStyle: .caption1), secondary: true)
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     #if os(macOS)
       title.font = .preferredFont(forTextStyle: .headline)
-      path.font = .preferredFont(forTextStyle: .caption1)
-      path.lineBreakMode = .byTruncatingHead
-      path.isSelectable = true
+      path.textField.maximumNumberOfLines = 1
+      path.textField.lineBreakMode = .byTruncatingHead
     #else
-      path.font = .preferredFont(forTextStyle: .caption1)
-      path.adjustsFontForContentSizeCategory = true
-      path.textColor = .secondaryLabel
-      path.backgroundColor = .clear
-      path.textContainer.maximumNumberOfLines = 1
-      path.textContainer.lineBreakMode = .byTruncatingHead
-      path.textContainerInset = .zero
-      path.textContainer.lineFragmentPadding = 0
-      path.isEditable = false
-      path.isSelectable = true
-      path.isScrollEnabled = false
+      path.textView.textContainer.maximumNumberOfLines = 1
+      path.textView.textContainer.lineBreakMode = .byTruncatingHead
     #endif
     controls.trailing = true
     for child in [symbol, title, path, controls] as [NativeView] { addSubview(child) }
@@ -648,13 +625,8 @@ class WorkspaceDocumentHeader: WorkspaceSurface {
     self.symbol.show(symbol: symbol)
     title.value = name
     title.align(rtl ? .right : .left)
-    #if os(macOS)
-      self.path.value = path
-      self.path.align(rtl ? .right : .left)
-    #else
-      if self.path.text != path { self.path.text = path }
-      self.path.textAlignment = rtl ? .right : .left
-    #endif
+    self.path.text = path
+    self.path.alignment = rtl ? .right : .left
     if self.subtitle !== subtitle {
       self.subtitle?.removeFromSuperview()
       self.subtitle = subtitle
@@ -670,11 +642,7 @@ class WorkspaceDocumentHeader: WorkspaceSurface {
   func arrange(width: CGFloat, place: Bool) -> CGFloat {
     let available = max(0, width - 24)
     let titleSize = title.intrinsicContentSize
-    #if os(macOS)
-      let pathSize = path.intrinsicContentSize
-    #else
-      let pathSize = path.sizeThatFits(CGSize(width: 10_000, height: 1_000))
-    #endif
+    let pathSize = path.preferredSize(in: .init(width: 10_000, height: 1_000))
     let detail = subtitle?.intrinsicContentSize ?? pathSize
     let titleHeight = ceil(titleSize.height)
     let height = titleHeight + 1 + ceil(detail.height)
@@ -781,12 +749,7 @@ final class FileHeader: WorkspaceDocumentHeader {
     comments.rename(count > 0 ? String(count) : "Comments")
     comments.toggle(visible)
     comments.identify("workspace.review.comments", label: "Comments, \(count) open")
-    let help = visible ? "Hide comments" : "Show comments"
-    #if os(macOS)
-      comments.toolTip = help
-    #else
-      comments.accessibilityHint = help
-    #endif
+    comments.setHelp(visible ? "Hide comments" : "Show comments")
   }
 
   override func attached(_ visible: Bool) {
@@ -806,7 +769,7 @@ final class FileHeader: WorkspaceDocumentHeader {
   }
 
   private func commands() -> [WorkspaceCommand] {
-    var items = pathMenu?.commandGroups.flatMap { $0 } ?? []
+    var items = pathMenu?.menuItems ?? []
     let title = "Open in GitHub"
     let symbol = "arrow.up.right.square"
     switch link {

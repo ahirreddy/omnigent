@@ -207,6 +207,10 @@ pub(crate) fn asset_path<'a>(url: &'a str, id: &str) -> Option<&'a str> {
 /// The sidebar entries of every extension, by `order` then id across extensions, each with the
 /// page it opens; an entry naming no page of its extension is left out.
 #[must_use]
+#[cfg_attr(
+    feature = "uniffi",
+    uniffi::export(name = "extension_navigation_entries")
+)]
 pub fn navigation_entries(extensions: &[Extension]) -> Vec<ExtensionNavigationEntry> {
     let mut entries: Vec<ExtensionNavigationEntry> = extensions
         .iter()

@@ -190,14 +190,7 @@ extension NotebookCell {
     case .raw: return code(source)
     case .code:
       let input = NativeStack(.vertical, insets: ContentInsets(10), views: [code(source)])
-      #if os(macOS)
-        input.wantsLayer = true
-        input.layer?.cornerRadius = 6
-        input.layer?.backgroundColor = NSColor.quaternaryLabelColor.withAlphaComponent(0.08).cgColor
-      #else
-        input.layer.cornerRadius = 6
-        input.backgroundColor = .quaternarySystemFill
-      #endif
+      input.setSurface(background: .quaternaryFill, cornerRadius: 6)
       let body = NativeStack(.vertical, spacing: 6, views: [input])
       for output in outputs {
         body.append(
@@ -210,32 +203,9 @@ extension NotebookCell {
   }
 
   @MainActor private func code(_ text: String, secondary: Bool = false) -> NativeView {
-    #if os(macOS)
-      let field = WorkspaceLabel(text, style: .code, secondary: secondary)
-      field.isSelectable = true
-    #else
-      let field = NotebookText()
-      field.font = WorkspaceTextStyle.code.font
-      field.textContainerInset = .zero
-      field.textContainer.lineFragmentPadding = 0
-      field.isEditable = false
-      field.isSelectable = true
-      field.isScrollEnabled = false
-      field.backgroundColor = .clear
-      field.textColor = secondary ? .secondaryLabel : .label
-      field.text = text
-    #endif
-    return field
+    NativeSelectableText(text, font: WorkspaceTextStyle.code.font, secondary: secondary)
   }
 }
-
-#if os(iOS)
-  private final class NotebookText: UITextView, NativeMeasuring {
-    func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-      sizeThatFits(CGSize(width: limit.width ?? 320, height: .greatestFiniteMagnitude))
-    }
-  }
-#endif
 
 /// One notebook cell: its kind, joined source and text outputs.
 nonisolated struct NotebookCell: Identifiable, Hashable {
@@ -599,10 +569,8 @@ private final class MarkdownPreviewPane: WorkspaceSurface {
     if !narrow && presented { popover.close(animated: WorkspaceTheme.animates) }
     let side = hasHeadings && !narrow && expanded
     button.toggle(presented || side)
-    #if os(macOS)
-      button.toolTip =
-        presented || side ? "Hide the table of contents" : "Show the table of contents"
-    #endif
+    button.setToolTip(
+      presented || side ? "Hide the table of contents" : "Show the table of contents")
     let contentWidth = bounds.width - (side ? 260 : 0)
     position(sections, leading: 0, top: top, width: contentWidth, height: bounds.height - top)
     if !presented {
@@ -775,25 +743,15 @@ private final class ImagePreviewPane: WorkspaceSurface {
 
 private final class Checkerboard: NativeView {
   var image: NativeImage? {
-    didSet {
-      #if os(macOS)
-        needsDisplay = true
-      #else
-        setNeedsDisplay()
-      #endif
-    }
+    didSet { setNeedsRedraw() }
   }
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    #if os(macOS)
-      setAccessibilityElement(true)
-      setAccessibilityRole(.image)
-    #else
+    configureAccessibility(role: .image, isElement: true)
+    #if os(iOS)
       isOpaque = false
       contentMode = .redraw
-      isAccessibilityElement = true
-      accessibilityTraits = .image
     #endif
   }
 
@@ -803,10 +761,8 @@ private final class Checkerboard: NativeView {
   override func draw(_ rect: CGRect) {
     #if os(macOS)
       guard let context = NSGraphicsContext.current?.cgContext else { return }
-      let separator = NSColor.separatorColor
     #else
       guard let context = UIGraphicsGetCurrentContext() else { return }
-      let separator = UIColor.separator
     #endif
     context.setFillColor(NativeColor.gray.withAlphaComponent(0.18).cgColor)
     let tile: CGFloat = 8
@@ -818,7 +774,7 @@ private final class Checkerboard: NativeView {
     }
     context.interpolationQuality = .none
     image?.draw(in: bounds)
-    context.setStrokeColor(separator.cgColor)
+    context.setStrokeColor(NativeColor.separator.cgColor)
     context.stroke(bounds.insetBy(dx: 0.5, dy: 0.5))
   }
 }

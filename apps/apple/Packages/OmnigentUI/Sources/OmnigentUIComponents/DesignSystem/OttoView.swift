@@ -24,15 +24,7 @@ public struct OttoView {
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
     let host = LoopingLayerHost()
     update(host, in: context)
-    #if os(macOS)
-      host.setAccessibilityElement(true)
-      host.setAccessibilityLabel("Otto")
-      host.setAccessibilityRole(.image)
-    #else
-      host.isAccessibilityElement = true
-      host.accessibilityLabel = "Otto"
-      host.accessibilityTraits = .image
-    #endif
+    host.configureAccessibility(label: "Otto", role: .image, isElement: true)
     return host
   }
 
@@ -47,7 +39,6 @@ public struct OttoView {
   }
 }
 
-/// Parsed Otto paths, built once.
 @MainActor
 final class OttoPaths {
   static let shared = OttoPaths()
@@ -61,7 +52,6 @@ final class OttoPaths {
   func path(_ index: Int) -> CGPath { paths[index] }
 }
 
-/// A parser for the absolute `M`, `L`, `C` and `Z` path commands the mascot art uses.
 nonisolated enum SVGPath {
   static func parse(_ data: String) -> CGPath {
     let path = CGMutablePath()

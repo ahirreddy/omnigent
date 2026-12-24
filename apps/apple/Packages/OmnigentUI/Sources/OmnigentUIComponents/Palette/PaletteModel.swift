@@ -10,9 +10,6 @@ nonisolated public struct PaletteBreadcrumb: Hashable, Sendable {
   public var parent: String
 
   /// Creates a breadcrumb.
-  /// - Parameters:
-  ///   - project: The project's name.
-  ///   - parent: The parent's title.
   public init(project: String? = nil, parent: String) {
     self.project = project
     self.parent = parent
@@ -20,11 +17,6 @@ nonisolated public struct PaletteBreadcrumb: Hashable, Sendable {
 
   /// A nested member's breadcrumb, `nil` for any other session. The parent is its family's
   /// representative: by its title, a loaded row's, or "Session group".
-  /// - Parameters:
-  ///   - session: The session.
-  ///   - project: Its project's name.
-  ///   - loadedTitle: A loaded session's title, by id.
-  /// - Returns: The breadcrumb.
   public static func nested(
     _ session: SessionSummary, project: String?, loadedTitle: (String) -> String?
   ) -> Self? {
@@ -283,16 +275,7 @@ nonisolated enum PaletteResults {
   /// Server matches asked for at a time, of each kind; Show more asks for this many more.
   static let searchPageSize = 10
 
-  /// The groups for a scope and query.
-  /// - Parameters:
-  ///   - scope: What is searched.
-  ///   - query: The typed text.
-  ///   - commands: The actions.
-  ///   - state: Loaded sessions and servers.
-  ///   - found: Server matches for the query.
-  ///   - recent: Archive-inclusive recent sessions, when loaded.
-  ///   - index: Folded fields reused while the palette is open.
-  /// - Returns: Non-empty groups, in display order.
+  /// Non-empty result groups in display order for a scope and query.
   static func sections(
     scope: PaletteScope, query: String, commands: [PaletteEntry], state: PaletteViewState,
     found: PaletteSearchResults, recent: PaletteSearchResults? = nil, index: QuickPickIndex? = nil
@@ -398,12 +381,6 @@ nonisolated enum PaletteSearch {
   }
 
   /// Matching entries, best first.
-  /// - Parameters:
-  ///   - entries: The candidates.
-  ///   - query: The typed text.
-  ///   - titlesOnly: Match names only, not details or keywords.
-  ///   - fuzzy: Whether to match noncontiguous characters.
-  /// - Returns: The matches.
   static func results(
     _ entries: [PaletteEntry], query: String, titlesOnly: Bool = false, fuzzy: Bool = true
   ) -> [PaletteEntry] {
@@ -484,16 +461,11 @@ struct PaletteSearchStatus {
   }
 
   let content: Content
-  var action: (() -> Void)?
+  var action: (@MainActor () -> Void)?
 }
 
 extension PaletteSearch {
-  /// `title` with the query's match in bold: the first case- and diacritic-insensitive
-  /// occurrence, as the web's palette marks it.
-  /// - Parameters:
-  ///   - title: The result's title.
-  ///   - query: The typed text.
-  /// - Returns: The title, emphasized where it matches.
+  /// `title` with the first case- and diacritic-insensitive query match emphasized.
   nonisolated static func highlighted(_ title: String, query: String) -> AttributedString {
     var text = AttributedString(title)
     let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)

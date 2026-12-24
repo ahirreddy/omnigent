@@ -706,7 +706,7 @@ fn stream_side_effects_publish_changed_files_journal_and_deduplicated_browser_ac
         CoreEvent::ChangedFiles {
             session_id,
             environment_id,
-            update: ChangedFilesUpdate::Loaded { files },
+            update: ChangedFilesUpdate::Loaded(files),
         } if session_id == SESSION && environment_id == "default" && files[0].path == "src/a.rs"
     )));
     assert!(events.iter().any(|event| matches!(

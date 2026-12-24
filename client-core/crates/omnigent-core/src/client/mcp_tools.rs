@@ -12,6 +12,7 @@ use crate::http::HttpTransport;
 
 /// How the host's connection to the MCP server went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum McpConnection {
     /// It answered with its tools.
     Connected,
@@ -26,7 +27,8 @@ pub enum McpConnection {
 }
 
 /// One tool an MCP server offers.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct McpTool {
     /// Its name.
     pub name: String,

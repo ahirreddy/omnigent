@@ -23,7 +23,7 @@ use omnigent_core::sidebar_snapshot::SidebarSnapshot;
 use crate::engine::{Engine, Msg};
 use crate::errors::CoreError;
 use crate::events::{CoreEvent, ErrorScope};
-use crate::project_driver::{FolderRead, Folders, sort_mode};
+use crate::project_driver::{FolderRead, Folders};
 use crate::runtime::post;
 use crate::sessions::SessionListChange;
 
@@ -594,7 +594,7 @@ impl Engine {
             self.read.set_projects(&saved.projects, viewer);
             self.emit(CoreEvent::ProjectsLoaded {
                 projects: saved.projects.clone(),
-                sort_mode: sort_mode(saved.sort),
+                sort_mode: saved.sort,
             });
         }
         self.emit(CoreEvent::SessionListChanged {

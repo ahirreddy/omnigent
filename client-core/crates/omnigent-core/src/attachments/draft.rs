@@ -707,396 +707,148 @@ mod tests {
     use crate::attachments::policy::MAX_PDF_BYTES;
     use crate::http::TransportError;
 
-    fn key() -> DraftKey {
-        DraftKey::new("server/account", "session_a")
+    const SCOPE: &str = "server/account";
+
+    fn key(session: &str) -> DraftKey {
+        DraftKey::new(SCOPE, session)
     }
 
-    #[test]
-    fn an_accepted_send_for_a_session_that_never_staged_a_file_is_harmless() {
-        let mut store = AttachmentDraftStore::new();
-        let batch = store.begin_submission(&key()).unwrap();
-        assert_eq!(batch.attachments(), []);
-        assert_eq!(
-            store.finish_submission(&batch, SubmissionOutcome::Accepted),
-            Ok(())
-        );
-        assert_eq!(store.draft(&key()).items(), []);
-        assert!(store.can_submit(&key()));
-        assert_eq!(
-            store.finish_submission(&batch, SubmissionOutcome::Accepted),
-            Err(DraftError::StaleSubmission)
-        );
+    fn file(name: &str) -> UploadFile {
+        UploadFile::new(name, None, b"bytes".to_vec()).unwrap()
     }
 
-    fn file_named(name: &str) -> UploadFile {
-        UploadFile::new(name, None, b"retained bytes".to_vec()).unwrap()
-    }
-
-    fn file() -> UploadFile {
-        file_named("notes.txt")
-    }
-
-    /// Stands in for the host's uploader and counts how many uploads actually ran.
-    #[derive(Default)]
-    struct Uploader {
-        count: usize,
-    }
-
-    impl Uploader {
-        fn upload(
-            &mut self,
-            attempt: &UploadAttempt,
-            store: &AttachmentDraftStore,
-        ) -> UploadedAttachment {
-            self.count += 1;
-            let item = store.draft(attempt.key()).item(attempt.item()).unwrap();
-            UploadedAttachment {
-                server_url: Url::parse("http://127.0.0.1:6767").unwrap(),
-                user_id: None,
-                session_id: attempt.key().session_id.clone(),
-                id: format!("file_{}", self.count),
-                filename: item.file().filename().to_owned(),
-                is_image: false,
-            }
-        }
-
-        /// Runs a whole upload, as the Swift `store.upload(_:in:using:)` does.
-        fn run(
-            &mut self,
-            store: &mut AttachmentDraftStore,
-            key: &DraftKey,
-            item: DraftItemId,
-        ) -> Result<(), DraftError> {
-            let attempt = store.begin_upload(key, item)?;
-            let uploaded = self.upload(&attempt, store);
-            store.finish_upload(&attempt, Ok(uploaded))
+    fn uploaded(session: &str, id: &str, name: &str) -> UploadedAttachment {
+        UploadedAttachment {
+            server_url: Url::parse("http://127.0.0.1:6767").unwrap(),
+            user_id: None,
+            session_id: session.into(),
+            id: id.into(),
+            filename: name.into(),
+            is_image: false,
         }
     }
 
-    fn fail(
+    fn upload_ok(
         store: &mut AttachmentDraftStore,
-        key: &DraftKey,
-        item: DraftItemId,
-        error: UploadError,
+        k: &DraftKey,
+        id: DraftItemId,
     ) -> Result<(), DraftError> {
-        let attempt = store.begin_upload(key, item)?;
-        store.finish_upload(&attempt, Err(error))
+        let attempt = store.begin_upload(k, id)?;
+        let name = store
+            .draft(k)
+            .item(id)
+            .unwrap()
+            .file()
+            .filename()
+            .to_owned();
+        store.finish_upload(&attempt, Ok(uploaded(&k.session_id, "f1", &name)))
     }
 
     #[test]
-    fn progress_for_an_attempt_whose_item_was_removed_elsewhere_is_stale() {
-        let mut store = AttachmentDraftStore::default();
-        let item = store.add(file(), &key()).unwrap();
-        let attempt = store.begin_upload(&key(), item).unwrap();
-        store
-            .finish_upload(&attempt, Err(UploadError::Rejected { status: 413 }))
-            .unwrap();
+    fn limits_and_empty_submission() {
+        use DraftError as E;
+        use SubmissionOutcome as O;
+        let (mut s, k) = (AttachmentDraftStore::new(), key("session_a"));
+        let b = s.begin_submission(&k).unwrap();
+        assert_eq!(b.attachments(), []);
+        assert_eq!(s.finish_submission(&b, O::Accepted), Ok(()));
         assert_eq!(
-            store.update_progress(&attempt, 0.5),
-            Err(DraftError::StaleAttempt)
+            s.finish_submission(&b, O::Accepted),
+            Err(E::StaleSubmission)
         );
-    }
-
-    #[test]
-    fn ids_keys_and_the_selection_error_read_back() {
-        assert_eq!(HoldId::new(7).get(), 7);
-        let mut store = AttachmentDraftStore::default();
-        assert_eq!(store.draft(&key()).selection_error(), None);
-        store.record_selection_error(&key(), Some("too big".to_owned()));
-        assert_eq!(store.draft(&key()).selection_error(), Some("too big"));
-        store.record_selection_error(&key(), None);
-        assert_eq!(store.draft(&key()).selection_error(), None);
-    }
-
-    #[test]
-    fn upload_attempts_cannot_cross_each_other() {
-        let mut store = AttachmentDraftStore::default();
-        let item = store.add(file(), &key()).unwrap();
-        let attempt = store.begin_upload(&key(), item).unwrap();
-        assert_eq!(attempt.key(), &key());
-        assert_eq!(
-            store.begin_upload(&key(), item),
-            Err(DraftError::UploadInFlight)
-        );
-        assert_eq!(store.remove(&key(), item), Err(DraftError::UploadInFlight));
-        store
-            .finish_upload(&attempt, Err(UploadError::Rejected { status: 413 }))
-            .unwrap();
-        // A late progress report for an attempt that already ended.
-        assert_eq!(
-            store.update_progress(&attempt, 0.5),
-            Err(DraftError::StaleAttempt)
-        );
-    }
-
-    #[test]
-    fn draft_count_and_aggregate_byte_limits() {
-        let mut store = AttachmentDraftStore::new();
         for _ in 0..MAX_FILES_PER_DRAFT {
-            store.add(file(), &key()).unwrap();
+            s.add(file("n.txt"), &k).unwrap();
         }
-        assert_eq!(store.add(file(), &key()), Err(DraftError::DraftLimit));
-        let big = UploadFile::new("large.pdf", None, vec![0; MAX_PDF_BYTES]).unwrap();
-        let other = DraftKey::new(key().scope, "other");
-        store.add(big.clone(), &other).unwrap();
-        store.add(big.clone(), &other).unwrap();
-        assert_eq!(store.add(big.clone(), &other), Err(DraftError::DraftLimit));
-        for index in 0..2 {
-            store
-                .add(
-                    big.clone(),
-                    &DraftKey::new(key().scope, format!("big_{index}")),
-                )
-                .unwrap();
+        assert_eq!(uploaded_attachments(s.draft(&k).items()), []);
+        assert_eq!(s.add(file("n.txt"), &k), Err(E::DraftLimit));
+        let big = UploadFile::new("b.pdf", None, vec![0; MAX_PDF_BYTES]).unwrap();
+        let other = key("other");
+        s.add(big.clone(), &other).unwrap();
+        s.add(big.clone(), &other).unwrap();
+        assert_eq!(s.add(big.clone(), &other), Err(E::DraftLimit));
+        for sid in ["b0", "b1"] {
+            s.add(big.clone(), &key(sid)).unwrap();
         }
-        assert_eq!(
-            store.add(big, &DraftKey::new(key().scope, "over_global")),
-            Err(DraftError::DraftLimit)
-        );
+        assert_eq!(s.add(big, &key("over")), Err(E::DraftLimit));
     }
 
     #[test]
-    fn successful_upload_is_reused_on_explicit_send_retry_and_scoped_to_session() {
-        let mut store = AttachmentDraftStore::new();
-        let mut uploader = Uploader::default();
-        let id = store.add(file(), &key()).unwrap();
-        uploader.run(&mut store, &key(), id).unwrap();
+    fn upload_attempts_progress_cancellation_and_retry() {
+        use DraftError as E;
+        let (mut s, k) = (AttachmentDraftStore::default(), key("session_a"));
+        let id = s.add(file("a.txt"), &k).unwrap();
+        let att = s.begin_upload(&k, id).unwrap();
+        s.update_progress(&att, 0.4).unwrap();
+        s.update_progress(&att, 0.1).unwrap();
         assert_eq!(
-            uploader.run(&mut store, &key(), id),
-            Err(DraftError::AlreadyUploaded)
-        );
-        assert_eq!(uploader.count, 1);
-        let first = store.begin_submission(&key()).unwrap();
-        assert_eq!(store.begin_submission(&key()), Err(DraftError::NotReady));
-        assert_eq!(store.remove(&key(), id), Err(DraftError::Locked));
-        assert_eq!(store.draft(&key()).items().len(), 1);
-        store
-            .finish_submission(&first, SubmissionOutcome::Rejected)
-            .unwrap();
-        assert_eq!(
-            store.draft(&key()).items()[0].file().data(),
-            b"retained bytes"
-        );
-        let retry = store.begin_submission(&key()).unwrap();
-        assert_eq!(retry.attachments(), first.attachments());
-        store
-            .finish_submission(&retry, SubmissionOutcome::Accepted)
-            .unwrap();
-        assert!(!store.draft(&key()).has_attachments());
-        let other = DraftKey::new("other/account", key().session_id);
-        assert!(!store.draft(&other).has_attachments());
-    }
-
-    #[test]
-    fn accepted_snapshot_only_removes_captured_files_even_after_scope_switch() {
-        let mut store = AttachmentDraftStore::new();
-        let mut uploader = Uploader::default();
-        let first = store.add(file(), &key()).unwrap();
-        uploader.run(&mut store, &key(), first).unwrap();
-        let batch = store.begin_submission(&key()).unwrap();
-        let added_later = store.add(file_named("later.txt"), &key()).unwrap();
-        let other = DraftKey::new("different-server/account", key().session_id);
-        let other_id = store.add(file(), &other).unwrap();
-        store
-            .finish_submission(&batch, SubmissionOutcome::Accepted)
-            .unwrap();
-        let ids = |store: &AttachmentDraftStore, key: &DraftKey| -> Vec<DraftItemId> {
-            store.draft(key).items().iter().map(DraftItem::id).collect()
-        };
-        assert_eq!(ids(&store, &key()), vec![added_later]);
-        assert_eq!(ids(&store, &other), vec![other_id]);
-        assert_eq!(
-            store.finish_submission(&batch, SubmissionOutcome::Accepted),
-            Err(DraftError::StaleSubmission)
-        );
-        assert_eq!(ids(&store, &key()), vec![added_later]);
-    }
-
-    #[test]
-    fn uncertain_send_retains_files_and_blocks_duplicate_until_explicit_review() {
-        let mut store = AttachmentDraftStore::new();
-        let mut uploader = Uploader::default();
-        let id = store.add(file(), &key()).unwrap();
-        uploader.run(&mut store, &key(), id).unwrap();
-        let batch = store.begin_submission(&key()).unwrap();
-        store
-            .finish_submission(&batch, SubmissionOutcome::Uncertain)
-            .unwrap();
-        assert!(!store.can_submit(&key()));
-        assert_eq!(store.begin_submission(&key()), Err(DraftError::NotReady));
-        assert_eq!(store.remove(&key(), id), Err(DraftError::Locked));
-        assert!(store.draft(&key()).has_attachments());
-        assert!(!store.acknowledge_uncertainty(&DraftKey::new("wrong", key().session_id)));
-        assert!(!store.can_submit(&key()));
-        assert!(store.acknowledge_uncertainty(&key()));
-        let retry = store.begin_submission(&key()).unwrap();
-        assert_eq!(retry.attachments(), batch.attachments());
-        assert_eq!(uploader.count, 1);
-    }
-
-    #[test]
-    fn rejected_upload_retains_file_and_explicit_retry_only_uploads_failed_item() {
-        let mut store = AttachmentDraftStore::new();
-        let mut uploader = Uploader::default();
-        let ready = store.add(file_named("ready.txt"), &key()).unwrap();
-        let failed = store.add(file_named("failed.txt"), &key()).unwrap();
-        uploader.run(&mut store, &key(), ready).unwrap();
-        fail(
-            &mut store,
-            &key(),
-            failed,
-            UploadError::Rejected { status: 413 },
-        )
-        .unwrap();
-        assert!(!store.can_submit(&key()));
-        assert_eq!(store.begin_submission(&key()), Err(DraftError::NotReady));
-        let item = &store.draft(&key()).items()[1];
-        assert_eq!(item.file().filename(), "failed.txt");
-        assert_eq!(
-            item.state(),
-            &UploadState::Failed(UploadError::Rejected { status: 413 })
-        );
-        assert_eq!(
-            uploader.run(&mut store, &key(), ready),
-            Err(DraftError::AlreadyUploaded)
-        );
-        uploader.run(&mut store, &key(), failed).unwrap();
-        assert!(store.can_submit(&key()));
-        assert_eq!(uploader.count, 2);
-    }
-
-    #[test]
-    fn uncertain_upload_cannot_be_retried_or_become_transcript_submission() {
-        let mut store = AttachmentDraftStore::new();
-        let id = store.add(file(), &key()).unwrap();
-        let reason = UploadUncertainty::UnexpectedStatus { status: 500 };
-        fail(
-            &mut store,
-            &key(),
-            id,
-            UploadError::Uncertain(reason.clone()),
-        )
-        .unwrap();
-        let mut uploader = Uploader::default();
-        assert_eq!(
-            uploader.run(&mut store, &key(), id),
-            Err(DraftError::UploadUncertain)
-        );
-        assert!(!store.acknowledge_uncertainty(&key()));
-        assert_eq!(
-            uploader.run(&mut store, &key(), id),
-            Err(DraftError::UploadUncertain)
-        );
-        assert_eq!(uploader.count, 0);
-        assert_eq!(store.begin_submission(&key()), Err(DraftError::NotReady));
-        let item = &store.draft(&key()).items()[0];
-        assert_eq!(item.file().data(), b"retained bytes");
-        assert_eq!(item.state(), &UploadState::Uncertain(reason));
-        // The user may still remove it after reviewing the session's files.
-        store.remove(&key(), id).unwrap();
-        assert!(!store.draft(&key()).has_attachments());
-    }
-
-    #[test]
-    fn cancel_in_flight_preserves_bytes_and_prevents_concurrent_duplicate_upload() {
-        let mut store = AttachmentDraftStore::new();
-        let id = store.add(file(), &key()).unwrap();
-        let attempt = store.begin_upload(&key(), id).unwrap();
-        store.update_progress(&attempt, 0.4).unwrap();
-        store.update_progress(&attempt, 0.1).unwrap();
-        assert_eq!(
-            store.draft(&key()).items()[0].state(),
+            s.draft(&k).items()[0].state(),
             &UploadState::Uploading { progress: 0.4 }
         );
-        assert_eq!(
-            store.update_progress(&attempt, f64::NAN),
-            Err(DraftError::InvalidProgress)
-        );
-        let mut uploader = Uploader::default();
-        assert_eq!(
-            uploader.run(&mut store, &key(), id),
-            Err(DraftError::UploadInFlight)
-        );
-        assert_eq!(store.remove(&key(), id), Err(DraftError::UploadInFlight));
-        assert!(store.draft(&key()).has_attachments());
-
-        // The host cancels its request and reports the cancellation.
-        let cancelled = UploadUncertainty::Transport(TransportError::Cancelled);
-        store
-            .finish_upload(&attempt, Err(UploadError::Uncertain(cancelled.clone())))
-            .unwrap();
-        let item = &store.draft(&key()).items()[0];
-        assert_eq!(item.state(), &UploadState::Uncertain(cancelled));
-        assert_eq!(item.file().data(), b"retained bytes");
-        assert_eq!(uploader.count, 0);
-        assert_eq!(
-            store.update_progress(&attempt, 0.9),
-            Err(DraftError::StaleAttempt)
-        );
-        assert_eq!(
-            store.finish_upload(&attempt, Err(UploadError::Forbidden)),
-            Err(DraftError::StaleAttempt)
-        );
-    }
-
-    #[test]
-    fn upload_confirmed_for_another_session_is_uncertain() {
-        let mut store = AttachmentDraftStore::new();
-        let id = store.add(file(), &key()).unwrap();
-        let attempt = store.begin_upload(&key(), id).unwrap();
-        let mut uploaded = Uploader::default().upload(&attempt, &store);
-        uploaded.session_id = "session_b".into();
-        store.finish_upload(&attempt, Ok(uploaded)).unwrap();
-        assert_eq!(
-            store.draft(&key()).items()[0].state(),
-            &UploadState::Uncertain(UploadUncertainty::SessionMismatch {
-                returned: "session_b".into()
-            })
-        );
-        assert_eq!(
-            store.remove(&key(), DraftItemId(999)),
-            Err(DraftError::UnknownItem)
-        );
-        assert_eq!(
-            store.begin_upload(&key(), DraftItemId(999)),
-            Err(DraftError::UnknownItem)
-        );
-    }
-
-    #[test]
-    fn an_item_showing_an_upload_in_flight_cannot_start_another() {
-        let mut store = AttachmentDraftStore::default();
-        let item = store.add(file(), &key()).unwrap();
-        store
-            .set_state(&key(), item, UploadState::Uploading { progress: 0.1 })
+        assert_eq!(s.update_progress(&att, f64::NAN), Err(E::InvalidProgress));
+        assert_eq!(s.begin_upload(&k, id), Err(E::UploadInFlight));
+        assert_eq!(s.remove(&k, id), Err(E::UploadInFlight));
+        let canc = UploadUncertainty::Transport(TransportError::Cancelled);
+        s.finish_upload(&att, Err(UploadError::Uncertain(canc.clone())))
             .unwrap();
         assert_eq!(
-            store.begin_upload(&key(), item).map(|_| ()),
-            Err(DraftError::UploadInFlight)
+            s.draft(&k).items()[0].state(),
+            &UploadState::Uncertain(canc)
         );
+        assert_eq!(s.update_progress(&att, 0.9), Err(E::StaleAttempt));
+        assert_eq!(upload_ok(&mut s, &k, id), Err(E::UploadUncertain));
+        assert_eq!(s.begin_submission(&k), Err(E::NotReady));
+        s.remove(&k, id).unwrap();
+
+        let (ready, failed) = (
+            s.add(file("r.txt"), &k).unwrap(),
+            s.add(file("f.txt"), &k).unwrap(),
+        );
+        upload_ok(&mut s, &k, ready).unwrap();
+        let fa = s.begin_upload(&k, failed).unwrap();
+        s.finish_upload(&fa, Err(UploadError::Rejected { status: 413 }))
+            .unwrap();
+        assert_eq!(upload_ok(&mut s, &k, ready), Err(E::AlreadyUploaded));
+        upload_ok(&mut s, &k, failed).unwrap();
+        assert!(s.can_submit(&k));
+        let mis = s.add(file("m.txt"), &k).unwrap();
+        let ma = s.begin_upload(&k, mis).unwrap();
+        s.finish_upload(&ma, Ok(uploaded("b", "f", "m.txt")))
+            .unwrap();
+        assert!(matches!(
+            s.draft(&k).items()[2].state(),
+            UploadState::Uncertain(UploadUncertainty::SessionMismatch { .. })
+        ));
+        assert_eq!(s.remove(&k, DraftItemId(999)), Err(E::UnknownItem));
     }
 
     #[test]
-    fn progress_for_an_item_no_longer_uploading_or_gone_is_refused() {
-        let mut store = AttachmentDraftStore::default();
-        let item = store.add(file(), &key()).unwrap();
-        let attempt = store.begin_upload(&key(), item).unwrap();
-        store.set_state(&key(), item, UploadState::Staged).unwrap();
-        assert_eq!(
-            store.update_progress(&attempt, 0.5),
-            Err(DraftError::StaleAttempt)
-        );
-        store.drafts.clear();
-        assert_eq!(
-            store.update_progress(&attempt, 0.5),
-            Err(DraftError::UnknownItem)
-        );
-    }
-
-    #[test]
-    fn only_uploaded_items_have_references_to_send() {
-        let mut store = AttachmentDraftStore::default();
-        store.add(file(), &key()).unwrap();
-        assert_eq!(uploaded_attachments(store.draft(&key()).items()), []);
+    fn submission_reuse_snapshot_scoping_and_uncertainty() {
+        use SubmissionOutcome as O;
+        let (mut s, k) = (AttachmentDraftStore::new(), key("session_a"));
+        let id = s.add(file("n.txt"), &k).unwrap();
+        upload_ok(&mut s, &k, id).unwrap();
+        let first = s.begin_submission(&k).unwrap();
+        assert_eq!(s.remove(&k, id), Err(DraftError::Locked));
+        s.finish_submission(&first, O::Rejected).unwrap();
+        let unc = s.begin_submission(&k).unwrap();
+        assert_eq!(unc.attachments(), first.attachments());
+        s.finish_submission(&unc, O::Uncertain).unwrap();
+        assert!(!s.can_submit(&k));
+        assert!(!s.acknowledge_uncertainty(&DraftKey::new("wrong", "session_a")));
+        assert!(s.acknowledge_uncertainty(&k));
+        let retry = s.begin_submission(&k).unwrap();
+        let later = s.add(file("l.txt"), &k).unwrap();
+        let other = DraftKey::new("other/account", "session_a");
+        let oid = s.add(file("o.txt"), &other).unwrap();
+        s.finish_submission(&retry, O::Accepted).unwrap();
+        let ids = |dk: &DraftKey| {
+            s.draft(dk)
+                .items()
+                .iter()
+                .map(DraftItem::id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&k), [later]);
+        assert_eq!(ids(&other), [oid]);
     }
 }

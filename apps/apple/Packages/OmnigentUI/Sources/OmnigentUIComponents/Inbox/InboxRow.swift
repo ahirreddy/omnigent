@@ -199,15 +199,8 @@ struct InboxSummaryStyle: Equatable {
   let rtl: Bool
 
   init(_ environment: NativeViewContext) {
-    #if os(macOS)
-      body = .preferredFont(forTextStyle: .callout)
-      caption = .preferredFont(forTextStyle: .caption1)
-    #else
-      let traits = UITraitCollection(
-        preferredContentSizeCategory: environment.dynamicTypeSize.category)
-      body = .preferredFont(forTextStyle: .callout, compatibleWith: traits)
-      caption = .preferredFont(forTextStyle: .caption1, compatibleWith: traits)
-    #endif
+    body = environment.font(.callout)
+    caption = environment.font(.caption1)
     headline = .systemFont(ofSize: body.pointSize, weight: .medium)
     kind = .systemFont(ofSize: caption.pointSize, weight: .semibold)
     primary = ThemeColor.primary.resolve(in: environment)
@@ -233,14 +226,8 @@ struct InboxSummaryStyle: Equatable {
     if summary.pinned {
       result.append(text("  ", font: caption, color: secondary))
       let attachment = NSTextAttachment()
-      #if os(macOS)
-        let config = NSImage.SymbolConfiguration(paletteColors: [secondary])
-        attachment.image = NSImage(systemSymbolName: "pin.fill", accessibilityDescription: nil)?
-          .withSymbolConfiguration(config)
-      #else
-        attachment.image = UIImage(systemName: "pin.fill")?.withTintColor(
-          secondary, renderingMode: .alwaysOriginal)
-      #endif
+      attachment.image = NativeImage.symbol(
+        "pin.fill", pointSize: caption.pointSize, tint: secondary)
       attachment.bounds = CGRect(x: 0, y: 0, width: caption.capHeight, height: caption.capHeight)
       result.append(NSAttributedString(attachment: attachment))
       result.append(text(" Pinned", font: caption, color: secondary))
@@ -253,14 +240,8 @@ struct InboxSummaryStyle: Equatable {
   }
 }
 
-#if os(macOS)
-  typealias InboxSummaryPlatformView = NSView
-#else
-  typealias InboxSummaryPlatformView = UIView
-#endif
-
 /// One backing view lays out a row's text, including wrapped headlines and the optional execution context.
-final class InboxSummaryFace: InboxSummaryPlatformView {
+final class InboxSummaryFace: NativeView {
   private(set) var summary: InboxSummary?
   private var style: InboxSummaryStyle?
   private var markers = NSAttributedString(string: "")
@@ -292,11 +273,7 @@ final class InboxSummaryFace: InboxSummaryPlatformView {
       lines.append(style.text(summary.execution, font: style.caption, color: style.secondary))
     }
     measuredWidth = nil
-    #if os(macOS)
-      needsDisplay = true
-    #else
-      setNeedsDisplay()
-    #endif
+    setNeedsRedraw()
     return true
   }
 
@@ -443,145 +420,51 @@ struct InboxFeedPaging {
   }
 }
 
-#if os(macOS)
-  typealias InboxPagingCellBase = NSTableCellView
-  private typealias PagingButton = MacPressButton
-#else
-  typealias InboxPagingCellBase = UITableViewCell
-  private typealias PagingButton = TouchPrimaryActionButton
-#endif
-
 /// Each feed keeps its button as the other feeds start and finish loading.
-final class InboxPagingCell: InboxPagingCellBase {
-  private let buttons = InboxFeedPaging.Page.allCases.map { (page: $0, button: PagingButton()) }
+final class InboxPagingCell: InboxAutoSizedRow {
+  private let spinner = NativeSpinner(size: .small, spinning: false)
+  private let caption = NativeLabel(InboxFeedPaging.checkingTitle, secondary: true, lines: 0)
+  private let status = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
+  private let buttons = InboxFeedPaging.Page.allCases.map {
+    (page: $0, button: NativeButton("", role: .standard))
+  }
+  private let column = NativeStack(
+    spacing: Theme.Spacing.small,
+    insets: .init(
+      top: Theme.Spacing.small, leading: Theme.Spacing.medium,
+      bottom: Theme.Spacing.small, trailing: Theme.Spacing.medium),
+    alignment: .start)
   private var paging: InboxFeedPaging?
 
-  #if os(macOS)
-    private let spinner = NSProgressIndicator()
-    private let caption = NSTextField(wrappingLabelWithString: InboxFeedPaging.checkingTitle)
-    private lazy var status = NSStackView(views: [spinner, caption])
-
-    override init(frame: NSRect) {
-      super.init(frame: frame)
-      spinner.style = .spinning
-      spinner.controlSize = .small
-      spinner.setAccessibilityElement(false)
-      caption.font = .preferredFont(forTextStyle: .callout)
-      caption.textColor = .secondaryLabelColor
-      caption.setAccessibilityIdentifier("inbox-checking")
-      for (_, button) in buttons {
-        button.bezelStyle = .rounded
-        button.target = self
-        button.action = #selector(load(_:))
-      }
-      let stack = NSStackView(views: [status] + buttons.map(\.button))
-      stack.orientation = .vertical
-      stack.alignment = .leading
-      stack.setHuggingPriority(.defaultHigh, for: .vertical)
-      stack.spacing = Theme.Spacing.small
-      stack.translatesAutoresizingMaskIntoConstraints = false
-      addSubview(stack)
-      NSLayoutConstraint.activate([
-        stack.topAnchor.constraint(equalTo: topAnchor),
-        stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -Theme.Spacing.small),
-        stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Theme.Spacing.medium),
-        stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Theme.Spacing.medium),
-      ])
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    identify("inbox-paging")
+    spinner.configureAccessibility(isElement: false)
+    caption.font = .preferredFont(forTextStyle: .callout)
+    caption.identify("inbox-checking")
+    status.append(spinner)
+    status.append(caption, share: 1)
+    status.isHidden = true
+    column.append(status)
+    for (page, button) in buttons {
+      button.isHidden = true
+      button.onPress = { [weak self] in self?.paging?.commands[page]?.load?() }
+      column.append(button)
     }
-
-    override func viewDidMoveToWindow() {
-      super.viewDidMoveToWindow()
-      updateSpinner()
-    }
-
-    private func updateSpinner() {
-      if unsafe window != nil && paging?.checking == true {
-        spinner.startAnimation(nil)
-      } else {
-        spinner.stopAnimation(nil)
-      }
-    }
-  #else
-    private let spinner = UIActivityIndicatorView(style: .medium)
-    private let caption = UILabel()
-    private lazy var status = UIStackView(arrangedSubviews: [spinner, caption])
-
-    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
-      super.init(style: style, reuseIdentifier: reuseIdentifier)
-      accessibilityIdentifier = "inbox-paging"
-      backgroundColor = .clear
-      selectionStyle = .none
-      spinner.isAccessibilityElement = false
-      status.alignment = .center
-      status.spacing = Theme.Spacing.small
-      caption.text = InboxFeedPaging.checkingTitle
-      caption.numberOfLines = 0
-      caption.textColor = .secondaryLabel
-      caption.adjustsFontForContentSizeCategory = true
-      caption.accessibilityIdentifier = "inbox-checking"
-      for (_, button) in buttons {
-        button.configuration = .tinted()
-        button.titleLabel?.adjustsFontForContentSizeCategory = true
-        let target = button.heightAnchor.constraint(
-          greaterThanOrEqualToConstant: Theme.Control.target)
-        target.priority = .defaultHigh
-        target.isActive = true
-        button.addTarget(self, action: #selector(load(_:)), for: .primaryActionTriggered)
-      }
-      let stack = UIStackView(arrangedSubviews: [status] + buttons.map(\.button))
-      stack.axis = .vertical
-      stack.alignment = .leading
-      stack.spacing = Theme.Spacing.medium
-      stack.translatesAutoresizingMaskIntoConstraints = false
-      contentView.addSubview(stack)
-      NSLayoutConstraint.activate([
-        stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: Theme.Spacing.small),
-        stack.bottomAnchor.constraint(
-          equalTo: contentView.bottomAnchor, constant: -Theme.Spacing.small),
-        stack.leadingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.leadingAnchor),
-        stack.trailingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.trailingAnchor),
-      ])
-    }
-
-    override func didMoveToWindow() {
-      super.didMoveToWindow()
-      updateSpinner()
-    }
-
-    private func updateSpinner() {
-      if window != nil && paging?.checking == true {
-        spinner.startAnimating()
-      } else {
-        spinner.stopAnimating()
-      }
-    }
-  #endif
+    addSubview(column)
+  }
 
   @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+  required init?(coder: NSCoder) { nil }
 
-  func show(_ next: InboxFeedPaging, environment: NativeViewContext) {
+  func show(_ next: InboxFeedPaging, environment: NativeViewContext, width: CGFloat = 0) {
     let previous = paging
     paging = next
     var needsMeasure = previous?.checking != next.checking
-    #if os(macOS)
-      userInterfaceLayoutDirection =
-        environment.layoutDirection == .rightToLeft ? .rightToLeft : .leftToRight
-    #else
-      semanticContentAttribute =
-        environment.layoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
-      tintColor = Theme.accent.resolve(in: environment)
-      let traits = UITraitCollection(
-        preferredContentSizeCategory: environment.dynamicTypeSize.category)
-      let font = UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traits)
-      if caption.font != font {
-        caption.font = font
-        needsMeasure = true
-      }
-    #endif
+    caption.font = environment.font(.callout)
     if previous?.checking != next.checking {
       status.isHidden = !next.checking
-      updateSpinner()
+      spinner.isSpinning = next.checking
     }
     for (page, button) in buttons {
       let command = next.commands[page]
@@ -589,27 +472,24 @@ final class InboxPagingCell: InboxPagingCellBase {
       if let previous, previous.commands[page]?.title == command?.title { continue }
       needsMeasure = true
       button.isHidden = command == nil
-      #if os(macOS)
-        button.setAccessibilityIdentifier(command?.id)
-        button.title = command?.title ?? ""
-      #else
-        button.accessibilityIdentifier = command?.id
-        button.configuration?.title = command?.title
+      button.identify(command?.id)
+      button.setTitle(command?.title ?? "")
+      #if os(iOS)
+        if var config = button.configuration {
+          config.baseForegroundColor = Theme.accent.resolve(in: environment)
+          button.configuration = config
+        }
       #endif
     }
-    if needsMeasure { invalidateIntrinsicContentSize() }
+    column.invalidateMeasurement()
+    updateWidth(width)
+    if needsMeasure { notifyHeightChanged() }
+    requestLayout()
   }
 
-  @objc private func load(_ sender: PagingButton) {
-    guard sender.isEnabled, let page = buttons.first(where: { $0.button === sender })?.page else {
-      return
-    }
-    paging?.commands[page]?.load?()
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    column.preferredSize(in: limit)
   }
 
-  override func prepareForReuse() {
-    super.prepareForReuse()
-    paging = nil
-    updateSpinner()
-  }
+  override func arrange(in rect: CGRect) { column.place(in: rect) }
 }

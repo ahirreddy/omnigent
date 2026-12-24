@@ -12,14 +12,13 @@ pub use omnigent_core::session_families::{
 use omnigent_core::session_query;
 pub use omnigent_core::session_query::SessionFilter;
 use omnigent_core::session_search::SearchScope;
-pub use omnigent_core::sessions::SummaryStatus as SessionListStatus;
+pub use omnigent_core::sessions::{RowPullRequest, SummaryStatus as SessionListStatus};
 use omnigent_core::sessions::{SessionChange as CoreChange, SessionSummary as CoreSummary};
 
 use crate::client::ClientCore;
 use crate::configuration::SessionConfiguration;
 use crate::engine::Msg;
 use crate::errors::CoreError;
-use crate::pull_requests::PullRequestStatus;
 
 /// Pending requests carried by another session on behalf of this one.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
@@ -144,62 +143,6 @@ pub struct SessionSummary {
     pub archived_at: Option<i64>,
 }
 
-/// The PR a session's list row names, as the server last stored it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct RowPullRequest {
-    /// Its number.
-    pub number: u64,
-    /// Where it stood when its host last fetched it.
-    pub status: PullRequestStatus,
-    /// When its host last fetched it, Unix seconds.
-    pub checked_at: Option<i64>,
-    /// Its page.
-    #[uniffi(default = "")]
-    pub url: String,
-    /// The base repository named by the provider.
-    #[uniffi(default = "")]
-    pub repository: String,
-    /// Its title, when the server has one.
-    #[uniffi(default)]
-    pub title: Option<String>,
-    /// What its provider writes before the number: `#`, or GitLab's `!`.
-    #[uniffi(default = "#")]
-    pub number_prefix: String,
-    /// What its provider calls it, when it says.
-    #[uniffi(default)]
-    pub request_name: Option<String>,
-}
-
-impl From<omnigent_core::sessions::RowPullRequest> for RowPullRequest {
-    fn from(pull_request: omnigent_core::sessions::RowPullRequest) -> Self {
-        Self {
-            number: pull_request.number,
-            status: pull_request.status,
-            checked_at: pull_request.checked_at,
-            url: pull_request.url,
-            repository: pull_request.repository,
-            title: pull_request.title,
-            number_prefix: pull_request.number_prefix,
-            request_name: pull_request.request_name,
-        }
-    }
-}
-
-impl From<RowPullRequest> for omnigent_core::sessions::RowPullRequest {
-    fn from(pull_request: RowPullRequest) -> Self {
-        Self {
-            number: pull_request.number,
-            status: pull_request.status,
-            checked_at: pull_request.checked_at,
-            url: pull_request.url,
-            repository: pull_request.repository,
-            title: pull_request.title,
-            number_prefix: pull_request.number_prefix,
-            request_name: pull_request.request_name,
-        }
-    }
-}
-
 /// A change to a session's organisation (`PATCH /v1/sessions/{id}`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum SessionChange {
@@ -313,7 +256,7 @@ impl From<CoreSummary> for SessionSummary {
             client_create_token: summary.client_create_token,
             automation_source_id: summary.automation_source_id,
             family: summary.family,
-            pull_request: summary.pull_request.clone().map(Into::into),
+            pull_request: summary.pull_request,
             pull_requests_synced: summary.pull_requests_synced,
             is_automation_run: summary.is_automation_run,
             archived_at: summary.archived_at,
@@ -355,7 +298,7 @@ impl From<&SessionSummary> for CoreSummary {
             client_create_token: summary.client_create_token.clone(),
             automation_source_id: summary.automation_source_id.clone(),
             family: summary.family.clone(),
-            pull_request: summary.pull_request.clone().map(Into::into),
+            pull_request: summary.pull_request.clone(),
             pull_requests_synced: summary.pull_requests_synced,
             is_automation_run: summary.is_automation_run,
             archived_at: summary.archived_at,

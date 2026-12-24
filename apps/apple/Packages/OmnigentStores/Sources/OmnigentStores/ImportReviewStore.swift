@@ -65,8 +65,6 @@ public final class ImportReviewStore {
 
 extension ConnectionStore {
   /// The import review of `hostID`, a new store each time it shows.
-  /// - Parameter hostID: The host.
-  /// - Returns: The store, or `nil` without a core.
   public func importReview(hostID: String) -> ImportReviewStore? {
     core.map { ImportReviewStore(core: $0, hostID: hostID) }
   }

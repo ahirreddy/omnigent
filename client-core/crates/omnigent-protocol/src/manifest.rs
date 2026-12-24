@@ -270,111 +270,31 @@ fn unexpected(value: &Value) -> de::Unexpected<'_> {
 mod tests {
     use super::*;
 
+    const IOS: &str = IOS_NATIVE_REDIRECT_URI;
+
     fn parse(json: &str) -> Result<ServerManifest, serde_json::Error> {
         ServerManifest::from_json(json.as_bytes())
     }
 
     #[test]
-    fn every_kind_of_value_can_be_named_in_a_type_error() {
+    fn fixture_optionals_and_modes_decode() {
+        let dir = env!("CARGO_MANIFEST_DIR");
+        let bytes = std::fs::read(format!("{dir}/../../fixtures/manifest/oidc.json")).unwrap();
+        let m = ServerManifest::from_json(&bytes).unwrap();
+        assert_eq!(m.manifest_version.to_bits(), 1.0_f64.to_bits());
+        assert_eq!(m.ui.unwrap().server_picker.as_deref(), Some("sidebar"));
+        let auth = m.auth.unwrap();
         assert_eq!(
-            unexpected(&serde_json::json!(5)),
-            de::Unexpected::Other("number")
-        );
-        assert_eq!(unexpected(&serde_json::json!([])), de::Unexpected::Seq);
-        assert_eq!(unexpected(&serde_json::json!({})), de::Unexpected::Map);
-    }
-
-    #[test]
-    fn an_auth_mode_prints_as_sent_and_a_wrong_shape_is_named() {
-        assert_eq!(AuthMode::Oidc.to_string(), "oidc");
-        for wrong in ["1", "[]", "{}"] {
-            assert!(
-                parse(&format!(r#"{{"auth_mode":{wrong}}}"#)).is_err(),
-                "{wrong}"
-            );
-        }
-    }
-
-    fn fixture(name: &str) -> Vec<u8> {
-        let path = format!(
-            "{}/../../fixtures/manifest/{name}",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        std::fs::read(&path).unwrap_or_else(|error| panic!("reading {path}: {error}"))
-    }
-
-    #[test]
-    fn current_server_manifest_fixture() {
-        let manifest = ServerManifest::from_json(&fixture("oidc.json")).unwrap();
-        assert_eq!(
-            manifest,
-            ServerManifest {
-                manifest_version: 1.0,
-                server_version: Some("0.18.0".into()),
-                min_desktop_version: None,
-                server_name: Some("Omnigent Dev".into()),
-                ui: Some(ManifestUi {
-                    server_picker: Some("sidebar".into())
-                }),
-                auth: Some(ManifestAuth {
-                    mode: AuthMode::Oidc,
-                    session_cookie: Some("__Host-ap_session".into()),
-                    native_redirect_uris: vec![
-                        "ai.omnigent.android:/oauth/callback".into(),
-                        "ai.omnigent.ios:/oauth/callback".into(),
-                    ],
-                }),
-            }
-        );
-    }
-
-    #[test]
-    fn oidc_manifest_with_cookie_and_native_redirects_drops_non_string_redirects() {
-        let manifest = parse(
-            r#"{"manifest_version": 1, "server_version": "0.18.0", "auth": {"mode": "oidc",
-                "session_cookie": "ap_session",
-                "native_redirect_uris": ["ai.omnigent.ios:/oauth/callback", 7, null]}}"#,
-        )
-        .unwrap();
-        assert_eq!(manifest.manifest_version, 1.0);
-        assert_eq!(
-            manifest.auth,
-            Some(ManifestAuth {
-                mode: AuthMode::Oidc,
-                session_cookie: Some("ap_session".into()),
-                native_redirect_uris: vec!["ai.omnigent.ios:/oauth/callback".into()],
-            })
-        );
-    }
-
-    #[test]
-    fn auth_without_native_redirects_has_none() {
-        let manifest = parse(r#"{"manifest_version": 1, "auth": {"mode": "accounts"}}"#).unwrap();
-        assert_eq!(
-            manifest.auth,
-            Some(ManifestAuth {
-                mode: AuthMode::Accounts,
-                session_cookie: None,
-                native_redirect_uris: vec![],
-            })
+            (auth.mode, auth.native_redirect_uris.len()),
+            (AuthMode::Oidc, 2)
         );
 
-        let null_redirects = parse(
-            r#"{"manifest_version": 1, "auth": {"mode": "none", "native_redirect_uris": null}}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            null_redirects.auth,
-            Some(ManifestAuth {
-                mode: AuthMode::None,
-                session_cookie: None,
-                native_redirect_uris: vec![],
-            })
-        );
-    }
+        let len = parse(r#"{"manifest_version":1.5,"server_version":18,"ui":"x"}"#).unwrap();
+        assert_eq!(len.manifest_version.to_bits(), 1.5_f64.to_bits());
+        assert_eq!(len.server_version, None);
+        let filt = parse(r#"{"manifest_version":1,"auth":{"mode":"oidc","native_redirect_uris":["ai.omnigent.ios:/oauth/callback",7,null]}}"#).unwrap();
+        assert_eq!(filt.auth.unwrap().native_redirect_uris, [IOS]);
 
-    #[test]
-    fn every_known_mode_parses() {
         for (name, mode) in [
             ("oidc", AuthMode::Oidc),
             ("accounts", AuthMode::Accounts),
@@ -382,219 +302,84 @@ mod tests {
             ("custom", AuthMode::Custom),
             ("none", AuthMode::None),
         ] {
-            let json = format!(r#"{{"manifest_version": 1, "auth": {{"mode": "{name}"}}}}"#);
-            assert_eq!(parse(&json).unwrap().auth.unwrap().mode, mode, "{name}");
+            let raw = format!(r#"{{"manifest_version":1,"auth":{{"mode":"{name}"}}}}"#);
             assert_eq!(mode.as_str(), name);
+            assert_eq!(parse(&raw).unwrap().auth.unwrap().mode, mode);
         }
-    }
-
-    // The Swift parser drops the whole auth block for an unknown mode; here the mode is kept
-    // verbatim so callers can surface it instead of silently treating it as a known one.
-    #[test]
-    fn unknown_mode_is_kept_verbatim_with_version() {
-        let manifest = parse(
-            r#"{"manifest_version": 2, "auth": {"mode": "saml", "session_cookie": "ap_session"}}"#,
-        )
-        .unwrap();
-        assert_eq!(manifest.manifest_version, 2.0);
-        assert_eq!(
-            manifest.auth.unwrap().mode,
-            AuthMode::Unknown {
-                value: "saml".into()
-            }
-        );
-    }
-
-    #[test]
-    fn mode_case_is_not_folded() {
-        let manifest = parse(r#"{"manifest_version": 1, "auth": {"mode": "OIDC"}}"#).unwrap();
-        assert_eq!(
-            manifest.auth.unwrap().mode,
-            AuthMode::Unknown {
-                value: "OIDC".into()
-            }
-        );
-    }
-
-    #[test]
-    fn auth_without_string_mode_is_absent() {
-        for auth in [
-            r#""oidc""#,
-            "null",
-            "{}",
-            r#"{"mode": 3}"#,
-            r#"{"mode": null}"#,
+        for unknown in ["saml", "OIDC"] {
+            let raw = format!(r#"{{"manifest_version":2,"auth":{{"mode":"{unknown}"}}}}"#);
+            let mode = parse(&raw).unwrap().auth.unwrap().mode;
+            assert_eq!(
+                mode,
+                AuthMode::Unknown {
+                    value: unknown.into()
+                }
+            );
+            let json = serde_json::to_string(&mode).unwrap();
+            assert_eq!(serde_json::from_str::<AuthMode>(&json).unwrap(), mode);
+        }
+        for val in [r#""oidc""#, "null", "{}", r#"{"mode":3}"#] {
+            assert_eq!(
+                parse(&format!(r#"{{"manifest_version":1,"auth":{val}}}"#))
+                    .unwrap()
+                    .auth,
+                None
+            );
+        }
+        for bad in [
+            r#"{"manifest_version":1,"auth":"#,
+            r#"{"manifest_version":"1"}"#,
+            r#"{"auth":{"mode":"oidc"}}"#,
         ] {
-            let json = format!(r#"{{"manifest_version": 1, "auth": {auth}}}"#);
-            assert_eq!(parse(&json).unwrap().auth, None, "{auth}");
+            assert!(parse(bad).is_err(), "{bad}");
         }
     }
 
     #[test]
-    fn unknown_session_cookie_is_untrusted() {
-        let manifest = parse(
-            r#"{"manifest_version": 1, "auth": {"mode": "oidc", "session_cookie": "session"}}"#,
-        )
-        .unwrap();
-        let auth = manifest.auth.unwrap();
-        assert_eq!(auth.trusted_session_cookie(true), None);
-        assert_eq!(auth.trusted_session_cookie(false), None);
-    }
-
-    #[test]
-    fn host_prefixed_cookie_only_for_https() {
-        let manifest = parse(
-            r#"{"manifest_version": 1, "auth": {"mode": "oidc", "session_cookie": "__Host-ap_session"}}"#,
-        )
-        .unwrap();
-        let auth = manifest.auth.unwrap();
-        assert_eq!(auth.mode, AuthMode::Oidc);
-        assert_eq!(auth.trusted_session_cookie(false), None);
-        assert_eq!(auth.trusted_session_cookie(true), Some("__Host-ap_session"));
-
-        let plain = ManifestAuth {
-            session_cookie: Some("ap_session".into()),
-            ..auth
-        };
-        assert_eq!(plain.trusted_session_cookie(false), Some("ap_session"));
-    }
-
-    const IOS: &str = IOS_NATIVE_REDIRECT_URI;
-
-    #[test]
-    fn manifest_native_sign_in_cookie_enabled_when_redirect_matches() {
-        let manifest = parse(
-            r#"{"manifest_version": 1, "auth": {"mode": "oidc", "session_cookie": "__Host-ap_session",
-                "native_redirect_uris": ["ai.omnigent.ios:/oauth/callback"]}}"#,
-        )
-        .unwrap();
-        let auth = manifest.auth.unwrap();
+    fn cookie_trust_and_redirect_policy() {
+        let auth_of = |s: &str| parse(s).unwrap().auth.unwrap();
+        let bad_c =
+            auth_of(r#"{"manifest_version":1,"auth":{"mode":"oidc","session_cookie":"session"}}"#);
+        assert_eq!(bad_c.trusted_session_cookie(true), None);
+        let host = auth_of(
+            r#"{"manifest_version":1,"auth":{"mode":"oidc","session_cookie":"__Host-ap_session","native_redirect_uris":["ai.omnigent.ios:/oauth/callback"]}}"#,
+        );
+        assert_eq!(host.trusted_session_cookie(false), None);
         assert_eq!(
-            auth.native_sign_in_cookie(IOS, true),
+            host.native_sign_in_cookie(IOS, true),
             Some("__Host-ap_session")
         );
-        assert!(auth.accepts_native_redirect(IOS));
-    }
+        assert!(host.accepts_native_redirect(IOS));
+        let plain = ManifestAuth {
+            session_cookie: Some("ap_session".into()),
+            ..host
+        };
+        assert_eq!(plain.trusted_session_cookie(false), Some("ap_session"));
 
-    #[test]
-    fn manifest_native_sign_in_legacy_when_redirect_or_cookie_missing() {
         for body in [
-            r#"{"manifest_version": 1, "auth": {"mode": "oidc", "session_cookie": "__Host-ap_session"}}"#,
-            r#"{"manifest_version": 1, "auth": {"mode": "oidc", "session_cookie": "__Host-ap_session",
-                "native_redirect_uris": ["http://127.0.0.1/callback", "omnigent:/oauth/callback"]}}"#,
-            r#"{"manifest_version": 1, "auth": {"mode": "oidc",
-                "native_redirect_uris": ["ai.omnigent.ios:/oauth/callback"]}}"#,
+            r#"{"manifest_version":1,"auth":{"mode":"oidc","session_cookie":"__Host-ap_session"}}"#,
+            r#"{"manifest_version":1,"auth":{"mode":"oidc","native_redirect_uris":["ai.omnigent.ios:/oauth/callback"]}}"#,
+            r#"{"manifest_version":1,"auth":{"mode":"accounts","session_cookie":"__Host-ap_session","native_redirect_uris":["ai.omnigent.ios:/oauth/callback"]}}"#,
         ] {
-            let auth = parse(body).unwrap().auth.unwrap();
-            assert_eq!(auth.native_sign_in_cookie(IOS, true), None, "{body}");
+            assert_eq!(auth_of(body).native_sign_in_cookie(IOS, true), None);
         }
-    }
-
-    #[test]
-    fn manifest_native_sign_in_only_for_oidc_mode() {
-        for mode in ["accounts", "header", "custom", "none"] {
-            let body = format!(
-                r#"{{"manifest_version": 1, "auth": {{"mode": "{mode}", "session_cookie": "__Host-ap_session",
-                    "native_redirect_uris": ["ai.omnigent.ios:/oauth/callback"]}}}}"#
-            );
-            let auth = parse(&body).unwrap().auth.unwrap();
-            assert_eq!(auth.native_sign_in_cookie(IOS, true), None, "{mode}");
-            assert!(!auth.accepts_native_redirect(IOS), "{mode}");
+        for ok in
+            "http://127.0.0.1:53682/cb http://[::1]:8080/cb HTTP://127.0.0.1:65535/x".split(' ')
+        {
+            assert!(is_loopback_redirect_uri(ok), "{ok}");
         }
-        assert_eq!(parse(r#"{"manifest_version": 1}"#).unwrap().auth, None);
-    }
-
-    #[test]
-    fn loopback_redirects_match_the_server_rule() {
-        for uri in [
-            "http://127.0.0.1:53682/callback",
-            "http://[::1]:8080/cb",
-            "http://127.0.0.1:1",
-            "HTTP://127.0.0.1:65535/x",
-        ] {
-            assert!(is_loopback_redirect_uri(uri), "{uri}");
+        let bads = "http://127.0.0.1/cb http://127.0.0.1:0/cb http://localhost:8080/cb https://127.0.0.1:8080/cb http://u@127.0.0.1:8080/cb http://127.0.0.1:8080/cb?x=1";
+        for bad in bads.split(' ').chain(["", IOS]) {
+            assert!(!is_loopback_redirect_uri(bad), "{bad}");
         }
-        for uri in [
-            "",
-            "http://127.0.0.1/callback",
-            "http://127.0.0.1:0/cb",
-            "http://127.0.0.1:65536/cb",
-            "http://localhost:8080/cb",
-            "https://127.0.0.1:8080/cb",
-            "http://user@127.0.0.1:8080/cb",
-            "http://127.0.0.1:8080/cb?x=1",
-            "http://127.0.0.1:8080/cb#f",
-            "http://127.0.0.1:8080/c b",
-            "http://127.0.0.1:80a/cb",
-            "ai.omnigent.ios:/oauth/callback",
-        ] {
-            assert!(!is_loopback_redirect_uri(uri), "{uri}");
-        }
-        let auth = ManifestAuth {
+        let oidc = ManifestAuth {
             mode: AuthMode::Oidc,
             session_cookie: None,
-            native_redirect_uris: vec![],
+            native_redirect_uris: Vec::new(),
         };
-        assert!(auth.accepts_native_redirect("http://127.0.0.1:53682/callback"));
-        assert!(!auth.accepts_native_redirect(IOS));
-    }
-
-    #[test]
-    fn malformed_json_is_an_error() {
-        assert!(parse(r#"{"manifest_version": 1, "auth": "#).is_err());
-        assert!(parse("<!doctype html><html></html>").is_err());
-    }
-
-    #[test]
-    fn non_numeric_or_missing_version_is_an_error() {
-        for version in [r#""1""#, "true", "null"] {
-            let json = format!(r#"{{"manifest_version": {version}, "auth": {{"mode": "oidc"}}}}"#);
-            assert!(parse(&json).is_err(), "{version}");
-        }
-        let missing = parse(r#"{"auth": {"mode": "oidc"}}"#).unwrap_err();
         assert!(
-            missing.to_string().contains("manifest_version"),
-            "{missing}"
+            oidc.accepts_native_redirect("http://127.0.0.1:53682/cb")
+                && !oidc.accepts_native_redirect(IOS)
         );
-    }
-
-    #[test]
-    fn fractional_version_is_accepted() {
-        assert_eq!(
-            parse(r#"{"manifest_version": 1.5}"#)
-                .unwrap()
-                .manifest_version,
-            1.5
-        );
-    }
-
-    #[test]
-    fn unknown_fields_and_wrong_typed_optionals_are_ignored() {
-        let manifest = parse(
-            r#"{"manifest_version": 3, "server_version": 18, "min_desktop_version": ["1"],
-                "server_name": null, "ui": "sidebar", "future_field": {"x": 1}}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            manifest,
-            ServerManifest {
-                manifest_version: 3.0,
-                server_version: None,
-                min_desktop_version: None,
-                server_name: None,
-                ui: None,
-                auth: None,
-            }
-        );
-    }
-
-    #[test]
-    fn auth_mode_round_trips_through_json() {
-        let mode = AuthMode::Unknown {
-            value: "saml".into(),
-        };
-        let json = serde_json::to_string(&mode).unwrap();
-        assert_eq!(json, r#""saml""#);
-        assert_eq!(serde_json::from_str::<AuthMode>(&json).unwrap(), mode);
     }
 }

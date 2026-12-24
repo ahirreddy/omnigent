@@ -9,67 +9,53 @@ public import OmnigentPlatform
   public import UIKit
 #endif
 
-/// The label, tint and glyph for a harness id. Glyphs are SF Symbols and monograms, not brand
-/// logos; brand vectors (MIT, `@lobehub/icons`) can replace the monogram later, with that
-/// package's license notice.
+/// Display label, tint, and glyph metadata for a harness identifier.
 nonisolated public struct HarnessAppearance: Hashable, Sendable {
-  /// A stable identifier, for example `codex` or `claude`.
+  /// Stable harness identifier such as `codex` or `claude`.
   public let identifier: String
-  /// The display label.
+  /// Display label.
   public let label: String
 
-  /// The name to show for an agent: a built-in native agent (`codex-native-ui`) by its harness's
-  /// label, any other by its own name.
-  /// - Parameters:
-  ///   - name: The agent's name.
-  ///   - harness: The agent's harness.
-  /// - Returns: The name to show.
+  /// Display name for an agent, resolving built-in native agents to their harness label.
   public static func agentName(_ name: String, harness: String?) -> String {
     guard name.hasSuffix("-native-ui") else { return name }
     return Self(harness: harness ?? String(name.dropLast("-ui".count))).label
   }
 
-  /// Resolves the appearance of a harness id or alias.
-  /// - Parameter harness: The harness as sent, for example `codex-native`.
+  private static let known: [(prefixes: [String], id: String, label: String)] = [
+    (["codex"], "codex", "Codex"),
+    (["claude-sdk"], "claude-sdk", "Claude SDK"),
+    (["claude"], "claude", "Claude Code"),
+    (["cursor"], "cursor", "Cursor"),
+    (["kiro"], "kiro", "Kiro"),
+    (["opencode"], "opencode", "OpenCode"),
+    (["kimi", "native-kimi"], "kimi", "Kimi"),
+    (["antigravity", "agy"], "antigravity", "Antigravity"),
+    (["goose", "native-goose"], "goose", "Goose"),
+    (["pi"], "pi", "Pi"),
+    (["devin"], "devin", "Devin"),
+    (["qwen"], "qwen", "Qwen"),
+    (["hermes"], "hermes", "Hermes"),
+    (["openai-agents"], "openai-agents", "OpenAI Agents"),
+  ]
+
+  /// Resolves the appearance of a harness ID or alias.
   public init(harness: String?) {
     let raw = harness?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-    let known: [KnownHarness] = [
-      KnownHarness(prefixes: ["codex"], id: "codex", label: "Codex"),
-      KnownHarness(prefixes: ["claude-sdk"], id: "claude-sdk", label: "Claude SDK"),
-      KnownHarness(prefixes: ["claude"], id: "claude", label: "Claude Code"),
-      KnownHarness(prefixes: ["cursor"], id: "cursor", label: "Cursor"),
-      KnownHarness(prefixes: ["kiro"], id: "kiro", label: "Kiro"),
-      KnownHarness(prefixes: ["opencode"], id: "opencode", label: "OpenCode"),
-      KnownHarness(prefixes: ["kimi", "native-kimi"], id: "kimi", label: "Kimi"),
-      KnownHarness(prefixes: ["antigravity", "agy"], id: "antigravity", label: "Antigravity"),
-      KnownHarness(prefixes: ["goose", "native-goose"], id: "goose", label: "Goose"),
-      KnownHarness(prefixes: ["pi"], id: "pi", label: "Pi"),
-      KnownHarness(prefixes: ["devin"], id: "devin", label: "Devin"),
-      KnownHarness(prefixes: ["qwen"], id: "qwen", label: "Qwen"),
-      KnownHarness(prefixes: ["hermes"], id: "hermes", label: "Hermes"),
-      KnownHarness(prefixes: ["openai-agents"], id: "openai-agents", label: "OpenAI Agents"),
-    ]
-    if let match = known.first(where: { entry in
+    if let match = Self.known.first(where: { entry in
       entry.prefixes.contains { raw == $0 || raw.hasPrefix("\($0)-") }
     }) {
       identifier = match.id
       label = match.label
     } else {
       identifier = "fallback"
-      // Spaces at either end would leave a blank monogram.
       let words = raw.replacingOccurrences(of: "-", with: " ")
         .trimmingCharacters(in: .whitespaces)
       label = words.isEmpty ? "Agent" : words.capitalized
     }
   }
 
-  private struct KnownHarness {
-    let prefixes: [String]
-    let id: String
-    let label: String
-  }
-
-  /// The brand tint (Claude's `#D97757`); `nil` for monochrome marks, as on the web.
+  /// Brand tint (`#D97757` for Claude), or `nil` for monochrome marks.
   public var tint: NativeColor? {
     switch identifier {
     case "claude", "claude-sdk": NativeColor(hex: 0xD97757)
@@ -77,17 +63,15 @@ nonisolated public struct HarnessAppearance: Hashable, Sendable {
     }
   }
 
-  /// Codex and OpenAI Agents use the web's vertical gradient.
   var usesCodexGradient: Bool { identifier == "codex" || identifier == "openai-agents" }
 
   static let codexGradient = [
     NativeColor(hex: 0xB1A7FF), NativeColor(hex: 0x7A9DFF), NativeColor(hex: 0x3941FF),
   ]
 
-  /// A one- or two-letter monogram.
+  /// One- or two-letter monogram.
   public var monogram: String {
     switch identifier {
-    case "fallback": String(label.prefix(1)).uppercased()
     case "opencode": "OC"
     case "openai-agents": "OA"
     case "claude-sdk": "C"
@@ -107,7 +91,6 @@ struct HarnessGlyph {
   }
 }
 
-/// How a turn or list status reads.
 struct StatusPresentation: Hashable {
   let label: String
   let systemImage: String
@@ -169,26 +152,18 @@ nonisolated public enum HarnessIconStyle: String, Hashable, Sendable, CaseIterab
     }
   }
 
-  /// The style to draw for a mark whose session is alive or not: Color while active picks color
-  /// or monochrome, and every other style stays as it is.
-  /// - Parameter isActive: The session or its sandbox is alive.
-  /// - Returns: Color, monochrome or hidden.
+  /// Resolves `colorWhileActive` to `.color` or `.monochrome` based on session activity.
   public func resolved(isActive: Bool) -> Self {
     guard self == .colorWhileActive else { return self }
     return isActive ? .color : .monochrome
   }
 }
 
-/// A harness's mark as vector parts in a 24-unit square: the one-color glyph, and the brand's
-/// colored one where it has one.
 nonisolated struct HarnessMark: Sendable {
   enum Paint: Sendable {
-    /// The text color around the mark.
     case foreground
     case color(UInt32)
-    /// Top to bottom.
     case gradient([UInt32])
-    /// Leading to trailing.
     case sweep([UInt32], opacity: Double)
   }
 
@@ -196,27 +171,21 @@ nonisolated struct HarnessMark: Sendable {
     let path: String
     let paint: Paint
     var evenOdd = true
-    /// The line width of a part that is drawn as a line rather than filled.
     var stroke: CGFloat?
-    /// The blur of a soft color field, in the mark's units.
     var blur: CGFloat?
   }
 
   static let side: CGFloat = 24
 
   let mono: [Part]
-  /// The brand's colored parts; empty for a mark that has none.
   var color: [Part] = []
-  /// The outline the colored parts are cut to.
   var clip: String?
 
-  /// The parts to draw for `style`: the colored ones when the mark has them and color is on.
   func parts(_ style: HarnessIconStyle) -> [Part] {
     style == .color && !color.isEmpty ? color : mono
   }
 }
 
-/// Parsed harness marks, built once each.
 @MainActor
 final class HarnessMarkPaths {
   static let shared = HarnessMarkPaths()
@@ -246,7 +215,6 @@ final class HarnessMarkPaths {
   }
 }
 
-/// A cached, display-scale bitmap of the brand mark or an unknown harness's monogram.
 struct HarnessIcon {
   let harness: String?
   var style = HarnessIconStyle.color
@@ -260,17 +228,9 @@ struct HarnessIcon {
       rightToLeft: context.isRightToLeft, foreground: foreground
     ).image()
     let title = HarnessAppearance(harness: harness).label
-    #if os(macOS)
-      let view = NSImageView()
-      view.setAccessibilityLabel(title)
-      view.imageScaling = .scaleProportionallyUpOrDown
-    #else
-      let view = UIImageView()
-      view.contentMode = .scaleAspectFit
-      view.isAccessibilityElement = true
-      view.accessibilityLabel = title
-    #endif
+    let view = NativeIcon()
     view.image = image
+    view.configureAccessibility(label: title, isElement: true)
     view.isHidden = style == .hidden
     return view
   }
@@ -587,7 +547,6 @@ struct AgentHarnessImageKey: Hashable {
   }
 }
 
-/// Rasterizes each style once per scale and scheme, including clipped multicolor marks.
 @MainActor
 enum HarnessMarkBitmap {
   static func image(for key: AgentHarnessImageKey) -> CGImage? {

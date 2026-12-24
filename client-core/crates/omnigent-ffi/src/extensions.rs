@@ -134,24 +134,6 @@ impl ClientCore {
     }
 }
 
-/// Every extension's sidebar entries, by order then id, each with its page.
-#[uniffi::export]
-pub fn extension_navigation_entries(extensions: Vec<Extension>) -> Vec<ExtensionNavigationEntry> {
-    core::navigation_entries(&extensions)
-}
-
-/// The bundle's sandboxed document for one mount.
-#[uniffi::export]
-pub fn extension_document(script: String, styles: String, identity: ExtensionIdentity) -> String {
-    core::build_extension_document(&script, &styles, &identity)
-}
-
-/// The native page framing `document`, with the relay to the app.
-#[uniffi::export]
-pub fn extension_host_page(document: String, title: String, nonce: String) -> String {
-    core::build_host_page(&document, &title, &nonce)
-}
-
 /// The message in `text` when it is a well-formed message for `identity`.
 #[uniffi::export]
 pub fn extension_inbound(text: String, identity: ExtensionIdentity) -> Option<ExtensionInbound> {
@@ -175,18 +157,6 @@ pub fn extension_inbound(text: String, identity: ExtensionIdentity) -> Option<Ex
     })
 }
 
-/// The host methods `permissions` grant, sorted.
-#[uniffi::export]
-pub fn extension_granted_methods(permissions: Vec<String>) -> Vec<String> {
-    core::granted_host_methods(&permissions)
-}
-
-/// `init` for the mount.
-#[uniffi::export]
-pub fn extension_init_message(identity: ExtensionIdentity, capabilities: Vec<String>) -> String {
-    core::init_message(&identity, &capabilities)
-}
-
 /// The answer to a request with `result_json`, or `ResponseTooLarge`.
 #[uniffi::export]
 pub fn extension_response_message(
@@ -203,17 +173,6 @@ pub fn extension_response_message(
     }
 }
 
-/// A failed answer to a request.
-#[uniffi::export]
-pub fn extension_error_message(
-    identity: ExtensionIdentity,
-    request_id: String,
-    code: String,
-    message: String,
-) -> String {
-    core::error_response_message(&identity, &request_id, &code, &message)
-}
-
 /// An event for subscribers; `None` when it is over the budget or `value_json` is not JSON.
 #[uniffi::export]
 pub fn extension_event_message(
@@ -223,12 +182,6 @@ pub fn extension_event_message(
 ) -> Option<String> {
     let value: Value = serde_json::from_str(&value_json).ok()?;
     core::event_message(&identity, &event, &value)
-}
-
-/// `dispose` for the mount.
-#[uniffi::export]
-pub fn extension_dispose_message(identity: ExtensionIdentity) -> String {
-    core::dispose_message(&identity)
 }
 
 /// `navigation.openPage`: the route of the page it names among `pages`.
@@ -247,6 +200,13 @@ pub fn extension_page_route(
     )?)
 }
 
+fn param<T>(
+    params_json: Option<String>,
+    parse: impl FnOnce(Option<&Value>) -> Result<T, core::ExtensionHostError>,
+) -> Result<T, ExtensionHostFault> {
+    Ok(parse(parsed(params_json.as_deref()).as_ref())?)
+}
+
 /// `navigation.openSession` and `sessions.pullRequest`: the session id.
 ///
 /// # Errors
@@ -254,9 +214,7 @@ pub fn extension_page_route(
 /// [`ExtensionHostFault`] `InvalidParams`.
 #[uniffi::export]
 pub fn extension_session_id(params_json: Option<String>) -> Result<String, ExtensionHostFault> {
-    Ok(core::session_id_param(
-        parsed(params_json.as_deref()).as_ref(),
-    )?)
+    param(params_json, core::session_id_param)
 }
 
 /// `navigation.openNewSession`: the project to start in, if any.
@@ -268,9 +226,7 @@ pub fn extension_session_id(params_json: Option<String>) -> Result<String, Exten
 pub fn extension_new_session_project(
     params_json: Option<String>,
 ) -> Result<Option<String>, ExtensionHostFault> {
-    Ok(core::new_session_project_param(
-        parsed(params_json.as_deref()).as_ref(),
-    )?)
+    param(params_json, core::new_session_project_param)
 }
 
 /// `navigation.openExternal`: the URL, which the host opens only if it handed it out.
@@ -280,9 +236,7 @@ pub fn extension_new_session_project(
 /// [`ExtensionHostFault`] for parameters without a URL.
 #[uniffi::export]
 pub fn extension_external_url(params_json: Option<String>) -> Result<String, ExtensionHostFault> {
-    Ok(core::external_url_param(
-        parsed(params_json.as_deref()).as_ref(),
-    )?)
+    param(params_json, core::external_url_param)
 }
 
 /// `projects.create`: the trimmed name.
@@ -292,9 +246,7 @@ pub fn extension_external_url(params_json: Option<String>) -> Result<String, Ext
 /// [`ExtensionHostFault`] `InvalidParams`.
 #[uniffi::export]
 pub fn extension_project_name(params_json: Option<String>) -> Result<String, ExtensionHostFault> {
-    Ok(core::project_name_param(
-        parsed(params_json.as_deref()).as_ref(),
-    )?)
+    param(params_json, core::project_name_param)
 }
 
 /// `storage.user.get` and `storage.user.delete`: the key.
@@ -304,9 +256,7 @@ pub fn extension_project_name(params_json: Option<String>) -> Result<String, Ext
 /// [`ExtensionHostFault`] `InvalidParams` or `InvalidKey`.
 #[uniffi::export]
 pub fn extension_storage_key(params_json: Option<String>) -> Result<String, ExtensionHostFault> {
-    Ok(core::storage_key_param(
-        parsed(params_json.as_deref()).as_ref(),
-    )?)
+    param(params_json, core::storage_key_param)
 }
 
 /// `storage.user.set`: the key and value.
@@ -318,9 +268,7 @@ pub fn extension_storage_key(params_json: Option<String>) -> Result<String, Exte
 pub fn extension_storage_write(
     params_json: Option<String>,
 ) -> Result<ExtensionStorageWrite, ExtensionHostFault> {
-    Ok(core::storage_write_param(
-        parsed(params_json.as_deref()).as_ref(),
-    )?)
+    param(params_json, core::storage_write_param)
 }
 
 /// `sessions.listPage` and `sessions.getCached`: the page asked for.
@@ -332,9 +280,7 @@ pub fn extension_storage_write(
 pub fn extension_session_page_request(
     params_json: Option<String>,
 ) -> Result<ExtensionSessionPageRequest, ExtensionHostFault> {
-    Ok(core::session_page_request(
-        parsed(params_json.as_deref()).as_ref(),
-    )?)
+    param(params_json, core::session_page_request)
 }
 
 /// `sessions.listPage`'s answer as JSON.

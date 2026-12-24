@@ -70,10 +70,6 @@ public final class SignInController {
   @ObservationIgnored var authenticateInSheet: AuthenticateInSheet = SignInController.systemSheet()
 
   /// Creates a controller.
-  /// - Parameters:
-  ///   - store: The connection to sign in.
-  ///   - opener: Opens pages in the system browser.
-  ///   - defaults: Where the last account per server is remembered (accounts mode).
   public init(
     store: ConnectionStore, opener: ExternalURLOpener = .system,
     defaults: UserDefaults = .standard
@@ -146,7 +142,6 @@ public final class SignInController {
 
   /// Connects to `serverURL` as typed. The core normalizes it, discovers the server, restores a
   /// saved sign-in when there is one, and reports progress through the phase.
-  /// - Parameter serverURL: The server as typed.
   public func connect(_ serverURL: String) {
     var trimmed = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
     inviteLink = nil
@@ -165,7 +160,6 @@ public final class SignInController {
   }
 
   /// Connects and waits for the outcome.
-  /// - Parameter serverURL: The server as typed.
   public func connectNow(_ serverURL: String) async {
     guard let core = store.core else {
       flowError = store.issues.last.map { SignInError($0.error) }
@@ -250,15 +244,12 @@ public final class SignInController {
   /// The server comes from the sign-in's own result, not ``ConnectionStore/phase``: the core's
   /// `connected` event can land after the call returns, and reading the phase then skipped
   /// remembering the account, so the next launch asked for the password again.
-  /// - Parameters:
-  ///   - server: The server signed in to, or `nil` when the sign-in failed.
-  ///   - issuesBefore: The store's issue count before the sign-in started.
   func signedIn(_ server: ConnectedServer?, issuesBefore: Int) {
     if let server {
       accounts.remember(server)
       signedInHere(server)
-    } else if store.issues.count > issuesBefore, let issue = store.issues.last {
-      flowError = SignInError(issue.error)
+    } else {
+      recordIssue(since: issuesBefore)
     }
   }
 
@@ -331,11 +322,8 @@ public protocol LocalSetupSource: AnyObject {
   /// The CLI and server, for the local setup screens.
   var state: LocalSetupState { get }
   /// The screens' actions; `connect` connects the window once the server is ready.
-  /// - Parameter connect: Connects the window to a server URL.
-  /// - Returns: The actions.
   func actions(connect: @escaping @MainActor (String) -> Void) -> LocalSetupActions
   /// The window signed in to `baseUrl`: start hosting there if the user asked to.
-  /// - Parameter baseUrl: The server signed in to.
   func didSignIn(to baseUrl: String)
 }
 
@@ -362,7 +350,6 @@ extension SignInController {
   }
 
   /// Opens Create Account with `link`, an invite to the server this controller connects to.
-  /// - Parameter link: The invite link (`…/register?invite=<token>`).
   public func openInvite(_ link: String) {
     inviteLink = link
     flowError = nil
@@ -488,6 +475,19 @@ extension SignInController {
     return url
   }
 
+  private func recordIssue(since before: Int) {
+    if store.issues.count > before, let issue = store.issues.last {
+      flowError = SignInError(issue.error)
+    }
+  }
+
+  private func handleSheetError(_ error: WebAuthenticationError) {
+    switch error {
+    case .cancelled: notice = "Sign-in was cancelled."
+    case .failed(let message): flowError = SignInError(category: .oidc, message: message)
+    }
+  }
+
   /// Databricks workspace OAuth: a loopback listener when the core's method says so, else the
   /// sign-in sheet intercepting the HTTPS callback it names.
   private func databricksSignIn() async {
@@ -497,24 +497,17 @@ extension SignInController {
     }
     let before = store.issues.count
     guard let challenge = store.beginDatabricksSignIn() else {
-      if store.issues.count > before, let issue = store.issues.last {
-        flowError = SignInError(issue.error)
-      }
+      recordIssue(since: before)
       return
     }
     do {
       let url = try Self.signInPage(challenge.authorizeUrl, of: "The workspace")
       let callback = try await authenticateInSheet(
         url, .https(host: challenge.callbackHost, path: challenge.callbackPath))
-      let completedBefore = store.issues.count
-      let server = await store.completeDatabricksSignIn(challenge, callbackURL: callback)
-      signedIn(server, issuesBefore: completedBefore)
+      await completeDatabricks(challenge, callbackURL: callback)
     } catch {
       store.cancelDatabricksSignIn(challenge)
-      switch error {
-      case .cancelled: notice = "Sign-in was cancelled."
-      case .failed(let message): flowError = SignInError(category: .oidc, message: message)
-      }
+      handleSheetError(error)
     }
   }
 
@@ -533,9 +526,7 @@ extension SignInController {
     let before = store.issues.count
     if let challenge = store.beginDatabricksSignIn(loopbackPort: port) { return challenge }
     listener.cancel()
-    if store.issues.count > before, let issue = store.issues.last {
-      flowError = SignInError(issue.error)
-    }
+    recordIssue(since: before)
     return nil
   }
 
@@ -590,10 +581,7 @@ extension SignInController {
     } catch {
       listener.cancel()
       store.cancelDatabricksSignIn(challenge)
-      switch error {
-      case .cancelled: notice = "Sign-in was cancelled."
-      case .failed(let message): flowError = SignInError(category: .oidc, message: message)
-      }
+      handleSheetError(error)
       return
     }
     let outcome = await Self.firstOf(
@@ -710,10 +698,7 @@ extension SignInController {
       await complete(challenge, callbackURL: callback)
     } catch {
       store.cancelBrowserSignIn(challenge)
-      switch error {
-      case .cancelled: notice = "Sign-in was cancelled."
-      case .failed(let message): flowError = SignInError(category: .oidc, message: message)
-      }
+      handleSheetError(error)
     }
   }
 
@@ -721,9 +706,7 @@ extension SignInController {
     let before = store.issues.count
     await store.beginBrowserTicketSignIn()
     guard let login = store.browserLogin else {
-      if store.issues.count > before, let issue = store.issues.last {
-        flowError = SignInError(issue.error)
-      }
+      recordIssue(since: before)
       return
     }
     guard await openInBrowser(login.loginUrl) else { return }
@@ -749,9 +732,7 @@ extension SignInController {
   private func begin(redirectURI: String) -> OidcChallenge? {
     let before = store.issues.count
     guard let challenge = store.beginBrowserSignIn(redirectURI: redirectURI) else {
-      if store.issues.count > before, let issue = store.issues.last {
-        flowError = SignInError(issue.error)
-      }
+      recordIssue(since: before)
       return nil
     }
     self.challenge = challenge

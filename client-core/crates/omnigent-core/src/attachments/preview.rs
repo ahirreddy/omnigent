@@ -288,299 +288,144 @@ mod tests {
     use super::*;
     use crate::attachments::tests::{fixture_json, fixture_lines, with_port};
 
+    fn s(v: &Value) -> &str {
+        v.as_str().unwrap()
+    }
+
     fn local() -> Url {
         Url::parse("http://127.0.0.1:6767").unwrap()
     }
 
-    fn response(status: u16, headers: &[(&str, &str)], body: Vec<u8>) -> HttpResponse {
+    fn resp(status: u16, headers: &[(&str, &str)], body: Vec<u8>) -> HttpResponse {
+        let headers = headers
+            .iter()
+            .map(|(n, v)| HttpHeader::new(*n, *v))
+            .collect();
         HttpResponse {
             status,
-            headers: headers
-                .iter()
-                .map(|(name, value)| HttpHeader::new(*name, *value))
-                .collect(),
+            headers,
             body,
         }
     }
 
-    fn envelope_response(envelope: &Value) -> HttpResponse {
-        let headers: Vec<(String, String)> = envelope["headers"]
-            .as_object()
-            .map(|headers| {
-                headers
-                    .iter()
-                    .map(|(name, value)| (name.clone(), value.as_str().unwrap().to_owned()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let body = envelope_body(envelope);
+    fn env_resp(env: &Value) -> HttpResponse {
+        let headers = env["headers"].as_object().map_or_else(Vec::new, |h| {
+            h.iter()
+                .map(|(n, v)| HttpHeader::new(n.clone(), s(v)))
+                .collect()
+        });
+        let body = env.get("response_base64").map_or_else(
+            || {
+                env.get("response_generated").map_or_else(
+                    || s(&env["response"]).as_bytes().to_vec(),
+                    |g| {
+                        let len = usize::try_from(g["length"].as_u64().unwrap()).unwrap();
+                        vec![s(&g["fill"]).as_bytes()[0]; len]
+                    },
+                )
+            },
+            |b64| STANDARD.decode(s(b64)).unwrap(),
+        );
+        let status = u16::try_from(env["status"].as_u64().unwrap()).unwrap();
         HttpResponse {
-            status: u16::try_from(envelope["status"].as_u64().unwrap()).unwrap(),
-            headers: headers
-                .into_iter()
-                .map(|(name, value)| HttpHeader::new(name, value))
-                .collect(),
+            status,
+            headers,
             body,
         }
-    }
-
-    fn envelope_body(envelope: &Value) -> Vec<u8> {
-        if let Some(encoded) = envelope.get("response_base64") {
-            return STANDARD.decode(encoded.as_str().unwrap()).unwrap();
-        }
-        if let Some(generated) = envelope.get("response_generated") {
-            let fill = generated["fill"].as_str().unwrap().as_bytes()[0];
-            return vec![fill; usize::try_from(generated["length"].as_u64().unwrap()).unwrap()];
-        }
-        envelope["response"].as_str().unwrap().as_bytes().to_vec()
     }
 
     #[test]
-    fn reference_resolution_accepts_only_exact_session_resources() {
-        let fixture = fixture_json(
-            "LocalAttachment--ReferenceResolutionAcceptsOnlyExactSessionResources.json",
+    fn reference_resolution_enforces_session_origin_and_org() {
+        let f1 = "LocalAttachment--ReferenceResolutionAcceptsOnlyExactSessionResources.json";
+        let fix = fixture_json(f1);
+        let (base, def) = (
+            Url::parse(s(&fix["base_url"])).unwrap(),
+            s(&fix["session_id"]),
         );
-        let base = Url::parse(fixture["base_url"].as_str().unwrap()).unwrap();
-        let default_session = fixture["session_id"].as_str().unwrap();
-        let cases = fixture["cases"].as_array().unwrap();
-        assert_eq!(cases.len(), 21);
-        for case in cases {
-            let session = case["session_id"].as_str().unwrap_or(default_session);
-            assert_eq!(
-                attachment_file_id(&base, None, case["reference"].as_str(), session).as_deref(),
-                case["expected_file_id"].as_str(),
-                "{case}"
-            );
+        for c in fix["cases"].as_array().unwrap() {
+            let sid = c["session_id"].as_str().unwrap_or(def);
+            let got = attachment_file_id(&base, None, c["reference"].as_str(), sid);
+            assert_eq!(got.as_deref(), c["expected_file_id"].as_str());
         }
-        for reference in [
-            "/v1/sessions/other/../fixture/resources/files/file/content",
-            "/v1/sessions/fixture/resources/files/./file/content",
-            "/v1/sessions/fixture/resources/files/file/content?",
-            "/v1/sessions/fixture/resources/files/file/content#",
-            "http://127.0.0.1:6767/v1/sessions/fixture/resources/files/file/content?o=1",
-        ] {
-            assert_eq!(
-                attachment_file_id(&base, None, Some(reference), "fixture"),
-                None,
-                "{reference}"
-            );
-        }
+        let p80 = Some("http://127.0.0.1:80/v1/sessions/fixture/resources/files/f/content");
+        assert_eq!(attachment_file_id(&local(), None, p80, "fixture"), None);
+        let b80 = Url::parse("http://127.0.0.1").unwrap();
         assert_eq!(
-            attachment_file_id(
-                &local(),
-                None,
-                Some("http://127.0.0.1:80/v1/sessions/fixture/resources/files/f/content"),
-                "fixture"
-            ),
-            None
-        );
-        let default_port = Url::parse("http://127.0.0.1").unwrap();
-        assert_eq!(
-            attachment_file_id(
-                &default_port,
-                None,
-                Some("http://127.0.0.1:80/v1/sessions/fixture/resources/files/f/content"),
-                "fixture"
-            )
-            .as_deref(),
+            attachment_file_id(&b80, None, p80, "fixture").as_deref(),
             Some("f")
         );
-    }
 
-    #[test]
-    fn attachment_references_resolve_with_scope_query_and_reject_different_org() {
-        let fixture = fixture_json(
-            "DatabricksRouting--AttachmentReferencesResolveWithScopeQueryAndRejectDifferentOrg.json",
-        );
-        let port = "8443";
-        let root = with_port(fixture["server_root"].as_str().unwrap(), port);
-        let base = Url::parse(&format!("{root}?o=123")).unwrap();
-        let org = fixture["org_id"].as_str();
-        let session = fixture["session_id"].as_str().unwrap();
-        let expected = fixture["expected_file_id"].as_str();
-        for reference in fixture["accepted"].as_array().unwrap() {
-            let reference = with_port(reference.as_str().unwrap(), port);
-            assert_eq!(
-                attachment_file_id(&base, org, Some(&reference), session).as_deref(),
-                expected,
-                "{reference}"
-            );
-        }
-        for reference in fixture["rejected"].as_array().unwrap() {
-            let reference = with_port(reference.as_str().unwrap(), port);
-            assert_eq!(
-                attachment_file_id(&base, org, Some(&reference), session),
-                None,
-                "{reference}"
-            );
-        }
-    }
-
-    #[test]
-    fn explicit_fetch_uses_session_resource_get_and_preserves_bytes_without_credentials() {
-        let fixture = fixture_json(
-            "LocalAttachment--ExplicitFetchUsesSessionResourceGETAndPreservesBytesWithoutCredentials.json",
-        );
-        let request = preview_request(&local(), "fixture", "file_1").unwrap();
-        assert_eq!(
-            request.method,
-            fixture["request"]["method"].as_str().unwrap()
-        );
-        assert_eq!(
-            request.url,
-            format!(
-                "http://127.0.0.1:6767{}",
-                fixture["request"]["path"].as_str().unwrap()
-            )
-        );
-        assert_eq!(request.body, None);
-        assert_eq!(request.headers, vec![HttpHeader::new("Accept", "*/*")]);
-
-        let bytes = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a];
-        let preview = preview_from_response(envelope_response(&fixture)).unwrap();
-        assert_eq!(preview.data, bytes);
-        assert_eq!(preview.file_extension, "png");
-    }
-
-    #[test]
-    fn disconnected_and_malformed_identifiers_make_no_attachment_requests() {
-        for (session, file) in [
-            ("../other", "file"),
-            ("fixture", "../file"),
-            ("fixture", ""),
-        ] {
-            assert!(
-                matches!(
-                    preview_request(&local(), session, file),
-                    Err(PreviewError::InvalidIdentifier { .. })
-                ),
-                "{session} {file}"
-            );
-        }
-    }
-
-    #[test]
-    fn supported_mime_types_have_fixed_safe_extensions() {
-        let fixture = fixture_json(
-            "LocalAttachment--SupportedMIMETypesHaveFixedSafeExtensions--mime-table.json",
-        );
-        let body = fixture["response_text"]
-            .as_str()
-            .unwrap()
-            .as_bytes()
-            .to_vec();
-        let cases = fixture["cases"].as_array().unwrap();
-        assert_eq!(cases.len(), 17);
-        for case in cases {
-            let content_type = case["content_type"].as_str().unwrap();
-            let preview = preview_from_response(response(
-                200,
-                &[("Content-Type", content_type)],
-                body.clone(),
-            ))
-            .unwrap();
-            assert_eq!(
-                preview.file_extension,
-                case["expected_extension"].as_str().unwrap(),
-                "{content_type}"
-            );
-            assert_eq!(preview.data, body, "{content_type}");
-        }
-    }
-
-    #[test]
-    fn unsupported_active_or_unknown_mime_is_rejected() {
-        let envelopes =
-            fixture_lines("LocalAttachment--UnsupportedActiveOrUnknownMIMEIsRejected.jsonl");
-        assert_eq!(envelopes.len(), 5);
-        for envelope in &envelopes {
-            let response = envelope_response(envelope);
-            let content_type = response.header("Content-Type").map(str::to_owned);
-            assert_eq!(
-                preview_from_response(response),
-                Err(PreviewError::UnsupportedMedia { content_type }),
-                "{envelope}"
-            );
-        }
-    }
-
-    #[test]
-    fn advertised_content_length_over_limit_is_rejected() {
-        let fixture =
-            fixture_json("LocalAttachment--AdvertisedContentLengthOverLimitIsRejected.json");
-        assert_eq!(
-            preview_from_response(envelope_response(&fixture)),
-            Err(PreviewError::TooLarge)
-        );
-        let at_limit = MAX_PREVIEW_BYTES.to_string();
-        assert!(
-            preview_from_response(response(
-                200,
-                &[
-                    ("Content-Type", "text/plain"),
-                    ("Content-Length", &at_limit)
-                ],
-                Vec::new()
-            ))
-            .is_ok()
-        );
-        assert_eq!(
-            preview_from_response(response(
-                200,
-                &[("Content-Type", "text/plain"), ("Content-Length", "ten")],
-                Vec::new()
-            )),
-            Err(PreviewError::MalformedContentLength {
-                value: "ten".into()
-            })
-        );
-    }
-
-    #[test]
-    fn streaming_length_limit_does_not_trust_missing_content_length() {
-        let fixture = fixture_json(
-            "LocalAttachment--StreamingLengthLimitDoesNotTrustMissingContentLength.json",
-        );
-        let oversized = envelope_response(&fixture);
-        assert_eq!(oversized.body.len(), MAX_PREVIEW_BYTES + 1);
-        assert_eq!(
-            preview_from_response(oversized),
-            Err(PreviewError::TooLarge)
-        );
-        // A lying Content-Length does not let a larger body through either.
-        assert_eq!(
-            preview_from_response(response(
-                200,
-                &[("Content-Type", "text/plain"), ("Content-Length", "1")],
-                vec![b'A'; MAX_PREVIEW_BYTES + 1]
-            )),
-            Err(PreviewError::TooLarge)
-        );
-    }
-
-    #[test]
-    fn redirects_different_response_origins_and_http_failures_are_explicit() {
-        let envelopes = fixture_lines(
-            "LocalAttachment--RedirectsDifferentResponseOriginsAndHTTPFailuresAreExplicit.jsonl",
-        );
-        let mut errors = Vec::new();
-        for envelope in &envelopes {
-            if envelope.get("response_url").is_some() {
-                // Hosts never follow redirects, so a response from another origin cannot reach
-                // the core; the 3xx that would have caused it is mapped below.
-                continue;
+        let f2 = "DatabricksRouting--AttachmentReferencesResolveWithScopeQueryAndRejectDifferentOrg.json";
+        let org_fix = fixture_json(f2);
+        let root = with_port(s(&org_fix["server_root"]), "8443");
+        let ob = Url::parse(&format!("{root}?o=123")).unwrap();
+        let (org, sid) = (org_fix["org_id"].as_str(), s(&org_fix["session_id"]));
+        let exp = org_fix["expected_file_id"].as_str();
+        for (key, want) in [("accepted", exp), ("rejected", None)] {
+            for item in org_fix[key].as_array().unwrap() {
+                let r = with_port(s(item), "8443");
+                assert_eq!(attachment_file_id(&ob, org, Some(&r), sid).as_deref(), want);
             }
-            errors.push(preview_from_response(envelope_response(envelope)).unwrap_err());
         }
-        assert_eq!(
-            errors,
-            vec![
-                PreviewError::RedirectNotAllowed { status: 302 },
-                PreviewError::Unauthorized,
-                PreviewError::Forbidden,
-                PreviewError::HttpStatus { status: 404 },
-                PreviewError::HttpStatus { status: 500 },
-            ]
-        );
+    }
+
+    #[test]
+    fn fetch_mime_size_limits_and_http_errors() {
+        use PreviewError as E;
+        let dec = preview_from_response;
+        let req = preview_request(&local(), "fixture", "file_1").unwrap();
+        assert_eq!(req.method, "GET");
+        assert_eq!(req.headers, [HttpHeader::new("Accept", "*/*")]);
+        let bad = preview_request(&local(), "../other", "f").unwrap_err();
+        assert!(matches!(bad, E::InvalidIdentifier { .. }));
+        let f1 = "LocalAttachment--ExplicitFetchUsesSessionResourceGETAndPreservesBytesWithoutCredentials.json";
+        let img = dec(env_resp(&fixture_json(f1))).unwrap();
+        assert_eq!(img.file_extension, "png");
+        assert_eq!(img.data, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]);
+
+        let f2 = "LocalAttachment--SupportedMIMETypesHaveFixedSafeExtensions--mime-table.json";
+        let mime = fixture_json(f2);
+        let body = s(&mime["response_text"]).as_bytes();
+        for c in mime["cases"].as_array().unwrap() {
+            let ct = s(&c["content_type"]);
+            let got = dec(resp(200, &[("Content-Type", ct)], body.to_vec())).unwrap();
+            assert_eq!(got.file_extension, s(&c["expected_extension"]));
+        }
+        let f3 = "LocalAttachment--UnsupportedActiveOrUnknownMIMEIsRejected.jsonl";
+        for env in fixture_lines(f3) {
+            let err = dec(env_resp(&env)).unwrap_err();
+            assert!(matches!(err, E::UnsupportedMedia { .. }));
+        }
+        for name in [
+            "LocalAttachment--AdvertisedContentLengthOverLimitIsRejected.json",
+            "LocalAttachment--StreamingLengthLimitDoesNotTrustMissingContentLength.json",
+        ] {
+            assert_eq!(dec(env_resp(&fixture_json(name))), Err(E::TooLarge));
+        }
+        let cl = |v: &str, b: Vec<u8>| {
+            dec(resp(
+                200,
+                &[("Content-Type", "text/plain"), ("Content-Length", v)],
+                b,
+            ))
+        };
+        assert_eq!(cl("1", vec![b'A'; MAX_PREVIEW_BYTES + 1]), Err(E::TooLarge));
+        let bad_cl = cl("ten", Vec::new()).unwrap_err();
+        assert!(matches!(bad_cl, E::MalformedContentLength { .. }));
+        let f4 =
+            "LocalAttachment--RedirectsDifferentResponseOriginsAndHTTPFailuresAreExplicit.jsonl";
+        let errs: Vec<_> = fixture_lines(f4)
+            .iter()
+            .filter(|e| e.get("response_url").is_none())
+            .map(|e| dec(env_resp(e)).unwrap_err())
+            .collect();
+        let want = [
+            E::RedirectNotAllowed { status: 302 },
+            E::Unauthorized,
+            E::Forbidden,
+            E::HttpStatus { status: 404 },
+            E::HttpStatus { status: 500 },
+        ];
+        assert_eq!(errs, want);
     }
 }

@@ -27,9 +27,6 @@ public struct MessageQueue: Equatable, Sendable {
     public let isImage: Bool
 
     /// Creates a file.
-    /// - Parameters:
-    ///   - name: The file name.
-    ///   - isImage: An image.
     public init(name: String, isImage: Bool) {
       self.name = name
       self.isImage = isImage
@@ -46,10 +43,6 @@ public struct MessageQueue: Equatable, Sendable {
     public var mentions: [String] = []
 
     /// Creates extras.
-    /// - Parameters:
-    ///   - holdID: The core's hold of the files.
-    ///   - files: The files.
-    ///   - mentions: The tagged paths.
     public init(holdID: UInt64? = nil, files: [File] = [], mentions: [String] = []) {
       self.holdID = holdID
       self.files = files
@@ -98,11 +91,6 @@ public struct MessageQueue: Equatable, Sendable {
   public var isSending: Bool { items.contains { $0.state == .sending } }
 
   /// Appends `text` with `extras`.
-  /// - Parameters:
-  ///   - text: The message.
-  ///   - extras: Its files and tagged paths.
-  /// - Returns: The new message.
-  /// - Throws: ``Refusal/empty`` for blank text without extras.
   @discardableResult
   public mutating func enqueue(_ text: String, extras: Extras = Extras()) throws(Refusal) -> Item {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -118,10 +106,6 @@ public struct MessageQueue: Equatable, Sendable {
   }
 
   /// Replaces a message's text. A failed message becomes queued again.
-  /// - Parameters:
-  ///   - id: The message.
-  ///   - text: The new text.
-  /// - Throws: ``Refusal`` when missing, sending, or blank without extras.
   public mutating func edit(_ id: Int, text: String) throws(Refusal) {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     let index = try index(of: id)
@@ -132,8 +116,6 @@ public struct MessageQueue: Equatable, Sendable {
   }
 
   /// Removes a message.
-  /// - Parameter id: The message.
-  /// - Throws: ``Refusal`` when missing or sending.
   public mutating func remove(_ id: Int) throws(Refusal) {
     let index = try index(of: id)
     guard items[index].state != .sending else { throw .sending }
@@ -146,9 +128,6 @@ public struct MessageQueue: Equatable, Sendable {
   }
 
   /// Moves messages, as `List.onMove` reports it.
-  /// - Parameters:
-  ///   - offsets: The messages to move.
-  ///   - destination: Where to.
   public mutating func move(fromOffsets offsets: IndexSet, toOffset destination: Int) {
     let moving = offsets.sorted().filter { items.indices.contains($0) }.map { items[$0] }
     let before = offsets.filter { $0 < destination }.count
@@ -158,11 +137,6 @@ public struct MessageQueue: Equatable, Sendable {
 
   /// The message to send next, or `nil`: the oldest one, when it is queued, nothing runs and
   /// nothing else is sending.
-  /// - Parameters:
-  ///   - isRunning: A turn is running.
-  ///   - isBlocked: The composer cannot send now (a send in flight, an unreviewed uncertain
-  ///     send, staged attachments).
-  /// - Returns: The message.
   public func next(isRunning: Bool, isBlocked: Bool) -> Item? {
     guard !isRunning, !isBlocked, !isSending, let first = items.first, first.state == .queued
     else { return nil }
@@ -174,9 +148,6 @@ public struct MessageQueue: Equatable, Sendable {
 
   /// Holds `text`, refused while the host was offline, ahead of the messages queued after it.
   /// The server was asked to take it, so it has something to send.
-  /// - Parameters:
-  ///   - text: The message.
-  ///   - extras: Its files and tagged paths.
   public mutating func hold(_ text: String, extras: Extras = Extras()) {
     let item = make(
       text.trimmingCharacters(in: .whitespacesAndNewlines), extras: extras,
@@ -186,7 +157,6 @@ public struct MessageQueue: Equatable, Sendable {
   }
 
   /// Ends a send the server refused because the host is offline: the message waits for it.
-  /// - Parameter id: The message.
   public mutating func waitForHost(_ id: Int) {
     guard let index = items.firstIndex(where: { $0.id == id }) else { return }
     items[index].state = .waitingForHost
@@ -200,9 +170,6 @@ public struct MessageQueue: Equatable, Sendable {
   }
 
   /// Marks a message as sending (drain, Send now, or Retry).
-  /// - Parameter id: The message.
-  /// - Returns: The message.
-  /// - Throws: ``Refusal`` when missing or already sending.
   public mutating func begin(_ id: Int) throws(Refusal) -> Item {
     let index = try index(of: id)
     guard items[index].state != .sending else { throw .sending }
@@ -211,9 +178,6 @@ public struct MessageQueue: Equatable, Sendable {
   }
 
   /// Ends a send: a delivered message leaves the queue, a failed one keeps its place.
-  /// - Parameters:
-  ///   - id: The message.
-  ///   - failure: Why it failed, or `nil` when delivered.
   public mutating func finish(_ id: Int, failure: String?) {
     guard let index = items.firstIndex(where: { $0.id == id }) else { return }
     if let failure {

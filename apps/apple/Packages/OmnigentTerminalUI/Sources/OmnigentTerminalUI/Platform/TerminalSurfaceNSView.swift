@@ -180,28 +180,20 @@
     func send(
       _ action: ghostty_input_action_e, event: NSEvent, text: String?, composing: Bool
     ) {
-      guard let surface = unsafe controller?.surface else { return }
       var key = unsafe event.ghosttyKeyEvent(action)
       unsafe key.composing = composing
-      if let text, !text.isEmpty, let first = text.unicodeScalars.first, first.value >= 0x20 {
-        text.withCString { pointer in
-          unsafe key.text = pointer
-          unsafe ghostty_surface_key(surface, key)
+      let printable =
+        text.flatMap { value in
+          value.unicodeScalars.first.map { $0.value >= 0x20 } == true ? value : nil
         }
-      } else {
-        unsafe ghostty_surface_key(surface, key)
-      }
+      unsafe controller?.sendKey(key, text: printable)
     }
 
     func syncPreedit(clearIfNeeded: Bool) {
-      guard let surface = unsafe controller?.surface else { return }
       if markedText.length > 0 {
-        let text = markedText.string
-        text.withCString { pointer in
-          unsafe ghostty_surface_preedit(surface, pointer, UInt(text.utf8.count))
-        }
+        controller?.setPreedit(markedText.string)
       } else if clearIfNeeded {
-        unsafe ghostty_surface_preedit(surface, nil, 0)
+        controller?.setPreedit(nil)
       }
     }
 
@@ -405,17 +397,10 @@
     func characterIndex(for point: NSPoint) -> Int { 0 }
 
     func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
-      guard let surface = unsafe controller?.surface, let window = unsafe window else {
-        return .zero
-      }
-      var originX = 0.0
-      var originY = 0.0
-      var width = 0.0
-      var height = 0.0
-      unsafe ghostty_surface_ime_point(surface, &originX, &originY, &width, &height)
+      guard let rect = controller?.imePoint(), let window = unsafe window else { return .zero }
       // Ghostty reports a top-left origin in view points; AppKit wants screen coordinates.
       let viewRect = NSRect(
-        x: originX, y: frame.height - originY, width: width, height: max(height, 1))
+        x: rect.minX, y: frame.height - rect.minY, width: rect.width, height: max(rect.height, 1))
       return window.convertToScreen(convert(viewRect, to: nil))
     }
   }

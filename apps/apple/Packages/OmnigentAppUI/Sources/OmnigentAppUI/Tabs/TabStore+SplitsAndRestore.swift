@@ -10,9 +10,6 @@ extension TabStore {
   /// Shows a tab in a pane and focuses it, splitting the window when it is not. A pane's only
   /// tab trades places with the tab the other pane shows, so moving it never closes the split;
   /// a split with a single tab gets a new-tab page in the other pane.
-  /// - Parameters:
-  ///   - id: The tab.
-  ///   - target: The pane.
   public func show(_ id: String, in target: TabPane) {
     guard tab(id) != nil else { return }
     if let layout {
@@ -102,7 +99,6 @@ extension TabStore {
   }
 
   /// Focuses a pane of a split window.
-  /// - Parameter pane: The pane.
   public func focus(_ pane: TabPane) {
     guard let split, split.focused != pane else { return }
     let other = split.otherSelectedID
@@ -113,7 +109,6 @@ extension TabStore {
   }
 
   /// Sets the left pane's share of the width.
-  /// - Parameter fraction: The share, kept within ``TabSplitState/fractionRange``.
   public func setSplitFraction(_ fraction: Double) {
     let clamped = TabSplitState.clamp(fraction)
     guard let split, split.fraction != clamped else { return }
@@ -226,11 +221,6 @@ nonisolated public struct TabSplitSnapshot: Hashable, Sendable, Codable {
   public var fraction: Double
 
   /// Creates a layout.
-  /// - Parameters:
-  ///   - trailingIDs: The right pane's tabs.
-  ///   - focused: The focused pane.
-  ///   - otherSelectedID: The other pane's tab.
-  ///   - fraction: The left pane's share.
   public init(
     trailingIDs: [String], focused: TabPane, otherSelectedID: String?, fraction: Double
   ) {
@@ -394,8 +384,6 @@ extension TabStore {
   /// The tabs whose content stays built: the shown tabs (one, or a split's two) and the most
   /// recently selected chats and side chats, `limit` conversations at most, in strip order. A
   /// shown tab of another kind takes no conversation's place.
-  /// - Parameter limit: The most conversations to keep, shown ones included.
-  /// - Returns: The tabs; empty when none is selected.
   public func keptAlive(limit: Int = keptAliveLimit) -> [AppTab] {
     let shown = shownTabs
     var places = KeptPlaces(conversations: limit)
@@ -435,7 +423,6 @@ struct KeptPlaces {
   var isFull: Bool { conversations <= 0 }
 
   /// Takes a place for a tab showing `content`.
-  /// - Returns: Whether a hidden tab showing it stays built.
   @discardableResult
   mutating func take(_ content: AppTabContent) -> Bool {
     switch content {

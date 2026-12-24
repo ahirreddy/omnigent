@@ -22,12 +22,9 @@ struct BoardCardMetrics {
   var stride: CGFloat { height + gap + 2 }
 
   init(_ context: NativeViewContext, details: Bool) {
-    func line(_ font: NativeFont) -> CGFloat {
-      ceil(font.ascender - font.descender + font.leading + 1)
-    }
-    title = max(20, line(context.font(.body)))
-    reply = 2 * line(context.font(.callout))
-    self.details = details ? 2 * line(context.font(.caption1)) : 0
+    title = max(20, context.font(.body).lineHeight + 1)
+    reply = 2 * (context.font(.callout).lineHeight + 1)
+    self.details = details ? 2 * (context.font(.caption1).lineHeight + 1) : 0
   }
 }
 
@@ -151,13 +148,12 @@ final class ProjectBoardCardView: NativeLayoutView {
   private var hovered = false
   private var previewKey: ProjectBoardCardMeta.PreviewKey?
   private var preview: Task<Void, Never>?
+  private let spinner = NativeSpinner(size: .small, spinning: false)
   var isCardFocused = false { didSet { if oldValue != isCardFocused { refreshHighlights() } } }
   #if os(macOS)
     var start: CGPoint?
-    private let spinner = NSProgressIndicator()
   #else
     let surface = TouchPrimaryActionButton(type: .custom)
-    private let spinner = UIActivityIndicatorView(style: .medium)
   #endif
 
   var rowMenu: SessionRowMenu? {
@@ -170,22 +166,15 @@ final class ProjectBoardCardView: NativeLayoutView {
     for child in [harness, title, summary, detail, badge, spinner] as [NativeView] {
       addSubview(child)
     }
+    spinner.isHidden = true
     #if os(macOS)
       wantsLayer = true
-      spinner.style = .spinning
-      spinner.controlSize = .small
-      spinner.isDisplayedWhenStopped = false
-      setAccessibilityElement(true)
-      setAccessibilityRole(.button)
-      addTrackingArea(
-        NSTrackingArea(
-          rect: .zero,
-          options: [.activeInKeyWindow, .inVisibleRect, .mouseEnteredAndExited],
-          owner: self, userInfo: nil))
+      configureAccessibility(role: .button, isElement: true)
     #else
       addSubview(surface)
       installInteractions()
     #endif
+    onHover { [weak self] in self?.setHover($0) }
     addSubview(more)
     addSubview(peek)
     peek.invoke = { [weak self] in self?.openQuickView() }
@@ -227,16 +216,14 @@ final class ProjectBoardCardView: NativeLayoutView {
     let working = session.attention == .working
     summary.setContent(working ? "" : card.preview ?? "")
     setWorking(working)
-    spinner.identify("project-board-working-\(card.id)")
+    spinner.configureAccessibility(id: "project-board-working-\(card.id)", label: "Working")
     let meta = ProjectBoardCardMeta.line(card, board: board)
     #if os(macOS)
       detail.attributedStringValue = meta
-      toolTip = session.title
-      spinner.setAccessibilityLabel("Working")
     #else
       detail.attributedText = meta
-      spinner.accessibilityLabel = "Working"
     #endif
+    setToolTip(session.title)
     let style = board.state.harnessIcon.resolved(
       isActive: SessionRow.isActive(session, info: card.info))
     harness.content =
@@ -271,11 +258,7 @@ final class ProjectBoardCardView: NativeLayoutView {
 
   private func setWorking(_ active: Bool) {
     spinner.isHidden = !active
-    #if os(macOS)
-      if active { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
-    #else
-      if active { spinner.startAnimating() } else { spinner.stopAnimating() }
-    #endif
+    spinner.isSpinning = active
   }
 
   private func marker(_ card: ProjectBoardCard) -> SidebarMarker? {
@@ -299,20 +282,18 @@ final class ProjectBoardCardView: NativeLayoutView {
       isCardFocused
       ? Theme.focus.resolve(in: context) : selected || arriving ? context.controlAccent : border
     let opacity: CGFloat = board.dragging.value == card.id ? 0.4 : 1
+    setOpacity(opacity)
+    setSurface(
+      background: ThemeColor.surface.resolve(in: context), border: color,
+      borderWidth: isCardFocused || arriving ? 2 : selected ? 1.5 : 1,
+      cornerRadius: Theme.Radius.medium)
     #if os(macOS)
+      peek.contentTintColor = selected ? context.controlAccent : .secondaryLabel
       guard let decoration = layer else { return }
-      alphaValue = opacity
-      peek.contentTintColor = selected ? context.controlAccent : .secondaryLabelColor
     #else
-      let decoration = layer
-      alpha = opacity
       peek.tintColor = selected ? context.controlAccent : .secondaryLabel
+      let decoration = layer
     #endif
-    decoration.backgroundColor = ThemeColor.surface.resolve(in: context).cgColor
-    decoration.cornerRadius = Theme.Radius.medium
-    decoration.cornerCurve = .continuous
-    decoration.borderColor = color.cgColor
-    decoration.borderWidth = isCardFocused || arriving ? 2 : selected ? 1.5 : 1
     decoration.shadowColor = NativeColor.black.cgColor
     decoration.shadowOpacity = hovered ? 0.12 : 0.06
     decoration.shadowRadius = hovered ? 6 : 2
@@ -374,6 +355,21 @@ final class ProjectBoardCardView: NativeLayoutView {
     guard let board, let card, !board.isPaged else { return }
     board.actions.quickView?(card.id)
   }
+
+  func configureCardAccessibility(_ card: ProjectBoardCard, target: NativeView) {
+    target.configureAccessibility(
+      id: "project-board-card-\(card.id)", label: ProjectBoardCardMeta.label(card))
+    more.configureAccessibility(label: "Actions for \(card.session.title)")
+    peek.configureAccessibility(label: "Quick view \(card.session.title)")
+  }
+
+  func accessibleCardActions(for card: ProjectBoardCard) -> [SessionRowMenu.AccessibleAction] {
+    var actions = (rowMenu?.accessibleActions ?? []).filter(\.enabled)
+    if board?.actions.quickView != nil, board?.isPaged == false {
+      actions.append(.init(title: "Quick view", perform: { [weak self] in self?.openQuickView() }))
+    }
+    return actions
+  }
 }
 
 // MARK: - ProjectBoardCardInteractions
@@ -383,17 +379,9 @@ final class ProjectBoardCardView: NativeLayoutView {
   extension ProjectBoardCardView: NSDraggingSource {
     func updateAccessibility(_ card: ProjectBoardCard) {
       let id = card.id
-      identify("project-board-card-\(id)")
-      setAccessibilityLabel(ProjectBoardCardMeta.label(card))
-      more.setAccessibilityLabel("Actions for \(card.session.title)")
-      peek.setAccessibilityLabel("Quick view \(card.session.title)")
-      var actions = (rowMenu?.accessibleActions ?? []).filter(\.enabled)
-      if board?.actions.quickView != nil {
-        actions.append(
-          .init(title: "Quick view", perform: { [weak self] in self?.openQuickView() }))
-      }
+      configureCardAccessibility(card, target: self)
       setAccessibilityCustomActions(
-        actions.map { action in
+        accessibleCardActions(for: card).map { action in
           NSAccessibilityCustomAction(name: action.title) { [weak self] in
             MainActor.assumeIsolated {
               guard self?.card?.id == id, self?.board?.context.isEnabled == true else {
@@ -424,9 +412,6 @@ final class ProjectBoardCardView: NativeLayoutView {
       guard let hit = super.hitTest(point) else { return nil }
       return hit === more || hit === peek ? hit : self
     }
-
-    override func mouseEntered(with event: NSEvent) { setHover(true) }
-    override func mouseExited(with event: NSEvent) { setHover(false) }
 
     override func mouseDown(with event: NSEvent) {
       guard let board, let card, board.context.isEnabled else { return }
@@ -479,7 +464,6 @@ final class ProjectBoardCardView: NativeLayoutView {
       let drag = UIDragInteraction(delegate: self)
       drag.isEnabled = true
       surface.addInteraction(drag)
-      addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover(_:))))
       more.showsMenuAsPrimaryAction = true
     }
 
@@ -491,23 +475,11 @@ final class ProjectBoardCardView: NativeLayoutView {
       open()
     }
 
-    @objc private func hover(_ gesture: UIHoverGestureRecognizer) {
-      setHover(gesture.state == .began || gesture.state == .changed)
-    }
-
     func updateAccessibility(_ card: ProjectBoardCard) {
       let id = card.id
-      surface.identify("project-board-card-\(id)")
-      surface.accessibilityLabel = ProjectBoardCardMeta.label(card)
+      configureCardAccessibility(card, target: surface)
       surface.isEnabled = board?.context.isEnabled == true
-      more.accessibilityLabel = "Actions for \(card.session.title)"
-      peek.accessibilityLabel = "Quick view \(card.session.title)"
-      var actions = (rowMenu?.accessibleActions ?? []).filter(\.enabled)
-      if board?.actions.quickView != nil, board?.isPaged == false {
-        actions.append(
-          .init(title: "Quick view", perform: { [weak self] in self?.openQuickView() }))
-      }
-      surface.accessibilityCustomActions = actions.map { action in
+      surface.accessibilityCustomActions = accessibleCardActions(for: card).map { action in
         UIAccessibilityCustomAction(name: action.title) { [weak self] _ in
           guard self?.card?.id == id, self?.board?.context.isEnabled == true else { return false }
           action.perform()
@@ -579,7 +551,7 @@ enum ProjectBoardCardMeta {
   /// Wrap between parts while keeping a symbol with the text that follows it.
   static func line(_ card: ProjectBoardCard, board: ProjectBoardPane) -> NSAttributedString {
     let style = board.context.font(.caption1)
-    let font = NativeFont.monospacedDigitSystemFont(ofSize: style.pointSize, weight: .regular)
+    let font = NativeFont.monospacedDigit(size: style.pointSize)
     let attributes: [NSAttributedString.Key: Any] = [
       .font: font, .foregroundColor: NativeColor.secondaryText,
     ]
@@ -589,11 +561,8 @@ enum ProjectBoardCardMeta {
       var text = part.text.replacingOccurrences(of: " ", with: "\u{00A0}")
       if let symbol = part.systemImage {
         let attachment = NSTextAttachment()
-        #if os(macOS)
-          attachment.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        #else
-          attachment.image = UIImage(systemName: symbol)?.withTintColor(.secondaryLabel)
-        #endif
+        attachment.image = NativeImage.symbol(
+          symbol, pointSize: font.pointSize, tint: .secondaryLabel)
         let side = font.pointSize
         attachment.bounds = CGRect(x: 0, y: (font.capHeight - side) / 2, width: side, height: side)
         line.append(NSAttributedString(attachment: attachment))

@@ -45,7 +45,6 @@ public final class SessionTerminalsStore {
 
   /// Reads every terminal now, an authoritative list (the events may still be refilling it).
   /// A failure is also recorded in ``lastError``.
-  /// - Returns: The terminals, or why they could not be read.
   public func list() async -> Result<[TerminalResource], CoreError> {
     do {
       let terminals = try await core.listTerminals(sessionId: sessionID)
@@ -71,8 +70,6 @@ public final class SessionTerminalsStore {
   }
 
   /// Launches a terminal (for example a host shell such as `zsh`).
-  /// - Parameter name: The declared terminal name.
-  /// - Returns: The terminal, or `nil` after recording the failure in ``lastError``.
   @discardableResult
   public func create(_ name: String) async -> TerminalResource? {
     isBusy = true
@@ -95,7 +92,6 @@ public final class SessionTerminalsStore {
   }
 
   /// Closes a terminal.
-  /// - Parameter terminalID: The terminal.
   public func delete(_ terminalID: String) async {
     isBusy = true
     defer { isBusy = false }
@@ -109,11 +105,6 @@ public final class SessionTerminalsStore {
 
   /// An attach to `terminalID`, idle until started. A caller below owner `permissionLevel`
   /// attaches read-only; `hostID` routes the socket on sharded deployments.
-  /// - Parameters:
-  ///   - terminalID: The terminal.
-  ///   - permissionLevel: The caller's permission level on the session, if known.
-  ///   - hostID: The session's host.
-  /// - Returns: The attach.
   public func attach(terminalID: String, permissionLevel: Int64?, hostID: String?)
     -> TerminalAttach
   {
@@ -212,14 +203,9 @@ public final class TerminalAttach {
   public func foreground() { driver.foreground() }
 
   /// Sends encoded input bytes as one binary frame.
-  /// - Parameter bytes: The bytes.
   public func send(_ bytes: [UInt8]) { driver.sendInput(bytes: Data(bytes)) }
 
   /// Reports the renderer's grid size.
-  /// - Parameters:
-  ///   - columns: Columns.
-  ///   - rows: Rows.
-  /// - Throws: ``CoreError`` for a zero or oversized dimension.
   public func resize(columns: UInt16, rows: UInt16) throws(CoreError) {
     do {
       try driver.resize(cols: columns, rows: rows)

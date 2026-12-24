@@ -23,7 +23,6 @@ use crate::events::CoreEvent;
 use crate::list_driver::ListMsg;
 use crate::runtime::post;
 use crate::sessions::ProjectSummary;
-use crate::sidebar::ProjectSortMode;
 
 /// How many sessions one folder page reads, as the web's folder.
 const PROJECT_PAGE_LIMIT: u32 = 20;
@@ -39,14 +38,6 @@ const PROJECT_NEXT_PAGE_LIMIT: u32 = 100;
 #[uniffi::export]
 pub fn project_folder_id(project: ProjectSummary) -> String {
     folder_id(&project)
-}
-
-/// The app's name for how projects sort.
-pub(crate) const fn sort_mode(mode: CoreSortMode) -> ProjectSortMode {
-    match mode {
-        CoreSortMode::Alphabetical => ProjectSortMode::Alphabetical,
-        CoreSortMode::Manual => ProjectSortMode::Manual,
-    }
 }
 
 fn folder_id(project: &ProjectSummary) -> String {
@@ -348,7 +339,7 @@ impl Engine {
                 self.observe_attention();
                 self.emit(CoreEvent::ProjectsLoaded {
                     projects: projects.clone(),
-                    sort_mode: sort_mode(mode),
+                    sort_mode: mode,
                 });
                 let known: BTreeSet<String> = projects.iter().map(folder_id).collect();
                 let folders = &mut self.list.folders;

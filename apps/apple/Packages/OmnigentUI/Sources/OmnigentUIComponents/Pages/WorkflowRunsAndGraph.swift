@@ -134,13 +134,9 @@ private final class WorkflowGraphView: NativeLayoutView {
     let layout = GraphLayout(graph: source.graph)
     extent = CGSize(width: layout.width, height: layout.height)
     let tint = NativeColor.secondaryText.resolved(in: context)
-    #if os(macOS)
-      layer?.backgroundColor = tint.withAlphaComponent(0.06).cgColor
-      layer?.borderColor = tint.withAlphaComponent(0.24).cgColor
-    #else
-      layer.backgroundColor = tint.withAlphaComponent(0.06).cgColor
-      layer.borderColor = tint.withAlphaComponent(0.24).cgColor
-    #endif
+    setSurface(
+      background: tint.withAlphaComponent(0.06), border: tint.withAlphaComponent(0.24),
+      borderWidth: 0.5, cornerRadius: AutomationStyle.cardRadius)
     running.strokeColor = context.controlAccent.cgColor
     edges.strokeColor = tint.withAlphaComponent(0.55).cgColor
     heads.fillColor = tint.withAlphaComponent(0.7).cgColor
@@ -213,23 +209,20 @@ private final class WorkflowGraphView: NativeLayoutView {
 
 private final class WorkflowNode: NativeLayoutView {
   private let border = CAShapeLayer()
+  private let popover = NativePopover()
   private var detail: PressableContent?
   private var options: ContentAction?
   private(set) var running = false
-  #if os(macOS)
-    private let popover = NSPopover()
-  #endif
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     #if os(macOS)
       wantsLayer = true
       layer?.addSublayer(border)
-      layer?.cornerRadius = 8
     #else
       layer.addSublayer(border)
-      layer.cornerRadius = 8
     #endif
+    setSurface(cornerRadius: 8)
     border.fillColor = nil
   }
 
@@ -258,14 +251,9 @@ private final class WorkflowNode: NativeLayoutView {
     link.button.invoke = { [weak self] in self?.present(step, total: total, in: context) }
     link.button.isEnabled = context.isEnabled
     link.button.explain(step.name)
-    link.button.identify("workflow-step-\(step.id)")
-    link.button.describeContent(label)
-    let value = step.state.map(WorkflowStepsGraph.stateLabel) ?? ""
-    #if os(macOS)
-      link.button.setAccessibilityValue(value)
-    #else
-      link.button.accessibilityValue = value
-    #endif
+    link.button.configureAccessibility(
+      id: "workflow-step-\(step.id)", label: label,
+      value: step.state.map(WorkflowStepsGraph.stateLabel) ?? "")
     options?.removeFromSuperview()
     options = nil
     if let action = step.action, let perform = source.perform {
@@ -289,11 +277,7 @@ private final class WorkflowNode: NativeLayoutView {
       state == .waiting || state == .ready
       ? ThemeColor.surface.resolve(in: context)
       : color.withAlphaComponent(0.08)
-    #if os(macOS)
-      layer?.backgroundColor = fill.cgColor
-    #else
-      backgroundColor = fill
-    #endif
+    setSurface(background: fill, cornerRadius: 8)
     border.strokeColor =
       state == .waiting
       ? NativeColor.secondaryText.withAlphaComponent(0.3).cgColor
@@ -331,23 +315,8 @@ private final class WorkflowNode: NativeLayoutView {
     }
     let scroll = NativeScrollPane(content: body, maximumHeight: 420).named("workflow-step-detail")
     let size = CGSize(width: 340, height: scroll.preferredSize(in: .init(width: 340)).height)
-    #if os(macOS)
-      let controller = NSViewController()
-      controller.view = scroll
-      popover.contentViewController = controller
-      popover.contentSize = size
-      popover.behavior = .transient
-      popover.show(relativeTo: bounds, of: self, preferredEdge: .maxY)
-    #else
-      let controller = UIViewController()
-      controller.view = scroll
-      controller.view.backgroundColor = .systemBackground
-      controller.modalPresentationStyle = .popover
-      controller.preferredContentSize = size
-      controller.popoverPresentationController?.sourceView = self
-      controller.popoverPresentationController?.sourceRect = bounds
-      containingController?.present(controller, animated: !context.accessibilityReduceMotion)
-    #endif
+    popover.present(
+      scroll, size: size, from: self, animated: !context.accessibilityReduceMotion)
   }
 }
 
@@ -385,11 +354,7 @@ private final class WorkflowRunSectionContent: NativeSlot {
   func show(_ source: WorkflowRunsSection, in context: NativeViewContext) {
     if content == nil {
       let heading = contentLabel("Runs", font: context.font(.headline))
-      #if os(macOS)
-        heading.setAccessibilityRole(.init(rawValue: "AXHeading"))
-      #else
-        heading.accessibilityTraits.insert(.header)
-      #endif
+      heading.configureAccessibility(role: .header)
       content = NativeStack(spacing: Theme.Spacing.small, views: [heading, list, more])
     }
     more.content = nil
@@ -462,6 +427,7 @@ private final class WorkflowRunContent: NativeSlot {
   private let archived = contentLabel(
     "Archived", font: .systemFont(ofSize: 11), color: .secondaryText)
   private lazy var link = PressableContent(title, label: "", in: .init()) {}
+  private var hoverTracker: NativeHoverTracker?
   private var since: Date?
   private var hoverColor = NativeColor.clear
 
@@ -482,27 +448,12 @@ private final class WorkflowRunContent: NativeSlot {
     content = line
     NotificationCenter.default.addObserver(
       self, selector: #selector(updateStamp), name: .NSCalendarDayChanged, object: nil)
-    #if os(macOS)
-      wantsLayer = true
-      layer?.cornerRadius = Theme.Radius.medium
-      addTrackingArea(
-        NSTrackingArea(
-          rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-          owner: self, userInfo: nil))
-    #else
-      layer.cornerRadius = Theme.Radius.medium
-      addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:))))
-    #endif
-  }
-
-  #if os(macOS)
-    override func mouseEntered(with event: NSEvent) { layer?.backgroundColor = hoverColor.cgColor }
-    override func mouseExited(with event: NSEvent) { layer?.backgroundColor = nil }
-  #else
-    @objc private func hovered(_ gesture: UIHoverGestureRecognizer) {
-      backgroundColor = gesture.state == .began || gesture.state == .changed ? hoverColor : .clear
+    setSurface(cornerRadius: Theme.Radius.medium)
+    hoverTracker = onHover { [weak self] over in
+      guard let self else { return }
+      self.setSurface(background: over ? self.hoverColor : nil, cornerRadius: Theme.Radius.medium)
     }
-  #endif
+  }
 
   @objc private func updateStamp() {
     if let since {
@@ -585,12 +536,12 @@ private final class WorkflowChildren: NativeSlot {
   private var choice = DisclosureChoice.automatic
   private let rows = WorkflowRunRows(frame: .zero)
   private let more = NativeSlot(frame: .zero)
-  private let toggle = ContentAction("", in: .init()) {}
+  private let toggle = NativeButton("", role: .link)
   private let group = NativeStack(.horizontal, spacing: Theme.Spacing.medium, alignment: .fill)
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    group.append(contentDivider(vertical: true), fixed: 2)
+    group.append(NativeRule(.vertical, thickness: 2), fixed: 2)
     group.append(NativeStack(spacing: Theme.Spacing.extraSmall, views: [rows, more]), share: 1)
     content = NativeStack(spacing: Theme.Spacing.extraSmall, views: [toggle, group])
   }
@@ -598,27 +549,22 @@ private final class WorkflowChildren: NativeSlot {
   func show(_ source: WorkflowDescendantsList, in context: NativeViewContext) {
     let runs = source.descendants
     let shown = choice.isOpen(byDefault: runs.startsOpen)
-    let value = shown ? "Expanded" : "Collapsed"
-    let icon = shown ? "chevron.down" : "chevron.forward"
-    toggle.identify("workflow-run-descendants-\(source.run.id)")
-    toggle.describeContent(runs.label)
+    toggle.setTitle(runs.label)
+    toggle.setSymbol(shown ? "chevron.down" : "chevron.forward")
+    toggle.configureAccessibility(
+      id: "workflow-run-descendants-\(source.run.id)", label: runs.label,
+      value: shown ? "Expanded" : "Collapsed")
     toggle.isEnabled = context.isEnabled
     #if os(macOS)
       toggle.alignment = context.isRightToLeft ? .right : .left
-      toggle.title = runs.label
       toggle.font = context.font(.caption1)
-      toggle.imagePosition = .imageLeading
-      toggle.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)
-      toggle.contentTintColor = .secondaryLabelColor
-      toggle.setAccessibilityValue(value)
+      toggle.contentTintColor = .secondaryLabel
     #else
       toggle.contentHorizontalAlignment = .leading
-      toggle.configuration?.title = runs.label
-      toggle.configuration?.image = UIImage(systemName: icon)
-      toggle.accessibilityValue = value
+      toggle.configuration?.baseForegroundColor = .secondaryLabel
       toggle.tintColor = .secondaryLabel
     #endif
-    toggle.invoke = { [weak self] in
+    toggle.onPress = { [weak self] in
       self?.choice = shown ? .closed : .open
       self?.show(source, in: context)
     }
@@ -629,7 +575,7 @@ private final class WorkflowChildren: NativeSlot {
         let button = ContentAction("Show more", in: context) { load(source.run.id) }
         button.isEnabled = context.isEnabled && !runs.isLoadingMore
         let line = NativeStack(.horizontal, spacing: Theme.Spacing.small)
-        if runs.isLoadingMore { line.append(inspectorSpinner(compact: true)) }
+        if runs.isLoadingMore { line.append(NativeSpinner(size: .mini)) }
         line.append(button.named("workflow-run-descendants-more-\(source.run.id)"))
         more.content = line
       } else {
@@ -721,7 +667,7 @@ struct WorkflowRunControls {
       return NativeStack(
         .horizontal, spacing: Theme.Spacing.tiny,
         views: [
-          inspectorSpinner(compact: true),
+          NativeSpinner(size: .mini),
           contentLabel("Stopping…", font: context.font(.caption1), color: .secondaryText),
         ]
       )
@@ -754,10 +700,8 @@ struct WorkflowRunControls {
       }
       header.append(link.named("workflow-run-graph-open-session"))
     }
-    let done = ContentAction("Done", in: context, action: context.dismiss)
-    #if os(macOS)
-      done.keyEquivalent = "\u{1b}"
-    #endif
+    let done = NativeButton("Done", role: .cancel, pressed: context.dismiss)
+    done.isEnabled = context.isEnabled
     header.append(done)
     stack.append(header)
     let steps = WorkflowStepsGraph(graph: graph) { step, action in

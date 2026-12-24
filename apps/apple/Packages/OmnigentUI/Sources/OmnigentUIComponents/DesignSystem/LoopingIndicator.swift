@@ -1,3 +1,4 @@
+import CoreText
 import OmnigentPlatform
 import QuartzCore
 
@@ -7,27 +8,20 @@ import QuartzCore
   import UIKit
 #endif
 
-/// What a ``LoopingIndicator`` draws.
+typealias LoopingPlatformView = NativeView
+
 nonisolated enum LoopingShape: Hashable, Sendable {
-  /// One dot.
   case dot(diameter: CGFloat)
-  /// A row of dots that fade in turn.
   case dots(count: Int, diameter: CGFloat, spacing: CGFloat)
-  /// One glyph in the system monospaced font at `size` points (the CLI's bullet).
   case glyph(String, size: CGFloat)
-  /// Otto, the mascot.
   case otto
 }
 
-/// How a ``LoopingIndicator`` moves.
 nonisolated enum LoopingMotion: Hashable, Sendable {
-  /// Opacity between 1 and `low`, each dot `stagger` seconds after the one before.
   case fade(low: Float, duration: Double, stagger: Double = 0)
-  /// Up by `amplitude` points and back.
   case bob(amplitude: CGFloat, duration: Double)
 }
 
-/// A working mark whose animation runs in the render server.
 struct LoopingIndicator {
   let shape: LoopingShape
   let motion: LoopingMotion
@@ -59,7 +53,6 @@ enum TypingIndicator {
   static let size = CGSize(width: 26, height: 6)
 }
 
-/// The indicator's colors, resolved for the current theme and scheme.
 struct LoopingColors: Equatable {
   var tint: CGColor
   var otto: [CGColor]
@@ -70,17 +63,8 @@ struct LoopingColors: Equatable {
   }
 }
 
-#if os(macOS)
-  typealias LoopingPlatformView = NSView
-#else
-  typealias LoopingPlatformView = UIView
-#endif
-
-/// The layer tree behind ``LoopingIndicator``.
-final class LoopingLayerHost: LoopingPlatformView {
-  var gaze = CGSize.zero {
-    didSet { if oldValue != gaze { layoutParts() } }
-  }
+final class LoopingLayerHost: NativeView {
+  var gaze = CGSize.zero { didSet { if oldValue != gaze { layoutParts() } } }
   private let content = CALayer()
   private var shape: LoopingShape?
   private var motion: LoopingMotion?
@@ -101,14 +85,9 @@ final class LoopingLayerHost: LoopingPlatformView {
   }
 
   @available(*, unavailable)
-  required init?(coder: NSCoder) {
-    fatalError("init(coder:) is not supported")
-  }
+  required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-  /// Whether the loop runs: requested, and the window is on screen.
-  var isAnimating: Bool {
-    wantsAnimation && isOnScreen
-  }
+  var isAnimating: Bool { wantsAnimation && isOnScreen }
 
   func configure(
     shape: LoopingShape, motion: LoopingMotion, colors: LoopingColors, isAnimating: Bool
@@ -129,7 +108,6 @@ final class LoopingLayerHost: LoopingPlatformView {
   #if os(macOS)
     override func layout() {
       super.layout()
-      // Paths and frames use the top-left origin, as on iOS.
       content.isGeometryFlipped = !(layer?.contentsAreFlipped() ?? false)
       layoutParts()
     }
@@ -149,12 +127,9 @@ final class LoopingLayerHost: LoopingPlatformView {
       updateAnimation(restart: false)
     }
 
-    @objc private func occlusionChanged() {
-      updateAnimation(restart: false)
-    }
+    @objc private func occlusionChanged() { updateAnimation(restart: false) }
 
     private var isOnScreen: Bool {
-      // AppKit declares `window` unowned(unsafe); it is only read here, never retained.
       guard let window = unsafe window else { return false }
       return window.occlusionState.contains(.visible)
     }
@@ -171,8 +146,7 @@ final class LoopingLayerHost: LoopingPlatformView {
       updateAnimation(restart: false)
     }
 
-    private var isOnScreen: Bool { window != nil }
-
+    private var isOnScreen: Bool { isAttachedToWindow }
     private var displayScale: CGFloat { traitCollection.displayScale }
   #endif
 
@@ -186,7 +160,7 @@ final class LoopingLayerHost: LoopingPlatformView {
     case .otto: parts = OttoArt.parts.map { _ in CAShapeLayer() }
     case nil: break
     }
-    parts.forEach(content.addSublayer)
+    for part in parts { content.addSublayer(part) }
   }
 
   private func applyColors() {
@@ -227,7 +201,7 @@ final class LoopingLayerHost: LoopingPlatformView {
       guard let text = parts.first as? CATextLayer else { return }
       text.frame = CGRect(origin: .zero, size: size)
       text.string = glyph
-      text.font = LoopingFonts.monospaced(points)
+      text.font = NativeFont.monospaced(size: points) as CTFont
       text.fontSize = points
       text.contentsScale = displayScale
       text.alignmentMode = .left
@@ -235,8 +209,7 @@ final class LoopingLayerHost: LoopingPlatformView {
       let scale = min(size.width, size.height) / 1_024
       let transform = CGAffineTransform(
         translationX: (size.width - 1_024 * scale) / 2, y: (size.height - 1_024 * scale) / 2
-      )
-      .scaledBy(x: scale, y: scale)
+      ).scaledBy(x: scale, y: scale)
       for (index, part) in parts.enumerated() {
         var placement = transform
         if OttoArt.parts[index].role == .pupil {
@@ -259,7 +232,6 @@ final class LoopingLayerHost: LoopingPlatformView {
     runLoop(motion, restart: restart)
   }
 
-  /// Starts `motion`, leaving a loop that's already running alone unless `restart` is set.
   func runLoop(_ motion: LoopingMotion, restart: Bool) {
     switch motion {
     case .fade(let low, let duration, let stagger):
@@ -287,19 +259,7 @@ final class LoopingLayerHost: LoopingPlatformView {
     animation.autoreverses = true
     animation.repeatCount = .infinity
     animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-    // Kept across backgrounding and window moves; the host removes it when it should stop.
     animation.isRemovedOnCompletion = false
     return animation
-  }
-}
-
-/// The CLI's monospaced font as a Core Text font, for the glyph layer.
-private enum LoopingFonts {
-  static func monospaced(_ points: CGFloat) -> CTFont {
-    #if os(macOS)
-      NSFont.monospacedSystemFont(ofSize: points, weight: .regular) as CTFont
-    #else
-      UIFont.monospacedSystemFont(ofSize: points, weight: .regular) as CTFont
-    #endif
   }
 }

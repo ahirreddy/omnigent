@@ -36,8 +36,6 @@ nonisolated public enum SupervisionCategory: String, CaseIterable, Hashable, Sen
   }
 
   /// The category for `card`: what the notification can answer without opening the app.
-  /// - Parameter card: The pending decision.
-  /// - Returns: The category.
   public static func of(_ card: DecisionCard) -> Self {
     switch card.kind {
     case .approval:
@@ -86,12 +84,6 @@ nonisolated public struct SupervisionPayload: Hashable, Sendable {
   public var kind: SupervisionKind
 
   /// Creates a payload.
-  /// - Parameters:
-  ///   - serverURL: The canonical server URL.
-  ///   - sessionID: The session carrying the decision.
-  ///   - openSessionID: The session to open on tap; `sessionID` when `nil`.
-  ///   - decisionID: The decision, when there is one.
-  ///   - kind: What happened.
   public init(
     serverURL: String, sessionID: String, openSessionID: String? = nil, decisionID: String?,
     kind: SupervisionKind
@@ -125,8 +117,6 @@ nonisolated public struct SupervisionPayload: Hashable, Sendable {
   }
 
   /// Reads ``context``.
-  /// - Parameter context: The strings.
-  /// - Throws: ``SupervisionError/malformedPayload(_:)``.
   public init(context: [String: String]) throws(SupervisionError) {
     var payload: [String: Any] = context
     payload["version"] = Self.version
@@ -134,8 +124,6 @@ nonisolated public struct SupervisionPayload: Hashable, Sendable {
   }
 
   /// Reads a payload written by ``userInfo`` or sent by a server.
-  /// - Parameter userInfo: The notification's `userInfo`.
-  /// - Throws: ``SupervisionError/malformedPayload(_:)`` naming the first problem.
   public init(userInfo: [AnyHashable: Any]) throws(SupervisionError) {
     guard let payload = userInfo[Self.userInfoKey] as? [String: Any] else {
       throw .malformedPayload("no omnigent payload")
@@ -196,13 +184,6 @@ nonisolated public struct SupervisionContent: Hashable, Sendable {
   public var payload: SupervisionPayload
 
   /// The notification for one pending decision.
-  /// - Parameters:
-  ///   - card: The decision, read fresh from the core.
-  ///   - serverURL: The canonical server URL.
-  ///   - sessionID: The session the card was read from.
-  ///   - openSessionID: The session a tap opens (the parent of a sub-agent).
-  ///   - sessionTitle: The title of `openSessionID`, when known.
-  /// - Returns: The content.
   public static func decision(
     _ card: DecisionCard, serverURL: String, sessionID: String, openSessionID: String,
     sessionTitle: String?
@@ -225,12 +206,6 @@ nonisolated public struct SupervisionContent: Hashable, Sendable {
   }
 
   /// The notification for a turn that finished or failed.
-  /// - Parameters:
-  ///   - kind: ``SupervisionKind/completed`` or ``SupervisionKind/failed``.
-  ///   - serverURL: The canonical server URL.
-  ///   - sessionID: The session (the parent, for a rolled-up sub-agent).
-  ///   - sessionTitle: Its title, when known.
-  /// - Returns: The content.
   public static func turnEnded(
     _ kind: SupervisionKind, serverURL: String, sessionID: String, sessionTitle: String?
   ) -> Self {
@@ -245,11 +220,6 @@ nonisolated public struct SupervisionContent: Hashable, Sendable {
   }
 
   /// Tells the user an action from a notification did not happen.
-  /// - Parameters:
-  ///   - error: Why.
-  ///   - payload: The notification acted on.
-  ///   - sessionTitle: Its session's title, when known.
-  /// - Returns: The content.
   public static func failure(
     _ error: SupervisionError, payload: SupervisionPayload, sessionTitle: String?
   ) -> Self {
@@ -315,11 +285,6 @@ nonisolated public enum SupervisionReply {
   /// The answer for `text` on `card`: feedback on an approval that takes it, an option of a
   /// choice (by its text, ignoring case, or its 1-based number), or the one field of a text
   /// form.
-  /// - Parameters:
-  ///   - card: The pending decision.
-  ///   - text: What the user typed.
-  /// - Returns: The answer.
-  /// - Throws: ``SupervisionError`` when the text can't answer the card.
   public static func response(for card: DecisionCard, text: String) throws(SupervisionError)
     -> DecisionResponse
   {
@@ -363,16 +328,8 @@ public protocol SupervisionDecisionSource: AnyObject {
   /// The canonical URL of the signed-in server, or `nil` when not signed in.
   var supervisedServerURL: String? { get }
   /// The decisions `sessionID` waits on now, read fresh from the server.
-  /// - Parameter sessionID: The session.
-  /// - Returns: The pending cards.
-  /// - Throws: ``SupervisionError``.
   func pendingDecisions(sessionID: String) async throws(SupervisionError) -> [DecisionCard]
   /// Answers `decisionID` through `sessionID`.
-  /// - Parameters:
-  ///   - sessionID: The session carrying the card.
-  ///   - decisionID: The decision.
-  ///   - response: The answer.
-  /// - Throws: ``SupervisionError``.
   func resolve(sessionID: String, decisionID: String, response: DecisionResponse)
     async throws(SupervisionError)
 }
@@ -383,13 +340,6 @@ public protocol SupervisionDecisionSource: AnyObject {
 /// before it writes.
 public enum SupervisionActionRouter {
   /// Performs `action` on the request `payload` names.
-  /// - Parameters:
-  ///   - action: The button.
-  ///   - text: The typed reply, for ``SupervisionAction/reply``.
-  ///   - payload: The notification's payload.
-  ///   - source: The connection to the payload's server.
-  /// - Returns: The answer that was sent.
-  /// - Throws: ``SupervisionError``; nothing was sent.
   @discardableResult
   public static func perform(
     _ action: SupervisionAction, text: String?, payload: SupervisionPayload,
@@ -442,14 +392,11 @@ nonisolated public struct SupervisionLedger: Hashable, Sendable {
   public private(set) var entries: [String]
 
   /// Creates a ledger.
-  /// - Parameter entries: Saved entries, oldest first.
   public init(entries: [String] = []) {
     self.entries = Array(entries.suffix(Self.capacity))
   }
 
   /// Records `content` and reports whether it is new.
-  /// - Parameter content: The notification about to be posted.
-  /// - Returns: `false` when it was already notified.
   public mutating func admit(_ content: SupervisionContent) -> Bool {
     let key = content.identifier
     guard !entries.contains(key) else { return false }
@@ -459,7 +406,6 @@ nonisolated public struct SupervisionLedger: Hashable, Sendable {
   }
 
   /// Forgets `content`, for example after a failed post, so a later pass tries again.
-  /// - Parameter content: The notification.
   public mutating func forget(_ content: SupervisionContent) {
     entries.removeAll { $0 == content.identifier }
   }
@@ -474,7 +420,6 @@ public final class SupervisionPreferences {
   private var enabled: [SupervisionKind: Bool]
 
   /// Reads the preferences. Every kind is on by default.
-  /// - Parameter defaults: Where they are kept.
   public init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
     var enabled: [SupervisionKind: Bool] = [:]
@@ -485,16 +430,11 @@ public final class SupervisionPreferences {
   }
 
   /// Whether `kind` notifies.
-  /// - Parameter kind: The kind.
-  /// - Returns: Whether it is on.
   public func isEnabled(_ kind: SupervisionKind) -> Bool {
     enabled[kind] ?? true
   }
 
   /// Turns `kind` on or off.
-  /// - Parameters:
-  ///   - kind: The kind.
-  ///   - isEnabled: Whether it notifies.
   public func set(_ kind: SupervisionKind, enabled isEnabled: Bool) {
     enabled[kind] = isEnabled
     defaults.set(isEnabled, forKey: Self.prefix + kind.rawValue)
@@ -505,14 +445,6 @@ public final class SupervisionPreferences {
 public enum SupervisionNotifier {
   /// One notification per request `sessionID` waits on, read fresh through the core, minus
   /// the kinds the user turned off.
-  /// - Parameters:
-  ///   - sessionID: The session to read (a sub-agent's or its parent's).
-  ///   - openSessionID: The session a tap opens; its title is the notification's title.
-  ///   - sessionTitle: That title, when known.
-  ///   - source: The connection.
-  ///   - isEnabled: Whether the user wants a kind (``SupervisionPreferences/isEnabled(_:)``).
-  /// - Returns: The contents, in the server's order.
-  /// - Throws: ``SupervisionError`` when the read fails.
   public static func decisions(
     in sessionID: String, openSessionID: String, sessionTitle: String?,
     source: any SupervisionDecisionSource, isEnabled: (SupervisionKind) -> Bool
@@ -534,9 +466,6 @@ extension ConnectionStore: SupervisionDecisionSource {
   public var supervisedServerURL: String? { connectedServer?.baseUrl ?? discovery?.baseUrl }
 
   /// The decisions `sessionID` waits on now, through the core.
-  /// - Parameter sessionID: The session.
-  /// - Returns: The pending cards.
-  /// - Throws: ``SupervisionError``.
   public func pendingDecisions(sessionID: String) async throws(SupervisionError)
     -> [DecisionCard]
   {
@@ -550,11 +479,6 @@ extension ConnectionStore: SupervisionDecisionSource {
   }
 
   /// Answers `decisionID` through the core, which re-checks it first.
-  /// - Parameters:
-  ///   - sessionID: The session carrying the card.
-  ///   - decisionID: The decision.
-  ///   - response: The answer.
-  /// - Throws: ``SupervisionError``.
   public func resolve(sessionID: String, decisionID: String, response: DecisionResponse)
     async throws(SupervisionError)
   {

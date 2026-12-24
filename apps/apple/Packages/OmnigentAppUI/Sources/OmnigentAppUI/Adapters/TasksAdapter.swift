@@ -168,10 +168,6 @@ enum TasksAdapter {
     guard !view.rows.isEmpty else { return .empty }
     return .loaded(view)
   }
-
-  static func state(_ state: StepState) -> TaskState { state }
-  static func menuAction(_ action: OmnigentCoreFFI.TaskAction) -> TaskMenuAction { action }
-  static func coreAction(_ action: TaskMenuAction) -> OmnigentCoreFFI.TaskAction { action }
 }
 
 /// Whether the tab shows, and the links from the chat's task markers to it.
@@ -267,7 +263,7 @@ extension TasksAdapter {
           id: row.id, number: row.number, name: row.name, state: row.state,
           goal: row.goal, action: nil, actionTitle: nil)
       }
-      content.graph = WorkflowsMapping.graph(steps, runSteps: states)
+      content.graph = WorkflowGraphState(steps: steps, runSteps: states)
     }
     if !readOnly {
       content.saveAsWorkflow = WorkflowComposerAdapter.saveSource(

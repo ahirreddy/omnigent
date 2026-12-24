@@ -340,15 +340,10 @@ private final class HTMLPreviewControls: WorkspaceSurface {
     if let comments, comments.review.canComment {
       controls.append(comment)
       comment.isEnabled = context.isEnabled && selection != nil && !comments.isDirty
-      let help =
+      comment.setHelp(
         comments.isDirty
-        ? "Save your changes to comment on a selection."
-        : selection == nil ? "Select text to comment on it" : "Add a comment"
-      #if os(macOS)
-        comment.toolTip = help
-      #else
-        comment.accessibilityHint = help
-      #endif
+          ? "Save your changes to comment on a selection."
+          : selection == nil ? "Select text to comment on it" : "Add a comment")
     }
     controls.append(contentsOf: zoomButtons.buttons)
     zoomButtons.show(

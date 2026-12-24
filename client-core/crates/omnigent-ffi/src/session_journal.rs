@@ -9,131 +9,10 @@ use std::collections::BTreeSet;
 pub use omnigent_core::session_journal::tasks::{NativeTask, NativeTaskStatus, StepState};
 pub use omnigent_core::session_journal::view::{TaskAction, TaskDetail, TasksContext};
 use omnigent_core::session_journal::{self as core, messages, view};
-pub use omnigent_core::session_journal::{PlanStep, StepStatus};
+pub use omnigent_core::session_journal::{GraphRevision, JournalEntry, PlanStep, StepStatus};
 
 use crate::client::ClientCore;
 use crate::errors::CoreError;
-
-/// The revision of a plan's graph.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum GraphRevision {
-    /// The server's id.
-    Text {
-        /// The id.
-        value: String,
-    },
-    /// A position (older servers).
-    Number {
-        /// The position.
-        value: i64,
-    },
-}
-
-/// One journal entry, with the content fields the Tasks tab reads.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct JournalEntry {
-    /// Entry id.
-    pub id: String,
-    /// Its place in the journal.
-    pub position: i64,
-    /// When it was appended, in epoch seconds.
-    pub created_at: i64,
-    /// The automation run the session was serving.
-    pub scheduled_task_run_id: Option<String>,
-    /// The plan step it is about.
-    pub step: Option<String>,
-    /// The kind as sent: `plan`, `status`, `plan_status`, `note`, ...
-    pub kind: String,
-    /// The saved workflow it was written under.
-    pub workflow_id: Option<String>,
-    /// A status entry's status.
-    pub status: Option<StepStatus>,
-    /// The text the agent gave.
-    pub text: Option<String>,
-    /// A plan's name.
-    pub name: Option<String>,
-    /// A plan's steps.
-    pub steps: Vec<PlanStep>,
-    /// A plan's version.
-    pub version: Option<i64>,
-    /// The graph revision it was written against.
-    pub graph_revision: Option<GraphRevision>,
-    /// The workflow description a planning chat proposed with this plan.
-    #[uniffi(default)]
-    pub description: Option<String>,
-}
-
-impl From<core::GraphRevision> for GraphRevision {
-    fn from(revision: core::GraphRevision) -> Self {
-        match revision {
-            core::GraphRevision::Text(value) => Self::Text { value },
-            core::GraphRevision::Number(value) => Self::Number { value },
-        }
-    }
-}
-
-impl From<GraphRevision> for core::GraphRevision {
-    fn from(revision: GraphRevision) -> Self {
-        match revision {
-            GraphRevision::Text { value } => Self::Text(value),
-            GraphRevision::Number { value } => Self::Number(value),
-        }
-    }
-}
-
-fn kind_name(kind: &core::JournalEntryKind) -> String {
-    match kind {
-        core::JournalEntryKind::Status => "status".to_owned(),
-        core::JournalEntryKind::Note => "note".to_owned(),
-        core::JournalEntryKind::Dispatch => "dispatch".to_owned(),
-        core::JournalEntryKind::DispatchResult => "dispatch_result".to_owned(),
-        core::JournalEntryKind::Plan => "plan".to_owned(),
-        core::JournalEntryKind::PlanStatus => "plan_status".to_owned(),
-        core::JournalEntryKind::Unknown(other) => other.clone(),
-    }
-}
-
-impl From<core::JournalEntry> for JournalEntry {
-    fn from(entry: core::JournalEntry) -> Self {
-        Self {
-            kind: kind_name(&entry.kind),
-            id: entry.id,
-            position: entry.position,
-            created_at: entry.created_at,
-            scheduled_task_run_id: entry.scheduled_task_run_id,
-            step: entry.step,
-            workflow_id: entry.workflow_id,
-            status: entry.status,
-            text: entry.text,
-            name: entry.name,
-            steps: entry.steps,
-            version: entry.version,
-            graph_revision: entry.graph_revision.map(Into::into),
-            description: entry.description,
-        }
-    }
-}
-
-impl From<JournalEntry> for core::JournalEntry {
-    fn from(entry: JournalEntry) -> Self {
-        Self {
-            kind: core::JournalEntryKind::of(&entry.kind),
-            id: entry.id,
-            position: entry.position,
-            created_at: entry.created_at,
-            scheduled_task_run_id: entry.scheduled_task_run_id,
-            step: entry.step,
-            workflow_id: entry.workflow_id,
-            status: entry.status,
-            text: entry.text,
-            name: entry.name,
-            steps: entry.steps,
-            version: entry.version,
-            graph_revision: entry.graph_revision.map(Into::into),
-            description: entry.description,
-        }
-    }
-}
 
 /// One status in a task's history.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
@@ -288,7 +167,6 @@ pub fn tasks_view(
     native_markers: Vec<String>,
     context: TasksContext,
 ) -> TasksView {
-    let entries: Vec<core::JournalEntry> = entries.into_iter().map(Into::into).collect();
     let markers: BTreeSet<String> = native_markers.into_iter().collect();
     let shown = view::tasks_view(&entries, &native_tasks, &markers, context);
     TasksView {
@@ -320,12 +198,7 @@ pub fn merge_journal_entries(
     entries: Vec<JournalEntry>,
     added: Vec<JournalEntry>,
 ) -> Vec<JournalEntry> {
-    let entries: Vec<core::JournalEntry> = entries.into_iter().map(Into::into).collect();
-    let added: Vec<core::JournalEntry> = added.into_iter().map(Into::into).collect();
     core::merge_journal_entries(&[&entries, &added])
-        .into_iter()
-        .map(Into::into)
-        .collect()
 }
 
 /// The message the plan's play control sends (web `continuePlanMessage`).
@@ -354,12 +227,10 @@ impl ClientCore {
         &self,
         session_id: String,
     ) -> Result<Vec<JournalEntry>, CoreError> {
-        let entries = self
-            .sessions()
+        self.sessions()
             .session_journal(&session_id)
             .await
-            .map_err(CoreError::from)?;
-        Ok(entries.into_iter().map(Into::into).collect())
+            .map_err(CoreError::from)
     }
 
     /// The entries after `after_id`, oldest first, to catch up after the stream was down;
@@ -373,11 +244,9 @@ impl ClientCore {
         session_id: String,
         after_id: String,
     ) -> Result<Option<Vec<JournalEntry>>, CoreError> {
-        let entries = self
-            .sessions()
+        self.sessions()
             .session_journal_since(&session_id, &after_id)
             .await
-            .map_err(CoreError::from)?;
-        Ok(entries.map(|entries| entries.into_iter().map(Into::into).collect()))
+            .map_err(CoreError::from)
     }
 }

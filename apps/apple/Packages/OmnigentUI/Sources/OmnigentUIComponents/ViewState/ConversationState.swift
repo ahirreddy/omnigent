@@ -71,28 +71,6 @@ nonisolated public struct ConversationViewState: Hashable, Sendable {
   public var browserTarget: BrowserTargetState?
 
   /// Creates conversation state.
-  /// - Parameters:
-  ///   - revision: Change counter.
-  ///   - header: Session metadata.
-  ///   - rows: Rows.
-  ///   - decisions: Decision cards.
-  ///   - decisionPhases: Card phases by id.
-  ///   - sections: Session sections.
-  ///   - hasMoreHistory: Older history exists.
-  ///   - isLoadingHistory: Older history is loading.
-  ///   - errorMessage: Session error.
-  ///   - connectionStatus: Stream status.
-  ///   - terminal: Terminal mode state.
-  ///   - timestamps: Row timestamps.
-  ///   - turnDurations: Turn durations by response id.
-  ///   - summary: The list summary.
-  ///   - projectName: Project name.
-  ///   - isShared: Shared with others.
-  ///   - viewerName: The signed-in user.
-  ///   - pullRequests: Pull requests.
-  ///   - agentInfo: Agent tools and policies.
-  ///   - shareUnavailableReason: Why Share is disabled.
-  ///   - turnStartedAt: When the running turn started.
   public init(
     revision: UInt64 = 0, header: SessionHeader, rows: [Row] = [],
     decisions: [DecisionCard] = [], decisionPhases: [String: DecisionPhase] = [:],
@@ -130,8 +108,6 @@ nonisolated public struct ConversationViewState: Hashable, Sendable {
   /// The session has a terminal mode (any state but `.none`).
   public var terminalAvailable: Bool { terminal != .none }
 
-  /// - Parameter card: A card from ``decisions``.
-  /// - Returns: Its phase.
   public func phase(of card: DecisionCard) -> DecisionPhase {
     if let phase = decisionPhases[card.id] { return phase }
     return card.answered ? .answered(summary: "Response sent") : .pending
@@ -159,8 +135,6 @@ nonisolated public struct ConversationViewState: Hashable, Sendable {
   public var lifecycleRows: [Row] { rows.filter(\.isActivityOnly) }
 
   /// The section with `id`.
-  /// - Parameter id: The section id.
-  /// - Returns: The section, if reported.
   public func section(_ id: String) -> EventSection? {
     sections.first { $0.id == id }
   }
@@ -257,14 +231,6 @@ nonisolated public struct PullRequestSummary: Hashable, Sendable, Identifiable {
   public var numberLabel: String { "\(numberPrefix)\(number)" }
 
   /// Creates a pull request summary.
-  /// - Parameters:
-  ///   - id: Id.
-  ///   - number: Number.
-  ///   - title: Title.
-  ///   - repo: Repository.
-  ///   - url: URL.
-  ///   - status: Status.
-  ///   - detail: A second line.
   public init(
     id: String, number: Int, title: String, repo: String, url: String, status: Status,
     detail: String? = nil
@@ -281,16 +247,6 @@ nonisolated public struct PullRequestSummary: Hashable, Sendable, Identifiable {
 
 /// The agent's tools and policies, shown by the header's Info popover.
 public typealias AgentInfo = OmnigentCoreFFI.AgentInfo
-
-nonisolated extension OmnigentCoreFFI.AgentInfo {
-  /// Creates agent info without policies.
-  /// - Parameters:
-  ///   - name: Name.
-  ///   - tools: Tools.
-  public init(name: String, tools: [String] = []) {
-    self.init(name: name, tools: tools, policies: [])
-  }
-}
 
 /// What the conversation surface can ask the host to do. Every closure runs on the main actor;
 /// a host that cannot do something passes `nil`, and the control is hidden or disabled.
@@ -353,19 +309,6 @@ public struct ConversationActions {
   public var viewerID: String?
 
   /// Creates actions.
-  /// - Parameters:
-  ///   - loadOlder: Load older history.
-  ///   - openSession: Open a session by id.
-  ///   - openAttachment: Preview an attachment.
-  ///   - openURL: Open a link.
-  ///   - respond: Answer a card.
-  ///   - validateForm: Validate form answers.
-  ///   - dismissError: Clear the error.
-  ///   - retry: Retry after a failure.
-  ///   - forkFrom: Fork from a message.
-  ///   - messageURL: A message's link.
-  ///   - resume: Resume the sandbox or harness.
-  ///   - share: Open Share.
   public init(
     loadOlder: (@MainActor () -> Void)? = nil, openSession: (@MainActor (String) -> Void)? = nil,
     openAttachment: (@MainActor (Attachment) -> Void)? = nil,
@@ -450,6 +393,7 @@ nonisolated extension Array where Element == OmnigentCoreFFI.ModelOption {
 
 /// One native model-picker row, backed by the core's ``OmnigentCoreFFI/ModelOption`` plus the
 /// catalog id used when the picker submits the provider-facing value.
+@dynamicMemberLookup
 nonisolated public struct ModelOption: Hashable, Sendable, Identifiable {
   /// The core model option record.
   public var core: OmnigentCoreFFI.ModelOption
@@ -461,35 +405,20 @@ nonisolated public struct ModelOption: Hashable, Sendable, Identifiable {
     get { core.id }
     set { core.id = newValue }
   }
-  /// Provider model name.
-  public var model: String? {
-    get { core.model }
-    set { core.model = newValue }
+
+  /// Forwards mutable core model option properties.
+  public subscript<Value>(
+    dynamicMember keyPath: WritableKeyPath<OmnigentCoreFFI.ModelOption, Value>
+  ) -> Value {
+    get { core[keyPath: keyPath] }
+    set { core[keyPath: keyPath] = newValue }
   }
-  /// Display name; fall back to `id`.
-  public var displayName: String? {
-    get { core.displayName }
-    set { core.displayName = newValue }
-  }
-  /// Default reasoning effort.
-  public var defaultReasoningEffort: String? {
-    get { core.defaultReasoningEffort }
-    set { core.defaultReasoningEffort = newValue }
-  }
-  /// Supported reasoning efforts.
-  public var supportedReasoningEfforts: [String] {
-    get { core.supportedReasoningEfforts }
-    set { core.supportedReasoningEfforts = newValue }
-  }
-  /// The default model.
-  public var isDefault: Bool {
-    get { core.isDefault }
-    set { core.isDefault = newValue }
-  }
-  /// Hidden from the picker.
-  public var hidden: Bool {
-    get { core.hidden }
-    set { core.hidden = newValue }
+
+  /// Forwards read-only core model option properties, including ``OmnigentCoreFFI/ModelOption/label``.
+  public subscript<Value>(dynamicMember keyPath: KeyPath<OmnigentCoreFFI.ModelOption, Value>)
+    -> Value
+  {
+    core[keyPath: keyPath]
   }
 
   /// Wraps a core model option directly.
@@ -504,14 +433,6 @@ nonisolated public struct ModelOption: Hashable, Sendable, Identifiable {
   }
 
   /// Creates a model option.
-  /// - Parameters:
-  ///   - id: Model id.
-  ///   - model: Provider model name.
-  ///   - displayName: Display name.
-  ///   - defaultReasoningEffort: Default effort.
-  ///   - supportedReasoningEfforts: Supported efforts.
-  ///   - isDefault: The default model.
-  ///   - hidden: Hidden from the picker.
   public init(
     id: String, model: String? = nil, displayName: String? = nil,
     defaultReasoningEffort: String? = nil, supportedReasoningEfforts: [String] = [],
@@ -522,9 +443,6 @@ nonisolated public struct ModelOption: Hashable, Sendable, Identifiable {
       defaultReasoningEffort: defaultReasoningEffort,
       supportedReasoningEfforts: supportedReasoningEfforts, isDefault: isDefault, hidden: hidden)
   }
-
-  /// The label a picker shows.
-  public var label: String { core.label }
 }
 
 nonisolated extension Array where Element == OmnigentUIComponents.ModelOption {
@@ -549,21 +467,6 @@ nonisolated extension OmnigentCoreFFI.SessionSettings {
   }
 
   /// Creates settings with UI defaults.
-  /// - Parameters:
-  ///   - agentId: Agent id.
-  ///   - harness: Harness id.
-  ///   - wrapper: Wrapper label.
-  ///   - modelOverride: Model override.
-  ///   - baseModel: Base model.
-  ///   - reasoningEffort: Reasoning effort.
-  ///   - modelOptions: Model picker rows.
-  ///   - hostId: Host id.
-  ///   - hostOnline: Host online.
-  ///   - runnerOnline: Runner online.
-  ///   - runnerBound: Runner bound.
-  ///   - parentId: Parent session.
-  ///   - sideChatSourceId: The session a side chat was forked from.
-  ///   - routingMode: Routing mode.
   public init(
     agentId: String? = nil, harness: String? = nil, wrapper: String? = nil,
     modelOverride: ReportedValue = .notReported, baseModel: String? = nil,
@@ -609,14 +512,6 @@ nonisolated extension OmnigentCoreFFI.SessionHeader: @retroactive Identifiable {
   }
 
   /// Creates an unarchived header with UI defaults.
-  /// - Parameters:
-  ///   - id: Session id.
-  ///   - title: Title.
-  ///   - status: Turn status.
-  ///   - readOnly: Read only.
-  ///   - permissionLevel: Permission level.
-  ///   - failureMessage: Last failure.
-  ///   - settings: Settings.
   public init(
     id: String, title: String, status: TurnStatus = .idle, readOnly: Bool = false,
     permissionLevel: Int64? = nil, failureMessage: String? = nil,
@@ -634,23 +529,8 @@ public typealias EventSection = OmnigentCoreFFI.EventSection
 
 nonisolated extension OmnigentCoreFFI.EventSection: @retroactive Identifiable {
   /// Creates a section without a linked session.
-  /// - Parameters:
-  ///   - id: Stable id.
-  ///   - title: Heading.
-  ///   - summary: One line.
-  ///   - details: Detail blocks.
   public init(id: String, title: String, summary: String, details: [DetailSection] = []) {
     self.init(id: id, title: title, summary: summary, details: details, sessionId: nil)
-  }
-
-  /// Creates a section with a linked session and no detail blocks.
-  /// - Parameters:
-  ///   - id: Stable id.
-  ///   - title: Heading.
-  ///   - summary: One line.
-  ///   - sessionId: Linked session.
-  public init(id: String, title: String, summary: String, sessionId: String?) {
-    self.init(id: id, title: title, summary: summary, details: [], sessionId: sessionId)
   }
 }
 
@@ -679,35 +559,9 @@ public typealias CreationCatalog = OmnigentCoreFFI.CreationCatalog
 nonisolated extension CreationHost: @retroactive Identifiable {
   /// The host id.
   public var id: String { hostId }
-
-  /// Creates a host row, deriving availability from its status and sandbox provider.
-  public init(hostId: String, name: String, status: String, sandboxProvider: String? = nil) {
-    self.init(
-      hostId: hostId, name: name, status: status, sandboxProvider: sandboxProvider,
-      configuredHarnesses: nil, isAvailable: status == "online" && sandboxProvider == nil)
-  }
-
-  /// Creates a host row with per-harness readiness keyed by harness id.
-  public init(
-    hostId: String, name: String, status: String, sandboxProvider: String? = nil,
-    configuredHarnesses: [String: HarnessReadiness]
-  ) {
-    self.init(
-      hostId: hostId, name: name, status: status, sandboxProvider: sandboxProvider,
-      configuredHarnesses: configuredHarnesses.map {
-        HarnessStatus(harness: $0.key, readiness: $0.value)
-      },
-      isAvailable: status == "online" && sandboxProvider == nil)
-  }
 }
 
-nonisolated extension CreationAgent: @retroactive Identifiable {
-  /// Creates an agent row with default picker metadata.
-  public init(id: String, name: String, harness: String? = nil, description: String? = nil) {
-    self.init(
-      id: id, name: name, harness: harness, description: description, pickerSection: .agent)
-  }
-}
+nonisolated extension CreationAgent: @retroactive Identifiable {}
 
 nonisolated extension CreationWorkspace: @retroactive Identifiable {
   /// The path.
@@ -719,52 +573,10 @@ nonisolated extension CreationSelection {
   public init() {
     self.init(hostId: "", agentId: "", workspace: "", model: nil)
   }
-
-  /// Creates a selection naming only an agent.
-  public init(agentId: String) {
-    self.init(hostId: "", agentId: agentId, workspace: "", model: nil)
-  }
-
-  /// Creates a selection naming only a model.
-  public init(model: String?) {
-    self.init(hostId: "", agentId: "", workspace: "", model: model)
-  }
-
-  /// Creates a selection for a host and agent.
-  public init(hostId: String, agentId: String) {
-    self.init(hostId: hostId, agentId: agentId, workspace: "", model: nil)
-  }
-
-  /// Creates a selection for a host, agent and workspace.
-  public init(hostId: String, agentId: String, workspace: String) {
-    self.init(hostId: hostId, agentId: agentId, workspace: workspace, model: nil)
-  }
-
-  /// Creates a selection for a host, workspace and model.
-  public init(hostId: String, workspace: String, model: String?) {
-    self.init(hostId: hostId, agentId: "", workspace: workspace, model: model)
-  }
-}
-
-nonisolated extension CreationCatalog {
-  /// Creates an empty catalog.
-  public init() {
-    self.init(hosts: [], agents: [])
-  }
-
-  /// Creates a catalog with only hosts.
-  public init(hosts: [CreationHost]) {
-    self.init(hosts: hosts, agents: [])
-  }
-
-  /// Creates a catalog with only agents.
-  public init(agents: [CreationAgent]) {
-    self.init(hosts: [], agents: agents)
-  }
 }
 
 /// A load that may be in flight or failed.
-nonisolated public enum LoadPhase<Value: Hashable & Sendable>: Hashable, Sendable {
+nonisolated enum LoadPhase<Value: Hashable & Sendable>: Hashable, Sendable {
   /// Not requested yet.
   case idle
   /// Loading.
@@ -775,16 +587,16 @@ nonisolated public enum LoadPhase<Value: Hashable & Sendable>: Hashable, Sendabl
   case failed(message: String)
 
   /// The loaded value.
-  public var value: Value? {
+  var value: Value? {
     if case .loaded(let value) = self { return value }
     return nil
   }
 
   /// Loading is in flight.
-  public var isLoading: Bool { self == .loading }
+  var isLoading: Bool { self == .loading }
 
   /// The failure message.
-  public var errorMessage: String? {
+  var errorMessage: String? {
     if case .failed(let message) = self { return message }
     return nil
   }
@@ -803,69 +615,29 @@ nonisolated public enum CreationPhase: Hashable, Sendable {
 }
 
 /// What the new-session sheet renders.
-nonisolated public struct NewSessionViewState: Hashable, Sendable {
+nonisolated struct NewSessionViewState: Hashable, Sendable {
   /// Hosts and agents.
-  public var catalog: LoadPhase<CreationCatalog>
+  var catalog: LoadPhase<CreationCatalog> = .idle
   /// Folders offered on the selected host.
-  public var workspaces: LoadPhase<[CreationWorkspace]>
+  var workspaces: LoadPhase<[CreationWorkspace]> = .idle
   /// Models the selected host advertises for the selected agent.
-  public var models: LoadPhase<[ModelOption]>
+  var models: LoadPhase<[ModelOption]> = .idle
   /// The request state.
-  public var phase: CreationPhase
-
-  /// Creates sheet state.
-  /// - Parameters:
-  ///   - catalog: Hosts and agents.
-  ///   - workspaces: Offered folders.
-  ///   - models: Advertised models.
-  ///   - phase: Request state.
-  public init(
-    catalog: LoadPhase<CreationCatalog> = .idle, workspaces: LoadPhase<[CreationWorkspace]> = .idle,
-    models: LoadPhase<[ModelOption]> = .idle, phase: CreationPhase = .editing
-  ) {
-    self.catalog = catalog
-    self.workspaces = workspaces
-    self.models = models
-    self.phase = phase
-  }
+  var phase: CreationPhase = .editing
 }
 
 /// New-session sheet actions.
-public struct NewSessionActions {
+struct NewSessionActions {
   /// Why `selection` cannot be created (the core's `CreationCatalog::validate`), or `nil`.
-  public var unavailableReason: @MainActor (CreationSelection) -> String?
+  var unavailableReason: @MainActor (CreationSelection) -> String?
   /// The host or agent changed: load folders and models for it.
-  public var selectionChanged: (@MainActor (CreationSelection) -> Void)?
+  var selectionChanged: (@MainActor (CreationSelection) -> Void)?
   /// Create the session. `title` and `firstMessage` may be empty.
-  public var create: @MainActor (CreationSelection, _ title: String, _ firstMessage: String) -> Void
+  var create: @MainActor (CreationSelection, _ title: String, _ firstMessage: String) -> Void
   /// Reload the catalog after a failure.
-  public var reload: (@MainActor () -> Void)?
+  var reload: (@MainActor () -> Void)?
   /// The user checked Sessions after an uncertain creation; allow another.
-  public var acknowledgeUncertain: (@MainActor () -> Void)?
+  var acknowledgeUncertain: (@MainActor () -> Void)?
   /// Close the sheet.
-  public var cancel: @MainActor () -> Void
-
-  /// Creates actions.
-  /// - Parameters:
-  ///   - unavailableReason: Core validation.
-  ///   - selectionChanged: Selection changed.
-  ///   - create: Create.
-  ///   - reload: Reload the catalog.
-  ///   - acknowledgeUncertain: Allow another creation.
-  ///   - cancel: Close.
-  public init(
-    unavailableReason: @escaping @MainActor (CreationSelection) -> String?,
-    selectionChanged: (@MainActor (CreationSelection) -> Void)? = nil,
-    create:
-      @escaping @MainActor (CreationSelection, _ title: String, _ firstMessage: String) -> Void,
-    reload: (@MainActor () -> Void)? = nil, acknowledgeUncertain: (@MainActor () -> Void)? = nil,
-    cancel: @escaping @MainActor () -> Void
-  ) {
-    self.unavailableReason = unavailableReason
-    self.selectionChanged = selectionChanged
-    self.create = create
-    self.reload = reload
-    self.acknowledgeUncertain = acknowledgeUncertain
-    self.cancel = cancel
-  }
+  var cancel: @MainActor () -> Void
 }

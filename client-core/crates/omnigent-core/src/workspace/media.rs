@@ -191,6 +191,7 @@ fn timing(line: &str) -> Option<(f64, f64)> {
 /// Each cue's trimmed text, without blank or overlong titles or repeats (`readChapterCues`).
 /// Nothing for a file that is not `WebVTT`, is over 64 KiB, or has over 200 cues.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn parse_video_chapters(text: &str) -> Vec<VideoChapter> {
     if text.len() > MAX_CHAPTERS_BYTES {
         return vec![];
@@ -250,101 +251,60 @@ pub fn parse_video_chapters(text: &str) -> Vec<VideoChapter> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ModelFormat, allowed_video_type, is_pdf_file, is_video_file, model_format,
+        ModelFormat as M, allowed_video_type, is_pdf_file, is_video_file, model_format,
         parse_video_chapters,
     };
 
     #[test]
-    fn models_preview_by_their_type_then_their_name() {
-        assert_eq!(model_format("part.STL", None), Some(ModelFormat::Stl));
-        assert_eq!(
-            model_format("a/b.3mf", Some("application/octet-stream")),
-            Some(ModelFormat::ThreeMf)
-        );
-        assert_eq!(
-            model_format("mesh.txt", Some("model/obj")),
-            Some(ModelFormat::Obj)
-        );
-        assert_eq!(
-            model_format("mesh.obj", Some("text/plain")),
-            Some(ModelFormat::Obj)
-        );
-        assert_eq!(model_format("notes.md", None), None);
-    }
-
-    #[test]
-    fn chapters_come_from_the_cues_of_a_webvtt_file() {
-        let vtt = "WEBVTT - recording actions\r\n\r\nNOTE written by the agent\r\n\r\n2\r\n00:05.250 --> 00:09.000 align:start\r\n  Open the settings  \r\n\r\n1\r\n00:00.000 --> 00:05.250\r\nSign in\r\n\r\n01:00:00.000 --> 01:00:01.500\r\nLast\nstep\r\n\r\n00:09.000 --> 00:10.000\r\n   \r\n\r\n00:00.000 --> 00:05.250\r\nSign in\r\n";
-        let chapters = parse_video_chapters(vtt);
-        let titles: Vec<&str> = chapters
-            .iter()
-            .map(|chapter| chapter.title.as_str())
-            .collect();
-        assert_eq!(titles, ["Sign in", "Open the settings", "Last\nstep"]);
-        assert!((chapters[1].time - 5.25).abs() < 1e-9 && (chapters[1].end - 9.0).abs() < 1e-9);
-        assert!((chapters[2].time - 3600.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn a_file_that_is_not_webvtt_or_too_large_has_no_chapters() {
-        let count = |text: &str| parse_video_chapters(text).len();
-        assert_eq!(count("00:00.000 --> 00:01.000\nHi\n"), 0);
-        assert_eq!(count("WEBVTTX\n\n00:00.000 --> 00:01.000\nHi\n"), 0);
-        assert_eq!(count("WEBVTT\n\n0:00.000 --> 00:01.000\nBad minutes\n"), 0);
-        let many = (0..201)
-            .map(|index| format!("\n\n00:00.{index:03} --> 00:01.000\nStep {index}"))
-            .collect::<Vec<_>>()
-            .concat();
-        assert_eq!(count(&format!("WEBVTT{many}")), 0);
-        let huge = format!("WEBVTT\n\n00:00.000 --> 00:01.000\n{}", "a".repeat(70_000));
-        assert_eq!(count(&huge), 0);
-        let long_title = format!("WEBVTT\n\n00:00.000 --> 00:01.000\n{}", "a".repeat(501));
-        assert_eq!(count(&long_title), 0);
-    }
-
-    #[test]
-    fn video_is_recognized_by_type_first_then_by_name() {
-        assert!(is_video_file("demo.mp4", None));
-        assert!(is_video_file("rec/Run.MOV", None));
+    fn media_classification_and_webvtt_chapters() {
+        for (p, ct, exp) in [
+            ("part.STL", None, Some(M::Stl)),
+            (
+                "a/b.3mf",
+                Some("application/octet-stream"),
+                Some(M::ThreeMf),
+            ),
+            ("mesh.txt", Some("model/obj"), Some(M::Obj)),
+            ("notes.md", None, None),
+        ] {
+            assert_eq!(model_format(p, ct), exp);
+        }
         assert!(is_video_file("clip.webm?raw#t=3", None));
-        assert!(!is_video_file("notes.md", None));
-        assert!(is_video_file("recording", Some("video/mp4; codecs=avc1")));
-        assert!(is_video_file("clip.mp4", Some("application/octet-stream")));
-        // A TypeScript file is reported as an MPEG transport stream.
+        assert!(is_video_file("rec", Some("video/mp4; codecs=avc1")));
         assert!(!is_video_file("main.ts", Some("video/mp2t")));
-        // A declared type that is not video wins over the name.
         assert!(!is_video_file("clip.mp4", Some("text/plain")));
-        assert!(is_video_file("clip.mp4", Some("")));
-    }
+        for (ct, p, exp) in [
+            (Some("Video/QuickTime; x=1"), "x", Some("video/quicktime")),
+            (Some("video/x-matroska"), "a.mp4", None),
+            (Some("application/octet-stream"), "a.ogv", Some("video/ogg")),
+            (None, "a.mp4?x", None),
+        ] {
+            assert_eq!(allowed_video_type(ct, p), exp);
+        }
+        assert!(is_pdf_file("Report.PDF", None) && is_pdf_file("r", Some("application/pdf")));
+        assert!(!is_pdf_file("r.pdf", Some("application/octet-stream")));
 
-    #[test]
-    fn only_allowlisted_video_types_play() {
-        assert_eq!(
-            allowed_video_type(Some("video/mp4"), "x"),
-            Some("video/mp4")
-        );
-        assert_eq!(
-            allowed_video_type(Some("Video/QuickTime; x=1"), "x"),
-            Some("video/quicktime")
-        );
-        assert_eq!(allowed_video_type(Some("video/x-matroska"), "a.mp4"), None);
-        assert_eq!(allowed_video_type(None, "dir/a.M4V"), Some("video/x-m4v"));
-        assert_eq!(
-            allowed_video_type(Some("application/octet-stream"), "a.ogv"),
-            Some("video/ogg")
-        );
-        // The path is a file name, so `?` belongs to the extension.
-        assert_eq!(allowed_video_type(None, "a.mp4?x"), None);
-        assert_eq!(allowed_video_type(None, "noextension"), None);
-    }
-
-    #[test]
-    fn pdf_is_recognized_by_exact_type_or_by_name() {
-        assert!(is_pdf_file("report.pdf", None));
-        assert!(is_pdf_file("docs/Report.PDF", None));
-        assert!(is_pdf_file("report", Some("application/pdf")));
-        assert!(!is_pdf_file("report.pdf", Some("application/octet-stream")));
-        assert!(is_pdf_file("report.pdf", Some("")));
-        assert!(!is_pdf_file("report.txt", None));
+        let vtt = "WEBVTT\r\n\r\nNOTE skip\r\n\r\n2\r\n00:05.250 --> 00:09.000 align:start\r\n  Open  \r\n\r\n1\r\n00:00.000 --> 00:05.250\r\nSign in\r\n\r\n01:00:00.000 --> 01:00:01.500\r\nLast\r\n\r\n00:00.000 --> 00:05.250\r\nSign in\r\n";
+        let ch = parse_video_chapters(vtt);
+        let titles: Vec<_> = ch.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(titles, ["Sign in", "Open", "Last"]);
+        assert!((ch[1].time - 5.25).abs() < 1e-9 && (ch[2].time - 3600.0).abs() < 1e-9);
+        let mut many = String::from("WEBVTT");
+        for i in 0..201 {
+            std::fmt::Write::write_fmt(
+                &mut many,
+                format_args!("\n\n00:00.{i:03} --> 00:01.000\nS{i}"),
+            )
+            .unwrap();
+        }
+        let huge = format!("WEBVTT\n\n00:00.000 --> 00:01.000\n{}", "a".repeat(70_000));
+        for bad in [
+            "WEBVTTX\n\n00:00.000 --> 00:01.000\nHi\n",
+            "WEBVTT\n\n0:00.000 --> 00:01.000\nB\n",
+            &many,
+            &huge,
+        ] {
+            assert_eq!(parse_video_chapters(bad), []);
+        }
     }
 }

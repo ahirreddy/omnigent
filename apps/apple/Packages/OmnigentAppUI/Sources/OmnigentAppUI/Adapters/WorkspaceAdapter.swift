@@ -30,11 +30,6 @@ enum WorkspaceActionsAdapter {
   #endif
 
   /// The hooks for `workspace`.
-  /// - Parameters:
-  ///   - workspace: The session's workspace.
-  ///   - mention: Inserts a path reference into the composer.
-  ///   - report: Shows a failure to open a path.
-  /// - Returns: The hooks.
   static func actions(
     _ workspace: WorkspaceBrowserModel, mention: ((String) -> Void)?,
     report: @escaping @MainActor (String) -> Void
@@ -94,9 +89,6 @@ enum WorkspaceActionsAdapter {
 enum WorkspaceReviewAdapter {
   /// "Ask About This": attaches the span's lines and quotes its text in the draft, as the
   /// transcript's Reply quotes a selection.
-  /// - Parameters:
-  ///   - span: The selected lines.
-  ///   - composer: The conversation's composer.
   static func ask(_ span: FileTextSpan, _ composer: ComposerStore) {
     composer.addMention(span.reference)
     composer.quote(span.text)
@@ -134,9 +126,6 @@ struct WorkspaceFileExport {
       path: "WorkspaceFiles", directoryHint: .isDirectory))
 
   /// Writes `contents` to `<directory>/<unique folder>/<file name>`, removing earlier copies.
-  /// - Parameter contents: The file.
-  /// - Returns: The local file.
-  /// - Throws: ``Failure``.
   func write(_ contents: WorkspaceFileContents) throws(Failure) -> URL {
     let name = try Self.completeName(for: contents)
     let folder = directory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
@@ -162,8 +151,6 @@ struct WorkspaceFileExport {
   }
 
   /// The file's own name, or a stand-in when the path has none a file system accepts.
-  /// - Parameter path: An environment-relative path.
-  /// - Returns: The name.
   static func fileName(of path: String) -> String {
     let name = WorkspacePaths.name(of: path)
     return name.isEmpty || name == "." || name == ".." ? "file" : name
@@ -186,11 +173,6 @@ struct WorkspaceFileExport {
     private static var previewSource: PreviewSource?
 
     /// Reads `path` and presents it.
-    /// - Parameters:
-    ///   - path: The environment-relative file.
-    ///   - source: The session's workspace.
-    ///   - presentation: Share sheet or Quick Look.
-    ///   - report: Shows a failure.
     static func present(
       _ path: String, from source: any WorkspaceDataSource, as presentation: Presentation,
       report: @escaping @MainActor (String) -> Void
@@ -272,10 +254,6 @@ struct WorkspaceFileExport {
   @MainActor
   enum WorkspaceFileSaver {
     /// Asks where to save `path`, then downloads it there.
-    /// - Parameters:
-    ///   - path: The environment-relative file.
-    ///   - source: The session's workspace.
-    ///   - report: Shows a failure.
     static func save(
       _ path: String, from source: any WorkspaceDataSource,
       report: @escaping @MainActor (String) -> Void
@@ -289,11 +267,6 @@ struct WorkspaceFileExport {
     }
 
     /// Downloads `path` to `destination`, replacing what is there.
-    /// - Parameters:
-    ///   - path: The environment-relative file.
-    ///   - source: The session's workspace.
-    ///   - destination: The local file.
-    ///   - report: Shows a failure.
     static func download(
       _ path: String, from source: any WorkspaceDataSource, to destination: URL,
       report: @MainActor (String) -> Void

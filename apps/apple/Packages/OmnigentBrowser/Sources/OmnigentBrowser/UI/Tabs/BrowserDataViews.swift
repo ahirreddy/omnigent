@@ -12,18 +12,12 @@ internal import UniformTypeIdentifiers
 final class BrowserClearDataView: BrowserSheetPanel {
   private let environment: BrowserEnvironment
   private let profileID: UUID
-  private let profile: BrowserProfileChip
-  private let rangeLabel = BrowserLabel.browserLabel("Time range")
+  private let picker = NativeChoicePicker(label: "Time range", id: "browser.clearData.range")
+  private let contentStack = NativeStack(.vertical, spacing: 6)
+  private lazy var scroll = NativeScrollPane(content: contentStack)
   private var range = Range.allTime
   private var types: BrowserDataTypes = [.history, .cookies, .cache, .siteData]
   private var running = false
-  private var rows: [DataToggle] = []
-  #if os(macOS)
-    private let picker = NSPopUpButton(frame: .zero, pullsDown: false)
-  #else
-    private let picker = UIButton(configuration: .bordered())
-    private let scroll = UIScrollView()
-  #endif
 
   enum Range: String, CaseIterable, Identifiable {
     case lastHour = "Last hour"
@@ -46,74 +40,38 @@ final class BrowserClearDataView: BrowserSheetPanel {
   init(environment: BrowserEnvironment, profileID: UUID) {
     self.environment = environment
     self.profileID = profileID
-    profile = BrowserProfileChip(profile: environment.profiles.profile(id: profileID))
     super.init(title: "Clear Browsing Data", action: "Clear Data", cancelable: true)
     identify("browser.clearData")
-    picker.browserID("browser.clearData.range")
-    done.browserID("browser.clearData.confirm")
-    done.pressed = { [weak self] in self?.clear() }
-    #if os(macOS)
-      picker.addItems(withTitles: Range.allCases.map(\.rawValue))
-      picker.selectItem(withTitle: range.rawValue)
-      picker.setAccessibilityLabel("Time range")
-      picker.target = self
-      picker.action = #selector(chooseRange)
-    #else
-      addSubview(scroll)
-      picker.accessibilityLabel = "Time range"
-      picker.showsMenuAsPrimaryAction = true
-      updatePicker()
-    #endif
-    content.addSubview(profile)
-    content.addSubview(rangeLabel)
-    content.addSubview(picker)
-    add("Browsing history", .history)
-    add("Cookies", .cookies)
-    add("Cached images and files", .cache)
-    add("Site storage (local storage, databases, service workers)", .siteData)
-    add("Site permissions and zoom levels", .siteSettings)
-    add("Downloads list (files stay on disk)", .downloads)
-  }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
-  private var content: BrowserPlatformView {
-    #if os(macOS)
-      self
-    #else
-      scroll
-    #endif
-  }
-
-  private func add(_ title: String, _ type: BrowserDataTypes) {
-    let row = DataToggle(title, selected: types.contains(type)) { [weak self] selected in
-      guard let self else { return }
-      if selected { types.insert(type) } else { types.remove(type) }
-      done.isEnabled = !types.isEmpty && !running
-    }
-    rows.append(row)
-    content.addSubview(row)
-  }
-
-  #if os(macOS)
-    @objc private func chooseRange() {
-      if let title = picker.titleOfSelectedItem, let choice = Range(rawValue: title) {
-        range = choice
-      }
-    }
-  #else
-    private func updatePicker() {
-      picker.configuration?.title = range.rawValue
-      picker.menu = UIMenu(
-        children: Range.allCases.map { choice in
-          UIAction(title: choice.rawValue, state: choice == range ? .on : .off) { [weak self] _ in
-            self?.range = choice
-            self?.updatePicker()
-          }
+    done.identify("browser.clearData.confirm")
+    done.onPress = { [weak self] in self?.clear() }
+    picker.items = Range.allCases.map { NativeMenuItem(title: $0.rawValue, identifier: $0.rawValue) }
+    picker.selectedID = range.rawValue
+    picker.onSelect = { [weak self] raw in if let choice = Range(rawValue: raw) { self?.range = choice } }
+    let profileRow = NativeStack(.horizontal, alignment: .center)
+    profileRow.append(BrowserProfileChip(profile: environment.profiles.profile(id: profileID)))
+    profileRow.appendSpace()
+    let rangeRow = NativeStack(.horizontal, spacing: 8, alignment: .center)
+    rangeRow.append(NativeLabel.browser("Time range"), share: 1)
+    rangeRow.append(picker)
+    contentStack.append(profileRow)
+    contentStack.append(rangeRow)
+    for (title, type): (String, BrowserDataTypes) in [
+      ("Browsing history", .history),
+      ("Cookies", .cookies),
+      ("Cached images and files", .cache),
+      ("Site storage (local storage, databases, service workers)", .siteData),
+      ("Site permissions and zoom levels", .siteSettings),
+      ("Downloads list (files stay on disk)", .downloads),
+    ] {
+      contentStack.append(
+        DataToggle(title, selected: types.contains(type)) { [weak self] selected in
+          guard let self else { return }
+          if selected { types.insert(type) } else { types.remove(type) }
+          done.isEnabled = !types.isEmpty && !running
         })
     }
-  #endif
+    addSubview(scroll)
+  }
 
   private func clear() {
     guard !running, !types.isEmpty else { return }
@@ -134,121 +92,45 @@ final class BrowserClearDataView: BrowserSheetPanel {
     }
   }
 
-  override func arrange(in rect: CGRect) {
-    let body = placeSheet(in: rect)
-    #if os(macOS)
-      let area = body
-    #else
-      scroll.frame = body
-      let area = CGRect(origin: .zero, size: body.size)
-    #endif
-    let chip = min(area.width, profile.intrinsicContentSize.width)
-    profile.frame = CGRect(
-      x: isLayoutRightToLeft ? area.maxX - chip : area.minX,
-      y: area.minY, width: chip, height: 22)
-    let menuWidth = min(170, area.width * 0.6)
-    let top = profile.frame.maxY + 8
-    rangeLabel.frame = CGRect(
-      x: isLayoutRightToLeft ? area.minX + menuWidth + 8 : area.minX,
-      y: top + (controlHeight - rangeLabel.intrinsicContentSize.height) / 2,
-      width: max(1, area.width - menuWidth - 8), height: rangeLabel.intrinsicContentSize.height)
-    picker.frame = CGRect(
-      x: isLayoutRightToLeft ? area.minX : area.maxX - menuWidth,
-      y: top, width: menuWidth, height: controlHeight)
-    var offset = picker.frame.maxY + 6
-    for row in rows {
-      let height = row.contentSizeThatFits(width: area.width).height
-      row.frame = CGRect(x: area.minX, y: offset, width: area.width, height: height)
-      offset += height + 4
-    }
-    #if os(iOS)
-      let size = CGSize(width: area.width, height: offset)
-      if scroll.contentSize != size { scroll.contentSize = size }
-    #endif
-  }
+  override func arrange(in rect: CGRect) { scroll.place(in: placeSheet(in: rect)) }
 }
 
 final class DataToggle: NativeLayoutView {
-  private var change: (Bool) -> Void
-  #if os(macOS)
-    private let toggle = NSButton(checkboxWithTitle: "", target: nil, action: nil)
-  #else
-    private let label = BrowserLabel.browserLabel("", lines: 0)
-    private let toggle = UISwitch()
-  #endif
+  private let label = NativeLabel.browser("", lines: 0)
+  private let toggle = NativeToggle()
+  private let row = NativeStack(.horizontal, spacing: 8, alignment: .center)
 
   init(_ title: String, selected: Bool, change: @escaping (Bool) -> Void) {
-    self.change = change
     super.init(frame: .zero)
-    addSubview(toggle)
-    #if os(macOS)
-      toggle.target = self
-      toggle.action = #selector(update)
-    #else
-      addSubview(label)
-      toggle.addTarget(self, action: #selector(update), for: .valueChanged)
-    #endif
+    row.append(label, share: 1)
+    row.append(toggle)
+    addSubview(row)
     configure(title, selected: selected, change: change)
   }
 
   func configure(
     _ title: String, selected: Bool, singleLine: Bool = false, change: @escaping (Bool) -> Void
   ) {
-    self.change = change
-    #if os(macOS)
-      toggle.title = title
-      toggle.state = selected ? .on : .off
-      toggle.cell?.wraps = !singleLine
-      if singleLine {
-        toggle.cell?.lineBreakMode = .byTruncatingMiddle
-        toggle.toolTip = title
-      }
-    #else
-      label.text = title
-      label.numberOfLines = singleLine ? 1 : 0
-      if singleLine { label.lineBreakMode = .byTruncatingMiddle }
-      toggle.isOn = selected
-      toggle.accessibilityLabel = title
-    #endif
-  }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
-  @objc private func update() {
-    #if os(macOS)
-      change(toggle.state == .on)
-    #else
-      change(toggle.isOn)
-    #endif
+    label.value = title
+    label.maximumNumberOfLines = singleLine ? 1 : 0
+    if singleLine {
+      label.lineBreakMode = .byTruncatingMiddle
+      label.setToolTip(title)
+    }
+    toggle.isOn = selected
+    toggle.configureAccessibility(label: title)
+    toggle.onChange = change
+    invalidateMeasurement()
   }
 
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    let width = limit.width ?? 380
+    let measured = row.contentSizeThatFits(width: limit.width ?? 380)
     #if os(macOS)
-      let maxSize = CGRect(x: 0, y: 0, width: width, height: .greatestFiniteMagnitude)
-      let height = max(24, ceil(toggle.cell?.cellSize(forBounds: maxSize).height ?? 0))
+      let minimum: CGFloat = 24
     #else
-      let height = max(44, label.contentSizeThatFits(width: max(1, width - 60)).height)
+      let minimum: CGFloat = 44
     #endif
-    return CGSize(width: width, height: height)
-  }
-
-  override func arrange(in rect: CGRect) {
-    #if os(macOS)
-      let width = min(rect.width, ceil(toggle.intrinsicContentSize.width))
-      toggle.place(
-        in: CGRect(
-          x: isLayoutRightToLeft ? rect.width - width : 0, y: 0, width: width, height: rect.height))
-    #else
-      let size = toggle.intrinsicContentSize
-      toggle.frame = CGRect(
-        x: isLayoutRightToLeft ? 0 : rect.width - size.width, y: rect.midY - size.height / 2,
-        width: size.width, height: size.height)
-      label.frame = CGRect(
-        x: isLayoutRightToLeft ? size.width + 8 : 0, y: 0,
-        width: max(1, rect.width - size.width - 8), height: rect.height)
-    #endif
+    return CGSize(width: measured.width, height: max(minimum, measured.height))
   }
 }
 
@@ -257,34 +139,23 @@ final class BrowserSiteSettingsView: BrowserSheetPanel {
   private let store: BrowserPermissionStore
   private let profile: BrowserProfile
   private let list = BrowserRowList(rowHeight: 56)
-  private let empty = BrowserLabel.browserLabel("No Remembered Permissions", lines: 0)
 
   init(store: BrowserPermissionStore, profile: BrowserProfile) {
     self.store = store
     self.profile = profile
     super.init(title: "Site Permissions")
+    let empty = NativeLabel.browser("No Remembered Permissions", lines: 0)
+    empty.align(.center)
+    list.emptyView = NativeStack.centered([empty])
     addSubview(list)
-    addSubview(empty)
-    #if os(macOS)
-      empty.alignment = .center
-    #else
-      empty.textAlignment = .center
-    #endif
     refresh()
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
   private func refresh() {
     let decisions = store.decisions(for: profile)
-    empty.isHidden = !decisions.isEmpty
-    list.isHidden = decisions.isEmpty
-    list.show(decisions.keys.sorted()) {
-      PermissionRow()
-    } update: { [weak self] row, key in
+    list.show(decisions.keys.sorted(), make: PermissionRow.init) { [weak self] row, key in
       row.show(key: key, allowed: decisions[key] == .allow)
-      row.forget.pressed = { [weak self] in
+      row.forget.onPress = { [weak self] in
         guard let self else { return }
         store.forget(key: key, profile: profile)
         refresh()
@@ -292,48 +163,33 @@ final class BrowserSiteSettingsView: BrowserSheetPanel {
     }
   }
 
-  override func arrange(in rect: CGRect) {
-    let body = placeSheet(in: rect)
-    list.place(in: body)
-    let height = empty.contentSizeThatFits(width: body.width).height
-    empty.frame = CGRect(x: body.minX, y: body.midY - height / 2, width: body.width, height: height)
-  }
+  override func arrange(in rect: CGRect) { list.place(in: placeSheet(in: rect)) }
 }
 
 private final class PermissionRow: NativeLayoutView {
-  let forget = BrowserButton("Forget", icon: "xmark.circle", style: .plain)
-  private let origin = BrowserLabel.browserLabel("")
-  private let permission = BrowserLabel.browserLabel("", secondary: true)
-  private let status = BrowserLabel.browserLabel("")
+  let forget = NativeButton.plain("Forget", symbol: "xmark.circle")
+  private let origin = NativeLabel.browser()
+  private let permission = NativeLabel.browser(secondary: true)
+  private let status = NativeLabel.browser()
+  private let row = NativeStack(
+    .horizontal, spacing: 8, insets: ContentInsets(horizontal: 8, vertical: 4), alignment: .center)
 
   init() {
     super.init(frame: .zero)
-    for child in [origin, permission, status, forget] as [BrowserPlatformView] { addSubview(child) }
+    row.append(NativeStack(.vertical, spacing: 2, views: [origin, permission]), share: 1)
+    row.append(status)
+    row.append(forget, fixed: 44)
+    addSubview(row)
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   func show(key: String, allowed: Bool) {
     let parts = key.split(separator: "|")
-    origin.browserText = parts.first.map(String.init) ?? key
+    origin.value = parts.first.map(String.init) ?? key
     let bit = parts.last.map(String.init) ?? ""
-    permission.browserText =
+    permission.value =
       BrowserPermissions.named.first { String($0.0.rawValue) == bit }?.1 ?? "Permission \(bit)"
-    status.browserText = allowed ? "Allowed" : "Blocked"
+    status.value = allowed ? "Allowed" : "Blocked"
     requestLayout()
-  }
-
-  override func arrange(in rect: CGRect) {
-    let rtl = isLayoutRightToLeft
-    forget.frame = CGRect(x: rtl ? 0 : rect.width - 44, y: rect.midY - 22, width: 44, height: 44)
-    let side = min(86, ceil(status.intrinsicContentSize.width))
-    status.frame = CGRect(
-      x: rtl ? 46 : rect.width - 46 - side, y: rect.midY - 11, width: side, height: 22)
-    let left = rtl ? 56 + side : 8
-    let width = max(0, rect.width - side - 64)
-    origin.frame = CGRect(x: left, y: 5, width: width, height: 22)
-    permission.frame = CGRect(x: left, y: 28, width: width, height: 22)
   }
 }
 
@@ -347,7 +203,8 @@ final class BrowserBookmarksManagerView: BrowserSheetPanel {
   private var message: String?
   private var error: BrowserError?
   #if os(macOS)
-    private let load = BrowserButton("Import from HTML…", identifier: "browser.bookmarks.import")
+    private let load = NativeButton.bordered(
+      "Import from HTML…", symbol: "square.and.arrow.down", id: "browser.bookmarks.import")
   #endif
 
   init(store: BrowserBookmarkStore, open: @escaping (URL, Bool) -> Void) {
@@ -357,16 +214,11 @@ final class BrowserBookmarksManagerView: BrowserSheetPanel {
     identify("browser.bookmarks")
     addSubview(list)
     #if os(macOS)
-      load.image = NSImage(systemSymbolName: "square.and.arrow.down", accessibilityDescription: nil)
-      load.imagePosition = .imageLeading
-      load.pressed = { [weak self] in self?.importHTML() }
+      load.onPress = { [weak self] in self?.importHTML() }
       addSubview(load)
     #endif
     observation.observe { [weak self] in self?.refresh() }
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   private func refresh() {
     var rows: [(BrowserBookmark, Int)] = []
@@ -378,9 +230,7 @@ final class BrowserBookmarksManagerView: BrowserSheetPanel {
     }
     append(store.bar, level: 0)
     append(store.other, level: 0)
-    list.show(rows) {
-      BrowserBookmarkRow()
-    } update: { [weak self] row, entry in
+    list.show(rows, make: BrowserBookmarkRow.init) { [weak self] row, entry in
       guard let self else { return }
       let (item, level) = entry
       row.apply(
@@ -401,15 +251,15 @@ final class BrowserBookmarksManagerView: BrowserSheetPanel {
     }
   }
 
-  private func actions(for item: BrowserBookmark) -> [BrowserMenuElement] {
-    var actions: [BrowserMenuElement] = []
+  private func actions(for item: BrowserBookmark) -> [NativeMenuItem] {
+    var actions: [NativeMenuItem] = []
     if let url = item.url {
-      actions.append(BrowserMenus.action("Open") { [weak self] in self?.activate(item) })
-      actions.append(BrowserMenus.action("Open in New Tab") { [open] in open(url, true) })
+      actions.append(NativeMenuItem(title: "Open") { [weak self] in self?.activate(item) })
+      actions.append(NativeMenuItem(title: "Open in New Tab") { [open] in open(url, true) })
     }
-    actions.append(BrowserMenus.action("Rename…") { [weak self] in self?.rename(item) })
+    actions.append(NativeMenuItem(title: "Rename…") { [weak self] in self?.rename(item) })
     actions.append(
-      BrowserMenus.action("Delete", destructive: true) { [weak self, store] in
+      NativeMenuItem(title: "Delete", isDestructive: true) { [weak self, store] in
         self?.run { () throws(BrowserError) in try store.remove(id: item.id) }
       })
     return actions
@@ -418,11 +268,7 @@ final class BrowserBookmarksManagerView: BrowserSheetPanel {
   private func updateMessage() {
     let problem = error ?? store.lastError
     showIssue(problem?.localizedDescription ?? message)
-    #if os(macOS)
-      issue.textColor = problem == nil ? .secondaryLabelColor : .systemRed
-    #else
-      issue.textColor = problem == nil ? .secondaryLabel : .systemRed
-    #endif
+    issue.textColor = problem == nil ? .secondaryLabel : .systemRed
   }
 
   private func run(_ change: () throws(BrowserError) -> Void) {
@@ -473,7 +319,7 @@ final class BrowserBookmarksManagerView: BrowserSheetPanel {
     let frame = placeSheet(in: rect)
     #if os(macOS)
       let width = min(frame.width / 2, ceil(load.intrinsicContentSize.width) + 4)
-      load.frame = CGRect(
+      load.place(
         x: isLayoutRightToLeft ? frame.minX : frame.maxX - width,
         y: heading.frame.midY - 14, width: width, height: 28)
       heading.frame.size.width = max(1, frame.width - width - 8)
@@ -484,88 +330,68 @@ final class BrowserBookmarksManagerView: BrowserSheetPanel {
 }
 
 private final class BrowserBookmarkRename: BrowserSheetPanel {
-  let field = BrowserTextField("Title", identifier: "browser.bookmarks.title")
+  let field = NativeTextField("Title", id: "browser.bookmarks.title", verbatim: false)
+
   init(title: String, save: @escaping (String) -> Void) {
     super.init(title: "Rename", action: "Save", cancelable: true)
     field.value = title
     addSubview(field)
-    done.pressed = { [weak self] in
+    done.onPress = { [weak self] in
       guard let self else { return }
       save(field.value)
       dismissSheet()
     }
-    field.submit = done.pressed
-    field.cancel = cancel.pressed
+    field.submitted = done.onPress
+    field.escaped = cancel.onPress
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   override func arrange(in rect: CGRect) {
     let frame = placeSheet(in: rect)
-    field.frame = CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: controlHeight)
+    field.place(x: frame.minX, y: frame.minY, width: frame.width, height: controlHeight)
   }
 }
 
 private final class BrowserBookmarkRow: NativeLayoutView {
-  private let title = BrowserLabel.browserLabel("")
-  private let address = BrowserLabel.browserLabel("", secondary: true)
-  private let image = BrowserImageView()
-  private let button = BrowserButton("", style: .plain)
-  private let more = BrowserPopupButton("More", symbol: "ellipsis.circle")
+  private let title = NativeLabel.browser()
+  private let address = NativeLabel.browser(secondary: true, style: .caption1)
+  private let image = NativeIcon()
+  private let button = NativeButton.plain("")
+  private let more = NativeMenuButton()
   private let labels = NativeStack(spacing: 1)
   private var level = 0
 
   init() {
     super.init(frame: .zero)
-    address.font = .preferredFont(forTextStyle: .caption1)
+    more.show("More", symbol: "ellipsis.circle", iconOnly: true)
     labels.append(title)
     labels.append(address)
-    #if os(macOS)
-      image.contentTintColor = .secondaryLabelColor
-    #else
-      image.contentMode = .scaleAspectFit
-      image.tintColor = .secondaryLabel
+    #if os(iOS)
       labels.isUserInteractionEnabled = false
     #endif
-    for child in [image, labels, button, more] as [BrowserPlatformView] { addSubview(child) }
+    for child in [image, labels, button, more] as [NativeView] { addSubview(child) }
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   func apply(
     _ item: BrowserBookmark, level: Int, expanded: Bool,
-    actions makeActions: () -> [BrowserMenuElement],
-    activate: @escaping () -> Void
+    actions makeActions: @escaping @MainActor () -> [NativeMenuItem],
+    activate: @escaping @MainActor () -> Void
   ) {
-    let actions = makeActions()
     self.level = level
-    title.browserText = item.title
+    title.value = item.title
     title.font = .preferredFont(forTextStyle: level == 0 ? .headline : .body)
     address.isHidden = item.url == nil
-    address.browserText = item.url.map(BrowserHistoryStore.displayAddress) ?? ""
+    address.value = item.url.map(BrowserHistoryStore.displayAddress) ?? ""
     image.isHidden = level == 0
     button.isHidden = level == 0
     more.isHidden = level == 0
-    button.pressed = activate
+    button.onPress = activate
     let symbol = item.isFolder ? (expanded ? "folder.fill" : "folder") : "bookmark"
-    let value = item.isFolder ? (expanded ? "Expanded" : "Collapsed") : address.browserText
-    #if os(macOS)
-      image.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-      button.setAccessibilityLabel(item.title)
-      button.setAccessibilityValue(value)
-      let menu = NSMenu()
-      for action in actions { menu.addItem(action) }
-      button.menu = actions.isEmpty ? nil : menu
-      self.menu = button.menu
-      more.setGroups([makeActions()])
-    #else
-      image.image = UIImage(systemName: symbol)
-      button.accessibilityLabel = item.title
-      button.accessibilityValue = value
-      button.menu = actions.isEmpty ? nil : UIMenu(children: actions)
-      more.setGroups([actions])
-    #endif
+    let value = item.isFolder ? (expanded ? "Expanded" : "Collapsed") : address.value
+    image.show(symbol: symbol, tintColor: .secondaryLabel)
+    button.configureAccessibility(label: item.title, value: value)
+    more.items = makeActions
+    button.attachContextMenu(makeActions)
+    attachContextMenu(makeActions)
     requestLayout()
   }
 
@@ -576,12 +402,11 @@ private final class BrowserBookmarkRow: NativeLayoutView {
     let end: CGFloat = more.isHidden ? 0 : 44
     let width = max(0, rect.width - inset - end)
     let height = labels.contentSizeThatFits(width: width).height
-    image.frame = CGRect(
-      x: rtl ? rect.width - offset - 18 : offset, y: rect.midY - 9, width: 18, height: 18)
-    labels.frame = CGRect(
+    image.place(x: rtl ? rect.width - offset - 18 : offset, y: rect.midY - 9, width: 18, height: 18)
+    labels.place(
       x: rtl ? end : inset, y: floor(rect.midY - height / 2), width: width, height: height)
-    button.frame = CGRect(x: rtl ? end : 0, y: 0, width: rect.width - end, height: rect.height)
-    more.frame = CGRect(x: rtl ? 0 : rect.width - end, y: 0, width: end, height: rect.height)
+    button.place(x: rtl ? end : 0, y: 0, width: rect.width - end, height: rect.height)
+    more.place(x: rtl ? 0 : rect.width - end, y: 0, width: end, height: rect.height)
   }
 }
 
@@ -627,39 +452,42 @@ nonisolated struct BrowserTabImport {
 }
 
 final class BrowserTabImportView: BrowserSheetPanel {
-  private let explanation = BrowserLabel.browserLabel(
+  private let explanation = NativeLabel.browser(
     "Paste page addresses on separate lines or choose a bookmarks HTML export. Query strings "
-      + "and fragments are removed. Sign in to sites in this browser profile.", secondary: true,
-    lines: 0)
+      + "and fragments are removed. Sign in to sites in this browser profile.",
+    secondary: true, lines: 0, style: .callout)
   private let draft = BrowserTextEditor("Page addresses", identifier: "browser.import.addresses")
-  private let reviewButton = BrowserButton("Review Addresses", identifier: "browser.import.review")
-  private let chooseFile = BrowserButton("Choose HTML File…", identifier: "browser.import.file")
-  private let selectAll = BrowserButton(
-    "Select All", identifier: "browser.import.selectAll", style: .plain)
+  private let reviewButton = NativeButton.bordered("Review Addresses", id: "browser.import.review")
+  private let chooseFile = NativeButton.bordered("Choose HTML File…", id: "browser.import.file")
+  private let selectAll = NativeButton.plain("Select All", id: "browser.import.selectAll")
   private let list = BrowserRowList(rowHeight: 44)
+  private let bodyStack = NativeStack(.vertical, spacing: 8)
   private var review = BrowserTabImport()
   private var chosen: Set<URL> = []
 
   init(environment: BrowserEnvironment, opener: BrowserTabModel) {
     super.init(title: "Import Tabs", action: "Open Selected Tabs", cancelable: true)
-    explanation.font = .preferredFont(forTextStyle: .callout)
     reviewButton.isEnabled = false
-    for child in [explanation, draft, reviewButton, chooseFile, selectAll, list]
-      as [BrowserPlatformView]
-    {
-      addSubview(child)
-    }
+    let buttons = NativeStack(.horizontal, spacing: 8, alignment: .fill)
+    buttons.append(reviewButton, share: 1)
+    buttons.append(chooseFile, share: 1)
+    bodyStack.append(explanation)
+    bodyStack.append(draft, fixed: 76)
+    bodyStack.append(buttons, fixed: controlHeight)
+    bodyStack.append(list, share: 1)
+    addSubview(bodyStack)
+    addSubview(selectAll)
     draft.changed = { [weak self] text in
       self?.reviewButton.isEnabled = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
-    reviewButton.pressed = { [weak self] in self?.reviewDraft() }
-    chooseFile.pressed = { [weak self] in self?.showPicker() }
-    selectAll.pressed = { [weak self] in
+    reviewButton.onPress = { [weak self] in self?.reviewDraft() }
+    chooseFile.onPress = { [weak self] in self?.showPicker() }
+    selectAll.onPress = { [weak self] in
       guard let self else { return }
       chosen = chosen.count == review.pages.count ? [] : Set(review.pages)
       refresh()
     }
-    done.pressed = { [weak self] in
+    done.onPress = { [weak self] in
       guard let self else { return }
       review.open(chosen, in: environment, beside: opener)
       dismissSheet()
@@ -674,9 +502,6 @@ final class BrowserTabImportView: BrowserSheetPanel {
     #endif
     refresh()
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   private func reviewDraft() {
     let count = review.pages.count
@@ -696,9 +521,8 @@ final class BrowserTabImportView: BrowserSheetPanel {
       DataToggle("", selected: false) { _ in }
     } update: { [weak self] row, page in
       guard let self else { return }
-      row.configure(
-        page.absoluteString, selected: chosen.contains(page), singleLine: true
-      ) { [weak self] selected in
+      row.configure(page.absoluteString, selected: chosen.contains(page), singleLine: true) {
+        [weak self] selected in
         guard let self else { return }
         if selected { chosen.insert(page) } else { chosen.remove(page) }
         updateButtons()
@@ -709,7 +533,7 @@ final class BrowserTabImportView: BrowserSheetPanel {
   private func updateButtons() {
     done.isEnabled = !chosen.isEmpty
     selectAll.isHidden = review.pages.isEmpty
-    selectAll.setLabel(chosen.count == review.pages.count ? "Deselect All" : "Select All")
+    selectAll.setTitle(chosen.count == review.pages.count ? "Deselect All" : "Select All")
     requestLayout()
   }
 
@@ -724,7 +548,7 @@ final class BrowserTabImportView: BrowserSheetPanel {
     #else
       let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.html])
       picker.delegate = self
-      BrowserSheets.presenter(of: self)?.present(picker, animated: true)
+      (containingController ?? window?.rootViewController)?.present(picker, animated: true)
     #endif
   }
 
@@ -745,25 +569,9 @@ final class BrowserTabImportView: BrowserSheetPanel {
     var frame = placeSheet(in: rect, leading: compact ? nil : selectAll)
     if compact && !selectAll.isHidden {
       frame.size.height = max(0, frame.height - controlHeight)
-      selectAll.frame = CGRect(
-        x: frame.minX, y: frame.maxY, width: frame.width, height: controlHeight)
+      selectAll.place(x: frame.minX, y: frame.maxY, width: frame.width, height: controlHeight)
     }
-    let info = explanation.contentSizeThatFits(width: frame.width)
-    explanation.frame = CGRect(
-      x: frame.minX, y: frame.minY, width: frame.width, height: info.height)
-    let height = min(90, max(50, floor((frame.height - info.height - controlHeight - 26) / 2)))
-    draft.frame = CGRect(
-      x: frame.minX, y: explanation.frame.maxY + 8, width: frame.width, height: height)
-    let width = (frame.width - 8) / 2
-    reviewButton.frame = CGRect(
-      x: isLayoutRightToLeft ? frame.midX + 4 : frame.minX,
-      y: draft.frame.maxY + 6, width: width, height: controlHeight)
-    chooseFile.frame = CGRect(
-      x: isLayoutRightToLeft ? frame.minX : frame.midX + 4,
-      y: draft.frame.maxY + 6, width: width, height: controlHeight)
-    let start = reviewButton.frame.maxY + 8
-    list.frame = CGRect(
-      x: frame.minX, y: start, width: frame.width, height: max(0, frame.maxY - start))
+    bodyStack.place(in: frame)
   }
 }
 

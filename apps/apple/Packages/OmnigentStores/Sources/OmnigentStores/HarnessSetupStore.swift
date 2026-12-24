@@ -48,29 +48,17 @@ public final class HarnessSetupStore {
   /// showing until it lands.
   public func loadCatalog(harness: String, hostID: String) async {
     let key = Self.key(hostID, harness)
-    if catalogs[key]?.value == nil { catalogs[key] = .loading }
-    do {
-      catalogs[key] = .loaded(try await core.harnessCatalog(hostId: hostID, harness: harness))
-    } catch {
-      catalogs[key] = .failed(coreError(error))
+    await loadEntry(on: self, \.catalogs, for: key, options: .keepExisting) {
+      try await core.harnessCatalog(hostId: hostID, harness: harness)
     }
   }
 
   /// Reads a skill's contents for its page; each opening reads it again, as the web does.
-  /// - Parameters:
-  ///   - name: The skill (`plugin:skill` for a plugin's).
-  ///   - sourceID: A plugin skill's id.
-  ///   - harness: The harness.
-  ///   - hostID: The host.
   public func loadSkill(_ name: String, sourceID: String?, harness: String, hostID: String) async {
     let key = Self.skillKey(hostID, harness, name)
-    skillContents[key] = .loading
-    do {
-      skillContents[key] = .loaded(
-        try await core.harnessSkillContent(
-          hostId: hostID, harness: harness, name: name, sourceId: sourceID))
-    } catch {
-      skillContents[key] = .failed(coreError(error))
+    await loadEntry(on: self, \.skillContents, for: key) {
+      try await core.harnessSkillContent(
+        hostId: hostID, harness: harness, name: name, sourceId: sourceID)
     }
   }
 
@@ -81,11 +69,8 @@ public final class HarnessSetupStore {
 
   /// Reads the catalog; the hosts' readiness comes with it.
   public func load() async {
-    if catalog.value == nil { catalog = .loading }
-    do {
-      catalog = .loaded(try await core.harnessSetupCatalog())
-    } catch {
-      catalog = .failed(coreError(error))
+    await loadSlot(on: self, \.catalog, options: .keepExisting) {
+      try await core.harnessSetupCatalog()
     }
   }
 
@@ -116,10 +101,6 @@ public final class HarnessSetupStore {
   }
 
   /// The setup sheet for `harness` on `hostID`, once the catalog loaded.
-  /// - Parameters:
-  ///   - harness: The harness id.
-  ///   - hostID: The host.
-  /// - Returns: The plan, or `nil` before the catalog loads.
   public func plan(harness: String, hostID: String) -> HarnessSetupPlan? {
     catalog.value.map { harnessSetupPlan(catalog: $0, harness: harness, hostId: hostID) }
   }
@@ -140,8 +121,6 @@ public final class HarnessSetupStore {
   }
 
   /// The Settings harness list for `hostID`.
-  /// - Parameter hostID: The host.
-  /// - Returns: Every harness, or none before the catalog loads.
   public func inventory(hostID: String) -> [HarnessInventoryRow] {
     guard let catalog = catalog.value else { return [] }
     let rows = harnessInventory(catalog: catalog, hostId: hostID)
@@ -161,10 +140,6 @@ public final class HarnessSetupStore {
   }
 
   /// Installs `harness` on `hostID`, then applies the host's refreshed readiness.
-  /// - Parameters:
-  ///   - harness: The harness id.
-  ///   - label: Its name, for the notice.
-  ///   - hostID: The host.
   public func install(harness: String, label: String, hostID: String) async {
     let key = Self.key(hostID, harness)
     guard !installing.contains(key) else { return }
@@ -185,12 +160,6 @@ public final class HarnessSetupStore {
   }
 
   /// Writes a credential for `harness` on `hostID`, then applies the refreshed readiness.
-  /// - Parameters:
-  ///   - input: The key, gateway or detected credential.
-  ///   - harness: The harness id.
-  ///   - label: Its name, for the notice.
-  ///   - hostID: The host.
-  /// - Returns: Whether the harness is ready now (a saved credential can leave it not ready).
   @discardableResult
   public func storeCredential(
     _ input: HarnessCredentialInput, harness: String, label: String, hostID: String
@@ -257,9 +226,6 @@ public final class HarnessSetupStore {
   }
 
   /// Applies what a sign-in, sign-out, update or refresh reported for `hostID`.
-  /// - Parameters:
-  ///   - snapshot: The host's reported readiness and accounts.
-  ///   - hostID: The host.
   public func apply(_ snapshot: HarnessHostSnapshot, hostID: String) {
     // A completed sign-in or sign-out supersedes an account read that began before it.
     accountProbes[hostID] = nil
@@ -271,11 +237,6 @@ public final class HarnessSetupStore {
   }
 
   /// The details of `harness` on `hostID`, once the catalog loaded.
-  /// - Parameters:
-  ///   - harness: The harness id.
-  ///   - name: Its display name.
-  ///   - hostID: The host.
-  /// - Returns: The details, or `nil` before the catalog loads or for an unknown host.
   public func detail(harness: String, name: String, hostID: String) -> HarnessDetail? {
     catalog.value.flatMap {
       harnessDetail(catalog: $0, harness: harness, name: name, hostId: hostID)
@@ -303,7 +264,6 @@ public final class HarnessSetupStore {
 
 extension ConnectionStore {
   /// Harness setup for this server: a new store each time a setup sheet or Settings opens.
-  /// - Returns: The store, or `nil` without a core.
   public func harnessSetup() -> HarnessSetupStore? {
     guard let core else { return nil }
     let accountID = connectedServer?.accountId
@@ -327,10 +287,6 @@ extension HarnessSetupStore {
 
   /// Probes `server`'s tools on `hostID` unless a probe answered or runs; a failed or busy one
   /// runs again, as the web retries a reopened row.
-  /// - Parameters:
-  ///   - server: The row.
-  ///   - harness: The harness id.
-  ///   - hostID: The host.
   public func loadMcpTools(_ server: InventoryMcpServer, harness: String, hostID: String) async {
     guard let family = harnessInventoryFamily(harness: harness) else { return }
     let key = Self.mcpToolsKey(hostID, harness, server.id)
@@ -339,14 +295,10 @@ extension HarnessSetupStore {
     case .loaded(.probed), .loaded(.routeMissing), .loaded(.hostOutdated): return
     default: break
     }
-    mcpTools[key] = .loading
-    do {
-      mcpTools[key] = .loaded(
-        try await core.mcpServerTools(
-          hostId: hostID, harness: family, server: server.name, plugin: server.plugin,
-          sourceId: server.sourceId))
-    } catch {
-      mcpTools[key] = .failed(coreError(error))
+    await loadEntry(on: self, \.mcpTools, for: key) {
+      try await core.mcpServerTools(
+        hostId: hostID, harness: family, server: server.name, plugin: server.plugin,
+        sourceId: server.sourceId)
     }
   }
 

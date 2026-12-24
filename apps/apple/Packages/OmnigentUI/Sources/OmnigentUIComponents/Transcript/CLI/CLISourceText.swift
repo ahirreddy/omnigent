@@ -188,51 +188,6 @@ final class SourceTintCache {
   }
 }
 
-/// One view's tinted source: unchanged inputs return the same string, and a growing stream
-/// parses only its open block (``MarkdownStream``).
-@MainActor
-final class SourceTintMemo {
-  private struct Key: Equatable {
-    var text: String
-    var palette: CLIPalette
-    var cursor: Bool
-    var referenceSpans: [SourceTinting.Span]
-    var tintsMarkdown: Bool
-  }
-
-  private var key: Key?
-  private var attributed = AttributedString()
-  private var links: [LinkSpan] = []
-  private var linksAreFound = false
-  private var stream = MarkdownStream(convert: SourceTinting.spans)
-
-  /// The current string's links, found once per string.
-  var linkSpans: [LinkSpan] {
-    if linksAreFound { return links }
-    links = LinkGeometry.spans(in: attributed)
-    linksAreFound = true
-    return links
-  }
-
-  func attributed(
-    _ text: String, palette: CLIPalette, isStreaming: Bool, tintsMarkdown: Bool,
-    referenceSpans: [SourceTinting.Span] = []
-  ) -> AttributedString {
-    let key = Key(
-      text: text, palette: palette, cursor: isStreaming, referenceSpans: referenceSpans,
-      tintsMarkdown: tintsMarkdown)
-    if key == self.key { return attributed }
-    let spans: [SourceTinting.Span] =
-      !tintsMarkdown
-      ? [] : isStreaming ? stream.elements(for: text) : SourceTintCache.shared.spans(for: text)
-    attributed = SourceTinting.attributed(
-      text, spans: spans + referenceSpans, palette: palette, cursor: isStreaming)
-    linksAreFound = false
-    self.key = key
-    return attributed
-  }
-}
-
 /// The streaming block cursor.
 nonisolated enum CLICursor {
   static let glyph = "\u{2588}"
@@ -418,20 +373,6 @@ nonisolated enum CLIListMarker {
       }
     return [number.map(String.init), state].compactMap(\.self).joined(separator: ", ")
   }
-}
-
-/// Stacks a list's items one line pitch apart, or a blank line apart once any item takes more
-/// than one line, as the Codex CLI spaces a list.
-nonisolated struct CLIListLayout {
-  let lineHeight: CGFloat
-  let compact: CGFloat
-  let loose: CGFloat
-
-  /// The gap between items of these heights.
-  func gap(heights: [CGFloat]) -> CGFloat {
-    heights.contains { $0 > lineHeight * 1.5 } ? loose : compact
-  }
-
 }
 
 extension MarkdownBlock {

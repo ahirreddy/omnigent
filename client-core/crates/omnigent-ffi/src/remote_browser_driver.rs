@@ -13,11 +13,11 @@ use omnigent_core::remote_browser as core;
 use omnigent_protocol::remote_browser as wire;
 
 use super::{
-    ImeInput, ImeOp, KeyInput, KeyKind, KeyframeReason, MouseButton, MouseInput, MouseKind, NavOp,
-    RemoteBrowserCapabilities, RemoteBrowserCursor, RemoteBrowserListener, RemoteBrowserNotice,
-    RemoteBrowserSettingsUpdate, RemoteBrowserSnapshot, RemoteEditOp, RemoteRect,
-    RemoteScrollMetrics, RemoteSelection, RemoteViewport, RemoteViewportRequest,
-    RemoteViewportScope, StillImage, StillKind, TouchInput, TouchKind, invalid_input, mode_of,
+    ImeInput, KeyInput, KeyframeReason, MouseInput, MouseKind, NavOp, RemoteBrowserCapabilities,
+    RemoteBrowserCursor, RemoteBrowserListener, RemoteBrowserNotice, RemoteBrowserSettingsUpdate,
+    RemoteBrowserSnapshot, RemoteEditOp, RemoteRect, RemoteScrollMetrics, RemoteSelection,
+    RemoteViewport, RemoteViewportRequest, RemoteViewportScope, StillImage, StillKind, TouchInput,
+    invalid_input, mode_of,
 };
 use crate::errors::CoreError;
 use crate::host::{MessageSink, SocketEvent, WebSocketHandle, WebSocketTransport};
@@ -276,15 +276,12 @@ impl Loop {
                     return;
                 }
             };
-            transport.open_socket(request.into(), sink)
+            transport.open_socket(request, sink)
         };
         let handle = match opened {
             Ok(handle) => handle,
             Err(error) => {
-                self.handle(core::AttachInput::ConnectFailed {
-                    attempt,
-                    error: error.into(),
-                });
+                self.handle(core::AttachInput::ConnectFailed { attempt, error });
                 return;
             }
         };
@@ -306,10 +303,7 @@ impl Loop {
                 if let Err(error) = sent {
                     post(
                         &tx,
-                        Msg::Input(core::AttachInput::SendFailed {
-                            attempt,
-                            error: error.into(),
-                        }),
+                        Msg::Input(core::AttachInput::SendFailed { attempt, error }),
                     );
                     break;
                 }
@@ -516,16 +510,6 @@ impl RemoteBrowserDriver {
     }
 }
 
-const fn mouse_kind(kind: MouseKind) -> wire::MouseKind {
-    match kind {
-        MouseKind::Move => wire::MouseKind::Move,
-        MouseKind::Down => wire::MouseKind::Down,
-        MouseKind::Up => wire::MouseKind::Up,
-        MouseKind::Wheel => wire::MouseKind::Wheel,
-        MouseKind::Leave => wire::MouseKind::Leave,
-    }
-}
-
 #[uniffi::export]
 impl RemoteBrowserDriver {
     /// Attaches (or reattaches after closing, stopping or failing) with a fresh reconnect budget.
@@ -561,22 +545,14 @@ impl RemoteBrowserDriver {
 
     /// Asks for an IDR, for example after a decoder failure or flush.
     pub fn request_keyframe(&self, reason: KeyframeReason) {
-        let reason = match reason {
-            KeyframeReason::DecoderError => wire::KeyframeReason::DecoderError,
-            KeyframeReason::Flush => wire::KeyframeReason::Flush,
-            KeyframeReason::Gap => wire::KeyframeReason::Gap,
-            KeyframeReason::User => wire::KeyframeReason::User,
-        };
-        self.send(core::AttachInput::RequestKeyframe { reason });
+        self.send(core::AttachInput::RequestKeyframe {
+            reason: reason.into(),
+        });
     }
 
     /// Asks for one JPEG, delivered through `on_still`.
     pub fn request_still(&self, kind: StillKind) {
-        let kind = match kind {
-            StillKind::Still => wire::StillKind::Still,
-            StillKind::Thumbnail => wire::StillKind::Thumbnail,
-        };
-        self.send(core::AttachInput::RequestStill { kind });
+        self.send(core::AttachInput::RequestStill { kind: kind.into() });
     }
 
     /// Mouse input. Moves and wheel ticks are coalesced; nothing is sent unless this attach
@@ -590,14 +566,10 @@ impl RemoteBrowserDriver {
         let discrete = matches!(input.kind, MouseKind::Down | MouseKind::Up);
         let wheel = input.kind == MouseKind::Wheel;
         let event = wire::MouseEvent {
-            kind: mouse_kind(input.kind),
+            kind: input.kind.into(),
             x: input.x,
             y: input.y,
-            button: input.button.map(|button| match button {
-                MouseButton::Left => wire::MouseButton::Left,
-                MouseButton::Middle => wire::MouseButton::Middle,
-                MouseButton::Right => wire::MouseButton::Right,
-            }),
+            button: input.button.map(Into::into),
             clicks: discrete.then_some(input.clicks),
             modifiers: input.modifiers,
             dx: wheel.then_some(input.dx),
@@ -622,11 +594,7 @@ impl RemoteBrowserDriver {
             &input.key,
         );
         let event = wire::KeyEvent {
-            kind: match input.kind {
-                KeyKind::RawKeyDown => wire::KeyKind::RawKeyDown,
-                KeyKind::KeyUp => wire::KeyKind::KeyUp,
-                KeyKind::Char => wire::KeyKind::Char,
-            },
+            kind: input.kind.into(),
             code,
             key,
             text: input.text,
@@ -645,12 +613,7 @@ impl RemoteBrowserDriver {
     /// [`CoreError::RemoteBrowser`] (`InvalidInput`) for a backwards range or missing text.
     pub fn ime(&self, input: ImeInput) -> Result<(), CoreError> {
         let event = wire::ImeEvent {
-            op: match input.op {
-                ImeOp::SetComposition => wire::ImeOp::SetComposition,
-                ImeOp::Commit => wire::ImeOp::Commit,
-                ImeOp::Finish => wire::ImeOp::Finish,
-                ImeOp::Cancel => wire::ImeOp::Cancel,
-            },
+            op: input.op.into(),
             text: input.text,
             selection: input.selection,
             replacement: input.replacement,
@@ -667,16 +630,7 @@ impl RemoteBrowserDriver {
     /// [`CoreError::RemoteBrowser`] (`InvalidInput`) for `Navigate` without an http(s) or
     /// `about:` URL.
     pub fn nav(&self, op: NavOp, url: Option<String>) -> Result<(), CoreError> {
-        let command = wire::NavCommand {
-            op: match op {
-                NavOp::Navigate => wire::NavOp::Navigate,
-                NavOp::Back => wire::NavOp::Back,
-                NavOp::Forward => wire::NavOp::Forward,
-                NavOp::Reload => wire::NavOp::Reload,
-                NavOp::Stop => wire::NavOp::Stop,
-            },
-            url,
-        };
+        let command = wire::NavCommand { op: op.into(), url };
         core::input::validate_nav(&command).map_err(|error| invalid_input(&error))?;
         self.send(core::AttachInput::Nav(command));
         Ok(())
@@ -738,12 +692,7 @@ impl RemoteBrowserDriver {
     /// 0–1, a negative radius or undefined modifier bits.
     pub fn touch(&self, input: TouchInput) -> Result<(), CoreError> {
         let event = wire::TouchEvent {
-            kind: match input.kind {
-                TouchKind::Start => wire::TouchKind::Start,
-                TouchKind::Move => wire::TouchKind::Move,
-                TouchKind::End => wire::TouchKind::End,
-                TouchKind::Cancel => wire::TouchKind::Cancel,
-            },
+            kind: input.kind.into(),
             id: input.id,
             x: input.x,
             y: input.y,

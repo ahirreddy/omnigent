@@ -39,13 +39,6 @@ pub fn main_canvas_id() -> String {
     core::MAIN_CANVAS_ID.to_owned()
 }
 
-/// A project's board id.
-#[must_use]
-#[uniffi::export]
-pub fn project_canvas_id(project: ProjectSummary) -> String {
-    core::project_canvas_id(&project)
-}
-
 /// The board `session` is on: its project's, else Main.
 #[must_use]
 #[uniffi::export]

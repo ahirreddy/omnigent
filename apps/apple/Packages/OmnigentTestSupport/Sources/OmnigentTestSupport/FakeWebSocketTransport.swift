@@ -31,23 +31,12 @@ public final class FakeWebSocketTransport: WebSocketTransport, Sendable {
     connectFailure.withLock { $0 = error }
   }
 
-  /// Waits for the next socket the core opens, and returns its request and sink.
-  public func waitForConnect() async -> (HttpRequest, MessageSink) {
-    let opened = await connects.next()
-    return (opened.request, opened.sink)
-  }
-
   /// Waits for the next socket the core opens, with its handle.
   public func waitForOpenedSocket() async -> OpenedWebSocket {
     await connects.next()
   }
 
   /// Records the socket and hands its sink to the test.
-  /// - Parameters:
-  ///   - request: The upgrade request.
-  ///   - sink: The socket's event sink.
-  /// - Returns: The fake handle for the socket.
-  /// - Throws: The configured connect failure, if any.
   public func openSocket(request: HttpRequest, sink: MessageSink) throws(TransportError)
     -> any WebSocketHandle
   {
@@ -76,7 +65,6 @@ public final class FakeWebSocketHandle: WebSocketHandle, Sendable {
     var sent: [String] = []
     var sentBinaries: [Data] = []
     var closes: [Close] = []
-    var sendFailure: TransportError?
   }
 
   private let state = Mutex(State())
@@ -99,47 +87,17 @@ public final class FakeWebSocketHandle: WebSocketHandle, Sendable {
     state.withLock { $0.closes }
   }
 
-  /// Makes every later `sendText` fail with `error`.
-  public func failSends(with error: TransportError?) {
-    state.withLock { $0.sendFailure = error }
-  }
-
-  /// Records the frame, or throws the configured send failure.
-  /// - Parameter text: The frame's text.
-  /// - Throws: The configured send failure, if any.
+  /// Records the text frame.
   public func sendText(text: String) throws(TransportError) {
-    let failure = state.withLock { state -> TransportError? in
-      if let failure = state.sendFailure {
-        return failure
-      }
-      state.sent.append(text)
-      return nil
-    }
-    if let failure {
-      throw failure
-    }
+    state.withLock { $0.sent.append(text) }
   }
 
-  /// Records the binary frame, or throws the configured send failure.
-  /// - Parameter bytes: The frame's bytes.
-  /// - Throws: The configured send failure, if any.
+  /// Records the binary frame.
   public func sendBinary(bytes: Data) throws(TransportError) {
-    let failure = state.withLock { state -> TransportError? in
-      if let failure = state.sendFailure {
-        return failure
-      }
-      state.sentBinaries.append(bytes)
-      return nil
-    }
-    if let failure {
-      throw failure
-    }
+    state.withLock { $0.sentBinaries.append(bytes) }
   }
 
   /// Records the close call.
-  /// - Parameters:
-  ///   - code: The close code.
-  ///   - reason: The close reason.
   public func close(code: UInt16, reason: String) {
     state.withLock { $0.closes.append(Close(code: code, reason: reason)) }
   }

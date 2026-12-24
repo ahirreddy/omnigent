@@ -232,13 +232,6 @@ pub fn workspace_data_table_from_records(
     .map(|table| data_table(&table))
 }
 
-/// Whether `path` opens on a table (web `isDataTablePath`): a `.csv` or `.tsv` file.
-#[uniffi::export]
-#[must_use]
-pub fn is_workspace_data_table(path: String) -> bool {
-    core::is_data_table_path(&path)
-}
-
 /// A file's bytes as the server returned them, for sharing or previewing outside the app.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct WorkspaceFileBytes {
@@ -490,20 +483,6 @@ pub fn is_workspace_video(path: String, content_type: Option<String>) -> bool {
 #[must_use]
 pub fn video_chapters_path(path: String) -> String {
     format!("{path}{}", core::CHAPTERS_SUFFIX)
-}
-
-/// The chapters a recording's `WebVTT` file lists, by start (web `parseVideoChapters`).
-#[uniffi::export]
-#[must_use]
-pub fn parse_video_chapters(text: String) -> Vec<VideoChapter> {
-    core::parse_video_chapters(&text)
-}
-
-/// The globs of a comma- or whitespace-separated filter field.
-#[must_use]
-#[uniffi::export]
-pub fn split_workspace_globs(raw: String) -> Vec<String> {
-    core::split_globs(&raw)
 }
 
 /// Parses `git diff` or plain unified-diff text into one diff per file.

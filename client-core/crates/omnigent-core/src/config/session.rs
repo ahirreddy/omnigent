@@ -19,7 +19,8 @@ use crate::creation::{HarnessReadiness, needs_authentication_reason};
 use crate::sandbox_state::SandboxLaunch;
 
 /// A reasoning effort a model supports.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ReasoningChoice {
     /// The effort value, for example `high`.
     pub reasoning_effort: String,

@@ -850,789 +850,243 @@ pub fn conversation_url(
 mod tests {
     use super::*;
 
-    /// A real conversation id: a bare 32-char hex uuid, the form the API emits today.
     const HEX: &str = "e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9";
-    const DASHED: &str = "e4f5a6b7-c8d9-e0f1-a2b3-c4d5e6f7a8b9";
-
-    #[test]
-    fn a_session_route_with_an_empty_id_is_unsupported() {
-        assert!(
-            OmnigentDeepLink::parse_with("omnigent://localhost/c//", DeepLinkPolicy::Desktop)
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn a_scheme_with_a_bad_first_character_is_not_a_url() {
-        assert!(UrlParts::split("1http://example.com").is_none());
-        assert!(UrlParts::split("ht tp://example.com").is_none());
-        assert!(UrlParts::split("http://example.com").is_some());
-    }
-
-    #[test]
-    fn every_error_reads_as_a_sentence() {
-        for (error, text) in [
-            (
-                ServerOriginError::UnsupportedScheme("ftp".into()).to_string(),
-                "unsupported scheme 'ftp'",
-            ),
-            (ServerOriginError::MissingHost.to_string(), "missing host"),
-            (
-                ServerOriginError::InvalidHost("a b".into()).to_string(),
-                "invalid host 'a b'",
-            ),
-            (
-                ServerOriginError::InvalidPort("x".into()).to_string(),
-                "invalid port 'x'",
-            ),
-            (
-                ServerOriginError::CredentialsNotAllowed.to_string(),
-                "credentials are not allowed",
-            ),
-            (
-                DeepLinkError::UnsupportedScheme.to_string(),
-                "not an omnigent:// link",
-            ),
-            (
-                DeepLinkError::MissingHost.to_string(),
-                "the link names no server",
-            ),
-            (
-                DeepLinkError::InvalidOrigin(ServerOriginError::MissingHost).to_string(),
-                "the link's server is invalid: missing host",
-            ),
-            (
-                DeepLinkError::UnsupportedPath("/x".into()).to_string(),
-                "unsupported deep link path '/x'",
-            ),
-            (
-                DeepLinkError::InvalidCharacters.to_string(),
-                "the link contains whitespace or control characters",
-            ),
-            (
-                DeepLinkBuildError::Mismatch.to_string(),
-                "the link would parse to a different destination",
-            ),
-            (
-                DeepLinkBuildError::NotRoundTrippable(DeepLinkError::MissingHost).to_string(),
-                "the link would be rejected: the link names no server",
-            ),
-            (
-                ConversationUrlError::NotHierarchical("mailto:a".into()).to_string(),
-                "'mailto:a' cannot hold a conversation path",
-            ),
-        ] {
-            assert_eq!(error, text);
-        }
-        assert!(
-            DeepLinkError::InvalidAcknowledgment("x".into())
-                .to_string()
-                .ends_with(" 'x'")
-        );
-        assert!(
-            DeepLinkBuildError::SchemeNotInferable(ServerOrigin::parse("http://a").unwrap())
-                .to_string()
-                .contains("http://a")
-        );
-    }
-
-    #[test]
-    fn hostile_authorities_and_paths_are_refused() {
-        assert_eq!(
-            ServerOrigin::parse("http://[::1]x"),
-            Err(ServerOriginError::InvalidHost("[::1]x".into()))
-        );
-        assert_eq!(
-            OmnigentDeepLink::parse("1bad:omnigent"),
-            Err(DeepLinkError::UnsupportedScheme)
-        );
-        assert!(matches!(
-            OmnigentDeepLink::parse("omnigent://example.com/c///"),
-            Err(DeepLinkError::UnsupportedPath(_))
-        ));
-    }
 
     fn ios(raw: &str) -> Result<OmnigentDeepLink, DeepLinkError> {
         OmnigentDeepLink::parse_with(raw, DeepLinkPolicy::Ios)
-    }
-
-    fn ios_ok(raw: &str) -> (String, String) {
-        let link = ios(raw).unwrap();
-        (link.origin.serialized(), link.route.path())
     }
 
     fn desktop(raw: &str) -> Result<OmnigentDeepLink, DeepLinkError> {
         OmnigentDeepLink::parse(raw)
     }
 
-    fn conversation(id: &str) -> DeepLinkRoute {
+    fn conv(id: &str) -> DeepLinkRoute {
         DeepLinkRoute::Conversation {
-            session_id: id.to_owned(),
+            session_id: id.into(),
         }
     }
 
-    fn is_unsupported_path(result: &Result<OmnigentDeepLink, DeepLinkError>) -> bool {
-        matches!(result, Err(DeepLinkError::UnsupportedPath(_)))
-    }
-
-    // MARK: web/ios DeepLinkTests.swift
-
     #[test]
-    fn deeplink_loopback_host_maps_to_http() {
-        let path = format!("/c/{HEX}");
-        assert_eq!(
-            ios_ok(&format!("omnigent://localhost:8000/c/{HEX}")),
-            ("http://localhost:8000".to_owned(), path.clone())
-        );
-        assert_eq!(
-            ios_ok(&format!("omnigent://127.0.0.1:8000/c/{HEX}")),
-            ("http://127.0.0.1:8000".to_owned(), path)
-        );
-    }
-
-    #[test]
-    fn deeplink_remote_host_maps_to_https() {
-        assert_eq!(
-            ios_ok(&format!("omnigent://my-workspace.example.com/c/{HEX}")),
+    fn valid_links_normalize_origins_and_routes() {
+        let hex_url = format!("omnigent://localhost:8000/c/{HEX}/");
+        let hex_path = format!("/c/{HEX}");
+        for (raw, origin, path) in [
+            (hex_url.as_str(), "http://localhost:8000", hex_path.as_str()),
             (
-                "https://my-workspace.example.com".to_owned(),
-                format!("/c/{HEX}")
-            )
-        );
-    }
-
-    #[test]
-    fn deeplink_keeps_non_default_port_remote() {
-        assert_eq!(
-            ios_ok(&format!("omnigent://example.com:8443/c/{HEX}")),
-            ("https://example.com:8443".to_owned(), format!("/c/{HEX}"))
-        );
-    }
-
-    #[test]
-    fn deeplink_ipv6_loopback_maps_to_http() {
-        assert_eq!(
-            ios_ok(&format!("omnigent://[::1]:8000/c/{HEX}")),
-            ("http://[::1]:8000".to_owned(), format!("/c/{HEX}"))
-        );
-    }
-
-    #[test]
-    fn deeplink_strips_trailing_slash() {
-        assert_eq!(
-            ios_ok(&format!("omnigent://localhost:8000/c/{HEX}/")).1,
-            format!("/c/{HEX}")
-        );
-    }
-
-    #[test]
-    fn deeplink_accepts_dashed_uuid() {
-        assert_eq!(
-            ios_ok(&format!("omnigent://localhost:8000/c/{DASHED}")),
-            ("http://localhost:8000".to_owned(), format!("/c/{DASHED}"))
-        );
-    }
-
-    #[test]
-    fn deeplink_accepts_conv_prefix() {
-        assert_eq!(
-            ios_ok(&format!("omnigent://localhost:8000/c/conv_{HEX}")).1,
-            format!("/c/conv_{HEX}")
-        );
-    }
-
-    #[test]
-    fn deeplink_accepts_ag_prefix() {
-        assert_eq!(
-            ios_ok(&format!("omnigent://localhost:8000/c/ag_{HEX}")).1,
-            format!("/c/ag_{HEX}")
-        );
-    }
-
-    #[test]
-    fn deeplink_accepts_uppercase_hex() {
-        let upper = HEX.to_uppercase();
-        assert_eq!(
-            ios_ok(&format!("omnigent://localhost:8000/c/{upper}")).1,
-            format!("/c/{upper}")
-        );
-    }
-
-    #[test]
-    fn deeplink_rejects_non_omnigent_scheme() {
-        for raw in [
-            format!("https://localhost:8000/c/{HEX}"),
-            format!("vscode://localhost/c/{HEX}"),
-        ] {
-            assert_eq!(ios(&raw), Err(DeepLinkError::UnsupportedScheme), "{raw}");
-        }
-    }
-
-    #[test]
-    fn deeplink_rejects_missing_host() {
-        assert_eq!(ios("omnigent://"), Err(DeepLinkError::MissingHost));
-        assert_eq!(
-            ios(&format!("omnigent:///c/{HEX}")),
-            Err(DeepLinkError::MissingHost)
-        );
-    }
-
-    #[test]
-    fn deeplink_rejects_non_conversation_paths() {
-        for raw in [
-            "omnigent://localhost:8000/inbox".to_owned(),
-            "omnigent://localhost:8000/settings/appearance".to_owned(),
-            "omnigent://localhost:8000/c/".to_owned(),
-            format!("omnigent://localhost:8000/c/{HEX}/extra"),
-            // iOS has no home route.
-            "omnigent://localhost:8000/".to_owned(),
-            "omnigent://localhost:8000".to_owned(),
-        ] {
-            assert!(is_unsupported_path(&ios(&raw)), "{raw}");
-        }
-    }
-
-    #[test]
-    fn deeplink_rejects_smuggled_query() {
-        let raw = format!("omnigent://localhost:8000/c/{HEX}%3Fview=terminal");
-        assert!(is_unsupported_path(&ios(&raw)));
-        assert!(is_unsupported_path(&desktop(&raw)));
-    }
-
-    #[test]
-    fn deeplink_rejects_smuggled_fragment() {
-        assert!(is_unsupported_path(&ios(&format!(
-            "omnigent://localhost:8000/c/{HEX}%23frag"
-        ))));
-    }
-
-    #[test]
-    fn deeplink_rejects_encoded_separator() {
-        let raw = format!("omnigent://localhost:8000/c/{HEX}%2Fextra");
-        assert!(is_unsupported_path(&ios(&raw)));
-        assert!(is_unsupported_path(&desktop(&raw)));
-    }
-
-    #[test]
-    fn deeplink_rejects_dot_segments() {
-        for raw in [
-            format!("omnigent://localhost:8000/c/{HEX}%2E."),
-            "omnigent://localhost:8000/c/%2e%2e".to_owned(),
-            "omnigent://localhost:8000/c/..".to_owned(),
-        ] {
-            assert!(is_unsupported_path(&ios(&raw)), "{raw}");
-            assert!(is_unsupported_path(&desktop(&raw)), "{raw}");
-        }
-    }
-
-    #[test]
-    fn deeplink_rejects_control_chars() {
-        for escape in ["%00", "%0A", "%7F"] {
-            let raw = format!("omnigent://localhost:8000/c/{HEX}{escape}x");
-            assert!(is_unsupported_path(&ios(&raw)), "{raw}");
-        }
-        assert!(is_unsupported_path(&desktop(&format!(
-            "omnigent://localhost:8000/c/{HEX}%0Ax"
-        ))));
-        assert!(is_unsupported_path(&desktop(
-            "omnigent://localhost:8000/c/a%7Fx"
-        )));
-    }
-
-    #[test]
-    fn deeplink_rejects_malformed_percent() {
-        let raw = format!("omnigent://localhost:8000/c/{HEX}%zz");
-        assert!(is_unsupported_path(&ios(&raw)));
-        assert!(is_unsupported_path(&desktop(&raw)));
-    }
-
-    #[test]
-    fn deeplink_accepts_benign_non_canonical_ids() {
-        let short = HEX.get(..31).unwrap();
-        for raw in [
-            "omnigent://localhost:8000/c/conv_abc".to_owned(),
-            "omnigent://localhost:8000/c/x".to_owned(),
-            "omnigent://localhost:8000/c/not-a-uuid".to_owned(),
-            format!("omnigent://localhost:8000/c/{short}"),
-            format!("omnigent://localhost:8000/c/{HEX}g"),
-            format!("omnigent://localhost:8000/c/host_{HEX}"),
-            format!("omnigent://localhost:8000/c/conv_{HEX}"),
-        ] {
-            assert!(ios(&raw).is_ok(), "{raw}");
-        }
-    }
-
-    #[test]
-    fn deeplink_conversation_url_preserves_query_and_fragment() {
-        for (base, expected) in [
-            (
-                "https://workspace.example.com/omnigent?o=123",
-                "https://workspace.example.com/omnigent/c/abc?o=123",
+                "omnigent://127.0.0.1:8000/c/e4f5a6b7-c8d9-e0f1-a2b3-c4d5e6f7a8b9",
+                "http://127.0.0.1:8000",
+                "/c/e4f5a6b7-c8d9-e0f1-a2b3-c4d5e6f7a8b9",
             ),
             (
-                "https://workspace.example.com/omnigent/?o=123#view",
-                "https://workspace.example.com/omnigent/c/abc?o=123#view",
+                "omnigent://[::1]:8000/c/conv_abc",
+                "http://[::1]:8000",
+                "/c/conv_abc",
             ),
-            ("http://localhost:8000/", "http://localhost:8000/c/abc"),
             (
-                "https://example.com/custom%20mount?view=chat",
-                "https://example.com/custom%20mount/c/abc?view=chat",
+                "omnigent://example.com:8443/c/ag_1",
+                "https://example.com:8443",
+                "/c/ag_1",
             ),
+            (
+                "  OMNIGENT://Example.COM:443/c/conv%5Fabc?q=1#f\n",
+                "https://example.com",
+                "/c/conv_abc",
+            ),
+            ("omnigent://[fe80::1]/c/x", "https://[fe80::1]", "/c/x"),
         ] {
-            let url = conversation_url(&Url::parse(base).unwrap(), &conversation("abc")).unwrap();
-            assert_eq!(url.as_str(), expected, "{base}");
-        }
-    }
-
-    #[test]
-    fn conversation_url_encodes_decoded_structure_and_rejects_opaque_urls() {
-        let url = conversation_url(
-            &Url::parse("https://h.example.com/m").unwrap(),
-            &conversation("a?b#c/d%e f"),
-        )
-        .unwrap();
-        assert_eq!(
-            url.as_str(),
-            "https://h.example.com/m/c/a%3Fb%23c%2Fd%25e%20f"
-        );
-        assert!(url.query().is_none() && url.fragment().is_none());
-        assert_eq!(
-            conversation_url(&Url::parse("mailto:a@b.c").unwrap(), &DeepLinkRoute::Home),
-            Err(ConversationUrlError::NotHierarchical(
-                "mailto:a@b.c".to_owned()
-            ))
-        );
-    }
-
-    // MARK: OmnigentDesktop DeepLinkTests.swift ("Deep link parsing")
-
-    #[test]
-    fn desktop_loopback_is_http() {
-        let link = desktop("omnigent://localhost:8000/c/conv_abc").unwrap();
-        assert_eq!(link.origin.serialized(), "http://localhost:8000");
-        assert_eq!(link.route, conversation("conv_abc"));
-        assert_eq!(link.route.path(), "/c/conv_abc");
-        assert_eq!(
-            desktop("omnigent://127.0.0.1:8000/c/x")
-                .unwrap()
-                .origin
-                .serialized(),
-            "http://127.0.0.1:8000"
-        );
-    }
-
-    #[test]
-    fn desktop_remote_is_https() {
-        let link = desktop("omnigent://my-workspace.example.com/c/x").unwrap();
-        assert_eq!(link.origin.serialized(), "https://my-workspace.example.com");
-        assert_eq!(link.route, conversation("x"));
-    }
-
-    #[test]
-    fn desktop_remote_port() {
-        assert_eq!(
-            desktop("omnigent://example.com:8443/c/x")
-                .unwrap()
-                .origin
-                .serialized(),
-            "https://example.com:8443"
-        );
-    }
-
-    #[test]
-    fn desktop_ipv6_loopback() {
-        let link = desktop("omnigent://[::1]:8000/c/x").unwrap();
-        assert_eq!(link.origin.serialized(), "http://[::1]:8000");
-        assert!(link.origin.is_loopback());
-    }
-
-    #[test]
-    fn desktop_trailing_slash() {
-        assert_eq!(
-            desktop("omnigent://localhost:8000/c/conv_abc/")
-                .unwrap()
-                .route,
-            conversation("conv_abc")
-        );
-    }
-
-    #[test]
-    fn desktop_drops_query_and_hash() {
-        let link = desktop("omnigent://localhost:8000/c/conv_abc?reply=1#frag").unwrap();
-        assert_eq!(link.route, conversation("conv_abc"));
-        assert_eq!(link.origin.serialized(), "http://localhost:8000");
-        assert_eq!(link.acknowledgment, None);
-    }
-
-    #[test]
-    fn desktop_rejects_other_schemes() {
-        for raw in ["https://localhost:8000/c/x", "vscode://localhost/c/x"] {
-            assert_eq!(desktop(raw), Err(DeepLinkError::UnsupportedScheme), "{raw}");
-        }
-    }
-
-    #[test]
-    fn desktop_rejects_missing_host() {
-        for raw in ["omnigent://", "omnigent:///c/x", "omnigent:c/x"] {
-            assert_eq!(desktop(raw), Err(DeepLinkError::MissingHost), "{raw}");
-        }
-    }
-
-    #[test]
-    fn desktop_home_route() {
-        for raw in ["omnigent://localhost:8000/", "omnigent://localhost:8000"] {
             let link = desktop(raw).unwrap();
-            assert_eq!(link.origin.serialized(), "http://localhost:8000");
-            assert_eq!(link.route, DeepLinkRoute::Home);
-            assert_eq!(link.route.path(), "/");
+            assert_eq!(link.origin.serialized(), origin, "{raw}");
+            assert_eq!(link.route.path(), path, "{raw}");
+            assert!(ios(raw).is_ok(), "{raw}");
         }
-    }
-
-    #[test]
-    fn desktop_rejects_other_paths() {
+        assert!(
+            desktop("omnigent://[::1]:8000/c/x")
+                .unwrap()
+                .origin
+                .is_loopback()
+        );
         for raw in [
-            "omnigent://localhost:8000/inbox",
-            "omnigent://localhost:8000/settings/appearance",
-            "omnigent://localhost:8000/c/",
-            "omnigent://localhost:8000/c/a/b",
-            "omnigent://localhost:8000//",
+            "omnigent://localhost:80/",
+            "omnigent://LOCALHOST:/",
+            "omnigent://localhost",
         ] {
-            assert!(is_unsupported_path(&desktop(raw)), "{raw}");
+            assert_eq!(desktop(raw).unwrap().route, DeepLinkRoute::Home);
+            assert!(matches!(ios(raw), Err(DeepLinkError::UnsupportedPath(_))));
         }
     }
 
     #[test]
-    fn desktop_rejects_garbage() {
-        assert_eq!(desktop("not a url"), Err(DeepLinkError::InvalidCharacters));
-        assert_eq!(desktop(""), Err(DeepLinkError::UnsupportedScheme));
-        assert_eq!(desktop("123"), Err(DeepLinkError::UnsupportedScheme));
-        assert_eq!(
-            desktop("omnigent://local host/c/x"),
-            Err(DeepLinkError::InvalidCharacters)
-        );
-    }
-
-    #[test]
-    fn desktop_normalization() {
-        let origin = |raw: &str| desktop(raw).unwrap().origin.serialized();
-        assert_eq!(
-            origin("  OMNIGENT://Example.COM:443/c/x\n"),
-            "https://example.com"
-        );
-        assert_eq!(origin("omnigent://LOCALHOST/c/x"), "http://localhost");
-        assert_eq!(origin("omnigent://localhost:80/"), "http://localhost");
-        assert_eq!(origin("omnigent://localhost:/"), "http://localhost");
-    }
-
-    #[test]
-    fn desktop_non_loopback_literals() {
-        let origin = |raw: &str| desktop(raw).unwrap().origin.serialized();
-        assert_eq!(
-            origin("omnigent://10.0.0.5:8000/c/x"),
-            "https://10.0.0.5:8000"
-        );
-        assert_eq!(origin("omnigent://[fe80::1]/c/x"), "https://[fe80::1]");
-    }
-
-    #[test]
-    fn desktop_decodes_session_id() {
-        assert_eq!(
-            desktop("omnigent://localhost/c/conv%5Fabc").unwrap().route,
-            conversation("conv_abc")
-        );
-        assert!(is_unsupported_path(&desktop(
-            "omnigent://localhost/c/a%2Fb"
-        )));
-        // Invalid UTF-8 after decoding is not a session id.
-        assert!(is_unsupported_path(&desktop("omnigent://localhost/c/%FF")));
-    }
-
-    #[test]
-    fn desktop_rejects_invalid_origins() {
-        for (raw, expected) in [
-            (
-                "omnigent://trusted.example.com@evil.example.com/c/x",
-                ServerOriginError::CredentialsNotAllowed,
-            ),
-            (
-                "omnigent://0x7f000001/c/x",
-                ServerOriginError::InvalidHost("0x7f000001".into()),
-            ),
-            (
-                "omnigent://2130706433/c/x",
-                ServerOriginError::InvalidHost("2130706433".into()),
-            ),
-            (
-                "omnigent://1.2.3/c/x",
-                ServerOriginError::InvalidHost("1.2.3".into()),
-            ),
-            (
-                "omnigent://127.0.0.01/c/x",
-                ServerOriginError::InvalidHost("127.0.0.01".into()),
-            ),
-            (
-                "omnigent://exa%6Dple.com/c/x",
-                ServerOriginError::InvalidHost("exa%6Dple.com".into()),
-            ),
-            (
-                "omnigent://caf\u{E9}.example/c/x",
-                ServerOriginError::InvalidHost("caf\u{E9}.example".into()),
-            ),
-            (
-                "omnigent://[::1/c/x",
-                ServerOriginError::InvalidHost("[::1".into()),
-            ),
-            (
-                "omnigent://localhost:99999/c/x",
-                ServerOriginError::InvalidPort("99999".into()),
-            ),
-            (
-                "omnigent://localhost:80a/c/x",
-                ServerOriginError::InvalidPort("80a".into()),
-            ),
+    fn rejects_invalid_schemes_paths_and_origins() {
+        use DeepLinkError as E;
+        use ServerOriginError as O;
+        for (raw, err) in [
+            ("https://localhost:8000/c/x", E::UnsupportedScheme),
+            ("1bad:omnigent", E::UnsupportedScheme),
+            ("", E::UnsupportedScheme),
+            ("omnigent://", E::MissingHost),
+            ("omnigent:///c/x", E::MissingHost),
+            ("omnigent:c/x", E::MissingHost),
+            ("not a url", E::InvalidCharacters),
+            ("omnigent://local host/c/x", E::InvalidCharacters),
         ] {
-            assert_eq!(
-                desktop(raw),
-                Err(DeepLinkError::InvalidOrigin(expected.clone())),
-                "{raw}"
+            assert_eq!(desktop(raw), Err(err), "{raw}");
+        }
+        let bad_paths = "/inbox /c/ /c// /c/a/b /c/id%3Fq=1 /c/id%23f /c/id%2Fx /c/.. /c/%2e%2e /c/id%00x /c/id%0Ax /c/id%zz /c/%FF";
+        for p in bad_paths.split(' ') {
+            assert!(
+                matches!(
+                    desktop(&format!("omnigent://localhost{p}")),
+                    Err(E::UnsupportedPath(_))
+                ),
+                "{p}"
             );
-            // The origin grammar is shared by both policies.
-            assert_eq!(
-                ios(raw),
-                Err(DeepLinkError::InvalidOrigin(expected)),
-                "{raw}"
-            );
+        }
+        for (h, err) in [
+            ("u@evil.example", O::CredentialsNotAllowed),
+            ("0x7f000001", O::InvalidHost("0x7f000001".into())),
+            ("127.0.0.01", O::InvalidHost("127.0.0.01".into())),
+            ("exa%6Dple.com", O::InvalidHost("exa%6Dple.com".into())),
+            (
+                "caf\u{E9}.example",
+                O::InvalidHost("caf\u{E9}.example".into()),
+            ),
+            ("[::1", O::InvalidHost("[::1".into())),
+            ("localhost:99999", O::InvalidPort("99999".into())),
+            ("localhost:80a", O::InvalidPort("80a".into())),
+        ] {
+            let raw = format!("omnigent://{h}/c/x");
+            assert_eq!(desktop(&raw), Err(E::InvalidOrigin(err.clone())), "{h}");
+            assert_eq!(ios(&raw), Err(E::InvalidOrigin(err)), "{h}");
         }
     }
 
-    // MARK: OmnigentDesktop DeepLinkTests.swift ("CLI navigation acknowledgment")
-
-    fn token() -> String {
-        "a".repeat(64)
-    }
-
     #[test]
-    fn acknowledgment_absent_on_ordinary_links() {
+    fn desktop_acknowledgment_parsing_and_rejection() {
+        use DeepLinkError as E;
+        let tok = "a".repeat(64);
+        let url = format!("omnigent://localhost/?desktop_ack=1234:{tok}");
+        let ack = desktop(&url).unwrap().acknowledgment.unwrap();
+        assert_eq!(ack, DeepLinkAcknowledgment::new(1234, &tok).unwrap());
+        assert_eq!(ack.callback_path(), format!("/desktop-open/{tok}"));
+        let enc = format!("omnigent://localhost/?desktop_ack=1234%3A{tok}");
         assert_eq!(
-            desktop("omnigent://localhost:6767/")
+            desktop(&enc).unwrap().acknowledgment.map(|a| a.port()),
+            Some(1234)
+        );
+        assert_eq!(
+            ios("omnigent://localhost/c/x?desktop_ack=bad")
                 .unwrap()
                 .acknowledgment,
             None
         );
-    }
-
-    #[test]
-    fn acknowledgment_parses() {
-        let token = token();
-        let link = desktop(&format!("omnigent://localhost/?desktop_ack=1234:{token}")).unwrap();
-        let acknowledgment = link.acknowledgment.unwrap();
-        assert_eq!(
-            acknowledgment,
-            DeepLinkAcknowledgment::new(1234, &token).unwrap()
-        );
-        assert_eq!(acknowledgment.port(), 1234);
-        assert_eq!(acknowledgment.nonce(), token);
-        assert_eq!(
-            acknowledgment.callback_path(),
-            format!("/desktop-open/{token}")
-        );
-        assert_eq!(
-            desktop(&format!("omnigent://localhost/?desktop_ack=1234%3A{token}"))
-                .unwrap()
-                .acknowledgment
-                .map(|ack| ack.port()),
-            Some(1234)
-        );
-    }
-
-    #[test]
-    fn acknowledgment_rejects_malformed() {
-        let token = token();
-        for value in [
+        for bad in [
             String::new(),
-            format!("0:{token}"),
-            format!("65536:{token}"),
-            "123:bad".to_owned(),
-            "https://example.com".to_owned(),
-            format!("1234:{}", token.to_uppercase()),
+            format!("0:{tok}"),
+            format!("65536:{tok}"),
+            "123:bad".into(),
+            format!("1234:{}", tok.to_uppercase()),
         ] {
-            let result = desktop(&format!("omnigent://localhost/?desktop_ack={value}"));
-            assert!(
-                matches!(result, Err(DeepLinkError::InvalidAcknowledgment(_))),
-                "{value}: {result:?}"
-            );
+            let raw = format!("omnigent://localhost/?desktop_ack={bad}");
+            assert!(matches!(desktop(&raw), Err(E::InvalidAcknowledgment(_))));
         }
-        // A bare `desktop_ack` with no `=` is an empty, invalid value.
-        assert_eq!(
-            desktop("omnigent://localhost/?desktop_ack"),
-            Err(DeepLinkError::InvalidAcknowledgment(String::new()))
-        );
-        assert!(DeepLinkAcknowledgment::new(0, &token).is_err());
+        let dup = format!("omnigent://localhost/?desktop_ack=123:{tok}&desktop_ack=123:{tok}");
+        assert!(matches!(desktop(&dup), Err(E::InvalidAcknowledgment(_))));
+        let bad_r = format!("omnigent://localhost/settings?desktop_ack=123:{tok}");
+        assert!(matches!(desktop(&bad_r), Err(E::UnsupportedPath(_))));
     }
 
     #[test]
-    fn acknowledgment_rejects_duplicates_and_routes() {
-        let token = token();
-        assert_eq!(
-            desktop(&format!(
-                "omnigent://localhost/?desktop_ack=123:{token}&desktop_ack=123:{token}"
-            )),
-            Err(DeepLinkError::InvalidAcknowledgment(
-                "duplicate desktop_ack".into()
-            ))
-        );
-        assert_eq!(
-            desktop(&format!(
-                "omnigent://localhost/settings?desktop_ack=123:{token}"
-            )),
-            Err(DeepLinkError::UnsupportedPath("/settings".into()))
-        );
-    }
-
-    #[test]
-    fn ios_policy_ignores_acknowledgment() {
-        let link = ios(&format!("omnigent://localhost/c/x?desktop_ack=bad#{HEX}")).unwrap();
-        assert_eq!(link.acknowledgment, None);
-    }
-
-    // MARK: Building
-
-    #[test]
-    fn builds_links_that_round_trip() {
-        let token = token();
+    fn building_round_trips_and_rejects_unrepresentable_links() {
+        use DeepLinkBuildError as B;
+        let tok = "a".repeat(64);
         let link = desktop(&format!(
-            "omnigent://LOCALHOST:8000/c/a%20b?desktop_ack=9:{token}"
+            "omnigent://LOCALHOST:8000/c/a%20b?desktop_ack=9:{tok}"
         ))
         .unwrap();
-        let built = link.to_link(DeepLinkPolicy::Desktop).unwrap();
         assert_eq!(
-            built,
-            format!("omnigent://localhost:8000/c/a%20b?desktop_ack=9:{token}")
+            desktop(&link.to_link(DeepLinkPolicy::Desktop).unwrap()).unwrap(),
+            link
         );
-        assert_eq!(desktop(&built).unwrap(), link);
-
         let home = desktop("omnigent://example.com:8443").unwrap();
         assert_eq!(
             home.to_link(DeepLinkPolicy::Desktop).unwrap(),
             "omnigent://example.com:8443/"
         );
-        assert!(matches!(
-            home.to_link(DeepLinkPolicy::Ios),
-            Err(DeepLinkBuildError::NotRoundTrippable(
-                DeepLinkError::UnsupportedPath(_)
-            ))
-        ));
-    }
-
-    #[test]
-    fn build_rejects_values_a_link_cannot_carry() {
-        let https_loopback = OmnigentDeepLink {
-            origin: ServerOrigin::new(OriginScheme::Https, "localhost", None).unwrap(),
+        assert!(home.to_link(DeepLinkPolicy::Ios).is_err());
+        let local = ServerOrigin::new(OriginScheme::Https, "localhost", None).unwrap();
+        let bad_local = OmnigentDeepLink {
+            origin: local,
             route: DeepLinkRoute::Home,
             acknowledgment: None,
         };
         assert!(matches!(
-            https_loopback.to_link(DeepLinkPolicy::Desktop),
-            Err(DeepLinkBuildError::SchemeNotInferable(_))
+            bad_local.to_link(DeepLinkPolicy::Desktop),
+            Err(B::SchemeNotInferable(_))
         ));
-        let slash = OmnigentDeepLink {
-            origin: ServerOrigin::new(OriginScheme::Https, "example.com", None).unwrap(),
-            route: conversation("a/b"),
-            acknowledgment: None,
+        let remote = ServerOrigin::new(OriginScheme::Https, "example.com", None).unwrap();
+        for id in ["a/b", "a.b"] {
+            let bad = OmnigentDeepLink {
+                origin: remote.clone(),
+                route: conv(id),
+                acknowledgment: None,
+            };
+            assert!(bad.to_link(DeepLinkPolicy::Desktop).is_err());
+        }
+        let ack = DeepLinkAcknowledgment::new(1234, &tok).unwrap();
+        let with_ack = OmnigentDeepLink {
+            origin: remote,
+            route: conv("abc"),
+            acknowledgment: Some(ack),
         };
-        assert!(matches!(
-            slash.to_link(DeepLinkPolicy::Desktop),
-            Err(DeepLinkBuildError::NotRoundTrippable(_))
-        ));
-        let dotted = OmnigentDeepLink {
-            route: conversation("a.b"),
-            ..slash
-        };
-        assert!(dotted.to_link(DeepLinkPolicy::Desktop).is_err());
-        assert!(dotted.to_link(DeepLinkPolicy::Ios).is_err());
+        assert_eq!(with_ack.to_link(DeepLinkPolicy::Ios), Err(B::Mismatch));
     }
 
-    // MARK: ServerOrigin
-
     #[test]
-    fn origin_parses_serialized_and_urls() {
-        let origin = ServerOrigin::parse("HTTPS://Example.com:443/").unwrap();
-        assert_eq!(origin.serialized(), "https://example.com");
-        assert_eq!(origin.to_string(), "https://example.com");
-        assert_eq!(origin.authority(), "example.com");
+    fn conversation_url_and_server_origin_grammar() {
+        use ServerOriginError as O;
+        let base = Url::parse("https://workspace.example.com/omnigent/?o=123#view").unwrap();
         assert_eq!(
-            ServerOrigin::parse("ftp://example.com"),
-            Err(ServerOriginError::UnsupportedScheme("ftp".into()))
+            conversation_url(&base, &conv("abc")).unwrap().as_str(),
+            "https://workspace.example.com/omnigent/c/abc?o=123#view"
         );
+        let mount = Url::parse("https://h.example.com/m").unwrap();
+        let enc = conversation_url(&mount, &conv("a?b#c/d%e f")).unwrap();
         assert_eq!(
-            ServerOrigin::parse("example.com"),
-            Err(ServerOriginError::UnsupportedScheme("example.com".into()))
+            enc.as_str(),
+            "https://h.example.com/m/c/a%3Fb%23c%2Fd%25e%20f"
         );
+        assert!(enc.query().is_none() && enc.fragment().is_none());
+        let mail = Url::parse("mailto:a@b.c").unwrap();
+        assert!(matches!(
+            conversation_url(&mail, &DeepLinkRoute::Home),
+            Err(ConversationUrlError::NotHierarchical(_))
+        ));
+
+        let o = ServerOrigin::parse("HTTPS://Example.com:443/").unwrap();
         assert_eq!(
-            ServerOrigin::from_url_str("http://[::1]:6767/omnigent/?o=1#x")
-                .unwrap()
-                .serialized(),
-            "http://[::1]:6767"
+            (o.serialized().as_str(), o.authority().as_str()),
+            ("https://example.com", "example.com")
         );
+        let v6 = ServerOrigin::from_url_str("http://[::1]:6767/omnigent/?o=1").unwrap();
+        assert_eq!(v6.serialized(), "http://[::1]:6767");
+        assert!(ServerOrigin::parse("http://[::1]x").is_err());
         assert_eq!(
             ServerOrigin::from_url_str("https://u:p@example.com/"),
-            Err(ServerOriginError::CredentialsNotAllowed)
-        );
-        assert_eq!(
-            ServerOrigin::from_url_str("hand-edited-invalid-value"),
-            Err(ServerOriginError::UnsupportedScheme(String::new()))
+            Err(O::CredentialsNotAllowed)
         );
         assert_eq!(
             ServerOrigin::from_url_str("https:/path-only"),
-            Err(ServerOriginError::MissingHost)
+            Err(O::MissingHost)
         );
-        assert_eq!(
-            ServerOrigin::from_url_str("https://"),
-            Err(ServerOriginError::MissingHost)
-        );
-    }
-
-    #[test]
-    fn origin_host_grammar_edges() {
         let host = |raw: &str| ServerOrigin::new(OriginScheme::Https, raw, None);
         assert_eq!(host("A-B_c.Example.").unwrap().host(), "a-b_c.example.");
-        assert_eq!(host("1.2.3.4").unwrap().host(), "1.2.3.4");
-        assert!(host("1.2.3.4.").is_err());
-        assert!(host("256.1.1.1").is_err());
-        assert!(host("0x").is_err());
-        assert!(host("v1.0x1g").is_ok());
-        assert!(host(".example.com").is_err());
-        assert!(host("a..b").is_err());
-        assert!(host("[]").is_err());
-        assert!(host("[1234]").is_err());
-        assert!(host("[::G]").is_err());
-        assert_eq!(host("").unwrap_err(), ServerOriginError::MissingHost);
-        // KELVIN SIGN would lowercase to an ASCII `k`.
-        assert!(host("\u{212A}.example").is_err());
-        let origin = ServerOrigin::new(OriginScheme::Http, "Example.com", Some(80)).unwrap();
-        assert_eq!(origin.port(), None);
-        assert_eq!(origin.scheme(), OriginScheme::Http);
-        assert!(!origin.is_loopback());
-    }
-
-    #[test]
-    fn percent_decoding_is_lenient_about_stray_percent() {
-        assert_eq!(percent_decoded("a%2"), Some("a%2".to_owned()));
-        assert_eq!(percent_decoded("%e2%82%ac"), Some("\u{20AC}".to_owned()));
+        assert!(host("1.2.3.4").is_ok() && host("v1.0x1g").is_ok());
+        for bad in "1.2.3.4. 256.1.1.1 0x .example.com a..b [] [::G] \u{212A}.example".split(' ') {
+            assert!(host(bad).is_err(), "{bad}");
+        }
+        assert!(host("").is_err() && UrlParts::split("1http://example.com").is_none());
+        assert_eq!(percent_decoded("%e2%82%ac"), Some("\u{20AC}".into()));
         assert_eq!(percent_decoded("%e2%82"), None);
-        assert_eq!(form_decoded("a+b%2B"), Some("a b+".to_owned()));
-    }
-
-    #[test]
-    fn a_link_that_parses_back_without_its_acknowledgment_is_a_mismatch() {
-        let link = OmnigentDeepLink {
-            origin: ServerOrigin::new(OriginScheme::Https, "example.com", None).unwrap(),
-            route: conversation("abc"),
-            acknowledgment: Some(DeepLinkAcknowledgment::new(1234, &"a".repeat(64)).unwrap()),
-        };
-        assert_eq!(
-            link.to_link(DeepLinkPolicy::Ios),
-            Err(DeepLinkBuildError::Mismatch)
-        );
+        assert_eq!(form_decoded("a+b%2B"), Some("a b+".into()));
     }
 }

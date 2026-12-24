@@ -211,11 +211,7 @@ public final class ComposerStore {
     }
     draftStored?(savedDraft)
     guard !applyingCoreText else { return }
-    do {
-      try core.updateComposer(sessionId: sessionID, text: message)
-    } catch {
-      lastError = coreError(error)
-    }
+    recordingError { try core.updateComposer(sessionId: sessionID, text: message) }
   }
 
   /// Reads the skills the session's host offers, for the `/` menu. A failure leaves the
@@ -235,12 +231,6 @@ public final class ComposerStore {
   }
 
   /// Stages a file.
-  /// - Parameters:
-  ///   - filename: The file name.
-  ///   - mediaType: The declared media type, if any.
-  ///   - data: The bytes.
-  ///   - reportsFailure: Show a refusal in the composer.
-  /// - Returns: The new attachment id when accepted.
   @discardableResult
   public func addAttachment(
     filename: String, mediaType: String?, data: Data, reportsFailure: Bool = true
@@ -258,7 +248,6 @@ public final class ComposerStore {
   }
 
   /// Uploads a staged file.
-  /// - Parameter id: The attachment id.
   public func upload(_ id: UInt64) async {
     do {
       try await transfer(id, firstMessage: false)
@@ -299,27 +288,18 @@ public final class ComposerStore {
   }
 
   /// Removes a staged file.
-  /// - Parameter id: The attachment id.
   public func removeAttachment(_ id: UInt64) {
     if let request = activeUploads[id] {
       request.cancel()
       return
     }
-    do {
-      try core.removeAttachment(sessionId: sessionID, itemId: id)
-    } catch {
-      lastError = coreError(error)
-    }
+    recordingError { try core.removeAttachment(sessionId: sessionID, itemId: id) }
     refreshAttachments()
   }
 
   func streamReady() {
     settleConfirmedSend()
-    do {
-      setText(fromCore: try core.composerText(sessionId: sessionID))
-    } catch {
-      lastError = coreError(error)
-    }
+    recordingError { setText(fromCore: try core.composerText(sessionId: sessionID)) }
     refreshAttachments()
     refreshBlocked()
   }
@@ -334,18 +314,20 @@ public final class ComposerStore {
   }
 
   func refreshAttachments() {
-    do {
-      attachments = try core.attachmentDraft(sessionId: sessionID)
-    } catch {
-      lastError = coreError(error)
-    }
+    recordingError { attachments = try core.attachmentDraft(sessionId: sessionID) }
   }
 
   func refreshBlocked() {
+    recordingError { isBlocked = try core.isSendBlocked(sessionId: sessionID) }
+  }
+
+  @discardableResult
+  func recordingError<Value>(_ body: () throws -> Value) -> Value? {
     do {
-      isBlocked = try core.isSendBlocked(sessionId: sessionID)
+      return try body()
     } catch {
       lastError = coreError(error)
+      return nil
     }
   }
 }
@@ -413,7 +395,6 @@ extension ComposerStore {
   /// `/permissions` opens the approval-mode picker, `/rewind` opens ``rewindPicker``,
   /// `/goal <objective>` goes out as a message, and `/new`, `/side`, a bare `/goal` and the
   /// session a claude-sdk `/clear` continues in are left to the caller.
-  /// - Returns: What the caller still has to do.
   @discardableResult
   public func send() async -> ComposerSendOutcome {
     // A refused shell command stays in the draft; the composer's hint says why.
@@ -453,10 +434,6 @@ extension ComposerStore {
   /// `text` as a shell command (a leading `!` in Claude Code and Codex native sessions), with
   /// why sending it with this draft's mentions, quotes and comments is refused; `nil` for any
   /// other text.
-  /// - Parameters:
-  ///   - text: The draft's text; the field's own while typing.
-  ///   - permissionLevel: The viewer's level on the session; `nil` when unknown.
-  /// - Returns: The shell command's state, or `nil`.
   public func shellInput(text: String, permissionLevel: Int64?) -> ShellInput? {
     composerShellInput(
       text: text, harness: configuration?.harness, permissionLevel: permissionLevel,
@@ -472,15 +449,8 @@ extension ComposerStore {
 
   /// Puts `text` in another session's composer, for example a new side chat's question; that
   /// session's composer shows it when it opens.
-  /// - Parameters:
-  ///   - text: The draft.
-  ///   - sessionID: The session.
   public func seedDraft(_ text: String, forSession sessionID: String) {
-    do {
-      try core.updateComposer(sessionId: sessionID, text: text)
-    } catch {
-      lastError = coreError(error)
-    }
+    recordingError { try core.updateComposer(sessionId: sessionID, text: text) }
   }
 
   /// The host is back: messages held for it queue again and the queue drains.
@@ -615,24 +585,18 @@ extension ComposerStore {
 extension ComposerStore {
   /// The query of the `@` mention being typed at the end of `draft`: an `@` at the start or
   /// after whitespace, with no whitespace after it. `nil` when none is being typed.
-  /// - Parameter draft: The composer text.
-  /// - Returns: The text after the `@`, possibly empty.
   public static func mentionQuery(in draft: String) -> String? {
     guard let sign = WorkspacePaths.mentionStart(in: draft) else { return nil }
     return String(draft[draft.index(after: sign)...])
   }
 
   /// Tags `path` (a workspace file, or a folder ending in `/`) to go with the next message.
-  /// - Parameter path: The workspace-relative path.
   public func addMention(_ path: String) {
     guard !path.isEmpty, !mentions.contains(path) else { return }
     mentions.append(path)
   }
 
   /// Untags `path`.
-  /// - Parameters:
-  ///   - path: The path to untag.
-  ///   - undoManager: The editing window's Undo manager, when removed by the user.
   public func removeMention(_ path: String, undoManager: UndoManager? = nil) {
     mentionHistory.remove(path, from: self, using: undoManager)
   }
@@ -664,12 +628,6 @@ extension ComposerStore {
   /// The `@` menu's rows for `query`, as on the web: the browsed folder's entries whose name
   /// contains the typed filter, folders first and then by name, followed by deeper `matches`
   /// under the folder; no repeats, at most `limit`. Folders end in `/`.
-  /// - Parameters:
-  ///   - query: The text after the `@`: `src/ma` browses `src` for `ma`.
-  ///   - listing: The browsed folder's entries.
-  ///   - matches: Search results across the workspace, for a non-empty filter.
-  ///   - limit: The most rows.
-  /// - Returns: Workspace-relative paths.
   public static func mentionRows(
     query: String, listing: [MentionEntry], matches: [MentionEntry] = [], limit: Int = 50
   ) -> [String] {
@@ -715,10 +673,6 @@ public struct MentionEntry: Hashable, Sendable {
   public var isDirectory: Bool
 
   /// Creates an entry.
-  /// - Parameters:
-  ///   - path: Workspace-relative path.
-  ///   - name: The last path component; derived from `path` when `nil`.
-  ///   - isDirectory: A folder.
   public init(path: String, name: String? = nil, isDirectory: Bool) {
     let trimmed = path.hasSuffix("/") ? String(path.dropLast()) : path
     self.path = trimmed
@@ -743,22 +697,17 @@ extension ComposerStore {
 
   /// Quotes `selection` after the draft; the text typed so far moves before the quote and the
   /// reply starts empty. A blank selection changes nothing.
-  /// - Parameter selection: The transcript text.
   public func quote(_ selection: String) {
     apply(replyDraftQuoting(draft: ReplyDraft(quotes: quotes, text: text), selection: selection))
   }
 
   /// Removes quote `index`; the text typed before it joins the text after it.
-  /// - Parameter index: The quote.
   public func removeQuote(at index: Int) {
     guard quotes.indices.contains(index) else { return }
     apply(replyDraftRemoving(draft: ReplyDraft(quotes: quotes, text: text), index: UInt32(index)))
   }
 
   /// Replaces the text typed before quote `index`.
-  /// - Parameters:
-  ///   - index: The quote.
-  ///   - text: The new text.
   public func editQuoteLead(at index: Int, text: String) {
     guard quotes.indices.contains(index), quotes[index].before != text else { return }
     quotes[index].before = text
@@ -778,7 +727,6 @@ extension ComposerStore {
   }
 
   /// Puts a kept draft back, recording it once (the core's text, the sidebar marker, the file).
-  /// - Parameter draft: The draft.
   func restore(_ draft: SavedDraft) {
     isRestoring = true
     quotes = draft.replyQuotes
@@ -817,7 +765,6 @@ extension ComposerStore {
   /// Puts `text`, a sent message as the transcript shows it, in the composer. With a draft
   /// there, it waits in ``pendingEdit`` for ``replaceDraftWithEdit()`` or
   /// ``keepDraftOverEdit()``.
-  /// - Parameter text: The sent message, with its `@` marker lines.
   public func editSentMessage(_ text: String) {
     guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
     if hasDraft {
@@ -861,8 +808,6 @@ extension ComposerStore {
   // What the Tasks tab sends: a task's Run, Continue or Retry, and the plan's controls.
   /// Sends `message` as the user's next message, leaving the draft alone, as the web's Tasks
   /// tab does (`sendWorkflowMessage`). A message the server refuses shows in ``lastError``.
-  /// - Parameter message: The message.
-  /// - Returns: Whether the server took it.
   @discardableResult
   public func sendTaskMessage(_ message: String) async -> Bool {
     let row = transcript?.showSending(message)
@@ -880,7 +825,6 @@ extension ComposerStore {
 
   /// Sends a workflow's request ("/workflow …", "/save-workflow …") as the web's dialogs do,
   /// leaving the draft alone: a skill the server runs goes as one, anything else as a message.
-  /// - Returns: Whether the session took it; a failure is in ``lastError``.
   @discardableResult
   public func sendWorkflowMessage(_ message: String) async -> Bool {
     guard let configuration else { return await sendTaskMessage(message) }
@@ -905,14 +849,12 @@ extension ComposerStore {
   // Local review comments attached to the draft, as the web's composer chips: each goes after the
   // message's text as the snapshot the agent reads (`formatLocalReviewComments`).
   /// Attaches a comment, once.
-  /// - Parameter comment: The comment.
   public func attachReviewComment(_ comment: LocalReviewComment) {
     guard !reviewComments.contains(where: { $0.id == comment.id }) else { return }
     reviewComments.append(comment)
   }
 
   /// Takes a comment off the draft.
-  /// - Parameter id: The comment.
   public func detachReviewComment(_ id: String) {
     reviewComments.removeAll { $0.id == id }
   }
@@ -933,17 +875,12 @@ extension ComposerStore {
   // The `/btw` answer over the composer: closed here, it stays closed until another arrives,
   // and the session's terminal is told to close its own.
   /// What tells one answer from the next.
-  /// - Parameters:
-  ///   - question: The question.
-  ///   - answer: The answer.
-  /// - Returns: The key.
   public static func quickAnswerKey(question: String, answer: String) -> String {
     "\(question)\u{0}\(answer)"
   }
 
   /// Closes the answer `key` names and tells the terminal; its overlay also closes on the next
   /// message, so a failed post changes nothing the user sees.
-  /// - Parameter key: The answer's ``quickAnswerKey(question:answer:)``.
   public func dismissQuickAnswer(_ key: String) {
     dismissedQuickAnswer = key
     let core = core

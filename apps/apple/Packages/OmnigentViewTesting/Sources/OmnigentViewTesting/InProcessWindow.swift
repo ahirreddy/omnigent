@@ -33,13 +33,6 @@
     public let controller: UIViewController
 
     /// Puts a controller's view on a key window and lays it out.
-    /// - Parameters:
-    ///   - controller: The controller under test.
-    ///   - width: The window's width; an iPhone's by default.
-    ///   - height: The window's height.
-    ///   - horizontalSizeClass: Compact for iPhone layouts, regular for iPad's.
-    ///   - style: Light or dark, set here so a result never follows the simulator's setting.
-    /// - Throws: `InProcessWindowError` when the process can't make the window.
     public init(
       controller: UIViewController, width: CGFloat = 393, height: CGFloat = 852,
       horizontalSizeClass: UIUserInterfaceSizeClass = .compact,
@@ -62,12 +55,6 @@
     }
 
     /// Hosts a UIKit view, filling the window.
-    /// - Parameters:
-    ///   - view: The view under test.
-    ///   - width: The window's width.
-    ///   - height: The window's height.
-    ///   - horizontalSizeClass: The size class applied to the controller hosting the view.
-    /// - Throws: `InProcessWindowError` when the process can't make the window.
     public convenience init(
       view: UIView, width: CGFloat = 393, height: CGFloat = 852,
       horizontalSizeClass: UIUserInterfaceSizeClass = .compact
@@ -89,7 +76,6 @@
     }
 
     /// Lets the main run loop turn, so state changes, tasks and layout proceed.
-    /// - Parameter duration: How long to wait.
     public func settle(_ duration: Duration = .milliseconds(60)) async {
       window.layoutIfNeeded()
       let nanoseconds =
@@ -138,10 +124,7 @@
       elements.compactMap(Self.label(of:)).filter { !$0.isEmpty }
     }
 
-    /// The element with this accessibility identifier, or else this label.
-    /// - Parameter name: An identifier or a label.
-    /// - Returns: The first match in depth-first order.
-    /// - Throws: `InProcessWindowError.notFound` when nothing matches.
+    /// The first element in depth-first order with this accessibility identifier or label.
     public func element(_ name: String) throws -> NSObject {
       guard let found = firstElement(named: name) else {
         throw InProcessWindowError.notFound(name)
@@ -162,16 +145,11 @@
     }
 
     /// Whether an element with this identifier or label is on screen.
-    /// - Parameter name: An identifier or a label.
-    /// - Returns: Whether it was found.
     public func shows(_ name: String) -> Bool {
       firstElement(named: name) != nil
     }
 
     /// Whether the element takes activation: a disabled control doesn't.
-    /// - Parameter name: An identifier or a label.
-    /// - Returns: Whether it is enabled.
-    /// - Throws: `InProcessWindowError.notFound` when nothing matches.
     public func isEnabled(_ name: String) throws -> Bool {
       Self.enabled(try element(name))
     }
@@ -182,9 +160,6 @@
     }
 
     /// The element's accessibility value, such as a toggle's "1" or a progress bar's percentage.
-    /// - Parameter name: An identifier or a label.
-    /// - Returns: The value, if it has one.
-    /// - Throws: `InProcessWindowError.notFound` when nothing matches.
     public func value(of name: String) throws -> String? {
       let target = try element(name)
       if let explicit = target.accessibilityValue { return explicit }
@@ -196,8 +171,6 @@
     }
 
     /// Presses a control as VoiceOver's double tap does, then lets the result settle.
-    /// - Parameter name: An identifier or a label.
-    /// - Throws: `InProcessWindowError` when nothing matches or the control is disabled.
     public func activate(_ name: String) async throws {
       let element = try element(name)
       guard Self.enabled(element), element.accessibilityActivate() || Self.press(element)
@@ -221,8 +194,6 @@
     }
 
     /// The views of one type under the window, in depth-first order.
-    /// - Parameter type: The view class.
-    /// - Returns: The views found.
     public func views<Found: UIView>(_ type: Found.Type) -> [Found] {
       var found: [Found] = []
       var pending: [UIView] = [window]

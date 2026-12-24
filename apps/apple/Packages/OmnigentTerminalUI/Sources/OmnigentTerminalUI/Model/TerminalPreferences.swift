@@ -14,14 +14,11 @@ public enum TerminalThemeMode: String, Hashable, Sendable, CaseIterable {
   public static let key = "omnigent:terminal-theme"
 
   /// The stored mode; anything the web would not write is `auto`, as on the web.
-  /// - Parameter stored: The stored text.
   public init(stored: String?) {
     self = stored.flatMap(Self.init(rawValue:)) ?? .auto
   }
 
   /// The palette for the app's current appearance.
-  /// - Parameter app: The app's light or dark mode.
-  /// - Returns: The terminal's.
   public func resolved(app: TerminalColorScheme) -> TerminalColorScheme {
     switch self {
     case .auto: app
@@ -45,8 +42,6 @@ public enum TerminalClipboardPolicy: String, CaseIterable, Identifiable, Sendabl
   public static let key = "omnigent:terminal-clipboard"
 
   /// The stored policy; ``ask`` when unset or unreadable.
-  /// - Parameter defaults: The store.
-  /// - Returns: The policy.
   public static func current(_ defaults: UserDefaults = .standard) -> Self {
     defaults.string(forKey: key).flatMap(Self.init(rawValue:)) ?? .ask
   }
@@ -86,10 +81,6 @@ public enum TerminalPreferences {
 
   /// `base` with the stored settings and terminal theme applied; a stored value out of range is
   /// ignored.
-  /// - Parameters:
-  ///   - base: The system appearance.
-  ///   - defaults: Where the settings live.
-  /// - Returns: The appearance.
   public static func load(
     over base: TerminalAppearance, defaults: UserDefaults = .standard
   ) -> TerminalAppearance {
@@ -124,9 +115,6 @@ public enum TerminalPreferences {
   }
 
   /// Stores the settings of `appearance` that differ from what is stored.
-  /// - Parameters:
-  ///   - appearance: The appearance.
-  ///   - defaults: Where the settings live.
   public static func save(_ appearance: TerminalAppearance, defaults: UserDefaults = .standard) {
     store(appearance.preset.rawValue, presetKey, defaults)
     store(appearance.customConfig, customConfigKey, defaults)
@@ -148,10 +136,6 @@ public enum TerminalPreferences {
   }
 
   /// Keep the runtime's current light/dark mode when an open settings pane edits a preset.
-  /// - Parameters:
-  ///   - edited: The settings screen's appearance.
-  ///   - current: The runtime's appearance.
-  /// - Returns: The appearance to apply.
   public static func merge(_ edited: TerminalAppearance, into current: TerminalAppearance)
     -> TerminalAppearance
   {

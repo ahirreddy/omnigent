@@ -65,6 +65,7 @@ pub fn snap(x: i64, y: i64) -> CanvasPosition {
 
 /// A project's board id: its id, or `name:<name>` for a legacy label-only project.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn project_canvas_id(project: &ProjectSummary) -> String {
     project
         .id

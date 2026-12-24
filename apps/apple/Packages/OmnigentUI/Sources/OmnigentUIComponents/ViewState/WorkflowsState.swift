@@ -2,6 +2,7 @@ public import Foundation
 public import OmnigentCoreFFI
 
 /// One saved workflow in the Workflows list (web `WorkflowRow`), backed directly by ``SavedWorkflow``.
+@dynamicMemberLookup
 nonisolated public struct WorkflowRowState: Hashable, Sendable, Identifiable {
   /// The saved workflow record from the core.
   public var workflow: SavedWorkflow
@@ -12,21 +13,6 @@ nonisolated public struct WorkflowRowState: Hashable, Sendable, Identifiable {
   public var id: String {
     get { workflow.id }
     set { workflow.id = newValue }
-  }
-  /// Name.
-  public var name: String {
-    get { workflow.name }
-    set { workflow.name = newValue }
-  }
-  /// What it does and what a run needs.
-  public var description: String {
-    get { workflow.description }
-    set { workflow.description = newValue }
-  }
-  /// It has no saved plan, so it can't run or start an automation yet.
-  public var isDraft: Bool {
-    get { workflow.isDraft }
-    set { workflow.isDraft = newValue }
   }
   /// Whose it is, when someone shared it with the caller: they may run and clone it only.
   public var sharedBy: String? {
@@ -40,18 +26,21 @@ nonisolated public struct WorkflowRowState: Hashable, Sendable, Identifiable {
   /// The caller only reads it.
   public var isReadOnly: Bool { workflow.sharedWithMe }
 
+  /// Forwards mutable core workflow properties.
+  public subscript<Value>(dynamicMember keyPath: WritableKeyPath<SavedWorkflow, Value>) -> Value {
+    get { workflow[keyPath: keyPath] }
+    set { workflow[keyPath: keyPath] = newValue }
+  }
+
+  /// Forwards read-only core workflow properties.
+  public subscript<Value>(dynamicMember keyPath: KeyPath<SavedWorkflow, Value>) -> Value {
+    workflow[keyPath: keyPath]
+  }
+
   /// Creates a row from a core workflow record.
   public init(_ workflow: SavedWorkflow, isBusy: Bool = false) {
     self.workflow = workflow
     self.isBusy = isBusy
-  }
-
-  /// Creates a row from individual fields.
-  public init(id: String, name: String, description: String) {
-    self.workflow = SavedWorkflow(
-      id: id, name: name, description: description, isDraft: false, sharedWithMe: false,
-      ownerDisplayName: nil, shareable: false, createdAt: 0, updatedAt: 0)
-    self.isBusy = false
   }
 }
 
@@ -287,17 +276,6 @@ nonisolated public struct WorkflowStepState: Hashable, Sendable, Identifiable {
     self.runStep = runStep
     self.goalPreview = step.goal.map { markdownPreviewText(markdown: $0) }
   }
-
-  /// Creates a step from individual values.
-  public init(
-    id: String, number: Int, name: String, goal: String? = nil, row: Int = 0, halfColumn: Int = 0
-  ) {
-    let step = PlanStep(id: id, name: name, goal: goal, dependsOn: [])
-    let node = StepNode(
-      id: id, number: UInt32(clamping: number), row: UInt32(clamping: row),
-      halfColumn: UInt32(clamping: halfColumn))
-    self.init(step: step, node: node)
-  }
 }
 
 /// A workflow's steps as a graph, backed directly by ``StepsLayout``.
@@ -336,14 +314,6 @@ nonisolated public struct WorkflowGraphState: Hashable, Sendable {
       return WorkflowStepState(step: step, node: node, runStep: running[step.id])
     }
     self.layout = layout
-  }
-
-  /// Creates a graph from precomputed steps and geometry.
-  public init(steps: [WorkflowStepState], edges: [StepEdge], rows: Int, columns: Int) {
-    self.steps = steps
-    self.layout = StepsLayout(
-      nodes: steps.map(\.node), edges: edges, rows: UInt32(clamping: rows),
-      columns: UInt32(clamping: columns))
   }
 }
 

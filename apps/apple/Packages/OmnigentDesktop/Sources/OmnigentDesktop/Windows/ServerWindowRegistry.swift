@@ -47,17 +47,11 @@ public final class ServerWindowRegistry {
   @ObservationIgnored let settingsPages = WindowSettingsPages()
 
   /// Creates an empty registry.
-  /// - Parameter reportIssue: Receives windows bound to invalid server URLs.
   public init(reportIssue: @escaping DesktopIssueReporter = StandardErrorIssueReporter.report) {
     self.reportIssue = reportIssue
   }
 
   /// Adds or updates a window.
-  /// - Parameters:
-  ///   - id: The window's current value.
-  ///   - isReady: Whether it is connected.
-  ///   - viewedSessionID: The conversation it shows.
-  ///   - unreadCount: Its server's unread count.
   public func update(
     _ id: ServerWindowID, isReady: Bool, viewedSessionID: String?, unreadCount: Int
   ) {
@@ -82,9 +76,6 @@ public final class ServerWindowRegistry {
   }
 
   /// Sets what shows a window's routes, and applies one already waiting if the window can.
-  /// - Parameters:
-  ///   - instance: The window's instance.
-  ///   - handler: Shows a route in the window.
   public func setRouteHandler(
     for instance: UUID, _ handler: @escaping (DeepLinkRoute) -> Void
   ) {
@@ -93,8 +84,6 @@ public final class ServerWindowRegistry {
   }
 
   /// The registered workspace that can receive a menu command for this native window.
-  /// - Parameter window: The key window at the time of the command.
-  /// - Returns: Its instance when the workspace can accept the action.
   public func commandWindow(for window: NSWindow?) -> UUID? {
     guard let window, window.sheetParent == nil, window.attachedSheet == nil
     else { return nil }
@@ -103,8 +92,6 @@ public final class ServerWindowRegistry {
   }
 
   /// Finds the frontmost workspace, or the last active one when none is showing.
-  /// - Parameter orderedWindows: AppKit's front-to-back windows.
-  /// - Returns: An attached workspace, including a minimized one.
   public func workspaceToReopen(in orderedWindows: [NSWindow]) -> NSWindow? {
     let attached = windows.values.compactMap(\.window)
     let front = orderedWindows.first { window in
@@ -123,10 +110,6 @@ public final class ServerWindowRegistry {
   }
 
   /// Associates a native primary window with its persisted workspace.
-  /// - Parameters:
-  ///   - window: The window hosting the workspace.
-  ///   - instance: The workspace identity.
-  ///   - restoringSharedFrame: Whether this window needs the shared last-window frame.
   public func attach(_ window: NSWindow, to instance: UUID, restoringSharedFrame: Bool = true) {
     guard windows[instance]?.window !== window else { return }
     if let previous = windows[instance], previous === frameOwner { previous.endFrameSaving() }
@@ -182,7 +165,6 @@ public final class ServerWindowRegistry {
   }
 
   /// Forgets a closed window and any route waiting for it.
-  /// - Parameter instance: The window's instance.
   public func remove(_ instance: UUID) {
     entries.removeAll { $0.id.instance == instance }
     pendingRoutes[instance] = nil
@@ -195,17 +177,11 @@ public final class ServerWindowRegistry {
 
   /// Registers a window's Settings page. Settings asked for while no window was open shows in
   /// this one at once.
-  /// - Parameters:
-  ///   - instance: The window's instance.
-  ///   - page: The window's Settings page.
   public func setSettingsPage(for instance: UUID, _ page: WindowSettingsPage) {
     settingsPages.register(page, for: instance)
   }
 
   /// Records whether a window is key.
-  /// - Parameters:
-  ///   - instance: The window's instance.
-  ///   - isKey: Whether it is now key.
   public func setKey(_ instance: UUID, isKey: Bool) {
     if isKey {
       keyWindow = instance
@@ -216,16 +192,11 @@ public final class ServerWindowRegistry {
   }
 
   /// The entry for an instance.
-  /// - Parameter instance: The window's instance.
-  /// - Returns: The entry, if the window is open.
   public func entry(_ instance: UUID) -> Entry? {
     entries.first { $0.id.instance == instance }
   }
 
   /// Queues a route for a window, which shows it through its route handler once it is ready.
-  /// - Parameters:
-  ///   - route: The destination.
-  ///   - instance: The window's instance; it need not be open yet.
   public func deliver(_ route: DeepLinkRoute, to instance: UUID) {
     pendingRoutes[instance] = route
     applyPendingRoute(for: instance)
@@ -239,16 +210,12 @@ public final class ServerWindowRegistry {
   }
 
   /// The route waiting for a window.
-  /// - Parameter instance: The window's instance.
-  /// - Returns: The route, if any.
   public func pendingRoute(for instance: UUID) -> DeepLinkRoute? {
     pendingRoutes[instance]
   }
 
   /// Removes and returns the route waiting for a ready window, or for any open window when the
   /// route applies before sign-in (an invite).
-  /// - Parameter instance: The window's instance.
-  /// - Returns: The route, or `nil` when none is waiting or the window cannot take it yet.
   public func takePendingRoute(for instance: UUID) -> DeepLinkRoute? {
     guard let entry = entry(instance), let route = pendingRoutes[instance],
       entry.isReady || route.appliesBeforeSignIn
@@ -281,8 +248,6 @@ public final class ServerWindowRegistry {
   }
 
   /// What notification suppression needs to know about the key window.
-  /// - Parameter appIsActive: Whether the app is frontmost.
-  /// - Returns: The context.
   public func notificationContext(appIsActive: Bool) -> NotificationContext {
     let key = keyWindow.flatMap(entry)
     let viewing: ViewedSession? =
@@ -312,17 +277,12 @@ nonisolated public struct ServerWindowID: Hashable, Codable, Sendable, Identifia
   public var serverURL: URL?
 
   /// Creates a window value.
-  /// - Parameters:
-  ///   - instance: The window identity.
-  ///   - serverURL: The server, or `nil` for the connect screen.
   public init(instance: UUID = UUID(), serverURL: URL?) {
     self.instance = instance
     self.serverURL = serverURL
   }
 
   /// A new window on `serverURL`, or on the connect screen when `nil`.
-  /// - Parameter serverURL: The server.
-  /// - Returns: A value with a fresh instance.
   public static func newWindow(serverURL: URL?) -> Self {
     Self(serverURL: serverURL)
   }
@@ -331,7 +291,6 @@ nonisolated public struct ServerWindowID: Hashable, Codable, Sendable, Identifia
   public var id: UUID { instance }
 
   /// The bound server's origin, or `nil` on the connect screen.
-  /// - Throws: `ServerOriginError` when `serverURL` is not a valid http(s) URL.
   public var origin: ServerOrigin? {
     get throws(ServerOriginError) {
       guard let serverURL else { return nil }
@@ -340,8 +299,6 @@ nonisolated public struct ServerWindowID: Hashable, Codable, Sendable, Identifia
   }
 
   /// The same window bound to another server.
-  /// - Parameter serverURL: The new server, or `nil` to return to the connect screen.
-  /// - Returns: A value with the same instance.
   public func rebound(to serverURL: URL?) -> Self {
     Self(instance: instance, serverURL: serverURL)
   }
@@ -367,11 +324,6 @@ public struct ServerWindowStatus {
   public var actions: ServerWindowActions
 
   /// Creates a status.
-  /// - Parameters:
-  ///   - isReady: Whether the window is connected and can navigate.
-  ///   - viewedSessionID: The conversation it shows.
-  ///   - unreadCount: Its server's unread count.
-  ///   - actions: Its menu actions.
   public init(
     isReady: Bool, viewedSessionID: String? = nil, unreadCount: Int = 0,
     actions: ServerWindowActions = ServerWindowActions()
@@ -684,9 +636,6 @@ public struct WindowSettingsPage {
   public var setShown: (Bool) -> Void
 
   /// Creates a page.
-  /// - Parameters:
-  ///   - isShown: Whether the window shows Settings now.
-  ///   - setShown: Shows Settings, or goes back to the window's content.
   public init(isShown: @escaping () -> Bool, setShown: @escaping (Bool) -> Void) {
     self.isShown = isShown
     self.setShown = setShown

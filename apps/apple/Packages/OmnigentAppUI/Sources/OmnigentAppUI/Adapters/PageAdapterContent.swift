@@ -27,6 +27,159 @@ extension AutomationDetailView: PageContent {}
 extension AutomationEditorSheet: PageContent {}
 extension AutomationShareSheet: PageContent {}
 extension AutomationsIntro: PageContent {}
+extension PullRequestChangesView: PageContent {}
+extension HarnessCredentialForm: PageContent {}
+extension PaneArrangerButton: PageContent {}
+extension SessionGridPaneBar: PageContent {}
+extension ConversationScreen: PageContent {}
+extension ImportReviewView: PageContent {}
+extension TabSplitView: PageContent {}
+extension AppShell: PageContent {}
+extension ConnectedServerView: PageContent {}
+
+extension NativeView {
+  var isCompactHorizontal: Bool {
+    #if os(iOS)
+      traitCollection.horizontalSizeClass == .compact
+    #else
+      false
+    #endif
+  }
+}
+
+extension NativeSlot {
+  func mount<Screen: PageContent>(_ screen: Screen, in context: NativeViewContext) {
+    if let view = content {
+      screen.update(view, in: context)
+    } else {
+      content = screen.makeView(in: context)
+    }
+  }
+}
+
+extension NativeStack {
+  static func dialogButtonBar(
+    cancel: ContentAction, save: ContentAction, spacing: CGFloat = 12
+  ) -> NativeStack {
+    #if os(macOS)
+      for action in [cancel, save] {
+        action.isBordered = true
+        action.bezelStyle = .push
+      }
+      cancel.keyEquivalent = "\u{1b}"
+      save.keyEquivalent = "\r"
+    #endif
+    let controls = NativeStack(.horizontal, spacing: spacing, alignment: .center)
+    controls.appendSpace()
+    controls.append(cancel)
+    controls.append(save)
+    return controls
+  }
+}
+
+extension ConnectionStore {
+  var accountStorageScope: String {
+    "\(connectedServer?.baseUrl ?? "").\(connectedServer?.userId ?? "")"
+  }
+}
+
+extension SessionPanelStore {
+  var isPullRequestBusy: Bool { pendingEdit != nil || hasUnconfirmedPullRequestWrite }
+}
+
+extension CreationLoad {
+  /// The load's failure.
+  var error: CoreError? {
+    if case .failed(let error) = self { return error }
+    return nil
+  }
+
+  /// In flight.
+  var isLoading: Bool {
+    if case .loading = self { return true }
+    return false
+  }
+
+  /// Waiting for the first read to finish.
+  var isPending: Bool {
+    switch self {
+    case .idle, .loading: true
+    case .loaded, .failed: false
+    }
+  }
+
+  /// The failure message, when failed.
+  var errorMessage: String? { error?.message }
+
+  /// Projects a load into a target representation.
+  func project<Target>(
+    loading: Target, failed: (CoreError) -> Target, loaded: (Value) -> Target
+  ) -> Target {
+    switch self {
+    case .idle, .loading: loading
+    case .failed(let error): failed(error)
+    case .loaded(let value): loaded(value)
+    }
+  }
+
+  /// Projects an optional load, treating `nil` as pending.
+  static func project<Target>(
+    _ load: Self?, loading: Target, failed: (CoreError) -> Target, loaded: (Value) -> Target
+  ) -> Target {
+    load?.project(loading: loading, failed: failed, loaded: loaded) ?? loading
+  }
+}
+
+nonisolated protocol PagedListState {
+  associatedtype Row
+  var rows: [Row] { get set }
+  var hasAny: Bool { get set }
+  var isLoading: Bool { get set }
+  var loadError: String? { get set }
+  var hasMore: Bool { get set }
+  var isLoadingMore: Bool { get set }
+  init()
+}
+
+extension WorkflowListState: PagedListState {}
+extension SharedAutomationsState: PagedListState {}
+
+enum PagedListProjection {
+  static func make<State: PagedListState, Item>(
+    _ load: CreationLoad<[Item]>, cursor: String?, isLoadingMore: Bool,
+    rows map: ([Item]) -> [State.Row]
+  ) -> State {
+    let all = load.value ?? []
+    var state = State()
+    state.rows = map(all)
+    state.hasAny = !all.isEmpty
+    state.isLoading = load.isPending
+    state.loadError = load.errorMessage
+    state.hasMore = cursor != nil
+    state.isLoadingMore = isLoadingMore
+    return state
+  }
+}
+
+extension AutomationShareSheet {
+  static func make(
+    grants: CreationLoad<[AutomationGrant]>?, continuesSession: Bool = false,
+    subject: AutomationShareState.Subject = .automation, isSaving: Bool, error: CoreError?,
+    add: @escaping @MainActor (String) async -> Void,
+    remove: @escaping @MainActor (String) async -> Void,
+    done: @escaping @MainActor () -> Void
+  ) -> Self {
+    let state = AutomationShareState(
+      people: (grants?.value ?? []).map {
+        AutomationShareState.Person(id: $0.userId, name: $0.displayName)
+      },
+      continuesSession: continuesSession, isLoading: grants?.isLoading == true,
+      isSaving: isSaving, errorMessage: error?.message ?? grants?.errorMessage, subject: subject)
+    return Self(
+      state: state, add: { person in Task { await add(person) } },
+      remove: { person in Task { await remove(person) } }, done: done)
+  }
+}
 
 /// Adapters keep their local state across snapshots from the same connection.
 protocol PageAdapter: PageContent {
@@ -276,9 +429,7 @@ struct CanvasAdapter: PageAdapter {
   static let refreshInterval: Duration = .seconds(30)
   var readsAgainEvery = Self.refreshInterval
 
-  private var layoutKey: String {
-    "omnigent.canvas.\(connection.connectedServer?.baseUrl ?? "").\(connection.connectedServer?.userId ?? "")"
-  }
+  private var layoutKey: String { "omnigent.canvas.\(connection.accountStorageScope)" }
 
   /// What a relayout depends on besides the sessions.
   private var projectSignature: [String] {
@@ -293,9 +444,7 @@ struct CanvasAdapter: PageAdapter {
         message: "Ask the server's administrator to turn on the Canvas feature.")
       return
     }
-    #if os(iOS)
-      local.compact = page.traitCollection.horizontalSizeClass == .compact
-    #endif
+    local.compact = page.isCompactHorizontal
     if page.isVisible {
       if local.key != layoutKey {
         local.key = layoutKey
@@ -398,9 +547,9 @@ enum CanvasMapping {
       return card(current, position: position, list: list)
     }
     var state = CanvasViewState(boards: boards, activeBoard: active, cards: cards)
-    state.isLoading = canvas.sessions == .loading || canvas.sessions == .idle
+    state.isLoading = canvas.sessions.isPending
     state.isRefreshing = canvas.isRefreshing
-    if case .failed(let error) = canvas.sessions { state.loadError = error.message }
+    state.loadError = canvas.sessions.errorMessage
     state.refreshError = canvas.refreshError?.message
     if let project = boards.first(where: { $0.id == active && $0.id != main }) {
       state.emptyTitle = "No sessions in \(project.name)"
@@ -461,7 +610,7 @@ enum CanvasMapping {
     return CanvasPullRequest(
       text: title.isEmpty ? number : "\(number) \(title)", url: url,
       tooltip: CanvasPullRequest.tooltip(
-        title: title.isEmpty ? number : title, SidebarAdapter.pullRequest(pullRequest), now: now),
+        title: title.isEmpty ? number : title, SessionRowPullRequest(pullRequest), now: now),
       accessibilityLabel: "Open \(pullRequest.requestName ?? "pull request") \(number)")
   }
 
@@ -519,12 +668,13 @@ enum UsageMapping {
 
   static func state(_ load: CreationLoad<UsageReport>, window: Window, now: Date) -> UsageViewState
   {
-    guard let report = load.value else {
-      let loading = if case .failed = load { false } else { true }
-      return UsageViewState(isLoading: loading, loadError: load.error?.message)
+    load.project(
+      loading: UsageViewState(isLoading: true, loadError: nil),
+      failed: { UsageViewState(isLoading: false, loadError: $0.message) }
+    ) { report in
+      let (since, until) = bounds(window, now: now)
+      return UsageViewState(report: report, since: since, until: until)
     }
-    let (since, until) = bounds(window, now: now)
-    return UsageViewState(report: report, since: since, until: until)
   }
 
   /// The inclusive `YYYY-MM-DD` days the window covers; `nil` is open-ended.

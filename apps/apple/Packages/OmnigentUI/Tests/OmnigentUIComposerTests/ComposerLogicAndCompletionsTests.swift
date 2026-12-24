@@ -11,6 +11,7 @@ import Synchronization
 import Testing
 
 @testable import OmnigentUIComponents
+@testable import OmnigentUITestSupport
 
 @Suite("Composer: approval modes, agent-first configuration, context and send intent")
 struct ComposerRulesTests {

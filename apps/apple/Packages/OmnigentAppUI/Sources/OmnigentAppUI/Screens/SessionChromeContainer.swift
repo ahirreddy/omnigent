@@ -257,11 +257,6 @@ struct SessionSurface {
     return commands
   }
 
-  /// The save panel closed: a file that couldn't be written goes in the session's alert.
-  func exportFinished(_ result: Result<URL, any Error>) {
-    TranscriptExport.finished(result, report: report)
-  }
-
   /// Prepares the window’s session sharing controls and browser target.
   func load() async {
     if kept.shareStore == nil { kept.shareStore = chat.makeShareStore?() }
@@ -546,11 +541,7 @@ struct ProjectBoardContainer: PageAdapter {
     state.isComposerShown = local.isComposerShown
     state.projects = list.projects.map(ProjectBoardAdapter.folder)
     let context = page.context
-    #if os(iOS)
-      let compact = page.traitCollection.horizontalSizeClass == .compact
-    #else
-      let compact = false
-    #endif
+    let compact = page.isCompactHorizontal
     return ProjectBoardView(
       state: state,
       actions: actions(project, folder: folder, previews: previews, compact: compact),
@@ -578,9 +569,7 @@ struct ProjectBoardContainer: PageAdapter {
       actions.quickView = { tabs.quickViewSessionID = $0 }
     }
     actions.setFilter = { local.filter = $0 }
-    actions.accepts = { from, to in
-      boardDropAction(from: ProjectBoardAdapter.lane(from), to: ProjectBoardAdapter.lane(to)) != nil
-    }
+    actions.accepts = { from, to in boardDropAction(from: from, to: to) != nil }
     let setUnread: @MainActor (ProjectBoardCard, Bool) -> Void = { card, unread in
       for id in ProjectBoardAdapter.readMarks(card, unread: unread, list: list) {
         Task { await list.setUnread(id, unread) }
@@ -588,9 +577,7 @@ struct ProjectBoardContainer: PageAdapter {
     }
     actions.setUnread = setUnread
     actions.drop = { card, lane in
-      let action = boardDropAction(
-        from: ProjectBoardAdapter.lane(card.lane), to: ProjectBoardAdapter.lane(lane))
-      guard let action else { return }
+      guard let action = boardDropAction(from: card.lane, to: lane) else { return }
       setUnread(card, action == .markUnread)
     }
     actions.loadPreview = { card in
@@ -684,7 +671,7 @@ final class ProjectSettingsFlow: Identifiable {
   func load() async {
     await store.load()
     if let settings = store.settings.value {
-      draft = ProjectSettingsAdapter.draft(settings, alwaysUseWorktree: alwaysUseWorktree)
+      draft = ProjectSettingsDraft(settings, alwaysUseWorktree: alwaysUseWorktree)
     }
     await loadModels()
   }

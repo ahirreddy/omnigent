@@ -8,99 +8,46 @@ import OmnigentPlatform
 #endif
 
 #if os(macOS)
-  final class MacInboxExpandedCell: NSTableCellView {
-    private let detail = InboxExpandedContent(frame: .zero)
-    private lazy var measuredHeight = heightAnchor.constraint(equalToConstant: 1)
-    override var isFlipped: Bool { true }
-
-    override init(frame: NSRect) {
-      super.init(frame: frame)
-      addSubview(detail)
-      measuredHeight.isActive = true
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
-
-    override func prepareForReuse() {
-      super.prepareForReuse()
-      detail.sizeDidChange = nil
-      detail.clear()
-    }
-
-    func show(_ row: InboxRow, environment: NativeViewContext, width: CGFloat) {
-      setAccessibilityIdentifier("inbox-detail-\(row.item.id)")
-      detail.sizeDidChange = nil
-      detail.show(row, in: environment.setting(\.presentationAnchor, self))
-      measure(width)
-      detail.sizeDidChange = { [weak self] in
-        guard let self else { return }
-        self.measure(self.detail.frame.width)
-      }
-    }
-
-    func measure(_ width: CGFloat) {
-      guard width > 1 else { return }
-      let height = ceil(detail.contentSizeThatFits(width: width).height)
-      detail.place(in: CGRect(x: 0, y: 0, width: width, height: height))
-      if measuredHeight.constant != height { measuredHeight.constant = height }
-    }
-  }
-#else
-  final class MobileInboxExpandedCell: UITableViewCell {
-    private let detail = InboxExpandedContent(frame: .zero)
-    var resize: (() -> Void)?
-
-    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
-      super.init(style: style, reuseIdentifier: reuseIdentifier)
-      backgroundColor = .clear
-      selectionStyle = .none
-      contentView.addSubview(detail)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
-
-    override func prepareForReuse() {
-      super.prepareForReuse()
-      resize = nil
-      detail.sizeDidChange = nil
-      detail.clear()
-    }
-
-    func show(_ row: InboxRow, in context: NativeViewContext, width: CGFloat) {
-      detail.sizeDidChange = nil
-      detail.show(row, in: context.setting(\.presentationAnchor, self))
-      detail.sizeDidChange = { [weak self] in self?.resize?() }
-      if window != nil, detail.contentSizeThatFits(width: width).height != bounds.height {
-        resize?()
-      }
-      setNeedsLayout()
-    }
-
-    override func systemLayoutSizeFitting(
-      _ targetSize: CGSize,
-      withHorizontalFittingPriority horizontalFittingPriority: UILayoutPriority,
-      verticalFittingPriority: UILayoutPriority
-    ) -> CGSize {
-      detail.contentSizeThatFits(width: targetSize.width)
-    }
-
-    override func layoutSubviews() {
-      super.layoutSubviews()
-      detail.place(in: contentView.bounds)
-    }
-  }
+  typealias MacInboxExpandedCell = InboxExpandedCell
 #endif
+
+/// Cross-platform expanded detail cell for decisions, comments, suggestions, and failures.
+final class InboxExpandedCell: InboxAutoSizedRow {
+  private let detail = InboxExpandedContent(frame: .zero)
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    addSubview(detail)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func show(_ row: InboxRow, environment: NativeViewContext, width: CGFloat) {
+    identify("inbox-detail-\(row.item.id)")
+    detail.sizeDidChange = nil
+    detail.show(row, in: environment.setting(\.presentationAnchor, self))
+    updateWidth(width)
+    detail.sizeDidChange = { [weak self] in self?.notifyHeightChanged() }
+    requestLayout()
+  }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    detail.preferredSize(in: limit)
+  }
+
+  override func arrange(in rect: CGRect) { detail.place(in: rect) }
+}
 
 /// The two tables share rich details and delegate the high-frequency reply and approval controls
 /// to their platform cells.
 final class InboxExpandedContent: NativeLayoutView {
   private let body = NativeSlot(frame: .zero)
-  private let commands = NativeSlot(frame: .zero)
+  private let commands = InboxDetailCommands(frame: .zero)
   private let column = NativeStack(spacing: Theme.Spacing.small)
   private var current: InboxRow?
   private var rendered: DecisionInputs?
+  private var interactionEnabled = true
 
   private struct DecisionInputs: Equatable {
     let id: String
@@ -129,6 +76,7 @@ final class InboxExpandedContent: NativeLayoutView {
     #else
       column.insets = .init(horizontal: 16, vertical: Theme.Spacing.small)
     #endif
+    attachContextMenu { [weak self] in self?.menuItems() ?? [] }
   }
 
   @available(*, unavailable)
@@ -137,19 +85,18 @@ final class InboxExpandedContent: NativeLayoutView {
   func show(_ row: InboxRow, in context: NativeViewContext) {
     let item = row.item
     current = row
+    interactionEnabled = context.isEnabled
     if let decision = item.decision {
       showDecision(decision, row: row, in: context)
     } else {
       rendered = nil
       body.content = detail(item, actions: row.actions, in: context)
     }
-    commands.content =
-      item.suggestion == nil && item.automationFailure == nil
-      ? buttons(row, in: context) : nil
-    commands.isHidden = commands.content == nil
-    #if os(macOS)
-      menu = actionsMenu(row, in: context)
-    #endif
+    if item.suggestion == nil && item.automationFailure == nil {
+      commands.show(row, enabled: context.isEnabled)
+    } else {
+      commands.isHidden = true
+    }
     invalidateMeasurement()
   }
 
@@ -157,10 +104,7 @@ final class InboxExpandedContent: NativeLayoutView {
     current = nil
     rendered = nil
     body.content = nil
-    commands.content = nil
-    #if os(macOS)
-      menu = nil
-    #endif
+    commands.isHidden = true
   }
 
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
@@ -240,38 +184,15 @@ final class InboxExpandedContent: NativeLayoutView {
     return nil
   }
 
-  private func buttons(_ row: InboxRow, in context: NativeViewContext) -> NativeView? {
-    let options = InboxItemAction.options(for: row.item, actions: row.actions).filter {
-      $0 != .approve
+  private func menuItems() -> [NativeMenuItem] {
+    guard let row = current else { return [] }
+    return InboxItemAction.menuItems(
+      for: row.item, actions: row.actions, enabled: interactionEnabled
+    ) { [weak self] option in
+      guard let latest = self?.current, latest.item.id == row.item.id else { return }
+      option.perform(on: latest.item, actions: latest.actions)
     }
-    guard !options.isEmpty else { return nil }
-    let actions = NativeStack(.horizontal, spacing: Theme.Spacing.small)
-    for option in options {
-      let button = ContentAction(option.title(for: row.item), in: context) {
-        option.perform(on: row.item, actions: row.actions)
-      }
-      let key = option == .open ? "open" : "mark-read"
-      button.identify("inbox-\(key)-\(row.item.id)")
-      button.isEnabled = context.isEnabled && (option != .open || row.item.reply != .sending)
-      actions.append(button)
-    }
-    return actions
   }
-
-  #if os(macOS)
-    private func actionsMenu(_ row: InboxRow, in context: NativeViewContext) -> NSMenu? {
-      let menu = NSMenu.sidebarMenu()
-      for option in InboxItemAction.options(for: row.item, actions: row.actions)
-      where option != .approve {
-        let enabled = context.isEnabled && (option != .open || row.item.reply != .sending)
-        menu.sidebarAction(option.title(for: row.item), enabled: enabled) { [weak self] in
-          guard let latest = self?.current, latest.item.id == row.item.id else { return }
-          option.perform(on: latest.item, actions: latest.actions)
-        }
-      }
-      return menu.items.isEmpty ? nil : menu
-    }
-  #endif
 }
 
 /// Agent-authored follow-ups, links and actions share one native layout.
@@ -309,34 +230,34 @@ struct InboxSuggestionDetail {
     let link = ContentAction(title, in: context) { actions.openSource?(item) }
     link.isEnabled = context.isEnabled && actions.openSource != nil
     link.identify("inbox-suggestion-source-\(item.id)")
-    let row = InboxButtonLine()
-    row.append(contentLabel("Posted from", font: context.font(.callout), color: .secondaryText))
-    row.append(link)
+    var items: [NativeView] = [
+      contentLabel("Posted from", font: context.font(.callout), color: .secondaryText), link,
+    ]
     if !item.agentName.isEmpty, item.agentName != title {
-      row.append(
+      items.append(
         contentLabel("· \(item.agentName)", font: context.font(.callout), color: .secondaryText))
     }
-    return row
+    return NativeWrapRow(spacing: Theme.Spacing.small, views: items)
   }
 
   private func buttons(in context: NativeViewContext) -> NativeView? {
-    let row = InboxButtonLine()
+    var items: [NativeView] = []
     if let dismiss = actions.dismissSuggestion {
       let menu = contentMenu("Dismiss", symbol: "chevron.down", iconOnly: false, in: context) {
         suggestion.dismissChoices.map { choice in
           .action(.init(title: choice.title) { dismiss(item, choice) })
         }
       }
-      row.append(menu.named("inbox-suggestion-dismiss-\(item.id)"))
+      items.append(menu.named("inbox-suggestion-dismiss-\(item.id)"))
     }
     if let take = actions.takeSuggestionAction {
       for (index, label) in suggestion.actions.enumerated() {
         let button = ContentAction(label, in: context) { take(item, index) }
         button.styleInboxAction(primary: index == 0, in: context)
-        row.append(button.named("inbox-suggestion-action-\(item.id)-\(index)"))
+        items.append(button.named("inbox-suggestion-action-\(item.id)-\(index)"))
       }
     }
-    return row.subviews.isEmpty ? nil : row
+    return items.isEmpty ? nil : NativeWrapRow(spacing: Theme.Spacing.small, views: items)
   }
 }
 
@@ -350,22 +271,22 @@ struct InboxAutomationFailureDetail {
     content.append(contentLabel(failure.name, font: context.font(.body, weight: .semibold)))
     content.append(
       contentLabel(failure.reason, font: context.font(.callout), color: .secondaryText))
-    let row = InboxButtonLine()
+    var items: [NativeView] = []
     if let open = actions.openAutomation {
       let button = ContentAction("Open automation", symbol: "arrow.up.forward.app", in: context) {
         open(item)
       }
       button.styleInboxAction(primary: true, in: context)
-      row.append(button.named("inbox-open-automation-\(item.id)"))
+      items.append(button.named("inbox-open-automation-\(item.id)"))
     }
     if let markRead = actions.markRead {
       let button = ContentAction("Mark as read", symbol: "envelope.open", in: context) {
         markRead(item)
       }
       button.styleInboxAction(primary: false, in: context)
-      row.append(button.named("inbox-mark-read-\(item.id)"))
+      items.append(button.named("inbox-mark-read-\(item.id)"))
     }
-    if !row.subviews.isEmpty { content.append(row) }
+    if !items.isEmpty { content.append(NativeWrapRow(spacing: Theme.Spacing.small, views: items)) }
     return content.named("inbox-automation-failure-\(item.id)")
   }
 }
@@ -383,42 +304,5 @@ extension ContentAction {
       style.imagePadding = 6
       configuration = style
     #endif
-  }
-}
-
-/// Lines of agent-defined actions can exceed the phone's width.
-private final class InboxButtonLine: NativeLayoutView {
-  func append(_ child: NativeView) { addSubview(child) }
-
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    measure(width: limit.width ?? .greatestFiniteMagnitude, place: false)
-  }
-
-  override func arrange(in rect: CGRect) {
-    _ = measure(width: rect.width, place: true)
-  }
-
-  private func measure(width: CGFloat, place: Bool) -> CGSize {
-    var leading: CGFloat = 0
-    var top: CGFloat = 0
-    var bottom: CGFloat = 0
-    var widest: CGFloat = 0
-    let gap = Theme.Spacing.small
-    for view in subviews {
-      let size = view.contentSizeThatFits()
-      let length = min(width, size.width)
-      if leading > 0, leading + length > width {
-        leading = 0
-        top = bottom + gap
-      }
-      if place {
-        let left = isLayoutRightToLeft ? width - leading - length : leading
-        view.place(in: CGRect(x: left, y: top, width: length, height: size.height))
-      }
-      widest = max(widest, leading + length)
-      leading += length + gap
-      bottom = max(bottom, top + size.height)
-    }
-    return CGSize(width: widest, height: bottom)
   }
 }

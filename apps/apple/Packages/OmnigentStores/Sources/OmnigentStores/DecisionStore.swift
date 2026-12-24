@@ -41,9 +41,6 @@ public final class DecisionStore {
   /// Sends `response` for `card`, once. The answer shows at once (``answers``) and stays until
   /// the server retires the card; answering the last pending card also shows the session
   /// running in the list. A failure takes both back and is kept in ``errors``.
-  /// - Parameters:
-  ///   - card: The card.
-  ///   - response: The answer.
   public func resolve(_ card: DecisionCard, with response: DecisionResponse) async {
     guard answers[card.id] == nil else { return }
     let othersPending = pending.contains { $0.id != card.id }

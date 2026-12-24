@@ -11,8 +11,7 @@ nonisolated public struct RemoteModifiers: OptionSet, Hashable, Sendable {
   /// The bits.
   public let rawValue: UInt32
 
-  /// Creates modifiers.
-  /// - Parameter rawValue: The bits.
+  /// Creates modifiers from raw bits.
   public init(rawValue: UInt32) {
     self.rawValue = rawValue
   }
@@ -39,7 +38,6 @@ nonisolated public struct RemoteModifiers: OptionSet, Hashable, Sendable {
 
 extension ImeRange {
   /// The range of an `NSRange`, or `nil` for `NSNotFound`.
-  /// - Parameter range: The range.
   nonisolated public init?(_ range: NSRange) {
     guard range.location != NSNotFound, range.location >= 0, range.length >= 0 else { return nil }
     self.init(start: UInt32(clamping: range.location), end: UInt32(clamping: NSMaxRange(range)))
@@ -48,10 +46,6 @@ extension ImeRange {
 
 extension RemoteBrowserSnapshot {
   /// What a tab shows before the core reports anything: its saved URL and profile.
-  /// - Parameters:
-  ///   - url: The saved URL.
-  ///   - profile: The saved profile.
-  /// - Returns: An idle snapshot.
   nonisolated public static func initial(url: String, profile: String) -> Self {
     Self(
       chrome: nil, connection: .idle, mode: nil, profile: profile, hostVersion: nil,
@@ -104,33 +98,13 @@ struct ChromePageCommand {
 /// core (``CoreRemoteBrowserConnector``); previews and tests use ``FixtureRemoteBrowser``.
 nonisolated public protocol RemoteBrowserConnecting: AnyObject, Sendable {
   /// The agent machine's browser profiles for a session.
-  /// - Parameter sessionID: The session.
-  /// - Returns: The profiles.
-  /// - Throws: `CoreError.RemoteBrowser`.
   func profiles(sessionID: String) async throws -> [RemoteBrowserProfile]
   /// Creates a remote tab.
-  /// - Parameters:
-  ///   - sessionID: The session.
-  ///   - url: The first page, or the host's default.
-  ///   - profile: The profile, or the default.
-  /// - Returns: The tab.
-  /// - Throws: `CoreError.RemoteBrowser`.
   func createTab(sessionID: String, url: String?, profile: String?) async throws
     -> RemoteBrowserTab
   /// Closes a remote tab; one that is already gone counts as closed.
-  /// - Parameters:
-  ///   - sessionID: The session.
-  ///   - tabID: The tab.
-  /// - Throws: `CoreError.RemoteBrowser`.
   func closeTab(sessionID: String, tabID: String) async throws
   /// Attaches to a tab; the driver is idle until `start()`.
-  /// - Parameters:
-  ///   - sessionID: The session.
-  ///   - tabID: The tab.
-  ///   - mode: View or control.
-  ///   - hostID: The session's host, when it has one.
-  ///   - listener: Receives the stream.
-  /// - Returns: The driver.
   func attach(
     sessionID: String, tabID: String, mode: RemoteBrowserMode, hostID: String?,
     listener: any RemoteBrowserListener
@@ -142,10 +116,7 @@ public final class CoreRemoteBrowserConnector: RemoteBrowserConnecting {
   private let core: ClientCore
   private let sandbox: (any SandboxChromeTransport)?
 
-  /// Wraps a connection's core.
-  /// - Parameters:
-  ///   - core: The core.
-  ///   - sandbox: Optional private transport through the Mac.
+  /// Wraps a connection's core and optional private sandbox transport.
   public nonisolated init(core: ClientCore, sandbox: (any SandboxChromeTransport)? = nil) {
     self.core = core
     self.sandbox = sandbox
@@ -220,9 +191,7 @@ nonisolated public struct RemoteChromeCollapse: Hashable, Sendable {
   /// Expanded.
   public init() {}
 
-  /// Takes a scroll report.
-  /// - Parameter metrics: The page's latest scroll metrics.
-  /// - Returns: Whether `isCollapsed` changed.
+  /// Applies a scroll report and returns whether `isCollapsed` changed.
   @discardableResult
   public mutating func scrolled(_ metrics: RemoteScrollMetrics) -> Bool {
     let resized = viewportHeight.map { abs($0 - metrics.viewportHeight) > 0.5 } ?? false
@@ -255,8 +224,7 @@ nonisolated public struct RemoteChromeCollapse: Hashable, Sendable {
     return false
   }
 
-  /// Brings the bars back (a tap on the collapsed pill, a new page, editing the address).
-  /// - Returns: Whether `isCollapsed` changed.
+  /// Brings the bars back and returns whether `isCollapsed` changed.
   @discardableResult
   public mutating func expand() -> Bool {
     anchor = nil
@@ -295,9 +263,6 @@ nonisolated public struct RemoteControlStatus: Hashable, Sendable {
   public var canTakeOver: Bool
 
   /// The status for a snapshot's connection and control.
-  /// - Parameters:
-  ///   - connection: The connection.
-  ///   - control: The control state, once the host reported it.
   public init(connection: RemoteBrowserConnection, control: RemoteBrowserControl?) {
     guard case .attached(let mode) = connection else {
       kind = .unavailable
@@ -349,11 +314,7 @@ nonisolated public struct RemoteViewportSize: Hashable, Sendable, Codable {
   /// Device pixel ratio (1 or 2; 2 is "sharp text" and costs four times the pixels).
   public var dpr: Double
 
-  /// Creates a size.
-  /// - Parameters:
-  ///   - width: Width, CSS px.
-  ///   - height: Height, CSS px.
-  ///   - dpr: Device pixel ratio.
+  /// Creates a viewport size in CSS pixels and device pixel ratio.
   public init(width: Int, height: Int, dpr: Double = 1) {
     self.width = width
     self.height = height
@@ -395,11 +356,7 @@ nonisolated public enum RemoteViewportMode: Hashable, Sendable, Codable {
     RemoteViewportSize(width: 390, height: 844),
   ]
 
-  /// The viewport to ask the host for, or `nil` for the agent's.
-  /// - Parameters:
-  ///   - viewSize: The remote view's size in points.
-  ///   - screenScale: The screen's pixels per point.
-  /// - Returns: The request, or `nil` to keep (or restore) the agent's viewport.
+  /// The viewport to ask the host for, or `nil` to keep (or restore) the agent's viewport.
   public func request(viewSize: CGSize, screenScale: Double) -> RemoteViewportRequest? {
     switch self {
     case .keep:
@@ -463,8 +420,6 @@ nonisolated public enum RemoteViewportModeDefaults {
   public static let key = "remoteBrowser.viewportMode"
 
   /// The saved mode, or `keep`.
-  /// - Parameter defaults: The store.
-  /// - Returns: The mode.
   public static func load(_ defaults: UserDefaults = .standard) -> RemoteViewportMode {
     guard let text = defaults.string(forKey: key), let data = text.data(using: .utf8) else {
       return .keep
@@ -479,10 +434,6 @@ nonisolated public enum RemoteViewportModeDefaults {
   }
 
   /// Saves the mode.
-  /// - Parameters:
-  ///   - mode: The mode.
-  ///   - defaults: The store.
-  /// - Throws: An encoding error.
   public static func save(_ mode: RemoteViewportMode, _ defaults: UserDefaults = .standard)
     throws
   {
@@ -505,8 +456,6 @@ nonisolated public enum RemoteViewportModeDefaults {
 /// macOS key codes to DOM `key` values. The core maps key codes to DOM `code`.
 nonisolated public enum RemoteInputMapping {
   /// The core's modifier bits for CEF modifier bits.
-  /// - Parameter modifiers: CEF bits.
-  /// - Returns: Core bits.
   public static func modifiers(_ modifiers: InputModifiers) -> RemoteModifiers {
     var result: RemoteModifiers = []
     if modifiers.contains(.shift) { result.insert(.shift) }
@@ -520,13 +469,7 @@ nonisolated public enum RemoteInputMapping {
     return result
   }
 
-  /// A pointer event in viewport CSS pixels. Moves, presses and scrolls over the letterbox are
-  /// dropped unless a button is held (a drag that left the page); releases are clamped. The
-  /// held-button bits always include a pressed button and never a released one.
-  /// - Parameters:
-  ///   - input: The view-space event.
-  ///   - geometry: The current fit.
-  /// - Returns: The event, or `nil` when it is outside the page.
+  /// A pointer event in viewport CSS pixels, or `nil` when outside the page.
   public static func mouse(_ input: PointerInput, geometry: RemoteViewportGeometry)
     -> MouseInput?
   {
@@ -562,26 +505,17 @@ nonisolated public enum RemoteInputMapping {
   }
 
   /// The DOM `key` for a macOS virtual key code that names a key rather than typing text.
-  /// - Parameter keyCode: `kVK_*`.
-  /// - Returns: The key name, or `nil` for keys whose `key` is the text they type.
   public static func namedKey(macKeyCode keyCode: UInt16) -> String? {
     namedMacKeys[keyCode]
   }
 
   /// The DOM `key` for a USB HID keyboard usage that names a key (iOS hardware keyboards).
-  /// - Parameter usage: The HID usage (page 7).
-  /// - Returns: The key name, or `nil` for keys whose `key` is the text they type.
   public static func namedKey(hidUsage usage: UInt32) -> String? {
     if (0x3A...0x45).contains(usage) { return "F\(usage - 0x3A + 1)" }
     return namedHIDKeys[usage]
   }
 
-  /// The DOM `key` for a key event: its name, else the characters it typed, else `Dead` (a dead
-  /// key that started a composition) or `Unidentified`.
-  /// - Parameters:
-  ///   - keyCode: `kVK_*`.
-  ///   - characters: The event's characters.
-  /// - Returns: The DOM key.
+  /// The DOM `key` for a key event: its name, typed characters, `Dead`, or `Unidentified`.
   public static func key(macKeyCode keyCode: UInt16, characters: String) -> String {
     if let name = namedKey(macKeyCode: keyCode) { return name }
     if !characters.isEmpty, characters.unicodeScalars.allSatisfy({ $0.value >= 0x20 }) {
@@ -590,12 +524,7 @@ nonisolated public enum RemoteInputMapping {
     return characters.isEmpty ? "Dead" : "Unidentified"
   }
 
-  /// Key records for one key event's translated inputs. Text is sent as one `char` per typed
-  /// character (not per UTF-16 unit), so surrogate pairs stay whole.
-  /// - Parameters:
-  ///   - inputs: The shared translator's output for the event.
-  ///   - characters: The event's characters.
-  /// - Returns: The records.
+  /// Key records for one key event's translated inputs, keeping surrogate pairs whole.
   public static func keys(_ inputs: [NativeKeyInput], characters: String) -> [KeyInput] {
     var result: [KeyInput] = []
     for input in inputs where input.kind != .char {
@@ -633,9 +562,7 @@ nonisolated public enum RemoteInputMapping {
     }
   }
 
-  /// The held-button bit for a button.
-  /// - Parameter button: The button.
-  /// - Returns: Its bit.
+  /// The held-button bit for a mouse button.
   public static func buttonBit(_ button: MouseButton) -> RemoteModifiers {
     switch button {
     case .left: .leftButton

@@ -15,9 +15,6 @@ nonisolated public struct RemoteViewportGeometry: Hashable, Sendable {
   public var scale: Double
 
   /// Fits `viewport` into a view; `nil` for an empty view or viewport.
-  /// - Parameters:
-  ///   - viewport: The remote viewport.
-  ///   - bounds: The view size.
   public init?(viewport: RemoteViewport, bounds: CGSize) {
     guard
       let placement = remoteViewportPlacement(
@@ -30,10 +27,6 @@ nonisolated public struct RemoteViewportGeometry: Hashable, Sendable {
   }
 
   /// The viewport implied by a video picture when the host has not reported one.
-  /// - Parameters:
-  ///   - videoSize: Decoded size in video pixels.
-  ///   - deviceScale: The DPR the host encodes at.
-  /// - Returns: The viewport.
   public static func viewport(videoSize: CGSize, deviceScale: Double = 1) -> RemoteViewport {
     let ratio = deviceScale > 0 && deviceScale.isFinite ? deviceScale : 1
     return RemoteViewport(
@@ -47,11 +40,7 @@ nonisolated public struct RemoteViewportGeometry: Hashable, Sendable {
     return UInt32(min(max(length.rounded(), 0), Double(UInt32.max)))
   }
 
-  /// The CSS point under a view point.
-  /// - Parameters:
-  ///   - point: View point, top-left origin.
-  ///   - clamped: Clamp to the viewport instead of returning `nil` outside it (drags, releases).
-  /// - Returns: CSS pixels, or `nil` when outside and not clamped.
+  /// The CSS point under a view point, or `nil` when outside and not clamped.
   public func cssPoint(for point: CGPoint, clamped: Bool = false) -> CGPoint? {
     let cssX = (point.x - contentRect.minX) / scale
     let cssY = (point.y - contentRect.minY) / scale
@@ -68,15 +57,11 @@ nonisolated public struct RemoteViewportGeometry: Hashable, Sendable {
   }
 
   /// The view point showing a CSS point.
-  /// - Parameter point: CSS pixels.
-  /// - Returns: View point, top-left origin.
   public func viewPoint(for point: CGPoint) -> CGPoint {
     CGPoint(x: contentRect.minX + point.x * scale, y: contentRect.minY + point.y * scale)
   }
 
   /// A view-space distance in CSS pixels (scroll deltas).
-  /// - Parameter points: Distance in view points.
-  /// - Returns: Distance in CSS pixels.
   public func cssLength(_ points: Double) -> Double {
     points / scale
   }
@@ -105,8 +90,6 @@ nonisolated public struct RemoteZoomState: Hashable, Sendable {
   public var isZoomed: Bool { scale > 1.001 }
 
   /// The zoomed page's rectangle in the view.
-  /// - Parameter fit: The page's unzoomed (letterboxed) rectangle.
-  /// - Returns: The rectangle.
   public func contentRect(fit: CGRect) -> CGRect {
     CGRect(
       x: fit.minX + offset.x, y: fit.minY + offset.y, width: fit.width * scale,
@@ -114,8 +97,6 @@ nonisolated public struct RemoteZoomState: Hashable, Sendable {
   }
 
   /// The geometry with this zoom applied; its point and length mappings include the zoom.
-  /// - Parameter geometry: The unzoomed fit.
-  /// - Returns: The zoomed geometry.
   public func apply(to geometry: RemoteViewportGeometry) -> RemoteViewportGeometry {
     var zoomed = geometry
     zoomed.contentRect = contentRect(fit: geometry.contentRect)
@@ -124,12 +105,6 @@ nonisolated public struct RemoteZoomState: Hashable, Sendable {
   }
 
   /// Zooms by `factor` keeping the page point under `anchor` fixed.
-  /// - Parameters:
-  ///   - factor: The relative change (a pinch's scale since its last change).
-  ///   - anchor: The view point that stays put (the pinch centroid).
-  ///   - fit: The unzoomed page rectangle.
-  ///   - bounds: The view size.
-  ///   - elastic: Rubber-band beyond the limits (during a pinch) instead of clamping.
   public mutating func zoom(
     by factor: Double, anchor: CGPoint, fit: CGRect, bounds: CGSize, elastic: Bool = false
   ) {
@@ -146,10 +121,6 @@ nonisolated public struct RemoteZoomState: Hashable, Sendable {
   }
 
   /// Ends a pinch: back within 1…`maxScale` and inside the view.
-  /// - Parameters:
-  ///   - anchor: The last pinch centroid.
-  ///   - fit: The unzoomed page rectangle.
-  ///   - bounds: The view size.
   public mutating func settle(anchor: CGPoint, fit: CGRect, bounds: CGSize) {
     if scale <= 1 {
       self = Self()
@@ -158,13 +129,7 @@ nonisolated public struct RemoteZoomState: Hashable, Sendable {
     zoom(by: 1, anchor: anchor, fit: fit, bounds: bounds)
   }
 
-  /// Pans the zoomed page; the part it cannot move (at an edge, or unzoomed) is returned so
-  /// the caller scrolls the page with it, as Safari chains the visual and layout viewports.
-  /// - Parameters:
-  ///   - delta: The finger's movement in view points.
-  ///   - fit: The unzoomed page rectangle.
-  ///   - bounds: The view size.
-  /// - Returns: The movement left over, in view points.
+  /// Pans the zoomed page and returns leftover movement (in view points) to scroll the page.
   public mutating func pan(by delta: CGPoint, fit: CGRect, bounds: CGSize) -> CGPoint {
     let before = offset
     offset = CGPoint(x: offset.x + delta.x, y: offset.y + delta.y)
@@ -173,10 +138,6 @@ nonisolated public struct RemoteZoomState: Hashable, Sendable {
   }
 
   /// A double tap: back to the whole page when zoomed, else `doubleTapScale` at the tap.
-  /// - Parameters:
-  ///   - point: The tap.
-  ///   - fit: The unzoomed page rectangle.
-  ///   - bounds: The view size.
   public mutating func toggle(at point: CGPoint, fit: CGRect, bounds: CGSize) {
     if isZoomed {
       self = Self()
@@ -186,9 +147,6 @@ nonisolated public struct RemoteZoomState: Hashable, Sendable {
   }
 
   /// Keeps the zoomed page covering the view, or centred on an axis where it is smaller.
-  /// - Parameters:
-  ///   - fit: The unzoomed page rectangle.
-  ///   - bounds: The view size.
   public mutating func clamp(fit: CGRect, bounds: CGSize) {
     let rect = contentRect(fit: fit)
     func axis(_ origin: Double, _ length: Double, _ available: Double) -> Double {
@@ -214,14 +172,7 @@ nonisolated public enum RemoteTouchRegions {
   /// The smallest touch target, in view points.
   public static let minimumTarget = 22.0
 
-  /// Whether a CSS point is on the page's own scroll bar, so a drag that starts there should
-  /// grab the thumb (a mouse drag) instead of scrolling.
-  /// - Parameters:
-  ///   - point: CSS px.
-  ///   - viewport: The remote viewport.
-  ///   - pointsPerCSS: View points per CSS px (the zoomed geometry's scale).
-  ///   - scroll: The page's scroll metrics, when reported: a bar exists only on a scrolling axis.
-  /// - Returns: Whether the point is on a scroll bar.
+  /// Whether a CSS point is on the page's own scroll bar so a drag grabs the thumb.
   public static func isOnScrollBar(
     css point: CGPoint, viewport: RemoteViewport, pointsPerCSS: Double,
     scroll: RemoteScrollMetrics?
@@ -245,11 +196,7 @@ nonisolated public enum RemoteScrollPhysics {
   /// `UIScrollView`'s rubber-band constant.
   public static let rubberBandConstant = 0.55
 
-  /// How far content follows a finger dragged `offset` past an edge.
-  /// - Parameters:
-  ///   - offset: The finger's distance past the edge.
-  ///   - dimension: The view's length on that axis.
-  /// - Returns: The visible displacement, always less than `dimension`.
+  /// How far content follows a finger dragged `offset` past an edge (always less than `dimension`).
   public static func rubberBand(_ offset: Double, dimension: Double) -> Double {
     guard dimension > 0 else { return 0 }
     let magnitude = (1 - 1 / (abs(offset) * rubberBandConstant / dimension + 1)) * dimension
@@ -257,21 +204,12 @@ nonisolated public enum RemoteScrollPhysics {
   }
 
   /// A displacement after a rubber band is let go, `elapsed` seconds into springing back.
-  /// - Parameters:
-  ///   - displacement: Where it was let go.
-  ///   - elapsed: Seconds since.
-  /// - Returns: The displacement now; 0 once settled.
   public static func springBack(_ displacement: Double, elapsed: Double) -> Double {
     let remaining = displacement * exp(-elapsed * 14)
     return abs(remaining) < 0.5 ? 0 : remaining
   }
 
-  /// Whether the page can scroll further in the direction content would move for a finger
-  /// moving by `delta` (positive y: the finger moves down, revealing content above).
-  /// - Parameters:
-  ///   - delta: The finger's movement.
-  ///   - metrics: The page's latest scroll metrics; `nil` assumes it can.
-  /// - Returns: Per axis, whether the page can take the movement.
+  /// Per axis, whether the page can scroll further for a finger moving by `delta`.
   public static func canScroll(by delta: CGPoint, metrics: RemoteScrollMetrics?) -> (
     x: Bool, y: Bool
   ) {
@@ -290,8 +228,7 @@ nonisolated public struct RemoteMomentum: Hashable, Sendable {
   /// Velocity in points per second (the finger's: positive y moves content down).
   public private(set) var velocity: CGPoint
 
-  /// Starts momentum.
-  /// - Parameter velocity: The pan's velocity at release, points per second.
+  /// Starts momentum from the pan's release velocity in points per second.
   public init(velocity: CGPoint) {
     self.velocity = velocity
   }
@@ -301,10 +238,7 @@ nonisolated public struct RemoteMomentum: Hashable, Sendable {
     hypot(velocity.x, velocity.y) < RemoteScrollPhysics.stopSpeed
   }
 
-  /// Advances by `dt` seconds and returns the distance travelled in that time (the exact
-  /// integral of the exponential decay).
-  /// - Parameter interval: Seconds since the last step.
-  /// - Returns: The displacement, points.
+  /// Advances by `interval` seconds and returns the displacement in points.
   public mutating func step(_ interval: Double) -> CGPoint {
     guard interval > 0, !isFinished else { return .zero }
     let rate = RemoteScrollPhysics.decelerationRate
@@ -317,7 +251,6 @@ nonisolated public struct RemoteMomentum: Hashable, Sendable {
   }
 
   /// Stops one axis (it reached an edge).
-  /// - Parameter vertical: The axis.
   public mutating func stop(vertical: Bool) {
     velocity = vertical ? CGPoint(x: velocity.x, y: 0) : CGPoint(x: 0, y: velocity.y)
   }
@@ -340,10 +273,7 @@ nonisolated public struct RemoteScrollIndicator: Hashable, Sendable {
   /// The track the thumb moves along.
   public let track: CGRect
 
-  /// The indicator for a page shown in `content` (the page's rectangle in the view).
-  /// - Parameters:
-  ///   - metrics: The page's scroll metrics.
-  ///   - content: The page's rectangle in the view, points.
+  /// The indicator for a page shown in `content` (the page's rectangle in view points).
   public init?(metrics: RemoteScrollMetrics, content: CGRect) {
     let scrollable = metrics.contentHeight - metrics.viewportHeight
     guard scrollable > 1, scrollable.isFinite, metrics.contentHeight.isFinite,
@@ -362,17 +292,11 @@ nonisolated public struct RemoteScrollIndicator: Hashable, Sendable {
   }
 
   /// Whether a touch at `point` grabs the thumb.
-  /// - Parameter point: View points.
-  /// - Returns: Whether it is on (or just beside) the thumb.
   public func grabs(_ point: CGPoint) -> Bool {
     thumb.insetBy(dx: -Self.grabSlop, dy: -Self.grabSlop / 2).contains(point)
   }
 
-  /// The page's vertical scroll offset that puts the thumb's centre at `y`.
-  /// - Parameters:
-  ///   - center: The thumb centre's view y.
-  ///   - metrics: The page's scroll metrics.
-  /// - Returns: The scroll offset, CSS px.
+  /// The page's vertical scroll offset (in CSS px) that puts the thumb's centre at `center`.
   public func scrollOffset(thumbCenterY center: Double, metrics: RemoteScrollMetrics) -> Double {
     let travel = track.height - thumb.height
     guard travel > 0 else { return metrics.y }

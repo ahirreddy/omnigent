@@ -151,10 +151,6 @@ public final class SessionListStore {
   /// Shows `sessionID` with `status` until its next server row arrives, which confirms or
   /// reverts it (or ``expectationLifetime`` passes). For a session the list does not know, this
   /// does nothing.
-  /// - Parameters:
-  ///   - status: The status the action leads to.
-  ///   - sessionID: The session.
-  /// - Returns: A token for ``withdrawExpectation(_:for:)``.
   @discardableResult
   public func expect(_ status: SessionListStatus, for sessionID: String) -> UInt64? {
     guard serverSessions[sessionID] != nil else { return nil }
@@ -172,9 +168,6 @@ public final class SessionListStore {
 
   /// Drops the expectation `token` of `sessionID` (its action failed, or it timed out), if it is
   /// still the current one.
-  /// - Parameters:
-  ///   - token: From ``expect(_:for:)``.
-  ///   - sessionID: The session.
   public func withdrawExpectation(_ token: UInt64, for sessionID: String) {
     guard expectations[sessionID]?.token == token else { return }
     expectations[sessionID] = nil
@@ -452,8 +445,6 @@ extension SessionListStore {
   }
 
   /// Re-reads the hosts and where a session on each runs.
-  /// - Parameter serverURL: The connected server, which decides whether a host is this Mac.
-  /// - Returns: The hosts; none when the read failed (``hostsError``).
   @discardableResult
   public func loadHosts(serverURL: String) async -> [CreationHost] {
     guard let core else { return [] }
@@ -530,9 +521,6 @@ extension SessionListStore {
   }
 
   /// The newest sessions on the server, archived included, without changing the sidebar’s page.
-  /// - Parameter limit: Maximum number of sessions.
-  /// - Returns: Recent sessions in updated order.
-  /// - Throws: The core’s connection or read error.
   public func paletteRecents(limit: UInt32) async throws(CoreError) -> [SessionSummary] {
     guard let core else {
       throw .InvalidState(message: "Connect to a server before reading sessions.")
@@ -546,8 +534,6 @@ extension SessionListStore {
 
   /// How many of `project`'s sessions, archived included, have an agent still working, which
   /// deleting the project stops.
-  /// - Parameter project: The project.
-  /// - Returns: The count, or `nil` when it could not be read (see ``editError``).
   public func workingSessions(in project: ProjectSummary) async -> Int? {
     var count: UInt32?
     let read = await perform { core in
@@ -557,16 +543,12 @@ extension SessionListStore {
   }
 
   /// The summary of `sessionID`, if known.
-  /// - Parameter sessionID: The session.
-  /// - Returns: Its summary.
   public func session(_ sessionID: String) -> SessionSummary? {
     access(keyPath: \.[summaryOf: sessionID])
     return self[summaryOf: sessionID]
   }
 
   /// The attention of `sessionID`; Idle for a session the list does not know.
-  /// - Parameter sessionID: The session.
-  /// - Returns: Its state and the pending decisions the caller can answer.
   public func attention(of sessionID: String) -> SessionAttention {
     access(keyPath: \.[attentionOf: sessionID])
     return self[attentionOf: sessionID] ?? SessionAttention(state: .idle, requests: 0)
@@ -574,16 +556,12 @@ extension SessionListStore {
 
   /// Whether `sessionID` has activity the user has not seen; a view that reads it is not redrawn
   /// for another session's mark.
-  /// - Parameter sessionID: The session.
-  /// - Returns: Whether it is unread.
   public func isUnread(_ sessionID: String) -> Bool {
     access(keyPath: \.[unreadOf: sessionID])
     return self[unreadOf: sessionID]
   }
 
   /// Whether the composer of `sessionID` holds an unsent draft, for that session's reader alone.
-  /// - Parameter sessionID: The session.
-  /// - Returns: Whether it has a draft.
   public func hasDraft(_ sessionID: String) -> Bool {
     access(keyPath: \.[draftOf: sessionID])
     return self[draftOf: sessionID]
@@ -591,16 +569,12 @@ extension SessionListStore {
 
   /// The summary of `sessionID` without its preview and last-active time, which come back blank:
   /// a view that reads it is not redrawn for each message the session receives.
-  /// - Parameter sessionID: The session.
-  /// - Returns: Its summary, with `preview` empty and `updatedAt` zero.
   public func sessionWithoutActivity(_ sessionID: String) -> SessionSummary? {
     access(keyPath: \.[withoutActivityOf: sessionID])
     return self[withoutActivityOf: sessionID]
   }
 
   /// The parent of a sub-agent session, when the server reported one.
-  /// - Parameter sessionID: The session.
-  /// - Returns: The parent's id, or `nil` for a top-level (or unknown) session.
   public func parent(of sessionID: String) -> String? {
     sessionWithoutActivity(sessionID)?.configuration?.parentId.flatMap { $0.isEmpty ? nil : $0 }
   }
@@ -643,7 +617,6 @@ extension SessionListStore {
 
   /// Tells `follower` after each change, for a reader that decides for itself what a change
   /// means to it. The list holds it weakly.
-  /// - Parameter follower: Who to tell.
   public func follow(_ follower: any SessionListFollower) {
     followers.removeAll { $0.follower == nil || $0.follower === follower }
     followers.append(WeakSessionListFollower(follower: follower))
@@ -671,12 +644,8 @@ struct SessionListHostReads {
 /// Told after each change to a ``SessionListStore``'s rows, attention, read marks or drafts.
 public protocol SessionListFollower: AnyObject {
   /// The list changed; its values are already the new ones.
-  /// - Parameter list: The list.
   func sessionListChanged(_ list: SessionListStore)
   /// Only the draft marks for these sessions changed.
-  /// - Parameters:
-  ///   - list: The updated list.
-  ///   - ids: Sessions that gained or lost a draft.
   func sessionDraftsChanged(_ list: SessionListStore, ids: Set<String>)
 }
 
@@ -774,7 +743,6 @@ public final class SessionListPaging {
   @ObservationIgnored private var restoredAccount: String?
 
   /// Restores the folder subscription before the workspace's projects finish loading.
-  /// - Parameter account: The server and viewer, or `nil` when neither list has an owner.
   public func restoreOpenFolders(for account: String?) {
     guard let savedOpenFolders, account != restoredAccount else { return }
     restoredAccount = account
@@ -804,7 +772,6 @@ public final class SessionListPaging {
 
   /// Loads a folder's first page, or its next one once that was read. The core reads nothing
   /// while a page is loading, for a first page it read already, or once every member is loaded.
-  /// - Parameter project: The folder's project.
   public func loadProject(_ project: ProjectSummary) {
     let folderID = projectFolderId(project: project)
     let isLoaded = projects[folderID]?.isLoaded == true
@@ -814,7 +781,6 @@ public final class SessionListPaging {
 
   /// Tells the core which folders the sidebar shows open, so it reads their first pages as soon
   /// as the projects are known and keeps them through list reloads.
-  /// - Parameter folderIDs: The open folders.
   public func setOpenFolders(_ folderIDs: Set<String>) {
     sidebarFolders = folderIDs
     reportOpenFolders()
@@ -822,9 +788,6 @@ public final class SessionListPaging {
 
   /// A project's board shows (`true`) or leaves: while any board of it shows, the core keeps its
   /// folder's pages through list reloads, as it does an open folder's.
-  /// - Parameters:
-  ///   - folderID: The board's folder.
-  ///   - isShown: Whether the board shows.
   public func setBoardShown(_ folderID: String, _ isShown: Bool) {
     let count = (boardFolders[folderID] ?? 0) + (isShown ? 1 : -1)
     boardFolders[folderID] = count > 0 ? count : nil

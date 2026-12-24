@@ -129,13 +129,7 @@ public final class TerminalSurfaceController {
     @ObservationIgnored let view: TerminalSurfaceUIView
   #endif
 
-  /// A surface for `connection`. Starts the connection.
-  ///
-  /// - Parameters:
-  ///   - connection: The terminal connection to start.
-  ///   - runtime: The Ghostty runtime to use. Defaults to the shared runtime.
-  ///   - adaptCodexColors: Resolve cached Codex colors using the current terminal theme.
-  /// - Throws: ``GhosttyError`` when libghostty cannot start or create the surface.
+  /// A surface for `connection`. Starts the connection, throwing ``GhosttyError`` on failure.
   public convenience init(
     connection: any TerminalConnection, runtime: GhosttyRuntime? = nil,
     adaptCodexColors: Bool = false
@@ -530,7 +524,6 @@ extension TerminalSurfaceController {
   }
 
   /// Reads the live screen for the queue even when Chat opens before Terminal.
-  /// - Returns: The styled screen tail of an attached terminal, or `nil` if unavailable.
   public func styledScreenTailForQueue() -> String? {
     guard case .attached = connection?.state else { return nil }
     if gridSize == nil && queueGrid == nil {
@@ -698,6 +691,44 @@ extension TerminalSurfaceController {
 
   /// Clears ``lastError`` after the user saw it.
   public func clearError() { lastError = nil }
+
+  /// Updates or clears the surface's IME preedit string.
+  func setPreedit(_ text: String?) {
+    guard let surface = unsafe surface else { return }
+    if let text, !text.isEmpty {
+      text.withCString { pointer in
+        unsafe ghostty_surface_preedit(surface, pointer, UInt(text.utf8.count))
+      }
+    } else {
+      unsafe ghostty_surface_preedit(surface, nil, 0)
+    }
+  }
+
+  /// Sends a key event with optional printable UTF-8 text to the surface.
+  func sendKey(_ key: ghostty_input_key_s, text: String? = nil) {
+    guard let surface = unsafe surface else { return }
+    var event = unsafe key
+    if let text, !text.isEmpty {
+      text.withCString { pointer in
+        unsafe event.text = pointer
+        unsafe ghostty_surface_key(surface, event)
+      }
+    } else {
+      unsafe event.text = nil
+      unsafe ghostty_surface_key(surface, event)
+    }
+  }
+
+  /// Ghostty's cursor rectangle in top-left view points for IME candidate placement.
+  func imePoint() -> CGRect? {
+    guard let surface = unsafe surface else { return nil }
+    var originX = 0.0
+    var originY = 0.0
+    var width = 0.0
+    var height = 0.0
+    unsafe ghostty_surface_ime_point(surface, &originX, &originY, &width, &height)
+    return CGRect(x: originX, y: originY, width: width, height: height)
+  }
 
   /// Refresh existing cells even when the terminal is idle and no new output is due.
   func apply(config: ghostty_config_t, colorScheme: TerminalColorScheme) {

@@ -124,19 +124,11 @@ final class TaskHeaderClock {
 
 // MARK: - TaskHistoryCard
 
-#if os(macOS)
-  private typealias HistoryDocument = MacTaskHistoryDocument
-  private typealias HistoryLabel = NSTextField
-#else
-  private typealias HistoryDocument = MobileTaskHistoryDocument
-  private typealias HistoryLabel = UILabel
-#endif
-
-/// The two task tables share measurement, indentation and the selectable goal text.
-final class TaskHistoryCard: LoopingPlatformView {
-  private let events = HistoryDocument()
-  private let dependencies = HistoryLabel()
-  private let empty = HistoryLabel()
+/// The task table shares measurement, indentation and the selectable goal text across platforms.
+final class TaskHistoryCard: NativeLayoutView {
+  private let events = TaskHistoryDocument()
+  private let dependencies = NativeLabel()
+  private let empty = NativeLabel()
   private let environment = TranscriptTableEnvironment()
   private var palette: MessageTextPalette?
   private lazy var prose = TranscriptSecondaryProse(environment: environment) { [weak self] in
@@ -160,36 +152,14 @@ final class TaskHistoryCard: LoopingPlatformView {
   override init(frame: CGRect) {
     super.init(frame: frame)
     #if os(macOS)
-      wantsLayer = true
-      layer?.cornerRadius = Theme.Radius.small
-      setAccessibilityElement(true)
-      setAccessibilityRole(.group)
+      configureAccessibility(role: .group, isElement: true)
     #else
-      layer.cornerRadius = Theme.Radius.small
       shouldGroupAccessibilityChildren = true
     #endif
-    for label in [dependencies, empty] {
-      #if os(macOS)
-        label.isEditable = false
-        label.isBordered = false
-        label.drawsBackground = false
-        label.maximumNumberOfLines = 0
-        label.cell?.wraps = true
-      #else
-        label.numberOfLines = 0
-      #endif
-      label.lineBreakMode = .byWordWrapping
-      addSubview(label)
-    }
+    for label in [dependencies, empty] { addSubview(label) }
     addSubview(events)
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-  #if os(macOS)
-    override var isFlipped: Bool { true }
-  #endif
   private var formattedGoal: NativeLayoutView?
   var heightChanged: ((CGFloat) -> Void)?
 
@@ -239,13 +209,8 @@ final class TaskHistoryCard: LoopingPlatformView {
     let label = String(localized: "\(row.name) history")
     let color = ThemeColor.primary.resolve(in: values).withAlphaComponent(0.055)
     if formattedGoal != nil { goal = nil }
-    #if os(macOS)
-      setAccessibilityLabel(label)
-      layer?.backgroundColor = color.cgColor
-    #else
-      accessibilityLabel = label
-      backgroundColor = color
-    #endif
+    configureAccessibility(label: label)
+    setSurface(background: color, cornerRadius: Theme.Radius.small)
     if !dependencies.isHidden {
       let names = TaskTimes.names(row.dependsOn)
       set(dependencies, text: String(localized: "After \(names)"), emphasized: names, in: values)
@@ -276,7 +241,7 @@ final class TaskHistoryCard: LoopingPlatformView {
   }
 
   private func set(
-    _ label: HistoryLabel, text: String, emphasized: String? = nil, in values: NativeViewContext
+    _ label: NativeLabel, text: String, emphasized: String? = nil, in values: NativeViewContext
   ) {
     let font = values.font(.caption1)
     let value = NSMutableAttributedString(
@@ -289,13 +254,8 @@ final class TaskHistoryCard: LoopingPlatformView {
         .foregroundColor, value: ThemeColor.primary.resolve(in: values),
         range: NSRange(range, in: text))
     }
-    #if os(macOS)
-      if label.attributedStringValue != value { label.attributedStringValue = value }
-      label.alignment = rtl ? .right : .left
-    #else
-      if label.attributedText != value { label.attributedText = value }
-      label.textAlignment = rtl ? .right : .left
-    #endif
+    if label.attributedText != value { label.attributedText = value }
+    label.align(rtl ? .right : .left)
   }
 
   @discardableResult
@@ -307,15 +267,10 @@ final class TaskHistoryCard: LoopingPlatformView {
     let indent = min(30, max(0, width - 4 * inset - 40))
     let available = max(1, width - 4 * inset - indent)
     var top = inset
-    func position(_ label: HistoryLabel) {
-      let size = CGSize(width: available, height: .greatestFiniteMagnitude)
-      #if os(macOS)
-        let height = label.cell?.cellSize(forBounds: CGRect(origin: .zero, size: size)).height ?? 0
-      #else
-        let height = label.sizeThatFits(size).height
-      #endif
-      label.frame = CGRect(x: inset, y: top, width: available, height: ceil(height))
-      top = label.frame.maxY
+    func position(_ label: NativeLabel) {
+      let height = label.height(for: available)
+      label.place(x: inset, y: top, width: available, height: height)
+      top += height
     }
     if !dependencies.isHidden {
       position(dependencies)
@@ -335,30 +290,22 @@ final class TaskHistoryCard: LoopingPlatformView {
     if events.isHidden {
       position(empty)
     } else {
-      #if os(macOS)
-        let height = events.layoutLines(width: available).height
-      #else
-        let height = events.content.geometry(width: available).height
-      #endif
-      events.frame = CGRect(x: inset, y: top, width: available, height: height)
-      top = events.frame.maxY
+      let height = events.layoutLines(width: available).height
+      events.place(x: inset, y: top, width: available, height: height)
+      top += height
     }
     updateAccessibility()
-    frame = CGRect(
-      x: rtl ? inset : inset + indent, y: 0, width: available + 2 * inset, height: top + inset)
+    place(x: rtl ? inset : inset + indent, y: 0, width: available + 2 * inset, height: top + inset)
     return frame.height + gap
   }
 
   private func updateAccessibility() {
-    let elements: [LoopingPlatformView?] = [
-      dependencies, formattedGoal ?? prose.textView, empty, events,
-    ]
+    let elements: [NativeView?] = [dependencies, formattedGoal ?? prose.textView, empty, events]
     let children = elements.compactMap { $0 }.filter { !$0.isHidden }
+    prose.textView?.identify("tasks-step-description")
     #if os(macOS)
-      prose.textView?.setAccessibilityIdentifier("tasks-step-description")
       setAccessibilityChildren(children)
     #else
-      prose.textView?.accessibilityIdentifier = "tasks-step-description"
       accessibilityElements = children
     #endif
   }
@@ -493,22 +440,11 @@ final class TaskHistoryEventLayout {
   }
 
   private func updateFonts(_ environment: NativeViewContext) {
-    #if os(macOS)
-      let context = environment
-      font = context.font(.caption1)
-      let separatorFont = context.font(.caption2)
-      let timeWeight: NSFont.Weight = environment.legibilityWeight == .bold ? .bold : .regular
-    #else
-      let traits = UITraitCollection(
-        preferredContentSizeCategory: environment.dynamicTypeSize.category)
-      let caption = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traits)
-      let bold = environment.legibilityWeight == .bold
-      font = bold ? .boldSystemFont(ofSize: caption.pointSize) : caption
-      let timeWeight = bold ? UIFont.Weight.bold : .regular
-      let separatorFont = UIFont.preferredFont(forTextStyle: .caption2, compatibleWith: traits)
-    #endif
+    font = environment.font(.caption1)
+    let separatorFont = environment.font(.caption2)
+    let timeWeight: NativeFontWeight = environment.legibilityWeight == .bold ? .bold : .regular
     stacked = environment.dynamicTypeSize.isAccessibilitySize
-    timeFont = .monospacedDigitSystemFont(ofSize: font.pointSize, weight: timeWeight)
+    timeFont = .monospacedDigit(size: font.pointSize, weight: timeWeight)
     restart = NSAttributedString(
       string: String(localized: "Restarted", locale: environment.locale),
       attributes: [.font: separatorFont, .foregroundColor: secondary])
@@ -535,12 +471,6 @@ final class TaskHistoryEventLayout {
 }
 
 // MARK: - TaskProgressStrip
-
-#if os(macOS)
-  private typealias TaskStrip = MacTaskProgressStrip
-#else
-  private typealias TaskStrip = MobileTaskProgressStrip
-#endif
 
 struct TaskProgressSegment: Identifiable, Equatable {
   let id: String
@@ -582,13 +512,13 @@ struct TaskProgressStrip {
   var perform: ((String, TaskMenuAction) -> Void)?
 
   func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let strip = TaskStrip(source: self).makeView(in: context)
+    let strip = TaskProgressStripControl(source: self).makeView(in: context)
     return SizedContent(strip, height: 14)
   }
 
   func update(_ view: NativeView, in context: NativeViewContext) {
-    let strip = (view as? SizedContent)?.content as? BoundControl<TaskStrip>
-    strip?.apply(TaskStrip(source: self), in: context)
+    let strip = (view as? SizedContent)?.content as? BoundControl<TaskProgressStripControl>
+    strip?.apply(TaskProgressStripControl(source: self), in: context)
   }
 
   var gap: CGFloat { segments.count > 16 ? 1 : 3 }

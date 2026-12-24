@@ -93,8 +93,6 @@ extension ComposerStore {
   /// and runner, with the prompt (and its attachments) in the new session's composer; this one
   /// keeps everything. Closes the picker first. A refusal (a running turn, for one) shows in
   /// ``commandNotice``.
-  /// - Parameter prompt: One of the picker's prompts.
-  /// - Returns: The new session and any attachment warning; `nil` when the rewind failed.
   public func rewind(to prompt: RewindPrompt) async -> RewindOutcome? {
     rewindPicker = nil
     let rewound: Rewound

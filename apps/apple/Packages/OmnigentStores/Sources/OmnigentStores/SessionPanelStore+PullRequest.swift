@@ -14,11 +14,6 @@ nonisolated public struct PullRequestFiles: Equatable, Sendable {
   public var baseSha: String?
 
   /// Creates the files.
-  /// - Parameters:
-  ///   - files: The diffs.
-  ///   - unavailable: Why there are none.
-  ///   - headSha: The head it was read at.
-  ///   - baseSha: The base it was read at.
   public init(
     files: [OmnigentWorkspaceUI.FileDiff], unavailable: String? = nil, headSha: String? = nil,
     baseSha: String? = nil
@@ -30,8 +25,6 @@ nonisolated public struct PullRequestFiles: Equatable, Sendable {
   }
 
   /// The diff of `path`, by its current or old path.
-  /// - Parameter path: The path.
-  /// - Returns: The diff.
   public func diff(for path: String) -> OmnigentWorkspaceUI.FileDiff? {
     files.first { $0.path == path } ?? files.first { $0.oldPath == path }
   }
@@ -87,7 +80,6 @@ nonisolated public enum PullRequestEdit: Equatable, Sendable {
 
 extension SessionPanelStore {
   /// Shows `url` in detail and reads it from the session's host.
-  /// - Parameter url: The linked PR.
   public func showPullRequest(_ url: String) async {
     await loadFeatures()
     if openPullRequest != url {
@@ -148,8 +140,6 @@ extension SessionPanelStore {
 
   /// Re-reads the open PR's detail and patch. The shown detail stays while it reloads, and a
   /// read started later wins.
-  /// - Parameter refreshingFiles: Re-read the patch too; a poll re-reads it only when the
-  ///   PR's head moved.
   public func reloadDetail(refreshingFiles: Bool = true) async {
     await readDetail(refreshingFiles: refreshingFiles)
     resumePollingIfRested()
@@ -160,11 +150,8 @@ extension SessionPanelStore {
     detailGeneration += 1
     let current = detailGeneration
     let heldWrite = writeToCheck(for: url)
-    let result: CreationLoad<PullRequestInfo>
-    do {
-      result = .loaded(try await core.pullRequestInfo(sessionId: sessionID, prUrl: url))
-    } catch {
-      result = .failed(coreError(error))
+    let result: CreationLoad<PullRequestInfo> = await .fetch {
+      try await core.pullRequestInfo(sessionId: sessionID, prUrl: url)
     }
     guard current == detailGeneration, openPullRequest == url else { return }
     observeHostRead(result)
@@ -233,19 +220,15 @@ extension SessionPanelStore {
   private func readChanges(url: String, base: String?, head: String?) async
     -> CreationLoad<PullRequestChanges>
   {
-    do {
-      return .loaded(
-        try await core.pullRequestChanges(
-          sessionId: sessionID, prUrl: url, baseSha: base, headSha: head))
-    } catch {
-      return .failed(coreError(error))
+    await .fetch {
+      try await core.pullRequestChanges(
+        sessionId: sessionID, prUrl: url, baseSha: base, headSha: head)
     }
   }
 
   /// Reads each open linked PR's live condition (checks, conflicts) for the composer's chip.
   /// Merged and closed PRs cannot change, so their stored state stands, and a PR the host
   /// cannot read keeps its stored state.
-  /// - Returns: Whether a read found the session's host offline.
   @discardableResult
   public func refreshLiveConditions() async -> Bool {
     guard let linked = pullRequests.value?.pullRequests else { return false }
@@ -288,8 +271,6 @@ extension SessionPanelStore {
   // The panel's changes to the session's pull requests. One runs at a time (``pendingEdit``);
   // a failure is kept in ``editError`` until the next change or a new PR is shown.
   /// Links the PR at `url` and shows it.
-  /// - Parameter url: The PR's address.
-  /// - Returns: Whether it was linked.
   @discardableResult
   public func linkPullRequest(_ url: String) async -> Bool {
     let info = await edit(.link) { core, session in
@@ -303,7 +284,6 @@ extension SessionPanelStore {
 
   /// Unlinks the PR at `url`; the list shows when it was the open one. A server that stores
   /// PRs unlinks it itself, so this works while the host is offline.
-  /// - Parameter url: The PR's address.
   public func unlinkPullRequest(_ url: String) async {
     await loadFeatures()
     let stored = offersPullRequests
@@ -323,19 +303,13 @@ extension SessionPanelStore {
   public func loadRepositoryLabels() async {
     guard let url = openPullRequest, repositoryLabels.value == nil else { return }
     repositoryLabels = .loading
-    let result: CreationLoad<RepositoryLabels>
-    do {
-      result = .loaded(try await core.pullRequestRepositoryLabels(sessionId: sessionID, prUrl: url))
-    } catch {
-      result = .failed(coreError(error))
+    let result: CreationLoad<RepositoryLabels> = await .fetch {
+      try await core.pullRequestRepositoryLabels(sessionId: sessionID, prUrl: url)
     }
     if openPullRequest == url { repositoryLabels = result }
   }
 
   /// Adds or removes one label on the open PR.
-  /// - Parameters:
-  ///   - name: The label.
-  ///   - add: Add it, or remove it.
   public func setLabel(_ name: String, added add: Bool) async {
     guard let url = openPullRequest else { return }
     let labels = await edit(.labels, evidence: .label(name: name, added: add)) { core, session in
@@ -351,19 +325,13 @@ extension SessionPanelStore {
   public func loadReviewCandidates() async {
     guard let url = openPullRequest, reviewCandidates.value == nil else { return }
     reviewCandidates = .loading
-    let result: CreationLoad<ReviewCandidates>
-    do {
-      result = .loaded(try await core.pullRequestReviewCandidates(sessionId: sessionID, prUrl: url))
-    } catch {
-      result = .failed(coreError(error))
+    let result: CreationLoad<ReviewCandidates> = await .fetch {
+      try await core.pullRequestReviewCandidates(sessionId: sessionID, prUrl: url)
     }
     if openPullRequest == url { reviewCandidates = result }
   }
 
   /// Requests a review from `reviewer`, or withdraws the pending request.
-  /// - Parameters:
-  ///   - reviewer: The user or team.
-  ///   - request: Request it, or withdraw it.
   public func setReviewer(_ reviewer: ReviewerTarget, requested request: Bool) async {
     guard let url = openPullRequest else { return }
     let reviewers = await edit(
@@ -383,21 +351,13 @@ extension SessionPanelStore {
   public func loadMergeOptions() async {
     guard let url = openPullRequest, mergeOptions.value == nil else { return }
     mergeOptions = .loading
-    let result: CreationLoad<MergeOptions>
-    do {
-      result = .loaded(try await core.pullRequestMergeOptions(sessionId: sessionID, prUrl: url))
-    } catch {
-      result = .failed(coreError(error))
+    let result: CreationLoad<MergeOptions> = await .fetch {
+      try await core.pullRequestMergeOptions(sessionId: sessionID, prUrl: url)
     }
     if openPullRequest == url { mergeOptions = result }
   }
 
   /// Merges the open PR at the head the panel shows; GitHub refuses when the branch moved.
-  /// - Parameters:
-  ///   - method: How to merge.
-  ///   - account: The provider account to merge as, through the host's `merge-as` route;
-  ///     `nil` merges as the saved account.
-  /// - Returns: Whether the provider accepted the merge.
   @discardableResult
   public func mergePullRequest(_ method: MergeMethod, as account: String? = nil) async -> Bool {
     guard !replacesDirectMerge, let url = openPullRequest,
@@ -425,7 +385,6 @@ extension SessionPanelStore {
 
   /// Saves the provider account the host reads and writes the open PR as (the web's
   /// account picker), and shows the PR as read with it.
-  /// - Parameter account: The login.
   public func setAccount(_ account: String) async {
     let url = openPullRequest
     let info = await edit(.account, evidence: .account(account)) { core, session in
@@ -451,8 +410,6 @@ extension SessionPanelStore {
   }
 
   /// Posts a conversation comment on the open PR and shows it.
-  /// - Parameter body: Markdown.
-  /// - Returns: Whether it was posted.
   @discardableResult
   public func postComment(_ body: String) async -> Bool {
     guard let url = openPullRequest else { return false }
@@ -468,10 +425,6 @@ extension SessionPanelStore {
   }
 
   /// Replaces the open PR's title and/or description; `nil` keeps one as it is.
-  /// - Parameters:
-  ///   - title: The new title.
-  ///   - body: The new Markdown description.
-  /// - Returns: Whether the provider saved it.
   @discardableResult
   public func updateDetails(title: String?, body: String?) async -> Bool {
     guard let url = openPullRequest else { return false }
@@ -495,24 +448,17 @@ extension SessionPanelStore {
 
   /// Uploads an image or video for the open PR's description. Uploads run beside other
   /// changes, as the web's do.
-  /// - Parameters:
-  ///   - fileName: The file's name, for its alt text.
-  ///   - contentType: Its media type.
-  ///   - data: Its bytes.
-  /// - Returns: The Markdown that embeds it, or why it was not uploaded.
   public func uploadAttachment(fileName: String, contentType: String, data: Data) async
     -> Result<String, CoreError>
   {
     guard let url = openPullRequest else {
       return .failure(.InvalidState(message: "Open the pull request first."))
     }
-    do {
-      let attachment = try await core.uploadPullRequestAttachment(
+    return await coreResult {
+      try await core.uploadPullRequestAttachment(
         sessionId: sessionID, prUrl: url, fileName: fileName, contentType: contentType,
-        bytes: data)
-      return .success(attachment.markdown)
-    } catch {
-      return .failure(coreError(error))
+        bytes: data
+      ).markdown
     }
   }
 
@@ -659,7 +605,6 @@ extension SessionPanelStore {
   }
 
   /// Keeps the commit list's search.
-  /// - Parameter query: The search.
   public func setCommitQuery(_ query: String) {
     updateChangesView { $0.commitQuery = query }
   }

@@ -15,8 +15,6 @@ public import OmnigentUIComponents
 /// iPad scenes.
 public enum DeepLinkDestinations {
   /// The sidebar destination of a page link.
-  /// - Parameter page: The page.
-  /// - Returns: The destination.
   public static func selection(for page: DeepLinkPage) -> SidebarDestination {
     switch page {
     case .newSession: .newSession
@@ -30,10 +28,6 @@ public enum DeepLinkDestinations {
 
   /// The Settings place of `/settings/<section>`, by the web's section ids: the app's own tabs,
   /// else `server`'s pane. Unknown sections open General.
-  /// - Parameters:
-  ///   - section: The web's section id, `nil` for `/settings`.
-  ///   - server: The window's server.
-  /// - Returns: The destination.
   public static func settings(section: String?, server: String?) -> SettingsDestination {
     switch section {
     case "appearance": return .tab(SettingsNavigator.appearanceTab)
@@ -73,12 +67,6 @@ public enum SceneLinkPlan: Equatable, Sendable {
   case confirm
 
   /// Plans a link with the desktop's routing rules, the scene being its one window.
-  /// - Parameters:
-  ///   - link: The parsed link.
-  ///   - sceneServer: The server the scene is connected or connecting to.
-  ///   - isReady: Whether the scene is signed in to `sceneServer`.
-  ///   - knownServers: Servers the user connected to before, most recent first.
-  /// - Returns: The plan.
   public static func plan(
     _ link: OmnigentDeepLink, sceneServer: URL?, isReady: Bool, knownServers: [URL]
   ) -> Self {
@@ -106,10 +94,6 @@ public enum SceneLinkPlan: Equatable, Sendable {
   }
 
   /// The invite page on `server` that Create Account opens with, `…/register?invite=<token>`.
-  /// - Parameters:
-  ///   - server: The server, including any workspace mount.
-  ///   - invite: The invite token.
-  /// - Returns: The link, or `nil` when `server` is not a URL with a path.
   public static func inviteLink(server: URL, invite: String) -> String? {
     URLComponents(url: server, resolvingAgainstBaseURL: false).flatMap { server in
       var components = server
@@ -149,18 +133,10 @@ extension ServerSession {
   }
 
   /// Two server URLs name the same server, ignoring case and a trailing slash.
-  /// - Parameters:
-  ///   - lhs: A server URL.
-  ///   - rhs: Another.
-  /// - Returns: Whether they match; never for a missing URL.
   public nonisolated static func sameServer(_ lhs: URL?, _ rhs: URL?) -> Bool {
-    func key(_ url: URL?) -> String? {
-      guard var text = url?.absoluteString.lowercased() else { return nil }
-      while text.hasSuffix("/") { text.removeLast() }
-      return text
-    }
-    guard let left = key(lhs) else { return false }
-    return left == key(rhs)
+    guard let lhs, let rhs else { return false }
+    return ServerChoice.normalizedID(lhs.absoluteString)
+      == ServerChoice.normalizedID(rhs.absoluteString)
   }
 }
 
@@ -174,11 +150,6 @@ public enum SceneReturn {
   /// Whether `previous` to `phase` brings a scene that was on screen before back from the
   /// background. A cold launch to open a link starts the scene in the background; the launch
   /// connect opens the streams, so that first move out of the background is not a return.
-  /// - Parameters:
-  ///   - previous: The phase before.
-  ///   - phase: The new phase.
-  ///   - hasBeenActive: The scene was active at some point before this change.
-  /// - Returns: Whether the streams should reopen.
   public static func isReturn(
     from previous: Phase, to phase: Phase, hasBeenActive: Bool
   ) -> Bool {

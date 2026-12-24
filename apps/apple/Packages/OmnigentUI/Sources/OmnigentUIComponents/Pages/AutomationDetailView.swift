@@ -80,7 +80,7 @@ public struct AutomationDetailView {
     }
     let status = NativeStack(.horizontal, spacing: Theme.Spacing.small)
     if let toggle = actions.setPaused {
-      status.append(AutomationSwitch(state: state, in: context, setPaused: toggle))
+      status.append(pauseToggle(in: context, setPaused: toggle))
     }
     let badge = inspectorBadge(
       state.isPaused ? "Paused" : "Active",
@@ -91,6 +91,24 @@ public struct AutomationDetailView {
     status.append(schedule.named("automation-detail-schedule"), share: 1)
     column.append(status)
     return column
+  }
+
+  private func pauseToggle(
+    in context: NativeViewContext, setPaused: @escaping @MainActor (Bool) -> Void
+  ) -> NativeToggle {
+    let toggle = NativeToggle(
+      isOn: !state.isPaused,
+      label: state.isPaused ? "Resume automation" : "Pause automation",
+      id: "automation-detail-active",
+      onChange: { setPaused(!$0) })
+    toggle.isEnabled = context.isEnabled && !state.isReadOnly && !state.isBusy
+    if state.isReadOnly {
+      toggle.setToolTip(state.isPaused ? OwnerOnlyReason.resume : OwnerOnlyReason.pause)
+    }
+    #if os(macOS)
+      toggle.controlSize = .small
+    #endif
+    return toggle
   }
 
   private func buttons(in context: NativeViewContext) -> NativeView {
@@ -122,7 +140,7 @@ public struct AutomationDetailView {
       bar.append(button.pageButton().named("automation-detail-delete"))
     }
     if let run = actions.runNow, !state.isTrigger {
-      if state.isBusy { bar.append(inspectorSpinner()) }
+      if state.isBusy { bar.append(NativeSpinner(size: .small)) }
       let button = ContentAction(
         state.isBusy ? "In progress" : "Run now", symbol: state.isBusy ? nil : "play.fill",
         in: context, action: run)
@@ -259,50 +277,6 @@ private final class AutomationDetails: AdaptivePage {
   }
 }
 
-private final class AutomationSwitch: NativeSlot {
-  #if os(macOS)
-    private let toggle = NSSwitch()
-  #else
-    private let toggle = UISwitch()
-  #endif
-  private let setPaused: @MainActor (Bool) -> Void
-
-  init(
-    state: AutomationDetailState, in context: NativeViewContext,
-    setPaused: @escaping @MainActor (Bool) -> Void
-  ) {
-    self.setPaused = setPaused
-    super.init(frame: .zero)
-    toggle.describeContent(state.isPaused ? "Resume automation" : "Pause automation")
-    toggle.identify("automation-detail-active")
-    toggle.isEnabled = context.isEnabled && !state.isReadOnly && !state.isBusy
-    if state.isReadOnly {
-      toggle.explain(state.isPaused ? OwnerOnlyReason.resume : OwnerOnlyReason.pause)
-    }
-    #if os(macOS)
-      toggle.state = state.isPaused ? .off : .on
-      toggle.controlSize = .small
-      toggle.target = self
-      toggle.action = #selector(changed)
-    #else
-      toggle.isOn = !state.isPaused
-      toggle.addTarget(self, action: #selector(changed), for: .valueChanged)
-    #endif
-    content = toggle
-  }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
-  @objc private func changed() {
-    #if os(macOS)
-      setPaused(toggle.state != .on)
-    #else
-      setPaused(!toggle.isOn)
-    #endif
-  }
-}
-
 // MARK: - AutomationRunRowView
 
 /// A run opens its session. Pull requests and task controls have their own hit regions.
@@ -410,10 +384,10 @@ struct AutomationRunRowView {
       view = contentIcon("calendar.badge.minus")
       label = "Skipped"
     case .inFlight:
-      view = inspectorSpinner(compact: true)
+      view = NativeSpinner(size: .mini)
       label = "In progress"
     case .sessionRunning:
-      view = inspectorSpinner(compact: true)
+      view = NativeSpinner(size: .mini)
       label = "Session still running"
     case .unread:
       view = contentIcon("circle.fill", size: 8, color: Theme.unread.resolve(in: context))
@@ -434,6 +408,7 @@ final class AutomationRunContent: NativeSlot {
   private let strip = NativeSlot()
   private let highlight = NativeSlot()
   private let hover = NativeSlot()
+  private var hoverTracker: NativeHoverTracker?
   private var highlighted = false
   private var opensSession = false
 
@@ -445,12 +420,10 @@ final class AutomationRunContent: NativeSlot {
     body.backdrop = background
     content = body
     hover.isHidden = true
-    #if os(macOS)
-      addTrackingArea(
-        NSTrackingArea(
-          rect: .zero, options: [.inVisibleRect, .activeInKeyWindow, .mouseEnteredAndExited],
-          owner: self))
-    #endif
+    hoverTracker = onHover { [weak self] inside in
+      guard let self else { return }
+      self.hover.isHidden = !inside || !self.opensSession
+    }
   }
 
   func show(_ model: AutomationRunRowView, in context: NativeViewContext) {
@@ -491,24 +464,19 @@ final class AutomationRunContent: NativeSlot {
   private func setHighlighted(_ active: Bool, animate: Bool) {
     let fade = highlighted && !active && animate
     highlighted = active
+    guard fade else {
+      highlight.setOpacity(active ? 1 : 0)
+      return
+    }
     #if os(macOS)
-      if fade {
-        NSAnimationContext.runAnimationGroup { animation in
-          animation.duration = 1.2
-          highlight.animator().alphaValue = 0
-        }
-      } else {
-        highlight.alphaValue = active ? 1 : 0
+      NSAnimationContext.runAnimationGroup { animation in
+        animation.duration = 1.2
+        highlight.animator().alphaValue = 0
       }
     #else
-      UIView.animate(withDuration: fade ? 1.2 : 0) { self.highlight.alpha = active ? 1 : 0 }
+      UIView.animate(withDuration: 1.2) { self.highlight.alpha = 0 }
     #endif
   }
-
-  #if os(macOS)
-    override func mouseEntered(with event: NSEvent) { hover.isHidden = !opensSession }
-    override func mouseExited(with event: NSEvent) { hover.isHidden = true }
-  #endif
 }
 
 // MARK: - AutomationShareSheet
@@ -572,12 +540,7 @@ public struct AutomationShareSheet {
   fileprivate let remove: @MainActor (String) -> Void
   fileprivate let done: @MainActor () -> Void
 
-  /// Creates the sheet.
-  /// - Parameters:
-  ///   - state: The grants.
-  ///   - add: Share with a person or group.
-  ///   - remove: Stop sharing with one.
-  ///   - done: Close.
+  /// Creates the share sheet for an automation or workflow.
   public init(
     state: AutomationShareState, add: @escaping @MainActor (String) -> Void,
     remove: @escaping @MainActor (String) -> Void, done: @escaping @MainActor () -> Void

@@ -4,18 +4,19 @@
   import OmnigentPlatform
 
   /// Navigation buttons and the address field retain identity while the stream changes.
-  final class RemoteBrowserToolbar: NSView {
+  final class RemoteBrowserToolbar: NativeLayoutView {
     private let store: RemoteBrowserStore
-    private let back = NSButton()
-    private let forward = NSButton()
-    private let load = NSButton()
+    private let back: NativeButton
+    private let forward: NativeButton
+    private let load: NativeButton
     private let address: RemoteAddressField
     private let viewport: RemoteViewportMenu
-    private let video = NSButton()
-    private let profile = NSTextField(labelWithString: "")
-    private let server = NSImageView()
+    private let video: NativeButton
+    private let profile = NativeLabel(
+      font: .preferredFont(forTextStyle: .caption1), secondary: true, lines: 1)
+    private let server = NativeIcon(symbol: "server.rack")
     private let observation = NativeObservation()
-    private var popover: NSPopover?
+    private let popover = NativePopover()
 
     private struct State: Equatable {
       let back: Bool
@@ -27,34 +28,37 @@
 
     init(store: RemoteBrowserStore) {
       self.store = store
+      back = NativeButton(
+        "Back", symbol: "chevron.backward", id: "remote-browser.back", iconOnly: true)
+      forward = NativeButton(
+        "Forward", symbol: "chevron.forward", id: "remote-browser.forward", iconOnly: true)
+      load = NativeButton(
+        "Reload", symbol: "arrow.clockwise", id: "remote-browser.reload", iconOnly: true)
+      video =
+        store.isChrome
+        ? NativeButton(
+          "Chrome Tabs", symbol: "square.on.square", id: "remote-browser.chromeTabs",
+          iconOnly: true)
+        : NativeButton(
+          "Video Settings", symbol: "slider.horizontal.3", id: "remote-browser.video",
+          iconOnly: true)
       address = RemoteAddressField(store: store)
       viewport = RemoteViewportMenu(store: store)
       super.init(frame: .zero)
-      for button in [back, forward, load, video] {
-        button.target = self
-        button.action = #selector(pressed(_:))
-        button.isBordered = false
-        button.imagePosition = .imageOnly
-        button.setAccessibilityElement(true)
-        button.setAccessibilityRole(.button)
+      viewport.isHidden = store.isChrome
+      back.onPress = { [store] in store.navigate(.back) }
+      forward.onPress = { [store] in store.navigate(.forward) }
+      load.onPress = { [store] in store.navigate(store.loadAction) }
+      video.onPress = { [weak self] in
+        guard let self else { return }
+        if self.store.isChrome { self.showChromeTabs() } else { self.videoSettings() }
       }
-      configure(back, name: "Back", symbol: "chevron.backward", key: "back")
-      configure(forward, name: "Forward", symbol: "chevron.forward", key: "forward")
-      if store.isChrome {
-        viewport.isHidden = true
-        configure(video, name: "Chrome Tabs", symbol: "square.on.square", key: "chromeTabs")
-      } else {
-        configure(video, name: "Video Settings", symbol: "slider.horizontal.3", key: "video")
-      }
-      profile.font = .preferredFont(forTextStyle: .caption1)
-      profile.textColor = .secondaryLabelColor
-      profile.lineBreakMode = .byTruncatingTail
-      profile.setAccessibilityIdentifier("remote-browser.profile")
-      server.image = NSImage(systemSymbolName: "server.rack", accessibilityDescription: nil)
-      server.contentTintColor = .secondaryLabelColor
-      server.setAccessibilityElement(false)
-      for child in [back, forward, load, address, viewport, video, server, profile] as [NSView] {
+      profile.identify("remote-browser.profile")
+      for child in [back, forward, load, address, viewport, video, server, profile] as [NativeView] {
         addSubview(child)
+      }
+      attachmentDidChange = { [weak self] attached in
+        if !attached { self?.popover.close(animated: false) }
       }
       observation.bind {
         let nav = store.navigation
@@ -66,102 +70,57 @@
       }
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
-    private func configure(_ button: NSButton, name: String, symbol: String, key: String) {
-      button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: name)
-      button.toolTip = name
-      button.setAccessibilityLabel(name)
-      button.setAccessibilityIdentifier("remote-browser.\(key)")
-    }
-
     private func show(_ state: State) {
       back.isEnabled = state.back && !state.ended
       forward.isEnabled = state.forward && !state.ended
       load.isEnabled = !state.ended
-      if state.loading {
-        configure(load, name: "Stop", symbol: "xmark", key: "stop")
-      } else {
-        configure(load, name: "Reload", symbol: "arrow.clockwise", key: "reload")
-      }
-      profile.stringValue = state.profile
-      profile.toolTip =
+      let title = state.loading ? "Stop" : "Reload"
+      load.setTitle(title)
+      load.setHelp(title)
+      load.setSymbol(state.loading ? "xmark" : "arrow.clockwise")
+      load.identify(state.loading ? "remote-browser.stop" : "remote-browser.reload")
+      profile.value = state.profile
+      profile.setToolTip(
         store.isChrome ? "Chrome on the session’s host" : "Remote browser profile: \(state.profile)"
+      )
       video.isEnabled = !store.isChrome || !state.ended
-      needsLayout = true
-    }
-
-    @objc private func pressed(_ button: NSButton) {
-      guard button.isEnabled else { return }
-      if button === back {
-        store.navigate(.back)
-      } else if button === forward {
-        store.navigate(.forward)
-      } else if button === load {
-        store.navigate(store.loadAction)
-      } else if store.isChrome {
-        showChromeTabs()
-      } else {
-        videoSettings()
-      }
+      requestLayout()
     }
 
     private func showChromeTabs() {
       guard let chrome = store.snapshot.chrome else { return }
-      let menu = NSMenu()
-      for command in ChromePageCommand.menu(chrome) {
-        if case .new = command.action, !menu.items.isEmpty { menu.addItem(.separator()) }
-        let item = menu.addItem(
-          withTitle: command.title, action: #selector(chromeAction(_:)), keyEquivalent: "")
-        item.target = self
-        item.representedObject = command.action
-        item.image = NSImage(systemSymbolName: command.symbol, accessibilityDescription: nil)
-        item.state = command.selected ? .on : .off
+      let items = ChromePageCommand.menu(chrome).map { command in
+        NativeMenuItem(
+          title: command.title, symbol: command.symbol, isSelected: command.selected,
+          separatorBefore: command.action == .new
+        ) { [store] in
+          store.chromeTab(command.action)
+        }
       }
+      let menu = NativeMenu.makeNSMenu(items)
       menu.popUp(positioning: nil, at: NSPoint(x: 0, y: video.bounds.maxY), in: video)
     }
 
-    @objc private func chromeAction(_ sender: NSMenuItem) {
-      guard let action = sender.representedObject as? ChromeBrowserAction else { return }
-      store.chromeTab(action)
-    }
-
     private func videoSettings() {
-      if let popover, popover.isShown {
-        popover.performClose(nil)
+      if popover.isPresented {
+        popover.close()
         return
       }
-      let popover = NSPopover()
-      let controller = NSViewController()
       let settings = RemoteStreamSettingsView(store: store)
-      settings.done = { [weak popover] in popover?.performClose(nil) }
-      controller.view = settings
-      popover.contentViewController = controller
-      popover.behavior = .transient
-      self.popover = popover
-      popover.show(relativeTo: video.bounds, of: video, preferredEdge: .maxY)
+      settings.done = { [weak self] in self?.popover.close() }
+      popover.present(settings, size: CGSize(width: 340, height: 354), from: video)
     }
 
-    override func viewWillMove(toWindow newWindow: NSWindow?) {
-      if newWindow == nil {
-        popover?.close()
-        popover = nil
-      }
-      super.viewWillMove(toWindow: newWindow)
-    }
-
-    override func layout() {
-      super.layout()
-      let slot = min(32, max(1, bounds.width / 8))
-      let available = max(0, bounds.width - slot * (store.isChrome ? 4 : 5) - 16)
-      let name = min(156, max(0, available - 216), ceil(profile.intrinsicContentSize.width) + 24)
-      let rtl = userInterfaceLayoutDirection == .rightToLeft
+    override func arrange(in rect: CGRect) {
+      let slot = min(32, max(1, rect.width / 8))
+      let available = max(0, rect.width - slot * (store.isChrome ? 4 : 5) - 16)
+      let name = min(156, max(0, available - 216), profile.lineWidth + 24)
+      let rtl = isLayoutRightToLeft
       var offset: CGFloat = 8
-      func place(_ view: NSView, _ width: CGFloat, _ height: CGFloat, gap: CGFloat = 0) {
-        let left = rtl ? bounds.width - offset - width : offset
-        view.frame = CGRect(
-          x: left, y: floor((bounds.height - height) / 2), width: width, height: height)
+      func place(_ view: NativeView, _ width: CGFloat, _ height: CGFloat, gap: CGFloat = 0) {
+        let left = rtl ? rect.width - offset - width : offset
+        view.place(
+          x: left, y: floor((rect.height - height) / 2), width: width, height: height)
         offset += width + gap
       }
       for button in [back, forward, load] { place(button, slot, 28) }
@@ -177,10 +136,10 @@
     }
   }
 
-  final class RemoteAddressField: NSView, NSTextFieldDelegate {
+  final class RemoteAddressField: NativeLayoutView, NSTextFieldDelegate {
     private let store: RemoteBrowserStore
     private let input = NSTextField()
-    private let icon = NSImageView()
+    private let icon = NativeIcon()
     private let observation = NativeObservation()
     private struct State: Equatable {
       let url: String
@@ -190,16 +149,13 @@
     init(store: RemoteBrowserStore) {
       self.store = store
       super.init(frame: .zero)
-      wantsLayer = true
       input.delegate = self
       input.isBordered = false
       input.drawsBackground = false
       input.focusRingType = .none
       input.lineBreakMode = .byTruncatingMiddle
       input.placeholderString = "Search or enter address"
-      input.setAccessibilityIdentifier("remote-browser.address")
-      input.setAccessibilityLabel(input.placeholderString)
-      icon.contentTintColor = .secondaryLabelColor
+      input.identify("remote-browser.address", label: "Search or enter address")
       addSubview(icon)
       addSubview(input)
       observation.bind {
@@ -209,14 +165,10 @@
       }
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
     private func show(_ state: State) {
       let secure = state.url.hasPrefix("https:")
-      icon.image = NSImage(
-        systemSymbolName: secure ? "lock.fill" : "globe",
-        accessibilityDescription: secure ? "Secure" : "Page")
+      icon.show(symbol: secure ? "lock.fill" : "globe")
+      icon.configureAccessibility(label: secure ? "Secure" : "Page")
       input.isEnabled = !state.ended
       revert()
     }
@@ -226,15 +178,12 @@
       input.stringValue = url == "about:blank" ? "" : url
     }
 
-    override func layout() {
-      super.layout()
-      let rtl = userInterfaceLayoutDirection == .rightToLeft
-      layer?.cornerRadius = bounds.height / 2
-      icon.frame = CGRect(
-        x: rtl ? bounds.width - 26 : 10, y: bounds.midY - 8, width: 16, height: 16)
+    override func arrange(in rect: CGRect) {
+      let rtl = isLayoutRightToLeft
+      icon.place(x: rtl ? rect.width - 26 : 10, y: rect.midY - 8, width: 16, height: 16)
       let height = ceil(input.intrinsicContentSize.height)
-      input.frame = CGRect(
-        x: rtl ? 10 : 32, y: floor(bounds.midY - height / 2), width: max(0, bounds.width - 42),
+      input.place(
+        x: rtl ? 10 : 32, y: floor(rect.midY - height / 2), width: max(0, rect.width - 42),
         height: height)
       updateBorder()
     }
@@ -246,9 +195,10 @@
 
     private func updateBorder() {
       let focused = input.currentEditor() != nil
-      layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(focused ? 0.11 : 0.07).cgColor
-      layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.6).cgColor
-      layer?.borderWidth = focused ? 1.5 : 0
+      setSurface(
+        background: NSColor.primaryLabel.withAlphaComponent(focused ? 0.11 : 0.07),
+        border: NSColor.controlAccent.withAlphaComponent(0.6), borderWidth: focused ? 1.5 : 0,
+        cornerRadius: bounds.height / 2, continuous: false)
     }
 
     func controlTextDidBeginEditing(_ notification: Notification) {
@@ -277,30 +227,23 @@
     }
   }
 
-  final class RemoteBrowserControlStrip: NSView {
+  final class RemoteBrowserControlStrip: NativeLayoutView {
     private let store: RemoteBrowserStore
-    private let icon = NSImageView()
-    private let caption = NSTextField(labelWithString: "")
-    private let button = NSButton()
+    private let icon = NativeIcon()
+    private let caption = NativeLabel(
+      font: .preferredFont(forTextStyle: .callout), secondary: true, lines: 1)
+    private let button = NativeButton("")
+    private let rule = NativeRule()
     private let observation = NativeObservation()
 
     init(store: RemoteBrowserStore) {
       self.store = store
       super.init(frame: .zero)
-      setAccessibilityIdentifier("remote-browser.control")
-      setAccessibilityElement(true)
-      setAccessibilityRole(.group)
-      icon.contentTintColor = .secondaryLabelColor
-      icon.setAccessibilityElement(false)
-      caption.textColor = .secondaryLabelColor
-      caption.font = .preferredFont(forTextStyle: .callout)
-      caption.lineBreakMode = .byTruncatingTail
-      button.bezelStyle = .rounded
+      configureAccessibility(id: "remote-browser.control", role: .group, isElement: true)
       button.controlSize = .small
-      button.target = self
-      button.action = #selector(changeControl)
-      button.setAccessibilityElement(true)
-      for child in [icon, caption, button] as [NSView] { addSubview(child) }
+      button.onPress = { [weak self] in self?.changeControl() }
+      for child in [icon, caption, button, rule] as [NativeView] { addSubview(child) }
+      applyBackground()
       observation.bind {
         RemoteControlStatus(connection: store.snapshot.connection, control: store.snapshot.control)
       } update: { [weak self] in
@@ -308,24 +251,26 @@
       }
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+    private func applyBackground() { setSurface(background: .windowBackgroundColor) }
+
+    override func viewDidChangeEffectiveAppearance() {
+      super.viewDidChangeEffectiveAppearance()
+      applyBackground()
+    }
 
     private func show(_ state: RemoteControlStatus) {
       isHidden = state.kind == .unavailable
       let owner = state.kind == .inControl
-      icon.image = NSImage(
-        systemSymbolName: owner ? "hand.point.up.left" : "eye", accessibilityDescription: nil)
-      caption.stringValue = state.message
-      caption.toolTip = state.message
-      button.title = owner ? "Hand Back to Agent" : "Take Over"
+      icon.show(symbol: owner ? "hand.point.up.left" : "eye")
+      caption.value = state.message
+      caption.setToolTip(state.message)
+      button.setTitle(owner ? "Hand Back to Agent" : "Take Over")
       button.isHidden = !owner && !state.canTakeOver
-      button.setAccessibilityIdentifier(
-        owner ? "remote-browser.handBack" : "remote-browser.takeOver")
-      needsLayout = true
+      button.identify(owner ? "remote-browser.handBack" : "remote-browser.takeOver")
+      requestLayout()
     }
 
-    @objc private func changeControl() {
+    private func changeControl() {
       let state = RemoteControlStatus(
         connection: store.snapshot.connection, control: store.snapshot.control)
       if state.kind == .inControl {
@@ -335,24 +280,16 @@
       }
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-      NSColor.windowBackgroundColor.setFill()
-      dirtyRect.fill()
-      NSColor.separatorColor.setFill()
-      CGRect(x: 0, y: 0, width: bounds.width, height: 1).fill()
-    }
-
-    override func layout() {
-      super.layout()
-      let rtl = userInterfaceLayoutDirection == .rightToLeft
-      let width = button.isHidden ? 0 : ceil(button.intrinsicContentSize.width)
-      icon.frame = CGRect(
-        x: rtl ? bounds.width - 28 : 12, y: bounds.midY - 8, width: 16, height: 16)
-      caption.frame = CGRect(
-        x: rtl ? width + 20 : 36, y: bounds.midY - 9, width: max(0, bounds.width - width - 56),
+    override func arrange(in rect: CGRect) {
+      let rtl = isLayoutRightToLeft
+      let width = button.isHidden ? 0 : ceil(button.contentSizeThatFits().width)
+      icon.place(x: rtl ? rect.width - 28 : 12, y: rect.midY - 8, width: 16, height: 16)
+      caption.place(
+        x: rtl ? width + 20 : 36, y: rect.midY - 9, width: max(0, rect.width - width - 56),
         height: 18)
-      button.frame = CGRect(
-        x: rtl ? 12 : bounds.width - width - 12, y: bounds.midY - 12, width: width, height: 24)
+      button.place(
+        x: rtl ? 12 : rect.width - width - 12, y: rect.midY - 12, width: width, height: 24)
+      rule.place(x: 0, y: rect.height - 1, width: rect.width, height: 1)
     }
   }
 #endif

@@ -92,17 +92,10 @@ extension ComposerStore {
   }
 
   /// Queues the draft and clears it.
-  /// - Returns: The queued message's id, or `nil` when it stayed in the draft with the reason.
   @discardableResult
   private func enqueueDraft() -> Int? {
     let message = withReviewComments(draftMessage)
-    let extras: MessageQueue.Extras
-    do {
-      extras = try takeExtras()
-    } catch {
-      lastError = coreError(error)
-      return nil
-    }
+    guard let extras = extrasToSend() else { return nil }
     do {
       let queued = try queue.enqueue(message, extras: extras)
       clearDraft()
@@ -117,9 +110,6 @@ extension ComposerStore {
   }
 
   /// Replaces a queued message's text.
-  /// - Parameters:
-  ///   - id: The message.
-  ///   - text: The new text.
   public func editQueued(_ id: Int, text: String) {
     do {
       try queue.edit(id, text: text)
@@ -129,7 +119,6 @@ extension ComposerStore {
   }
 
   /// Removes a queued message and forgets its files.
-  /// - Parameter id: The message.
   public func removeQueued(_ id: Int) {
     let holdID = queue.items.first { $0.id == id }?.extras.holdID
     do {
@@ -142,15 +131,11 @@ extension ComposerStore {
   }
 
   /// Reorders queued messages.
-  /// - Parameters:
-  ///   - offsets: The messages to move.
-  ///   - destination: Where to.
   public func moveQueued(fromOffsets offsets: IndexSet, toOffset destination: Int) {
     queue.move(fromOffsets: offsets, toOffset: destination)
   }
 
   /// Sends a queued message now: into the running turn, or again after a failure.
-  /// - Parameter id: The message.
   public func sendQueuedNow(_ id: Int) async {
     let mode: NativeTiming? = nativeSubmissionModes?.canSteer == true ? .steer : nil
     if await deliver(id, nativeTiming: mode) { await sendFollowUps() }
@@ -158,7 +143,6 @@ extension ComposerStore {
 
   /// Takes the newest queued message out of the queue to edit it in the field (Up in an empty
   /// composer); its files and `@` paths go back to the draft. A message being sent stays.
-  /// - Returns: Its text, or `nil` when nothing can be taken.
   public func takeLastQueued() -> String? {
     guard let last = queue.items.last, last.state != .sending,
       restoreHeldFiles(last.extras.holdID)
@@ -202,7 +186,6 @@ extension ComposerStore {
 
   /// Sends the oldest queued message when no turn runs and nothing else is sending. Call it
   /// whenever the turn ends.
-  /// - Parameter isRunning: A turn is running.
   public func drainQueue(isRunning: Bool) async {
     guard let next = queue.next(isRunning: isRunning, isBlocked: isSending || isBlocked)
     else { return }
@@ -220,15 +203,11 @@ extension ComposerStore {
   }
 
   /// Puts a hold's files back in the draft. A failure is shown and leaves them held.
-  /// - Returns: Whether the draft has them again (or there were none).
   private func restoreHeldFiles(_ holdID: UInt64?) -> Bool {
     guard let holdID else { return true }
-    do {
-      try core.restoreHeldAttachments(sessionId: sessionID, hold: holdID)
-    } catch {
-      lastError = coreError(error)
-      return false
-    }
+    guard recordingError({ try core.restoreHeldAttachments(sessionId: sessionID, hold: holdID) })
+      != nil
+    else { return false }
     refreshAttachments()
     return true
   }
@@ -236,15 +215,10 @@ extension ComposerStore {
   /// Forgets a hold's files. A failure is shown.
   private func discardHeldFiles(_ holdID: UInt64?) {
     guard let holdID else { return }
-    do {
-      try core.discardHeldAttachments(sessionId: sessionID, hold: holdID)
-    } catch {
-      lastError = coreError(error)
-    }
+    recordingError { try core.discardHeldAttachments(sessionId: sessionID, hold: holdID) }
   }
 
   /// Sends a queued message through the ledger.
-  /// - Returns: Whether the server accepted it.
   @discardableResult
   private func deliver(_ id: Int, nativeTiming: NativeTiming? = nil) async -> Bool {
     guard !isStoppingSideChat else { return false }
@@ -401,17 +375,11 @@ extension ComposerStore {
   }
 
   private func extrasToSend() -> MessageQueue.Extras? {
-    do {
-      return try takeExtras()
-    } catch {
-      lastError = coreError(error)
-      return nil
-    }
+    recordingError { try takeExtras() }
   }
 
   /// Shows a message being sent as a transcript row until the server echoes it. A message that
   /// asks the agent to fork a side chat is never echoed here, so it gets no row.
-  /// - Returns: The row's id, or `nil` when there is no row.
   func showSending(_ message: String, extras: MessageQueue.Extras) -> String? {
     if forksSideChat(message, extras: extras) { return nil }
     return transcript?.showSending(
@@ -427,7 +395,6 @@ extension ComposerStore {
   }
 
   /// Starts the window's wait for the side chat a message going out asks the agent to fork.
-  /// - Returns: What withdraws the wait; `nil` for any other message.
   private func awaitsFork(_ message: String, extras: MessageQueue.Extras) -> (@MainActor () -> Void)? {
     guard forksSideChat(message, extras: extras) else { return nil }
     return awaitSideChatFork?()
@@ -435,7 +402,6 @@ extension ComposerStore {
 
   /// Sends the draft as a command the server runs (a skill, `/compact`). A command does not
   /// queue: while another send is in flight it stays in the field with the reason.
-  /// - Parameter post: Posts the command's text for a session.
   func deliverCommand(
     _ post: (ClientCore, String, String) async throws -> MessageSent
   ) async {
@@ -455,7 +421,6 @@ extension ComposerStore {
   }
 
   /// Says why a command that posts cannot run while a send is in flight.
-  /// - Returns: Whether a send is in flight.
   func refusesDuringSend() -> Bool {
     guard isSending else { return false }
     lastError = .InvalidState(message: "Wait for the current send to finish.")
@@ -482,10 +447,6 @@ extension ComposerStore {
   }
 
   /// Posts a message that leaves the field now and is kept as `unsent` until the server answers.
-  /// - Parameters:
-  ///   - unsent: What the field held.
-  ///   - post: Posts it for a session.
-  /// - Returns: Why it was not accepted (also ``lastError``), or `nil` once it was.
   private func deliver(
     _ unsent: UnsentSend, _ post: (ClientCore, String) async throws -> Void
   ) async -> CoreError? {
@@ -538,12 +499,10 @@ extension ComposerStore {
 
   /// The user reviewed an uncertain send; sending is allowed again.
   public func acknowledgeUncertainSend() {
-    do {
+    recordingError {
       _ = try core.acknowledgeUncertainSend(sessionId: sessionID)
       onSendConfirmed = nil
       lastError = nil
-    } catch {
-      lastError = coreError(error)
     }
     refreshBlocked()
   }

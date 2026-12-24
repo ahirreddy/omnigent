@@ -56,7 +56,8 @@ pub struct SavedWorkflow {
 }
 
 /// A saved workflow with its steps, as its page shows it (`GET /v1/workflows/{id}`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct WorkflowDetail {
     /// What a list shows of it.
     pub workflow: SavedWorkflow,
@@ -117,10 +118,15 @@ pub struct RunStarter {
 }
 
 /// One run of a saved workflow: a session that started it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "independent facts of the server's record, mirrored one to one"
+)]
+#[allow(
+    clippy::use_self,
+    reason = "UniFFI names the nested runs' record type from the field as written"
 )]
 pub struct WorkflowRun {
     /// The id of the plan entry that started the run.
@@ -157,7 +163,7 @@ pub struct WorkflowRun {
     /// The session that started it, when another session did and the caller can read it.
     pub started_by: Option<RunStarter>,
     /// The first page of the workflow runs below this one, each right after its starter.
-    pub descendant_runs: Vec<Self>,
+    pub descendant_runs: Vec<WorkflowRun>,
     /// How many workflow runs are below this one, on every page.
     pub descendant_run_count: u32,
     /// Continues `descendant_runs`; `None` when they are all here.
@@ -167,7 +173,8 @@ pub struct WorkflowRun {
 }
 
 /// One page of runs, newest first, and the cursor for the next.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct WorkflowRunPage {
     /// The page's runs.
     pub runs: Vec<WorkflowRun>,
@@ -530,6 +537,7 @@ pub fn run_saved_workflow_prompt(
 /// The planning chat's first message: propose a graph and its description, which Save plan on
 /// the workflow's page applies (`editWorkflowPlanPrompt`).
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn edit_workflow_plan_prompt(workflow: &WorkflowDetail) -> String {
     let has_saved_plan = !workflow.steps.is_empty();
     [

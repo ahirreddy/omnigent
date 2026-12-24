@@ -19,22 +19,13 @@ struct PullRequestSummaryView {
   var showsChecks: Bool { !state.checks.isEmpty || state.checksNote != nil }
 
   func makeView(in context: NativeViewContext) -> NativeView {
-    #if os(macOS)
-      let view = MacRequestSummary(frame: .zero)
-      view.show(self, in: context)
-      return view
-    #else
-      return MobilePullRequestSummaryList(summary: self).makeView(in: context)
-    #endif
+    let view = RequestSummaryView(frame: .zero)
+    view.show(self, in: context)
+    return view
   }
 
   func update(_ view: NativeView, in context: NativeViewContext) {
-    #if os(macOS)
-      (view as? MacRequestSummary)?.show(self, in: context)
-    #else
-      (view as? BoundControl<MobilePullRequestSummaryList>)?.apply(
-        MobilePullRequestSummaryList(summary: self), in: context)
-    #endif
+    (view as? RequestSummaryView)?.show(self, in: context)
   }
 }
 
@@ -59,65 +50,66 @@ enum PullRequestChecksSection {
   }
 }
 
-#if os(macOS)
-  private final class MacRequestSummary: NativeLayoutView {
-    private let people = NativeSlot()
-    private let divider = contentDivider()
-    private let checks = NativeSlot()
-    private let outline = NativeSlot()
-    private let checkRows = NativeStack(spacing: Theme.Spacing.small)
-    private let footer = RequestSummaryFooter(frame: .zero)
-    private var expanded = Set<PullRequestCheckGroup.Bucket>()
-    private var currentURL: String?
+private final class RequestSummaryView: NativeLayoutView {
+  private let people = NativeSlot()
+  private let divider = contentDivider()
+  private let checks = NativeSlot()
+  private let outline = NativeSlot()
+  private let checkRows = NativeStack(spacing: Theme.Spacing.small)
+  private let footer = RequestSummaryFooter(frame: .zero)
+  private var expanded = Set<PullRequestCheckGroup.Bucket>()
+  private var currentURL: String?
 
-    override init(frame: CGRect) {
-      super.init(frame: frame)
-      checkRows.append(checks)
-      checkRows.append(outline)
-      let body = NativeStack(
-        spacing: Theme.Spacing.large, insets: .init(Theme.Spacing.medium),
-        views: [people, divider, checkRows, footer])
-      addSubview(NativeScrollPane(content: body))
-    }
-
-    func show(_ summary: PullRequestSummaryView, in context: NativeViewContext) {
-      if currentURL != summary.state.url {
-        currentURL = summary.state.url
-        expanded.removeAll()
-      }
-      people.isHidden = !summary.showsPeople
-      divider.isHidden = people.isHidden
-      if !summary.showsPeople {
-        people.content = nil
-      } else if summary.editsPeople {
-        let body = people.content as? RequestPeopleContent ?? RequestPeopleContent(frame: .zero)
-        body.show(summary, in: context)
-        if people.content !== body { people.content = body }
-      } else {
-        people.mount(MacPullRequestSummaryIntro(part: summary.readOnlyPeople), in: context)
-      }
-      checkRows.isHidden = !summary.showsChecks
-      if summary.showsChecks {
-        checks.mount(
-          MacPullRequestSummaryIntro(part: .checks(note: summary.state.checksNote)), in: context)
-      }
-      outline.isHidden = summary.state.checks.isEmpty
-      if !outline.isHidden {
-        let expanded = NativeValue<Set<PullRequestCheckGroup.Bucket>>(
-          get: { [weak self] in self?.expanded ?? [] },
-          set: { [weak self] value in
-            self?.expanded = value
-            self?.outline.invalidateMeasurement()
-          })
-        outline.mount(
-          PullRequestCheckOutline(
-            groups: summary.state.checks, expanded: expanded, open: summary.open),
-          in: context)
-      }
-      footer.show(summary, in: context)
-    }
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    checkRows.append(checks)
+    checkRows.append(outline)
+    let body = NativeStack(
+      spacing: Theme.Spacing.large, insets: .init(Theme.Spacing.medium),
+      views: [people, divider, checkRows, footer])
+    addSubview(NativeScrollPane(content: body))
   }
-#endif
+
+  func show(_ summary: PullRequestSummaryView, in context: NativeViewContext) {
+    if currentURL != summary.state.url {
+      currentURL = summary.state.url
+      expanded.removeAll()
+    }
+    people.isHidden = !summary.showsPeople
+    divider.isHidden = people.isHidden
+    if !summary.showsPeople {
+      people.content = nil
+    } else if summary.editsPeople {
+      let body = people.content as? RequestPeopleContent ?? RequestPeopleContent(frame: .zero)
+      body.show(summary, in: context)
+      if people.content !== body { people.content = body }
+    } else {
+      let intro = people.content as? PullRequestIntroView ?? PullRequestIntroView(frame: .zero)
+      intro.show(summary.readOnlyPeople, in: context)
+      if people.content !== intro { people.content = intro }
+    }
+    checkRows.isHidden = !summary.showsChecks
+    if summary.showsChecks {
+      let intro = checks.content as? PullRequestIntroView ?? PullRequestIntroView(frame: .zero)
+      intro.show(.checks(note: summary.state.checksNote), in: context)
+      if checks.content !== intro { checks.content = intro }
+    }
+    outline.isHidden = summary.state.checks.isEmpty
+    if !outline.isHidden {
+      let expanded = NativeValue<Set<PullRequestCheckGroup.Bucket>>(
+        get: { [weak self] in self?.expanded ?? [] },
+        set: { [weak self] value in
+          self?.expanded = value
+          self?.outline.invalidateMeasurement()
+        })
+      outline.mount(
+        PullRequestCheckOutline(
+          groups: summary.state.checks, expanded: expanded, open: summary.open),
+        in: context)
+    }
+    footer.show(summary, in: context)
+  }
+}
 
 /// Keep both picker anchors in place as the columns wrap, so a live search survives resizing.
 final class RequestPeopleContent: NativeLayoutView {
@@ -263,28 +255,8 @@ extension PullRequestSummaryView {
   }
 }
 
-#if os(macOS)
-  struct MacPullRequestSummaryIntro: NativeControlConfiguration {
-    let part: PullRequestSummaryIntro
-    typealias Coordinator = Void
-    typealias Control = PullRequestIntroView
-    func makeControl(context: Context) -> PullRequestIntroView { PullRequestIntroView() }
-    func refresh(_ view: PullRequestIntroView, context: Context) {
-      view.show(part, in: context.environment)
-    }
-    func measure(
-      _ proposal: ControlSizeLimit, control nsView: PullRequestIntroView, context: Context
-    )
-      -> CGSize?
-    {
-      guard let width = proposal.width, width.isFinite else { return nil }
-      return CGSize(width: width, height: nsView.height(for: width))
-    }
-  }
-#endif
-
 /// Lays out one or two lists, letting the label capsules wrap within their own column.
-final class PullRequestIntroView: ActivityPlatformView {
+final class PullRequestIntroView: NativeLayoutView {
   private var part: PullRequestSummaryIntro?
   private var style: PullRequestIntroLine.Style?
   private var leading: [PullRequestIntroLine] = []
@@ -320,29 +292,20 @@ final class PullRequestIntroView: ActivityPlatformView {
     }
     #if os(macOS)
       setAccessibilityChildren(leading + labels)
-      needsLayout = true
     #else
       accessibilityElements = leading + labels
-      setNeedsLayout()
     #endif
+    invalidateMeasurement()
   }
 
-  #if os(macOS)
-    override var isFlipped: Bool { true }
-    override func layout() {
-      super.layout()
-      placeLines()
-    }
-  #else
-    override func layoutSubviews() {
-      super.layoutSubviews()
-      placeLines()
-    }
-  #endif
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    let width = limit.width ?? bounds.width
+    return CGSize(width: width, height: height(for: width))
+  }
 
-  private func placeLines() {
-    guard height(for: bounds.width) > 0, let measured else { return }
-    for (line, frame) in measured.frames where line.frame != frame { line.frame = frame }
+  override func arrange(in rect: CGRect) {
+    guard height(for: rect.width) > 0, let measured else { return }
+    for (line, frame) in measured.frames { line.place(in: frame) }
   }
 
   func height(for width: CGFloat) -> CGFloat {
@@ -424,8 +387,6 @@ final class PullRequestIntroLine: ActivityPlatformView {
     @objc var drawnText: String {
       [title.string, detail?.string].compactMap { $0 }.joined(separator: ", ")
     }
-  #else
-    private let help = UIToolTipInteraction()
   #endif
 
   func show(_ item: Item, style: Style) {
@@ -471,29 +432,19 @@ final class PullRequestIntroLine: ActivityPlatformView {
 
   private func updateAppearance(heading: Bool, hint: String?, tint: PlatformColor?) {
     let spoken = [title.string, detail?.string].compactMap { $0 }.joined(separator: ", ")
-    #if os(macOS)
-      wantsLayer = true
-      let surface = layer
-      toolTip = hint
-      setAccessibilityElement(true)
-      setAccessibilityRole(heading ? .init(rawValue: "AXHeading") : .staticText)
-      setAccessibilityLabel(spoken)
-      needsDisplay = true
-    #else
-      let surface: CALayer? = layer
+    #if os(iOS)
       isOpaque = false
       contentMode = .redraw
-      if hint != nil && help.view == nil { addInteraction(help) }
-      help.defaultToolTip = hint
-      isAccessibilityElement = true
-      accessibilityTraits = heading ? [.header, .staticText] : .staticText
-      accessibilityLabel = spoken
-      setNeedsDisplay()
     #endif
-    surface?.backgroundColor = tint?.withAlphaComponent(0.18).cgColor
-    surface?.borderColor = tint?.withAlphaComponent(0.5).cgColor
-    surface?.borderWidth = isTag ? 1 : 0
-    surface?.cornerRadius = isTag ? size(for: idealWidth).height / 2 : 0
+    setToolTip(hint)
+    configureAccessibility(
+      label: spoken, role: heading ? .header : .staticText, isElement: true)
+    setSurface(
+      background: tint?.withAlphaComponent(0.18),
+      border: tint?.withAlphaComponent(0.5),
+      borderWidth: isTag ? 1 : 0,
+      cornerRadius: isTag ? size(for: idealWidth).height / 2 : 0)
+    setNeedsRedraw()
   }
 
   private var markWidth: CGFloat { symbol == nil ? 0 : Theme.Control.icon + gap }

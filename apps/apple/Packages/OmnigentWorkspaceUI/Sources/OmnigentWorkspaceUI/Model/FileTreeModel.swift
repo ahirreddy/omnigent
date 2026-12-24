@@ -39,7 +39,6 @@ nonisolated public enum FileTreeSort: String, CaseIterable, Identifiable, Sendab
 
   /// `entries` in this order.
   /// - Parameter entries: Siblings, or search matches.
-  /// - Returns: The ordered entries.
   public func sorted(_ entries: [WorkspaceEntry]) -> [WorkspaceEntry] {
     entries.sorted { left, right in
       let leftIsFolder = left.kind.isDirectory
@@ -185,9 +184,6 @@ public final class FileTreeModel {
   public var searchDelay: Duration = .milliseconds(250)
 
   /// A tree over `source`. Call `loadRoot()` to read the first page.
-  /// - Parameters:
-  ///   - source: Where entries come from.
-  ///   - root: The folder to start in, relative to the workspace.
   public init(source: any WorkspaceDataSource, root: String = "") {
     self.root = root
     self.source = source

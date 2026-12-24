@@ -25,7 +25,6 @@ public final class SupervisionConnections {
   public init() {}
 
   /// Records that `connection` is signed in to its server.
-  /// - Parameter connection: The connection.
   public func register(_ connection: ConnectionStore) {
     guard let server = connection.supervisedServerURL else { return }
     entries = entries.filter { $0.value.connection != nil && $0.value.connection !== connection }
@@ -33,8 +32,6 @@ public final class SupervisionConnections {
   }
 
   /// The signed-in connection to `serverURL`, if a window or scene has one.
-  /// - Parameter serverURL: The server, as a notification names it.
-  /// - Returns: The connection.
   public func connection(for serverURL: String) -> ConnectionStore? {
     guard let connection = entries[Self.key(serverURL)]?.connection,
       let server = connection.supervisedServerURL, Self.key(server) == Self.key(serverURL)
@@ -54,8 +51,6 @@ public final class SupervisionConnections {
 
   /// ``connections``, registering `scene` first when it is signed in but its scene hasn't
   /// registered it yet (Settings can open before the sign-in handlers run).
-  /// - Parameter scene: The asking scene's connection.
-  /// - Returns: The connections.
   public func connections(including scene: ConnectionStore?) -> [ConnectionStore] {
     if let scene, let server = scene.supervisedServerURL, connection(for: server) == nil {
       register(scene)

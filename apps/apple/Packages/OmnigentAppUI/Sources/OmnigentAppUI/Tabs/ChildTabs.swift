@@ -137,12 +137,6 @@ final class ForkedSideChats {
 
   /// Queues a wait for the next new child of `conversation`. Call it before the request that
   /// asks for the fork, so waits pair in the order their requests went.
-  /// - Parameters:
-  ///   - conversation: The session whose agent forks.
-  ///   - late: No fork was reported within ``patience``; the wait goes on.
-  ///   - gaveUp: The session closed, so no fork can be seen.
-  ///   - forked: The fork's session.
-  /// - Returns: The wait, to ``cancel(_:of:)`` when the request is refused.
   @discardableResult
   func awaitFork(
     of conversation: ConversationStore, late: @escaping @MainActor () -> Void = {},
@@ -188,9 +182,6 @@ final class ForkedSideChats {
       wait.gaveUp()
     }
   }
-
-  /// Whether a fork of `parentID` is awaited.
-  func isAwaiting(_ parentID: String) -> Bool { parents[parentID] != nil }
 
   /// Whether the wait `id` for a fork of `parentID` is past its patience.
   func isLate(_ id: WaitID, of parentID: String) -> Bool {
@@ -257,12 +248,6 @@ extension WindowTabs {
   /// Opens a sub-agent or forked side chat that runs under `ownerID`: the tab already showing
   /// it, else a sub-agent's window of its own when `apart` is given, else a new tab in
   /// `ownerID`'s strip.
-  /// - Parameters:
-  ///   - childID: The child session.
-  ///   - sourceID: The conversation that listed it, for its name and kind.
-  ///   - ownerID: The session whose tabs it joins.
-  ///   - apart: Opens a sub-agent in another window (Settings › Open sub-agents in a new
-  ///     window).
   func openChild(
     _ childID: String, from sourceID: String, in ownerID: String,
     apart: (@MainActor (String) -> Void)? = nil
@@ -323,8 +308,6 @@ extension WindowTabs {
   /// A `/side` typed in `sessionID`'s composer is going to an agent that forks the side chat
   /// itself: the fork arrives as a new child of `sessionID` and opens in a tab of `ownerID`,
   /// however long it takes (web `awaitingSideChatFor`).
-  /// - Returns: The wait, to withdraw when the message is not sent; `nil` when the
-  ///   conversation is not open.
   func awaitForkedSideChat(of sessionID: String, in ownerID: String) -> ForkedSideChats.WaitID? {
     guard let conversation = session.connection.openConversation(sessionID) else { return nil }
     let groups = groups
@@ -343,13 +326,6 @@ extension WindowTabs {
 extension SessionTabGroups {
   /// Selects the tab of a sub-agent or side chat in its owner's strip, opening one when none
   /// shows it. The window's page is left as it is.
-  /// - Parameters:
-  ///   - childID: The sub-agent or side chat.
-  ///   - ownerID: The session it runs under, whose strip it joins.
-  ///   - isSideChat: It opens as a side chat, "Side chat N", rather than a sub-agent.
-  ///   - name: A sub-agent's name, as the agent list shows it.
-  ///   - select: Selects the tab; otherwise a new one opens behind the selected tab.
-  /// - Returns: The tab.
   @discardableResult
   func openChild(
     _ childID: String, in ownerID: String, isSideChat: Bool, name: String?, select: Bool = true
@@ -496,8 +472,6 @@ extension ServerSession {
   /// Shows the session a deep link or notification names, its chat in front. A sub-agent or
   /// side chat opens or focuses its tab in the strip of the top-level session it runs under;
   /// any other session shows with its own tabs.
-  /// - Parameter sessionID: The session the link names.
-  /// - Returns: The page that shows it, for the window's selection.
   @discardableResult
   public func showLinkedSession(_ sessionID: String) async -> SidebarDestination {
     show(sessionID, placement: await childPlacement(of: sessionID))
@@ -813,11 +787,6 @@ extension WindowTabs {
 extension PendingSideChatTab {
   /// The settings; `nil` where the session's own agent forks the side chat, or the session
   /// offers no model menu.
-  /// - Parameters:
-  ///   - parent: The session the side chat forks.
-  ///   - draft: The tab's draft, which holds the choice.
-  ///   - update: Changes the draft.
-  /// - Returns: The settings.
   static func settings(
     parent: ConversationStore, draft: SideChatDrafts.Draft,
     update: @escaping @MainActor ((inout SideChatDrafts.Draft) -> Void) -> Void

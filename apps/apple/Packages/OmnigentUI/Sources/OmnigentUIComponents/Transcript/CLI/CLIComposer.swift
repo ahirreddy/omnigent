@@ -226,13 +226,3 @@ struct CLIStatusLine {
     return usage.named("composer-context-usage")
   }
 }
-
-enum CLIDirectoryText {
-  static func minimumText(_ directory: String) -> String {
-    let name =
-      directory.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last
-      .map(String.init) ?? directory
-    let shown = name.count > 24 ? "\u{2026}" + name.suffix(23) : name
-    return shown == directory ? shown : "\u{2026}/" + shown
-  }
-}

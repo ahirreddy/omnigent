@@ -70,13 +70,6 @@ public final class ServerSession {
   @ObservationIgnored private var pendingFiles: [String: (path: String, offset: UInt64?)] = [:]
 
   /// Wraps an existing store.
-  /// - Parameters:
-  ///   - connection: The store.
-  ///   - opener: Opens pages in the system browser.
-  ///   - remoteBrowser: The remote browser connector; by default the one
-  ///     ``RemoteBrowserAvailability`` turns on for this connection, if any.
-  ///   - pairedSandbox: The phone's transport through its selected Mac.
-  ///   - designOutboxStorage: Where unsent design requests are kept across launches.
   public init(
     connection: ConnectionStore, opener: ExternalURLOpener = .system,
     remoteBrowser: (any RemoteBrowserConnecting)? = nil,
@@ -137,8 +130,6 @@ public final class ServerSession {
 
   /// A session over the live host services, with this build's Keychain (see
   /// ``KeychainModeSelection``).
-  /// - Parameter keychain: The Keychain choice, normally ``KeychainModeSelection/current()``.
-  /// - Returns: The session.
   public static func live(keychain: KeychainModeSelection.Choice) -> ServerSession {
     let connection = ConnectionStore(
       services: .live(
@@ -150,7 +141,6 @@ public final class ServerSession {
 
   /// A session over the core's offline demo server: sample sessions, approvals and replies that
   /// stream on a timer. For previews, screenshots and trying the UI without a server.
-  /// - Returns: The session.
   /// - Throws: `CoreError` when the bundled sample does not load.
   public static func demo() throws -> ServerSession {
     let session = ServerSession(connection: try PreviewData.demoStore())
@@ -162,7 +152,6 @@ public final class ServerSession {
   public static let demoServerURL = PreviewData.demoServerURL
 
   /// Opens `sessionID`: its conversation (stream and history), terminal list and workspace.
-  /// - Parameter sessionID: The session.
   public func open(_ sessionID: String) {
     // `conversation(_:)` returns nil only when the core failed to start; that failure is in
     // `connection.issues`, which the screen shows.
@@ -195,10 +184,6 @@ public final class ServerSession {
 
   /// Shows a workspace file in `sessionID`'s right panel, now or once the session opens, and
   /// marks the line holding the character at `offset` (a file comment's start).
-  /// - Parameters:
-  ///   - path: The workspace-relative path.
-  ///   - offset: A 0-based character offset in the file.
-  ///   - sessionID: The session.
   public func openFile(_ path: String, at offset: UInt64?, in sessionID: String) {
     guard let workspace = workspaces[sessionID] else {
       pendingFiles[sessionID] = (path, offset)
@@ -217,7 +202,6 @@ public final class ServerSession {
   /// Closes `sessionID`: its stream, terminal attaches and workspace browser. Unsaved file
   /// edits are saved first; a workspace whose edits cannot be saved stays, so reopening the
   /// session shows them and closing the window or quitting asks about them.
-  /// - Parameter sessionID: The session.
   public func close(_ sessionID: String) {
     connection.closeConversation(sessionID)
     forkedSideChats.sessionClosed(sessionID)
@@ -250,32 +234,24 @@ public final class ServerSession {
 
   /// A session's terminal surfaces, for a reader that another session opening or closing should
   /// not redraw; ``workspace(of:)`` and ``panel(of:)`` read the same way.
-  /// - Parameter sessionID: The session.
-  /// - Returns: Its store while the session is open.
   public func terminals(of sessionID: String) -> TerminalStore? {
     access(keyPath: \.[storesOf: sessionID])
     return self[storesOf: sessionID].terminals
   }
 
   /// A session's workspace browser.
-  /// - Parameter sessionID: The session.
-  /// - Returns: Its model while the session is open, or while it holds edits that did not save.
   public func workspace(of sessionID: String) -> WorkspaceBrowserModel? {
     access(keyPath: \.[storesOf: sessionID])
     return self[storesOf: sessionID].workspace
   }
 
   /// A session's right panel data.
-  /// - Parameter sessionID: The session.
-  /// - Returns: Its store while the session is open.
   public func panel(of sessionID: String) -> SessionPanelStore? {
     access(keyPath: \.[storesOf: sessionID])
     return self[storesOf: sessionID].panel
   }
 
   /// A session's Tasks tab journal.
-  /// - Parameter sessionID: The session.
-  /// - Returns: Its store while the session is open.
   public func tasks(of sessionID: String) -> SessionTasksStore? {
     access(keyPath: \.[storesOf: sessionID])
     return self[storesOf: sessionID].tasks
@@ -306,7 +282,6 @@ public final class ServerSession {
 
   /// Opens and closes sessions so exactly `wanted` are open: the sessions the window showed
   /// most recently (``SessionTabGroups/liveSessionIDs``).
-  /// - Parameter wanted: The sessions to keep open.
   public func keepOpen(_ wanted: Set<String>) {
     for id in openSessionIDs.subtracting(wanted) { close(id) }
     for id in wanted.subtracting(openSessionIDs) { open(id) }
@@ -318,8 +293,6 @@ public final class ServerSession {
   /// The terminal names `sessionID`'s agent declares, for New Terminal and the new-tab page:
   /// ``DeclaredTerminals/unknown`` until ``loadDeclaredTerminalNames(_:)`` reads them, and for a
   /// server too old to report them.
-  /// - Parameter sessionID: The session.
-  /// - Returns: The declared names.
   public func declaredTerminalNames(in sessionID: String) -> DeclaredTerminals {
     access(keyPath: \.[declaredTerminalsOf: sessionID])
     return self[declaredTerminalsOf: sessionID]
@@ -328,7 +301,6 @@ public final class ServerSession {
   /// Reads the declared terminal names of sessions not read yet. A failure stays on the
   /// session's terminal store (``SessionTerminalsStore/lastError``, shown in its Terminals
   /// panel) and leaves the names unknown.
-  /// - Parameter sessionIDs: The sessions.
   public func loadDeclaredTerminalNames(_ sessionIDs: [String]) async {
     for id in sessionIDs where declaredTerminals[id] == nil {
       guard let terminals = connection.terminals(id) else { continue }
@@ -392,7 +364,6 @@ extension ServerSession {
   }
 
   /// Saves every unsaved edit in this window's workspaces.
-  /// - Returns: The paths still unsaved: a save failed or waits on a conflict.
   @discardableResult
   public func saveUnsavedFiles() async -> [String] {
     var unsaved: [String] = []
@@ -504,13 +475,6 @@ public struct ServerRootView {
   fileprivate let serverSwitching: ServerSwitching?
 
   /// Creates the root.
-  /// - Parameters:
-  ///   - session: The connection and its sign-in.
-  ///   - selection: What the connected app shows; kept by the host for deep links.
-  ///   - isWindowFocused: Whether the window is key.
-  ///   - openInNewWindow: Opens a session in a new window, where the platform has windows.
-  ///   - tabContext: Where the window's tabs are saved, the browser, and tear-off.
-  ///   - serverSwitching: Other servers the sidebar's switcher offers.
   public init(
     session: ServerSession, selection: NativeValue<SidebarDestination?>,
     isWindowFocused: Bool = true, openInNewWindow: (@MainActor (String) -> Void)? = nil,
@@ -634,11 +598,7 @@ private final class ServerRootHost: NativeSlot {
         session: root.session, selection: root.$selection,
         isWindowFocused: root.isWindowFocused, openInNewWindow: root.openInNewWindow,
         tabContext: root.tabContext, serverSwitching: root.serverSwitching)
-      if let content = self.content {
-        workspace.update(content, in: values)
-      } else {
-        self.content = workspace.makeView(in: values)
-      }
+      self.mount(workspace, in: values)
       if self.attached { self.present() }
     }
   }

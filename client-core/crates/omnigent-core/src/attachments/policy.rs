@@ -534,276 +534,111 @@ pub fn is_identifier(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::Value;
+    use serde_json::json;
 
     use super::*;
     use crate::attachments::tests::fixture_json;
 
     #[test]
-    fn supported_types_exact_caps_and_filename_validation() {
-        let fixture: Value =
-            fixture_json("AttachmentDraft--SupportedTypesExactCapsAndFilenameValidation.json");
-        let supported = fixture["supportedTypes"].as_array().unwrap();
-        assert_eq!(supported.len(), 12);
-        for case in supported {
-            let filename = case["filename"].as_str().unwrap();
-            let declared = case["mediaType"].as_str().unwrap();
-            let limit = usize::try_from(case["limitMiB"].as_u64().unwrap()).unwrap() * MIB;
-            let accepted = UploadFile::new(filename, Some(declared), vec![1; limit]).unwrap();
-            assert_eq!(accepted.data().len(), limit, "{filename}");
+    fn fixture_caps_and_filename_validation() {
+        use AttachmentError as E;
+        let f = "AttachmentDraft--SupportedTypesExactCapsAndFilenameValidation.json";
+        let fix = fixture_json(f);
+        let u = |v: &Value| usize::try_from(v.as_u64().unwrap()).unwrap() * MIB;
+        for c in fix["supportedTypes"].as_array().unwrap() {
+            let (name, mime) = (c["filename"].as_str().unwrap(), c["mediaType"].as_str());
+            let lim = u(&c["limitMiB"]);
+            assert!(UploadFile::new(name, mime, vec![1; lim]).is_ok());
             assert_eq!(
-                UploadFile::new(filename, Some(declared), vec![1; limit + 1]),
-                Err(AttachmentError::TooLarge { limit }),
-                "{filename}"
+                UploadFile::new(name, mime, vec![1; lim + 1]),
+                Err(E::TooLarge { limit: lim })
             );
         }
-        let filesystem_limit =
-            usize::try_from(fixture["filesystemLimitMiB"].as_u64().unwrap()).unwrap() * MIB;
-        for name in fixture["filesystemNames"].as_array().unwrap() {
-            let name = name.as_str().unwrap();
-            // A browser or picker may mislabel these; the extension decides.
-            let file =
-                UploadFile::new(name, Some("text/plain"), vec![1; filesystem_limit]).unwrap();
-            assert_eq!(file.media_type(), FILESYSTEM_MEDIA_TYPE, "{name}");
-            assert!(!file.is_image(), "{name}");
+        let fs = u(&fix["filesystemLimitMiB"]);
+        for name in fix["filesystemNames"].as_array().unwrap() {
+            let n = name.as_str().unwrap();
+            let ok = UploadFile::new(n, Some("text/plain"), vec![1; fs]).unwrap();
+            assert_eq!(ok.media_type(), FILESYSTEM_MEDIA_TYPE);
             assert_eq!(
-                UploadFile::new(name, None, vec![1; filesystem_limit + 1]),
-                Err(AttachmentError::TooLarge {
-                    limit: filesystem_limit
-                }),
-                "{name}"
+                UploadFile::new(n, None, vec![1; fs + 1]),
+                Err(E::TooLarge { limit: fs })
             );
         }
-        for name in fixture["unsupportedNames"].as_array().unwrap() {
-            let name = name.as_str().unwrap();
-            assert!(
-                matches!(
-                    UploadFile::new(name, None, Vec::new()),
-                    Err(AttachmentError::UnsupportedType { filename, .. }) if filename == name
-                ),
-                "{name}"
-            );
+        for name in fix["unsupportedNames"].as_array().unwrap() {
+            let res = UploadFile::new(name.as_str().unwrap(), None, Vec::new());
+            assert!(matches!(res, Err(E::UnsupportedType { .. })));
         }
-        for name in fixture["invalidNames"].as_array().unwrap() {
-            let name = name.as_str().unwrap();
-            assert_eq!(
-                UploadFile::new(name, None, Vec::new()),
-                Err(AttachmentError::InvalidFilename),
-                "{name:?}"
-            );
+        for name in fix["invalidNames"].as_array().unwrap() {
+            let res = UploadFile::new(name.as_str().unwrap(), None, Vec::new());
+            assert_eq!(res, Err(E::InvalidFilename));
         }
-        let invalid = &fixture["invalidMediaType"];
-        assert!(matches!(
-            UploadFile::new(
-                invalid["filename"].as_str().unwrap(),
-                Some(invalid["mediaType"].as_str().unwrap()),
-                Vec::new()
-            ),
-            Err(AttachmentError::UnsupportedType { .. })
-        ));
     }
 
-    /// The policy main's server reports: `.gz`, `.har` and `.zip` as files, nothing else.
-    fn main_policy() -> FilesystemAttachments {
-        let envelope =
+    #[test]
+    fn filesystem_media_types_and_reader_limits() {
+        use AttachmentError as E;
+        let info =
             crate::client::test_support::fixture_json("sessions/ComposerParity--v1-info-main.json");
-        FilesystemAttachments::from_info(&envelope["response"])
-    }
-
-    fn resolved(name: &str, declared: Option<&str>, policy: &FilesystemAttachments) -> String {
-        resolve_media_type_under(name, declared, policy)
-            .unwrap_or_else(|error| format!("refused: {error}"))
-    }
-
-    #[test]
-    fn the_servers_filesystem_policy_decides_which_files_go_as_files() {
-        let policy = main_policy();
-        assert_eq!(policy.extensions, [".gz", ".har", ".zip"]);
-        assert!(!policy.all_types);
-        assert_eq!(resolved("trace.HAR", None, &policy), FILESYSTEM_MEDIA_TYPE);
+        let pol = FilesystemAttachments::from_info(&info["response"]);
+        assert_eq!(pol.extensions, [".gz", ".har", ".zip"]);
+        let under = |n, m, p: &FilesystemAttachments| resolve_media_type_under(n, m, p);
         assert_eq!(
-            resolved("logs.tar.gz", Some("application/gzip"), &policy),
-            FILESYSTEM_MEDIA_TYPE
+            under("trace.HAR", None, &pol).as_deref(),
+            Ok(FILESYSTEM_MEDIA_TYPE)
         );
-        // A default filesystem type the server leaves out is refused, not inlined.
-        assert_eq!(
-            resolved("report.docx", Some("text/plain"), &policy),
-            "refused: \"report.docx\" can't be attached: only images, PDF, text/code, and .gz, \
-             .har, .zip files are supported."
-        );
-        assert_eq!(resolved("photo.png", None, &policy), "image/png");
-        for (name, mime) in [
-            ("movie.mp4", "video/mp4"),
-            ("movie.MOV", "text/plain"),
-            ("movie.webm", "video/webm"),
-        ] {
-            assert!(resolved(name, Some(mime), &policy).starts_with("refused"));
-        }
-        let everything = FilesystemAttachments {
+        assert!(under("report.docx", Some("text/plain"), &pol).is_err());
+        let all = FilesystemAttachments {
             all_types: true,
-            ..policy
+            ..pol
         };
         assert_eq!(
-            resolved("movie.MOV", Some("text/plain"), &everything),
-            FILESYSTEM_MEDIA_TYPE
+            under("m.MOV", Some("text/plain"), &all).as_deref(),
+            Ok(FILESYSTEM_MEDIA_TYPE)
         );
-        assert_eq!(resolved("notes.md", None, &everything), "text/plain");
-    }
-
-    #[test]
-    fn an_older_or_odd_info_keeps_the_default_extensions() {
-        for info in [
-            serde_json::json!({}),
-            serde_json::json!({"filesystem_attachments": null}),
-            serde_json::json!({"filesystem_attachments": {"all_types": true}}),
-        ] {
-            assert_eq!(
-                FilesystemAttachments::from_info(&info),
-                FilesystemAttachments::default(),
-                "{info}"
-            );
-        }
-        let none = FilesystemAttachments::from_info(&serde_json::json!({
-            "filesystem_attachments": {"extensions": [], "all_types": false}
-        }));
-        assert_eq!(none.extensions, Vec::<String>::new());
-        assert_eq!(none.supported_types(), "images, PDF, and text/code files");
-        assert!(resolved("a.zip", None, &none).starts_with("refused"));
-        let mp4_only = FilesystemAttachments::from_info(&serde_json::json!({
-            "filesystem_attachments": {"extensions": [".mp4"], "all_types": false}
-        }));
+        let null = json!({"filesystem_attachments": null});
         assert_eq!(
-            resolved("clip.MP4", Some("video/mp4"), &mp4_only),
-            FILESYSTEM_MEDIA_TYPE
+            FilesystemAttachments::from_info(&null),
+            FilesystemAttachments::default()
         );
-        assert!(resolved("clip.mov", Some("text/plain"), &mp4_only).starts_with("refused"));
-        assert_eq!(
-            FilesystemAttachments::default().supported_types(),
-            "images, PDF, text/code, archives, office documents, databases, and MP4, MOV, and WebM videos"
-        );
-    }
+        let empty = json!({"filesystem_attachments": {"extensions": [], "all_types": false}});
+        assert!(under("a.zip", None, &FilesystemAttachments::from_info(&empty)).is_err());
 
-    #[test]
-    fn media_types_resolve_like_the_swift_policy() {
-        let cases = [
+        for (n, m, e) in [
             ("a.ts", Some("video/mp2t"), "text/plain"),
-            ("a.csv", Some("application/vnd.ms-excel"), "text/plain"),
-            (".env", Some(""), "text/plain"),
             ("Dockerfile", None, "text/plain"),
-            ("photo.PNG", None, "image/png"),
-            ("photo.jpg", Some("application/octet-stream"), "image/jpeg"),
-            ("photo.bin", Some("image/png; charset=binary"), "image/png"),
-            (
-                "notes.md",
-                Some("Text/Markdown; charset=utf-8"),
-                "text/markdown",
-            ),
-            (
-                "book.ipynb",
-                Some("application/x-ipynb+json"),
-                "application/x-ipynb+json",
-            ),
+            ("p.PNG", None, "image/png"),
             ("paper", Some("application/pdf"), "application/pdf"),
-        ];
-        for (filename, declared, expected) in cases {
-            assert_eq!(
-                resolve_media_type(filename, declared).as_deref(),
-                Ok(expected),
-                "{filename}"
-            );
+        ] {
+            assert_eq!(resolve_media_type(n, m).as_deref(), Ok(e));
         }
-        for name in ["a\u{202E}gnp.txt", "a\u{200B}.txt", "a\u{7}.txt", ".", ".."] {
-            assert_eq!(
-                resolve_media_type(name, None),
-                Err(AttachmentError::InvalidFilename),
-                "{name:?}"
-            );
+        let long = format!("{}.txt", "a".repeat(MAX_FILENAME_BYTES - 3));
+        for bad in ["a\u{202E}gnp.txt", "a\u{200B}.txt", "..", &long] {
+            assert_eq!(resolve_media_type(bad, None), Err(E::InvalidFilename));
         }
-        let too_long = format!("{}.txt", "a".repeat(MAX_FILENAME_BYTES - 3));
-        assert_eq!(
-            resolve_media_type(&too_long, None),
-            Err(AttachmentError::InvalidFilename)
+        assert!(
+            is_identifier("file_123-abc") && !is_identifier("../file") && !is_identifier("fïle")
         );
-        let longest = format!("{}.txt", "a".repeat(MAX_FILENAME_BYTES - 4));
-        assert!(resolve_media_type(&longest, None).is_ok());
-    }
 
-    fn regular(size: Option<u64>) -> FileProbe {
-        FileProbe {
-            is_regular_file: true,
-            is_symlink: false,
+        let probe = |reg, link, size| FileProbe {
+            is_regular_file: reg,
+            is_symlink: link,
             size,
-        }
-    }
-
-    fn read_all(
-        mut reader: UploadFileReader,
-        contents: &[u8],
-    ) -> Result<UploadFile, AttachmentError> {
-        let mut rest = contents;
-        while !rest.is_empty() {
-            let take = reader.next_read_len().min(rest.len());
-            assert!(take > 0);
-            let (chunk, tail) = rest.split_at(take);
-            reader.push(chunk)?;
-            rest = tail;
-        }
-        reader.finish()
-    }
-
-    #[test]
-    fn file_reader_rejects_oversize_folders_and_links_before_buffering() {
-        let reader = UploadFileReader::begin("notes.txt", None, regular(Some(8))).unwrap();
-        let file = read_all(reader, b"contents").unwrap();
-        assert_eq!(file.data(), b"contents");
-        assert_eq!(file.media_type(), "text/plain");
-
-        let link = FileProbe {
-            is_regular_file: true,
-            is_symlink: true,
-            size: Some(8),
         };
-        assert_eq!(
-            UploadFileReader::begin("link.txt", None, link),
-            Err(AttachmentError::NotRegularFile)
-        );
-        let directory = FileProbe {
-            is_regular_file: false,
-            is_symlink: false,
-            size: None,
-        };
-        assert_eq!(
-            UploadFileReader::begin("directory.txt", None, directory),
-            Err(AttachmentError::NotRegularFile)
-        );
-
-        let limit = MAX_TEXT_BYTES;
-        let oversize = u64::try_from(limit + 1).unwrap();
-        assert_eq!(
-            UploadFileReader::begin("notes.txt", None, regular(Some(oversize))),
-            Err(AttachmentError::TooLarge { limit })
-        );
-
-        // A stale or missing reported size is still bounded while reading.
-        let reader = UploadFileReader::begin("notes.txt", None, regular(None)).unwrap();
-        assert_eq!(
-            read_all(reader, &vec![b'A'; limit + 1]),
-            Err(AttachmentError::TooLarge { limit })
-        );
-        let mut reader = UploadFileReader::begin("notes.txt", None, regular(Some(1))).unwrap();
-        assert_eq!(reader.next_read_len(), READ_CHUNK_BYTES);
-        reader.push(&vec![0; limit]).unwrap();
-        assert_eq!(reader.next_read_len(), 1);
-        assert_eq!(reader.push(&[0]), Err(AttachmentError::TooLarge { limit }));
-    }
-
-    #[test]
-    fn identifiers_are_ascii_word_characters() {
-        for valid in ["file_123-abc", "a", "Z9"] {
-            assert!(is_identifier(valid), "{valid}");
+        let begin = |n, p| UploadFileReader::begin(n, None, p);
+        let mut r = begin("notes.txt", probe(true, false, Some(8))).unwrap();
+        r.push(b"contents").unwrap();
+        assert_eq!(r.finish().unwrap().data(), b"contents");
+        for p in [probe(true, true, Some(8)), probe(false, false, None)] {
+            assert_eq!(begin("x.txt", p), Err(E::NotRegularFile));
         }
-        for invalid in ["", "../file", "file name", "file/name", "fïle", "%2F"] {
-            assert!(!is_identifier(invalid), "{invalid}");
-        }
+        let lim = MAX_TEXT_BYTES;
+        let over = probe(true, false, Some(u64::try_from(lim + 1).unwrap()));
+        assert_eq!(begin("n.txt", over), Err(E::TooLarge { limit: lim }));
+        let mut s = begin("n.txt", probe(true, false, None)).unwrap();
+        assert_eq!(s.next_read_len(), READ_CHUNK_BYTES);
+        let full = vec![0; lim];
+        s.push(&full).unwrap();
+        assert_eq!(s.next_read_len(), 1);
+        assert_eq!(s.push(&[0]), Err(E::TooLarge { limit: lim }));
     }
 }

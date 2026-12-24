@@ -94,10 +94,10 @@ final class WindowTabEffects: NSObject {
     #endif
     let values = context
     closing.observe { [weak self] in self?.confirmClosures(tabs, in: values) }
-    mount(
+    overview.mount(
       WindowTabOverview(tabs: tabs, isPresented: showingOverview, renameSession: actions.rename),
-      on: overview, in: values)
-    mount(SessionlessNewTab(tabs: tabs, isPresented: choosingSession), on: picker, in: values)
+      in: values)
+    picker.mount(SessionlessNewTab(tabs: tabs, isPresented: choosingSession), in: values)
   }
 
   private func syncNavigation(
@@ -119,16 +119,6 @@ final class WindowTabEffects: NSObject {
     let connection = tabs.session.connection
     viewed.update(tabs: tabs.groups, focused: focused, initial: owned) { id, focused in
       connection.setView(sessionID: id, focused: focused)
-    }
-  }
-
-  private func mount(
-    _ content: some PageContent, on host: NativeSlot, in context: NativeViewContext
-  ) {
-    if let view = host.content {
-      content.update(view, in: context)
-    } else {
-      host.content = content.makeView(in: context)
     }
   }
 
@@ -316,9 +306,6 @@ final class SessionChromeState {
   private let revealChat: @MainActor () -> Void
 
   /// Creates the state.
-  /// - Parameters:
-  ///   - viewChoice: The session chat's Chat or Terminal choice.
-  ///   - revealChat: Brings the session's chat on screen when no pane shows it.
   init(viewChoice: SessionViewChoice, revealChat: @escaping @MainActor () -> Void) {
     self.viewChoice = viewChoice
     self.revealChat = revealChat
@@ -349,8 +336,6 @@ final class SessionChromeState {
 
 extension SessionTabGroups {
   /// A session's toolbar and right-panel state in this window, for the window's life.
-  /// - Parameter sessionID: The session whose tabs the window shows.
-  /// - Returns: The state.
   func chrome(_ sessionID: String) -> SessionChromeState {
     if let chrome = chromes[sessionID] { return chrome }
     let chrome = SessionChromeState(viewChoice: viewChoice(sessionID)) { [weak self] in
@@ -369,7 +354,6 @@ extension SessionTabGroups {
   }
 
   /// Brings a session's chat on screen unless a pane already shows it.
-  /// - Parameter sessionID: The session.
   func revealChat(_ sessionID: String) {
     if currentGrid?.sessions.contains(sessionID) == true {
       focusGridCell(sessionID)

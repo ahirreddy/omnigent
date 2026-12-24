@@ -66,24 +66,14 @@ nonisolated public enum SessionLiveness: Hashable, Sendable {
   /// Liveness is not reported yet; treated as online.
   case unknown
 
-  // swiftlint:disable discouraged_optional_boolean
   /// What liveness is derived from, backed by the core's ``SandboxSignals``.
+  @dynamicMemberLookup
   public struct Signals: Hashable, Sendable {
     /// Core runner, host and launch signals.
     public var sandbox: SandboxSignals
     /// A sub-agent session, which recovers through its parent.
     public var isSubagent = false
 
-    /// The runner tunnel is registered; `nil` until reported.
-    public var runnerOnline: Bool? {
-      get { sandbox.runnerOnline }
-      set { sandbox.runnerOnline = newValue }
-    }
-    /// The host tunnel is up; `nil` until reported.
-    public var hostOnline: Bool? {
-      get { sandbox.hostOnline }
-      set { sandbox.hostOnline = newValue }
-    }
     /// The bound host.
     public var hostID: String? {
       get { sandbox.hostId }
@@ -99,16 +89,17 @@ nonisolated public enum SessionLiveness: Hashable, Sendable {
       get { sandbox.turnActive }
       set { sandbox.turnActive = newValue }
     }
-    /// The viewer owns the session.
-    public var isOwner: Bool {
-      get { sandbox.isOwner }
-      set { sandbox.isOwner = newValue }
+
+    /// Forwards mutable core sandbox signal properties.
+    public subscript<Value>(dynamicMember keyPath: WritableKeyPath<SandboxSignals, Value>) -> Value
+    {
+      get { sandbox[keyPath: keyPath] }
+      set { sandbox[keyPath: keyPath] = newValue }
     }
-    /// The sandbox launch that has not finished. Until it fails it speaks before the host and
-    /// the runner; a failed one leaves the session as they report it.
-    public var launch: SandboxLaunchNote? {
-      get { sandbox.launch }
-      set { sandbox.launch = newValue }
+
+    /// Forwards read-only core sandbox signal properties.
+    public subscript<Value>(dynamicMember keyPath: KeyPath<SandboxSignals, Value>) -> Value {
+      sandbox[keyPath: keyPath]
     }
 
     /// Creates signals from the core's ``SandboxSignals``.
@@ -116,16 +107,7 @@ nonisolated public enum SessionLiveness: Hashable, Sendable {
       self.sandbox = sandbox
       self.isSubagent = isSubagent
     }
-
-    /// Creates the signals; the rest default to an idle, owned, top-level session.
-    public init(runnerOnline: Bool?, hostOnline: Bool?, hostID: String?) {
-      self.sandbox = SandboxSignals(
-        launch: nil, profile: nil, hostSandbox: nil, hostId: hostID, hostOnline: hostOnline,
-        runnerOnline: runnerOnline, hostResumable: false, turnActive: false, canEdit: true,
-        isOwner: true)
-    }
   }
-  // swiftlint:enable discouraged_optional_boolean
 
   /// The session's liveness, the first matching rule of the web's truth table.
   public static func derive(_ signals: Signals) -> Self {
@@ -333,11 +315,6 @@ nonisolated public struct HostMoveTarget: Hashable, Sendable, Identifiable {
   public var sandboxProvider: String?
 
   /// Creates a target.
-  /// - Parameters:
-  ///   - id: Host id.
-  ///   - name: Display name.
-  ///   - isOnline: Whether the host is online.
-  ///   - sandboxProvider: The provider, for a new sandbox.
   public init(id: String, name: String, isOnline: Bool, sandboxProvider: String? = nil) {
     self.id = id
     self.name = name
@@ -346,10 +323,6 @@ nonisolated public struct HostMoveTarget: Hashable, Sendable, Identifiable {
   }
 
   /// A new sandbox of `provider`, as the web's `__sandbox__:<provider>` row.
-  /// - Parameters:
-  ///   - provider: The provider.
-  ///   - name: "Modal Sandbox".
-  /// - Returns: The row.
   public static func sandbox(_ provider: String, name: String) -> Self {
     Self(id: "__sandbox__:\(provider)", name: name, isOnline: true, sandboxProvider: provider)
   }
@@ -365,10 +338,6 @@ nonisolated public struct HostMoveSandbox: Hashable, Sendable {
   public var branch: String
 
   /// Creates a choice.
-  /// - Parameters:
-  ///   - provider: The provider.
-  ///   - repository: The repository URL.
-  ///   - branch: The branch.
   public init(provider: String, repository: String, branch: String) {
     self.provider = provider
     self.repository = repository
@@ -412,9 +381,6 @@ nonisolated public struct HostMoveChoice: Hashable, Sendable {
   public var sandbox: HostMoveSandbox?
 
   /// Creates a choice.
-  /// - Parameters:
-  ///   - hostID: The host.
-  ///   - workspace: The absolute directory.
   public init(hostID: String, workspace: String) {
     self.hostID = hostID
     self.workspace = workspace
@@ -452,12 +418,6 @@ public struct HostMoveActions {
     @MainActor (_ repository: String, _ branch: String) -> HostMoveRepoProblem?
 
   /// Creates actions.
-  /// - Parameters:
-  ///   - loadHosts: Read the hosts.
-  ///   - home: Read a host's home.
-  ///   - browse: Read a folder.
-  ///   - submit: Move or start the session.
-  ///   - sandboxProblem: Check a sandbox's repository and branch.
   public init(
     loadHosts: @escaping @MainActor () async -> Result<[HostMoveTarget], FolderBrowseError>,
     home: @escaping @MainActor (String) async -> String?,
@@ -479,11 +439,6 @@ nonisolated public enum HostMoveRules {
   /// The hosts the sheet offers: online ones, and for Switch Host not the session's own host,
   /// unless a half-finished switch left the session on none (`stranded`). Switch Host's new
   /// sandboxes come first, as on the web; Resume offers none.
-  /// - Parameters:
-  ///   - hosts: The server's hosts and Switch Host's sandbox rows.
-  ///   - kind: The sheet.
-  ///   - stranded: A switch released the old host and failed to start on the new one.
-  /// - Returns: The targets: sandboxes, then hosts in the server's order.
   public static func targets(_ hosts: [HostMoveTarget], kind: HostMoveKind, stranded: Bool)
     -> [HostMoveTarget]
   {
@@ -506,10 +461,6 @@ nonisolated public enum HostMoveRules {
   }
 
   /// What the sheet says it does.
-  /// - Parameters:
-  ///   - kind: The sheet.
-  ///   - offersSandbox: Switch Host lists a new sandbox.
-  /// - Returns: The description.
   public static func description(_ kind: HostMoveKind, offersSandbox: Bool) -> String {
     guard case .switchHost = kind else {
       return "This session isn\u{2019}t running on any machine. Pick one of your machines and a "
@@ -521,8 +472,6 @@ nonisolated public enum HostMoveRules {
   }
 
   /// What the sheet says when nothing can take the session.
-  /// - Parameter kind: The sheet.
-  /// - Returns: The note.
   public static func noTargets(_ kind: HostMoveKind) -> String {
     guard case .switchHost = kind else {
       return "None of your machines are online. Start one with `omnigent host` from your "
@@ -582,17 +531,6 @@ nonisolated public struct ExecutionContext: Hashable, Sendable {
   public var unavailableReason: String?
 
   /// Creates a context.
-  /// - Parameters:
-  ///   - agent: Agent name.
-  ///   - harness: Harness id.
-  ///   - host: Host display name.
-  ///   - hostKind: Cloud or machine.
-  ///   - isHostOnline: Host online.
-  ///   - server: Server display name.
-  ///   - directory: Working directory.
-  ///   - branch: Git branch.
-  ///   - sandbox: Sandbox description.
-  ///   - unavailableReason: Why it cannot run.
   public init(
     agent: String? = nil, harness: String? = nil, host: String? = nil,
     hostKind: ComposerHost.Kind = .machine, isHostOnline: Bool? = nil, server: String? = nil,
@@ -629,7 +567,6 @@ nonisolated public struct ExecutionContext: Hashable, Sendable {
   }
 
   /// `agent · host · repository / branch`, skipping what is unknown.
-  /// - Returns: The line.
   public func summary() -> String {
     let parts = [Self.nonEmpty(agent), Self.nonEmpty(host), workspace].compactMap(\.self)
     return parts.isEmpty ? "Execution context" : parts.joined(separator: " \u{00B7} ")
@@ -637,10 +574,6 @@ nonisolated public struct ExecutionContext: Hashable, Sendable {
 
   /// The server's name to show: the manifest's `server_name`, else the URL's host, and on the
   /// Mac never a loopback address ("This Mac").
-  /// - Parameters:
-  ///   - name: The manifest's display name.
-  ///   - baseURL: The server's API root.
-  /// - Returns: The name.
   public static func serverDisplayName(name: String?, baseURL: String?) -> String {
     serverDisplayName(name: name, baseURL: baseURL, loopbackName: thisMachine)
   }
@@ -657,8 +590,6 @@ nonisolated public struct ExecutionContext: Hashable, Sendable {
   }
 
   /// A host's name to show; on the Mac a loopback address reads "This Mac".
-  /// - Parameter name: The reported name.
-  /// - Returns: The name, or `nil` when empty.
   public static func hostDisplayName(_ name: String?) -> String? {
     guard let name = nonEmpty(name) else { return nil }
     if isLoopback(name), let thisMachine { return thisMachine }

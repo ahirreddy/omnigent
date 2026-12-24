@@ -5,22 +5,16 @@
 
   extension OffscreenWindow {
     /// The visible text in native labels, buttons, drawings and read-only TextKit views.
-    /// - Returns: The strings; they are not in layout order.
     public func shownText() throws -> [String] {
       try text(under: [window.contentView, window.attachedSheet?.contentView].compactMap(\.self))
     }
 
-    /// The text the window's toolbar items draw now, which `shownText()` leaves out: a toolbar's
-    /// views sit in the titlebar, outside the content view.
-    /// - Returns: The strings; they are not in layout order.
+    /// The text the window's toolbar items draw now, outside the content view.
     public func toolbarText() throws -> [String] {
       try text(under: window.toolbar?.items.compactMap(\.view) ?? [])
     }
 
     /// The text drawn under one view of the window, such as one table row.
-    /// - Parameter view: A view in this window.
-    /// - Returns: The strings; they are not in layout order.
-    /// - Throws: Propagates failures while reading the view hierarchy.
     public func shownText(under view: NSView) throws -> [String] {
       try text(under: [view])
     }
@@ -47,9 +41,6 @@
     }
 
     /// Whether any drawn text contains `text`.
-    /// - Parameter text: The text to look for.
-    /// - Returns: Whether it is drawn.
-    /// - Throws: Propagates failures from `shownText()`.
     public func shows(_ text: String) throws -> Bool {
       try shownText().contains { $0.contains(text) }
     }

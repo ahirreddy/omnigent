@@ -189,11 +189,7 @@ final class CanvasBoardSurface: NativeLayoutView {
       dragging = card.id
       dragOffset = CanvasGeometry.snappedOffset(left: card.left, top: card.top, by: movement)
       position(view, card: card)
-      #if os(macOS)
-        view.layer?.zPosition = 1
-      #else
-        view.layer.zPosition = 1
-      #endif
+      setZPosition(1, on: view)
     }
   }
 
@@ -202,12 +198,16 @@ final class CanvasBoardSurface: NativeLayoutView {
       self.dragging = nil
       dragOffset = .zero
       position(view, card: card)
-      #if os(macOS)
-        view.layer?.zPosition = 0
-      #else
-        view.layer.zPosition = 0
-      #endif
+      setZPosition(0, on: view)
     }
+  }
+
+  private func setZPosition(_ value: CGFloat, on view: NativeView) {
+    #if os(macOS)
+      view.layer?.zPosition = value
+    #else
+      view.layer.zPosition = value
+    #endif
   }
 
   func magnify(by factor: CGFloat) {

@@ -12,11 +12,6 @@ public typealias ComposerShellHint = OmnigentCoreFFI.ShellInput
 nonisolated extension ShellInput {
   /// What the hint reads.
   public var text: String { refusal ?? "Shell command" }
-
-  /// Creates a hint for a shell command that can be sent.
-  public init() {
-    self.init(refusal: nil)
-  }
 }
 
 extension ComposerViewState {
@@ -92,12 +87,6 @@ nonisolated public struct DraftAttachment: Hashable, Sendable, Identifiable {
   public var state: DraftAttachmentState
 
   /// Creates a draft attachment.
-  /// - Parameters:
-  ///   - id: Draft id.
-  ///   - title: File name.
-  ///   - kind: What it holds.
-  ///   - byteCount: Size in bytes.
-  ///   - state: Upload state.
   public init(
     id: String, title: String, kind: AttachmentKind, byteCount: Int64? = nil,
     state: DraftAttachmentState = .ready
@@ -124,12 +113,6 @@ nonisolated public struct HarnessChoice: Hashable, Sendable, Identifiable {
   public var unavailableReason: String?
 
   /// Creates a harness choice.
-  /// - Parameters:
-  ///   - id: Agent id.
-  ///   - name: Display name.
-  ///   - harness: Harness id.
-  ///   - builtin: Built in.
-  ///   - unavailableReason: Why it cannot be chosen.
   public init(
     id: String, name: String, harness: String? = nil, builtin: Bool? = nil,
     unavailableReason: String? = nil
@@ -246,25 +229,6 @@ nonisolated public struct ComposerViewState: Hashable, Sendable {
   public var editLoads = 0
 
   /// Creates composer state.
-  /// - Parameters:
-  ///   - availability: Can send.
-  ///   - delivery: Last send state.
-  ///   - isRunning: A turn is running.
-  ///   - isStopping: Interrupt in flight.
-  ///   - attachments: Draft attachments.
-  ///   - acceptsAttachments: Attachments are supported.
-  ///   - configuration: Model picker.
-  ///   - placeholder: Placeholder.
-  ///   - hosts: Host chip.
-  ///   - approvalModes: Permission chip.
-  ///   - tray: Context tray.
-  ///   - slashCommands: Slash commands.
-  ///   - mentionCandidates: Mention paths.
-  ///   - queue: Queued messages.
-  ///   - purpose: Session or start.
-  ///   - submitWithCommandReturn: Command-Return submits.
-  ///   - context: Execution context.
-  ///   - canSteer: Mid-turn messages steer.
   public init(
     availability: ComposerAvailability = .available, delivery: DeliveryState = .idle,
     isRunning: Bool = false, isStopping: Bool = false, attachments: [DraftAttachment] = [],
@@ -323,18 +287,6 @@ public struct ComposerActions {
   public var extras: ComposerExtraActions
 
   /// Creates actions.
-  /// - Parameters:
-  ///   - send: Send.
-  ///   - interrupt: Stop the turn.
-  ///   - addAttachments: Stage attachments.
-  ///   - removeAttachment: Remove one or cancel its upload.
-  ///   - retryAttachment: Retry one rejected upload.
-  ///   - selectModel: Choose a model.
-  ///   - selectEffort: Choose an effort.
-  ///   - selectAgent: Switch harness.
-  ///   - acknowledgeUncertainDelivery: Allow another send.
-  ///   - dismissDeliveryError: Dismiss a failure.
-  ///   - extras: Host, mode, dictation, queue and Add menu actions.
   public init(
     send: @escaping @MainActor () -> Void, interrupt: (@MainActor () -> Void)? = nil,
     addAttachments: (@MainActor ([ComposerAttachmentInput]) -> Void)? = nil,
@@ -466,17 +418,6 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
   private static let noSelection = "\u{0}smart-routing"
 
   /// Creates a configuration.
-  /// - Parameters:
-  ///   - harness: Harness id.
-  ///   - agentName: Agent display name.
-  ///   - harnessChoices: Switchable harnesses.
-  ///   - selectedAgentId: Selected agent.
-  ///   - modelOptions: Model rows.
-  ///   - selectedModelId: Selected model.
-  ///   - baseModel: The default model, when reported.
-  ///   - selectedEffort: Selected effort.
-  ///   - isApplying: Being applied.
-  ///   - errorMessage: Catalog error.
   public init(
     harness: String? = nil, agentName: String? = nil, harnessChoices: [HarnessChoice] = [],
     selectedAgentId: String? = nil, modelOptions: [ModelOption] = [],
@@ -601,8 +542,6 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
   }
 
   /// Whether `model` (`nil`: the default) can be chosen for the selected agent.
-  /// - Parameter model: A model id.
-  /// - Returns: Whether it is offered.
   public func canSelect(model: String?) -> Bool {
     guard let model else { return true }
     return visibleModels.contains { $0.id == model }
@@ -610,8 +549,6 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
 
   /// The effort to keep after choosing `model`: the current one when the new model supports it
   /// (or reports no efforts), else the default.
-  /// - Parameter model: The new model id, `nil` for the default.
-  /// - Returns: The effort to keep.
   public func effortKept(selecting model: String?) -> String? {
     guard let selectedEffort else { return nil }
     let row = model.flatMap { id in modelOptions.first { $0.id == id } } ?? defaultModel
@@ -632,8 +569,6 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
   }
 
   /// The web's effort labels: "Low", "Medium", "High", "xHigh", "Max".
-  /// - Parameter effort: The wire value.
-  /// - Returns: The label.
   public static func effortLabel(_ effort: String) -> String {
     switch effort.lowercased() {
     case "xhigh", "x-high", "extra_high": "xHigh"
@@ -663,13 +598,6 @@ nonisolated public enum ComposerSendIntent: Hashable, Sendable {
   /// What a send does in this state. Queued messages keep their order, so a send joins the
   /// queue while it has items. While a turn runs, a harness that takes mid-turn input steers
   /// (Omnigent's default); otherwise the message is queued.
-  /// - Parameters:
-  ///   - isRunning: A turn is running.
-  ///   - canSteer: The harness takes mid-turn input.
-  ///   - hasQueue: Messages are already queued.
-  ///   - canQueue: The host keeps a queue.
-  ///   - prefersSteer: Steer rather than queue while a turn runs.
-  /// - Returns: The intent.
   public static func resolve(
     isRunning: Bool, canSteer: Bool, hasQueue: Bool, canQueue: Bool, prefersSteer: Bool = true
   ) -> Self {
@@ -680,10 +608,6 @@ nonisolated public enum ComposerSendIntent: Hashable, Sendable {
   }
 
   /// The other choice while a turn runs (the Send button's menu and Option-Return), if any.
-  /// - Parameters:
-  ///   - canSteer: The harness takes mid-turn input.
-  ///   - canQueue: The host keeps a queue.
-  /// - Returns: The alternative.
   public func alternative(canSteer: Bool, canQueue: Bool) -> Self? {
     switch self {
     case .send: nil
@@ -760,11 +684,6 @@ nonisolated public struct ComposerHost: Hashable, Sendable, Identifiable {
   public var isOnline: Bool
 
   /// Creates a host.
-  /// - Parameters:
-  ///   - id: Id.
-  ///   - name: Name.
-  ///   - kind: Kind.
-  ///   - isOnline: Online.
   public init(id: String, name: String, kind: Kind, isOnline: Bool) {
     self.id = id
     self.name = name
@@ -783,10 +702,6 @@ nonisolated public struct ComposerHosts: Hashable, Sendable {
   public var isLocked: Bool
 
   /// Creates the chip state.
-  /// - Parameters:
-  ///   - hosts: Hosts.
-  ///   - selectedID: Selected host.
-  ///   - isLocked: Fixed for this session.
   public init(hosts: [ComposerHost], selectedID: String?, isLocked: Bool = false) {
     self.hosts = hosts
     self.selectedID = selectedID
@@ -810,10 +725,6 @@ public struct ComposerHistoryActions {
   public var sendAllQueued: (@MainActor () -> Void)?
 
   /// Creates the actions.
-  /// - Parameters:
-  ///   - prompts: Earlier prompts, oldest first.
-  ///   - takeLastQueued: Pulls the newest queued message back into the field.
-  ///   - sendAllQueued: Sends the whole queue now.
   public init(
     prompts: (@MainActor () -> [String])? = nil,
     takeLastQueued: (@MainActor () -> String?)? = nil,

@@ -229,8 +229,6 @@ nonisolated public enum TerminalPaneKey: Hashable, Codable, Sendable {
 
 /// The terminal uses the same split geometry as workspace tabs.
 public typealias TerminalSplitLayout = PaneLayout<TerminalPaneKey>
-/// Pane and divider positions for a terminal workspace.
-public typealias TerminalSplitGeometry = PaneGeometry<TerminalPaneKey>
 
 /// A session's split Terminal view: its tree and the pane the split actions target.
 nonisolated public struct TerminalSplitState: Hashable, Codable, Sendable {

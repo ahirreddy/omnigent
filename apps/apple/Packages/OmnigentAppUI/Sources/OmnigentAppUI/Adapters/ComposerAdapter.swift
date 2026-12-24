@@ -26,15 +26,6 @@ enum ComposerAdapter {
   }
 
   /// The composer's view state.
-  /// - Parameters:
-  ///   - store: The conversation.
-  ///   - isStopping: An interrupt is in flight.
-  ///   - dismissedError: A send failure the user dismissed; it stays hidden until a new one.
-  ///   - server: The connected server, for the execution context.
-  ///   - submitWithCommandReturn: Return inserts a newline and Command-Return sends.
-  ///   - windowShowsOutage: The window's line says the server can't be reached, so the
-  ///     composer's line, the same outage, stays away.
-  /// - Returns: The state.
   static func state(
     _ store: ConversationStore, isStopping: Bool, dismissedError: CoreError?,
     server: OmnigentCoreFFI.ConnectedServer? = nil, submitWithCommandReturn: Bool = false,
@@ -87,12 +78,6 @@ enum ComposerAdapter {
       state.tray = tray
     }
     return state
-  }
-
-  static func slashCommand(_ command: OmnigentCoreFFI.SlashCommand)
-    -> OmnigentUIComponents.SlashCommand
-  {
-    command
   }
 
   /// Whether the session can never take a message from this viewer (read-only, archived, closed
@@ -267,10 +252,6 @@ extension ComposerAdapter {
 extension ComposerAdapter {
   /// Stages each input and uploads it. Core failures stay on the composer's error; files that
   /// could not be read are returned for the caller to show.
-  /// - Parameters:
-  ///   - inputs: Files or data the user added.
-  ///   - composer: The composer.
-  /// - Returns: One message per unreadable file.
   static func add(_ inputs: [ComposerAttachmentInput], to composer: ComposerStore) async -> [String]
   {
     let before = Set(composer.attachments.items.map(\.id))
@@ -449,10 +430,6 @@ extension ComposerAdapter {
   static let reconnectableMcpStatuses: Set<String> = ["failed", "needs-auth"]
 
   /// The panel for a started session; side chats have none, as on the web.
-  /// - Parameters:
-  ///   - store: The conversation.
-  ///   - server: The connected server, whose MCP settings page signs in to a registry service.
-  /// - Returns: The panel, or `nil`.
   static func mcpPanel(_ store: ConversationStore, server: ConnectedServer?)
     -> McpServersPanelState?
   {
@@ -518,12 +495,6 @@ extension ComposerAdapter {
   }
 
   /// The panel's reads and buttons.
-  /// - Parameters:
-  ///   - mcp: The panel's store.
-  ///   - signIn: Opens a sign-in page in the browser.
-  ///   - openSettings: Opens a server settings pane; `nil` hides the Settings links.
-  ///   - openHarness: Opens the Harnesses pane on a host and harness.
-  /// - Returns: The actions.
   static func mcpActions(
     _ mcp: McpPanelStore, signIn: @escaping @MainActor (URL) async -> Bool,
     openSettings: (@MainActor (ServerSettingsPane) -> Void)?,
@@ -607,8 +578,6 @@ extension ComposerAdapter {
 /// The `/btw` answer over the composer, from the session's `quick-answer` section.
 extension ComposerAdapter {
   /// The answer, until it is closed here.
-  /// - Parameter store: The conversation.
-  /// - Returns: The answer, or `nil`.
   static func quickAnswer(_ store: ConversationStore) -> ComposerQuickAnswer? {
     guard let section = store.sections.first(where: { $0.id == "quick-answer" }) else {
       return nil
@@ -623,27 +592,12 @@ extension ComposerAdapter {
   }
 
   /// Closes the answer shown now.
-  /// - Parameter store: The conversation.
-  /// - Returns: The action.
   static func dismissQuickAnswer(_ store: ConversationStore) -> @MainActor () -> Void {
     {
       guard let answer = quickAnswer(store) else { return }
       store.composer.dismissQuickAnswer(
         ComposerStore.quickAnswerKey(question: answer.question, answer: answer.answer))
     }
-  }
-}
-
-/// A leading `!` in a native Claude Code or Codex session: the hint, and why a send is refused.
-extension ComposerAdapter {
-  /// `draft`'s shell hint, or `nil` when it is not a shell command. The composer asks as it
-  /// draws, so typing redraws the composer alone.
-  /// - Parameters:
-  ///   - store: The conversation.
-  ///   - draft: The text in the field.
-  /// - Returns: The hint.
-  static func shellHint(_ store: ConversationStore, draft: String) -> ComposerShellHint? {
-    store.composer.shellInput(text: draft, permissionLevel: store.header?.permissionLevel)
   }
 }
 

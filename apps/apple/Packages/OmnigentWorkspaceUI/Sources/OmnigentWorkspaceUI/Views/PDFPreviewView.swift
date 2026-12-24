@@ -162,12 +162,7 @@ private final class PDFPane: WorkspaceSurface {
 
   private func updateComment() {
     comment.isEnabled = context.isEnabled && selection != nil
-    let help = selection == nil ? "Select text to comment on it" : "Add a comment"
-    #if os(macOS)
-      comment.toolTip = help
-    #else
-      comment.accessibilityHint = help
-    #endif
+    comment.setHelp(selection == nil ? "Select text to comment on it" : "Add a comment")
   }
 
   private func setScale(_ next: Double) {
@@ -224,9 +219,7 @@ final class PreviewZoomButtons {
   func show(_ scale: Double, minimum: Double, maximum: Double, enabled: Bool) {
     reset.rename(PDFPreviewView.percent(scale))
     reset.identify(nil, label: "Reset zoom")
-    #if os(macOS)
-      reset.toolTip = "Reset zoom"
-    #endif
+    reset.setToolTip("Reset zoom")
     reset.isEnabled = enabled && scale != 1
     decrease.isEnabled = enabled && scale > minimum
     increase.isEnabled = enabled && scale < maximum
@@ -307,15 +300,9 @@ final class PDFCommentCoordinator {
 
   private static let markPrefix = "omnigent.comment."
 
-  #if os(macOS)
-    private static func highlight(selected: Bool) -> NSColor {
-      NSColor.systemYellow.withAlphaComponent(selected ? 0.6 : 0.3)
-    }
-  #else
-    private static func highlight(selected: Bool) -> UIColor {
-      UIColor.systemYellow.withAlphaComponent(selected ? 0.6 : 0.3)
-    }
-  #endif
+  private static func highlight(selected: Bool) -> NativeColor {
+    NativeColor.systemYellow.withAlphaComponent(selected ? 0.6 : 0.3)
+  }
 
   /// `rect`, as fractions from the page's top left, in the page's own coordinates.
   static func pageRect(_ rect: CGRect, in box: CGRect) -> CGRect {
@@ -420,11 +407,7 @@ struct ModelPreviewView: WorkspaceScreen {
     material.lightingModel = .physicallyBased
     material.metalness.contents = 0.1
     material.roughness.contents = 0.6
-    #if os(macOS)
-      material.diffuse.contents = NSColor.systemGray
-    #else
-      material.diffuse.contents = UIColor.systemGray
-    #endif
+    material.diffuse.contents = NativeColor.systemGray
     return material
   }
 }

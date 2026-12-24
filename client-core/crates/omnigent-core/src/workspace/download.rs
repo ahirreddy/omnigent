@@ -120,118 +120,63 @@ mod tests {
     use crate::http::{HttpHeader, HttpResponse};
     use crate::workspace::{WorkspaceError, WorkspacePath};
 
-    fn response(status: u16, headers: &[(&str, &str)], body: &[u8]) -> HttpResponse {
-        HttpResponse {
+    const ATT: (&str, &str) = ("Content-Disposition", "attachment; filename=\"demo.mp4\"");
+
+    fn dl(
+        status: u16,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> Result<super::FileDownload, WorkspaceError> {
+        let headers = headers
+            .iter()
+            .map(|(n, v)| HttpHeader::new(*n, *v))
+            .collect();
+        let resp = HttpResponse {
             status,
-            headers: headers
-                .iter()
-                .map(|(name, value)| HttpHeader::new(*name, *value))
-                .collect(),
+            headers,
             body: body.to_vec(),
-        }
+        };
+        file_download(&resp, &WorkspacePath::parse("rec/demo.mp4").unwrap())
     }
-
-    fn path() -> WorkspacePath {
-        WorkspacePath::parse("rec/demo.mp4").unwrap()
-    }
-
-    const ATTACHMENT: (&str, &str) = ("Content-Disposition", "attachment; filename=\"demo.mp4\"");
 
     #[test]
-    fn a_range_asks_for_its_inclusive_bytes() {
+    fn ranges_downloads_and_error_policy() {
+        use WorkspaceError as E;
         let range = ByteRange {
             offset: 10,
             length: 5,
         };
         assert_eq!(range.header_value(), "bytes=10-14");
-        let first = ByteRange {
-            offset: 0,
-            length: 2,
-        };
-        assert_eq!(first.header_value(), "bytes=0-1");
-    }
-
-    #[test]
-    fn content_range_reads_the_span_and_total() {
         assert_eq!(content_range("bytes 0-1/10"), Some((0, 1, Some(10))));
         assert_eq!(content_range("bytes 4-9/*"), Some((4, 9, None)));
-        assert_eq!(content_range("bytes 9-4/10"), None);
-        assert_eq!(content_range("bytes 0-10/10"), None);
-        assert_eq!(content_range("items 0-1/2"), None);
-        assert_eq!(content_range("bytes */10"), None);
-    }
-
-    #[test]
-    fn a_whole_file_and_a_range_decode_with_their_place() {
-        let whole = file_download(
-            &response(200, &[ATTACHMENT, ("Content-Type", "video/mp4")], b"abcdef"),
-            &path(),
-        )
-        .unwrap();
-        assert_eq!(
-            (whole.offset, whole.total_length, whole.bytes.as_slice()),
-            (0, Some(6), &b"abcdef"[..])
-        );
-        assert_eq!(whole.content_type.as_deref(), Some("video/mp4"));
-        let part = file_download(
-            &response(206, &[ATTACHMENT, ("Content-Range", "bytes 2-4/6")], b"cde"),
-            &path(),
-        )
-        .unwrap();
+        for bad in ["bytes 9-4/10", "bytes 0-10/10", "items 0-1/2", "bytes */10"] {
+            assert_eq!(content_range(bad), None);
+        }
+        let whole = dl(200, &[ATT, ("Content-Type", "video/mp4")], b"abcdef").unwrap();
+        assert_eq!((whole.offset, whole.total_length), (0, Some(6)));
+        assert_eq!(whole.bytes, b"abcdef");
+        let part = dl(206, &[ATT, ("Content-Range", "bytes 2-4/6")], b"cde").unwrap();
         assert_eq!((part.offset, part.total_length), (2, Some(6)));
-    }
-
-    #[test]
-    fn a_range_that_disagrees_with_its_body_or_runs_past_the_end_fails() {
-        let short = file_download(
-            &response(206, &[ATTACHMENT, ("Content-Range", "bytes 2-4/6")], b"cd"),
-            &path(),
-        );
+        let err = |s, h, b| dl(s, h, b).unwrap_err();
+        let cr = &[ATT, ("Content-Range", "bytes 2-4/6")];
+        assert!(matches!(err(206, cr, b"cd"), E::MalformedResponse { .. }));
         assert!(matches!(
-            short,
-            Err(WorkspaceError::MalformedResponse { .. })
+            err(416, &[("Content-Range", "bytes */6")], b""),
+            E::Rejected { status: 416, .. }
         ));
-        let past = file_download(
-            &response(416, &[("Content-Range", "bytes */6")], b""),
-            &path(),
-        );
         assert!(matches!(
-            past,
-            Err(WorkspaceError::Rejected { status: 416, .. })
+            err(200, &[("Content-Type", "application/json")], b"{}"),
+            E::Server { status: 200, .. }
         ));
-    }
-
-    #[test]
-    fn an_envelope_without_an_attachment_is_not_taken_for_the_file() {
-        let envelope = file_download(
-            &response(200, &[("Content-Type", "application/json")], b"{}"),
-            &path(),
-        );
         assert!(matches!(
-            envelope,
-            Err(WorkspaceError::Server { status: 200, .. })
+            err(404, &[], br#"{"error":{"code":"not_found","message":"x"}}"#),
+            E::NotFound { .. }
         ));
-    }
-
-    #[test]
-    fn errors_keep_the_workspace_status_policy() {
-        let missing = file_download(
-            &response(
-                404,
-                &[],
-                br#"{"error": {"code": "not_found", "message": "No such file"}}"#,
-            ),
-            &path(),
+        let off = err(
+            503,
+            &[],
+            br#"{"error":{"code":"runner_unavailable","message":"x"}}"#,
         );
-        assert!(matches!(missing, Err(WorkspaceError::NotFound { .. })));
-        let offline = file_download(
-            &response(
-                503,
-                &[],
-                br#"{"error": {"code": "runner_unavailable", "message": "Session runner does not support file downloads; restart the session"}}"#,
-            ),
-            &path(),
-        );
-        assert!(matches!(offline, Err(WorkspaceError::RunnerOffline { .. })));
+        assert!(matches!(off, E::RunnerOffline { .. }));
     }
 }

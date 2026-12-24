@@ -10,34 +10,18 @@ import OmnigentWorkspaceUI
 /// as the core patches rows.
 enum ConversationAdapter {
   /// The conversation's view state.
-  /// - Parameters:
-  ///   - store: The conversation.
-  ///   - summary: Its session-list row, for the title before the header arrives.
-  /// - Returns: The state.
   static func state(
     _ store: ConversationStore, summary: OmnigentCoreFFI.SessionSummary?
   ) -> ConversationViewState {
-    let header = Self.header(store, summary: summary)
     let paging = history(store)
-    var state = ConversationViewState(
-      revision: store.displayRevision, header: header,
-      rows: store.rows.map(OmnigentUIComponents.Row.init)
-        + ConversationRowsProjection.pendingRows(store.pendingMessages),
-      decisions: store.decisions.cards.map(OmnigentUIComponents.DecisionCard.init),
-      decisionPhases: decisionPhases(store.decisions),
-      sections: store.sections,
-      hasMoreHistory: paging.hasMore, isLoadingHistory: paging.isLoading,
-      errorMessage: errorMessage(store),
-      connectionStatus: connectionStatus(store),
-      turnDurations: store.turnTimer.durations,
-      summary: summary.map(OmnigentUIComponents.SessionSummary.init),
-      turnStartedAt: store.turnTimer.startedAt)
-    state.isHydrating = isHydrating(store)
+    var state = liveState(store, summary: summary)
+    state.revision = store.displayRevision
+    state.rows =
+      store.rows.map(OmnigentUIComponents.Row.init)
+      + ConversationRowsProjection.pendingRows(store.pendingMessages)
+    state.hasMoreHistory = paging.hasMore
+    state.isLoadingHistory = paging.isLoading
     state.historyReads = paging.completedReads
-    state.sendCount = store.sendCount
-    state.approvalModeTitle = approvalModeTitle(store)
-    state.effortTitle =
-      ComposerAdapter.configuration(store.composer, settings: store.header?.settings)?.effortTitle
     return state
   }
 
@@ -69,53 +53,26 @@ enum ConversationAdapter {
 
   /// State for the screen around the transcript. Its rows and older-page reads are observed
   /// inside the transcript, so they leave the header, composer and panels in place.
-  /// - Parameters:
-  ///   - store: The conversation.
-  ///   - summary: Its session-list row, for the title before the header arrives.
-  /// - Returns: The state, with ``ConversationViewState/transcriptStatus`` in place of rows.
   static func screenState(
     _ store: ConversationStore, summary: OmnigentCoreFFI.SessionSummary?
   ) -> ConversationViewState {
-    let header = Self.header(store, summary: summary)
-    var state = ConversationViewState(
-      header: header,
-      decisions: store.decisions.cards.map(OmnigentUIComponents.DecisionCard.init),
-      decisionPhases: decisionPhases(store.decisions),
-      sections: store.sections,
-      errorMessage: errorMessage(store),
-      connectionStatus: connectionStatus(store),
-      turnDurations: store.turnTimer.durations,
-      summary: summary.map(OmnigentUIComponents.SessionSummary.init),
-      turnStartedAt: store.turnTimer.startedAt)
+    var state = liveState(store, summary: summary)
     let digest = store.transcriptDigest
     state.transcriptStatus = TranscriptStatus(
       isEmpty: digest.isEmpty, lastInterrupted: digest.lastInterrupted,
       activityTitle: digest.activityTitle)
-    state.isHydrating = isHydrating(store)
-    state.sendCount = store.sendCount
-    state.approvalModeTitle = approvalModeTitle(store)
-    state.effortTitle =
-      ComposerAdapter.configuration(store.composer, settings: store.header?.settings)?.effortTitle
     return state
   }
 
   /// The session for its toolbar controls and right panel, where the window shows them beside
   /// every tab. It reads no rows, turn timer or history paging, so a turn that runs renders
   /// the toolbar only for what it shows.
-  /// - Parameters:
-  ///   - store: The conversation.
-  ///   - summary: Its session-list row, for the title before the header arrives.
-  /// - Returns: The state, without a transcript.
   static func chromeState(
     _ store: ConversationStore, summary: OmnigentCoreFFI.SessionSummary?
   ) -> ConversationViewState {
-    var state = ConversationViewState(
-      header: Self.header(store, summary: summary),
-      decisions: store.decisions.cards.map(OmnigentUIComponents.DecisionCard.init),
-      decisionPhases: decisionPhases(store.decisions),
-      sections: store.sections,
-      errorMessage: errorMessage(store),
-      summary: summary.map(OmnigentUIComponents.SessionSummary.init))
+    var state = baseState(store, summary: summary)
+    state.errorMessage = errorMessage(store)
+    state.summary = summary.map(OmnigentUIComponents.SessionSummary.init)
     state.approvalModeTitle = approvalModeTitle(store)
     state.effortTitle =
       ComposerAdapter.configuration(store.composer, settings: store.header?.settings)?.effortTitle
@@ -125,24 +82,37 @@ enum ConversationAdapter {
   /// The session's status line (``SessionStatusLine``). It reads only the header, decisions,
   /// sections and transcript digest, so a view showing it (the tab strip's tooltip) does not
   /// redraw for the turn timer, the link or history paging.
-  /// - Parameters:
-  ///   - store: The conversation.
-  ///   - summary: Its session-list row, for the title before the header arrives.
-  /// - Returns: The line.
   static func statusLine(
     _ store: ConversationStore, summary: OmnigentCoreFFI.SessionSummary?
   ) -> SessionStatusLine {
-    let header = Self.header(store, summary: summary)
-    var state = ConversationViewState(
-      header: header,
-      decisions: store.decisions.cards.map(OmnigentUIComponents.DecisionCard.init),
-      decisionPhases: decisionPhases(store.decisions),
-      sections: store.sections)
+    var state = baseState(store, summary: summary)
     let digest = store.transcriptDigest
     state.transcriptStatus = TranscriptStatus(
       isEmpty: digest.isEmpty, lastInterrupted: digest.lastInterrupted,
       activityTitle: digest.activityTitle)
     return SessionStatusLine(state)
+  }
+
+  private static func baseState(
+    _ store: ConversationStore, summary: OmnigentCoreFFI.SessionSummary?
+  ) -> ConversationViewState {
+    ConversationViewState(
+      header: header(store, summary: summary),
+      decisions: store.decisions.cards.map(OmnigentUIComponents.DecisionCard.init),
+      decisionPhases: decisionPhases(store.decisions),
+      sections: store.sections)
+  }
+
+  private static func liveState(
+    _ store: ConversationStore, summary: OmnigentCoreFFI.SessionSummary?
+  ) -> ConversationViewState {
+    var state = chromeState(store, summary: summary)
+    state.connectionStatus = connectionStatus(store)
+    state.turnDurations = store.turnTimer.durations
+    state.turnStartedAt = store.turnTimer.startedAt
+    state.isHydrating = isHydrating(store)
+    state.sendCount = store.sendCount
+    return state
   }
 
   /// The store's header, or a placeholder titled from the session-list row until it arrives.
@@ -176,10 +146,6 @@ enum ConversationAdapter {
   }
 
   /// Reads the store's rows inside the transcript's body.
-  /// - Parameters:
-  ///   - store: The conversation.
-  ///   - projection: The transcript's retained reader.
-  /// - Returns: The reader.
   static func liveRows(
     _ store: ConversationStore, projection: ConversationRowsProjection = .init()
   ) -> LiveTranscriptRows {
@@ -332,35 +298,6 @@ nonisolated extension FormProblem {
   }
 }
 
-// Identity shims for unowned callers still constructing collapsed decision types from core values.
-nonisolated extension DecisionResponse {
-  init(_ value: Self) { self = value }
-}
-
-nonisolated extension DecisionKind {
-  init(_ value: Self) { self = value }
-}
-
-nonisolated extension PermissionOptions {
-  init(_ value: Self) { self = value }
-}
-
-nonisolated extension FormField {
-  init(_ value: Self) { self = value }
-}
-
-nonisolated extension FieldKind {
-  init(_ value: Self) { self = value }
-}
-
-nonisolated extension TextFormat {
-  init(_ value: Self) { self = value }
-}
-
-nonisolated extension PersistMode {
-  init(_ value: Self) { self = value }
-}
-
 // MARK: - Markdown Links
 
 /// Workspace file links for a session's messages, over its workspace browser: folder listings,
@@ -487,21 +424,13 @@ enum AdvisorMapping {
   /// The state; `nil` where the server doesn't offer the advisor.
   static func state(_ store: AdvisorStore?, info: ServerSettingsInfo?) -> AdvisorViewState? {
     guard let store, let info, info.advisor else { return nil }
-    let settings: AdvisorViewState.Settings =
-      switch store.settings {
-      case .loaded(let loaded): .ready(loaded)
-      case .failed: .failed
-      case .idle, .loading: .loading
-      }
-    var prompt: AdvisorViewState.Prompt?
-    if info.isAdmin || info.singleUser {
-      prompt =
-        switch store.prompt {
-        case .loaded(let loaded): .ready(loaded)
-        case .failed(let error): .failed(error.message)
-        case .idle, .loading: .loading
-        }
-    }
+    let settings: AdvisorViewState.Settings = store.settings.project(
+      loading: .loading, failed: { _ in .failed }, loaded: { .ready($0) })
+    let prompt: AdvisorViewState.Prompt? =
+      info.isAdmin || info.singleUser
+      ? store.prompt.project(
+        loading: .loading, failed: { .failed($0.message) }, loaded: { .ready($0) })
+      : nil
     return AdvisorViewState(
       settings: settings, isSavingSwitch: store.isSavingSwitch,
       switchError: store.switchError?.message, prompt: prompt,
@@ -536,10 +465,6 @@ enum AdvisorMapping {
 /// and host signals and the runner-offline answers of its terminal reads.
 enum LivenessAdapter {
   /// The notice, `nil` while the agent is online, unknown, or the session is read-only.
-  /// - Parameters:
-  ///   - store: The conversation.
-  ///   - serverURL: The connected server, for the reconnect command.
-  /// - Returns: The notice.
   static func notice(_ store: ConversationStore, serverURL: String?) -> SessionLivenessNotice? {
     guard let header = store.header, !header.readOnly, !header.archived, !store.isClosed else {
       return nil
@@ -572,10 +497,6 @@ enum LivenessAdapter {
   static func isNative(_ harness: String?) -> Bool { isNativeTerminalHarness(harness) }
 
   /// The liveness of a session with `header`.
-  /// - Parameters:
-  ///   - header: The session header.
-  ///   - runnerUnavailable: A terminal read found the runner offline.
-  /// - Returns: The liveness.
   static func liveness(
     _ header: OmnigentCoreFFI.SessionHeader, runnerUnavailable: Bool
   ) -> SessionLiveness {

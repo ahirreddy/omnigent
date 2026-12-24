@@ -428,7 +428,7 @@ extension NewSessionForm {
     for id in [last, serverDefault].compactMap(\.self) {
       let key = SandboxStore.profileKey(provider: provider, id: id)
       if case .loaded(let found?) = sandboxes.profileChecks[key] {
-        lookedUp[id] = SandboxChoices.profileOption(found)
+        lookedUp[id] = found
       }
     }
     sandbox.profile = SandboxChoices.defaultProfile(

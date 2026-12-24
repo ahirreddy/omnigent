@@ -5,13 +5,12 @@ import OmnigentPlatform
 import Testing
 
 @testable import OmnigentUIComponents
+@testable import OmnigentUITestSupport
 
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-
-  @testable import OmnigentUITestSupport
 #endif
 
 @Suite("Inspector tasks and agent tree cross-platform rules")

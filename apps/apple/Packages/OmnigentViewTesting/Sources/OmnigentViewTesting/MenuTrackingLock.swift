@@ -9,11 +9,6 @@
     static let path = "/tmp/omnigent-offscreen-menu-tracking.lock"
 
     /// Runs `body` holding the lock, waiting for another process to release it first.
-    /// - Parameters:
-    ///   - file: The lock file.
-    ///   - body: What runs while the lock is held.
-    /// - Throws: `MenuTrackingLockError` when the lock file can't be opened or locked, or
-    ///   what `body` throws.
     static func holding<Result>(at file: String = path, _ body: () throws -> Result) throws
       -> Result
     {

@@ -164,15 +164,13 @@ private final class HostManager: NativeSlot {
   private func historySection() -> NativeView {
     let section = context.formSection("Activity on this server")
     let items = records
-    #if os(macOS)
-      if items.count > 8 {
-        section.append(
-          MacInventoryColumn(count: items.count, estimatedHeight: 84) { [weak self] index in
-            self?.activityRow(items[index]) ?? NativeSlot(frame: .zero)
-          })
-        return section
-      }
-    #endif
+    if items.count > 8 {
+      section.append(
+        VirtualizedInventoryList(count: items.count, estimatedHeight: 84) { [weak self] index in
+          self?.activityRow(items[index]) ?? NativeSlot(frame: .zero)
+        })
+      return section
+    }
     for item in items { section.append(activityRow(item)) }
     return section
   }
@@ -184,22 +182,20 @@ private final class HostManager: NativeSlot {
     ]
     .compactMap { $0 }.joined(separator: " · ")
     let date = record.date.formatted(date: .abbreviated, time: .shortened)
-    #if os(macOS)
-      return MacHostActivityRow(
-        name: record.displayName, summary: summary, date: date,
-        open: terminal.map { live in { [weak self] in self?.show(live) } }
-      ).makeView(in: context)
-    #else
-      let row = NativeStack(
-        .vertical, spacing: Theme.Spacing.extraSmall,
-        views: [
-          context.formHeading(record.displayName), context.formDetail(summary),
-          context.formDetail(date),
-        ])
-      guard let terminal else { return row }
-      return ContentPair(
-        row, ContentAction("Open Terminal", in: context) { [weak self] in self?.show(terminal) })
-    #endif
+    let row = NativeStack(
+      .vertical, spacing: Theme.Spacing.extraSmall,
+      views: [
+        context.formHeading(record.displayName), context.formDetail(summary),
+        context.formDetail(date),
+      ])
+    guard let terminal else { return row }
+    return ContentPair(
+      row,
+      NativeButton(
+        String(localized: "Open Terminal", locale: context.locale), role: .standard
+      ) { [weak self] in
+        self?.show(terminal)
+      })
   }
 
   private func run(_ operation: RemoteHostOperation, name: String) {

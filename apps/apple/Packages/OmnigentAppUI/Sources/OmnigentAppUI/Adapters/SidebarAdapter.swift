@@ -11,22 +11,11 @@ enum SidebarAdapter {
   static func creatorLookup(_ connection: ConnectionStore) -> SessionCreatorLookup? {
     guard !connection.isOffline, let creation = connection.creationStore else { return nil }
     return SessionCreatorLookup(owner: creation) { id in
-      switch await creation.nestedSource(id) {
-      case .success(let creator): creator.title
-      case .failure: nil
-      }
+      try? await creation.nestedSource(id).get().title
     }
   }
 
   /// The list observes placement changes. Each row observes its own session through ``live(_:)``.
-  /// - Parameters:
-  ///   - list: The session list.
-  ///   - display: The user's display options.
-  ///   - sorts: How Pinned and each project sort their sessions.
-  ///   - server: The connected server, offered in the server switcher.
-  ///   - servers: Other servers the switcher offers.
-  ///   - hasProjectDirectory: The shell offers projects separately from the grouped session list.
-  /// - Returns: The state.
   static func state(
     list: SessionListStore, display: SessionDisplayOptions,
     sorts: SessionGroupSorts = SessionGroupSorts(), server: ConnectedServer?,
@@ -187,15 +176,6 @@ extension SidebarAdapter {
   }
 
   /// Pins always show. Folders hold the viewer's unpinned sessions, and Show scopes the rest.
-  /// - Parameters:
-  ///   - sessions: The core-filtered sessions, in display order.
-  ///   - projects: The caller's projects.
-  ///   - display: The display options.
-  ///   - members: Groups sessions into `projects` (the core's `projectMembers`).
-  ///   - isOwned: Whether the viewer owns a session.
-  ///   - manualOrder: The folders follow the caller's order rather than their names.
-  ///   - hasProjectDirectory: List folders independently of how sessions are grouped.
-  /// - Returns: The sessions to list and the folders.
   static func layout(
     sessions: [OmnigentCoreFFI.SessionSummary], projects: [ProjectSummary],
     display: SessionDisplayOptions,
@@ -244,13 +224,6 @@ extension SidebarAdapter {
   }
 
   /// What a row shows beyond the summary.
-  /// - Parameters:
-  ///   - session: The session.
-  ///   - isOwned: The viewer owns it.
-  ///   - environments: Where a session on each host runs; empty until the hosts are read.
-  ///   - hasDraft: Its composer holds an unsent draft.
-  ///   - lookup: A listed session by id, for the sandbox a child runs in.
-  /// - Returns: The row's facts.
   static func rowInfo(
     _ session: OmnigentCoreFFI.SessionSummary, isOwned: Bool,
     environments: [String: SessionEnvironment] = [:], hasDraft: Bool = false,
@@ -274,7 +247,7 @@ extension SidebarAdapter {
     info.projectLabel = session.projectLabel
     info.creatorSessionID = session.createdBySessionId
     info.runsOnHost = configuration?.hostId != nil
-    info.pullRequest = session.pullRequest.map(pullRequest)
+    info.pullRequest = session.pullRequest.map(SessionRowPullRequest.init)
     info.pullRequestsSynced = session.pullRequestsSynced
     if let phase = SandboxAdapter.phase(session, environments: environments, lookup: lookup) {
       info.hasLiveSandbox = SandboxAdapter.isAlive(phase)
@@ -320,8 +293,6 @@ extension SidebarAdapter {
   static let refreshingText = "Updating saved sessions\u{2026}"
 
   /// The sidebar's line while the list is the saved copy, `nil` once it is the server's.
-  /// - Parameter connection: The connection.
-  /// - Returns: The line.
   static func savedListNotice(_ connection: ConnectionStore) -> SidebarSavedListNotice? {
     if connection.isOffline { return .offline(offlineText) }
     return connection.isShowingSavedList ? .refreshing(refreshingText) : nil
@@ -346,8 +317,6 @@ extension SidebarAdapter {
 
   /// Why the sidebar has no Automations, Usage or Canvas rows when the reason is a failed read
   /// rather than the server: `nil` once pages were read, or before any read finished.
-  /// - Parameter connection: The connection.
-  /// - Returns: The failure, for the quiet row's help.
   static func pagesFailure(_ connection: ConnectionStore) -> String? {
     guard connection.isSignedIn else { return nil }
     return connection.pages?.offeredReadFailure?.message
@@ -381,13 +350,6 @@ extension ProjectSummary {
   /// The core's project for a sidebar folder.
   init(_ project: SessionProject) {
     self.init(id: project.projectID, name: project.name, icon: project.icon, muted: project.isMuted)
-  }
-}
-
-extension SidebarAdapter {
-  /// The tooltip's PR: its number, and its stored state when its host fetched one.
-  static func pullRequest(_ pullRequest: RowPullRequest) -> SessionRowPullRequest {
-    SessionRowPullRequest(pullRequest)
   }
 }
 

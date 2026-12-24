@@ -13,11 +13,6 @@ nonisolated public struct LocalServerManifest: Equatable, Sendable {
   public var authMode: String?
 
   /// Creates a manifest summary.
-  /// - Parameters:
-  ///   - manifestVersion: Envelope version.
-  ///   - serverVersion: Server version.
-  ///   - serverName: Display name.
-  ///   - authMode: Sign-in mode.
   public init(
     manifestVersion: Int, serverVersion: String? = nil, serverName: String? = nil,
     authMode: String? = nil
@@ -29,9 +24,6 @@ nonisolated public struct LocalServerManifest: Equatable, Sendable {
   }
 
   /// Decodes a manifest body, ignoring unknown fields.
-  /// - Parameter data: The JSON body.
-  /// - Returns: The summary.
-  /// - Throws: A description of what is wrong.
   public static func decode(_ data: Data) throws(ProbeProblem) -> Self {
     let object: Any
     do {
@@ -58,7 +50,6 @@ nonisolated public struct ProbeProblem: Error, Equatable, Sendable {
   public var description: String
 
   /// Creates a problem.
-  /// - Parameter description: The description.
   public init(_ description: String) {
     self.description = description
   }
@@ -77,15 +68,9 @@ nonisolated public enum LocalServerProbeResult: Equatable, Sendable {
 /// Probes a candidate server's `/health` and manifest.
 nonisolated public protocol LocalServerProbing: Sendable {
   /// Probes `baseURL`.
-  /// - Parameter baseURL: For example `http://127.0.0.1:6767`.
-  /// - Returns: The outcome.
   func probe(_ baseURL: URL) async -> LocalServerProbeResult
 
   /// Whether the CLI's `bearer` is signed in to `serverURL`, before hosting for it.
-  /// - Parameters:
-  ///   - serverURL: The remote server.
-  ///   - bearer: The CLI's stored token for it, if any.
-  /// - Returns: The answer.
   func signInProbe(_ serverURL: URL, bearer: String?) async -> CLISignInProbe
 }
 
@@ -95,7 +80,6 @@ nonisolated public struct URLSessionLocalServerProbe: LocalServerProbing {
   private let session: URLSession
 
   /// Creates a probe.
-  /// - Parameter timeout: Per-request timeout.
   public init(timeout: Duration = .seconds(2)) {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.connectionProxyDictionary = [:]
@@ -106,8 +90,6 @@ nonisolated public struct URLSessionLocalServerProbe: LocalServerProbing {
   }
 
   /// Probes `/health`, then `/.well-known/omnigent.json`.
-  /// - Parameter baseURL: The server.
-  /// - Returns: The outcome.
   public func probe(_ baseURL: URL) async -> LocalServerProbeResult {
     let health: (Data, Int)
     do {
@@ -217,10 +199,6 @@ nonisolated public struct LocalCLICommand: Equatable, Sendable {
   public var source: Source
 
   /// Creates a command.
-  /// - Parameters:
-  ///   - executable: The executable.
-  ///   - prefixArguments: Arguments placed before the subcommand.
-  ///   - source: Where it came from.
   public init(executable: URL, prefixArguments: [String] = [], source: Source) {
     self.executable = executable
     self.prefixArguments = prefixArguments
@@ -228,8 +206,6 @@ nonisolated public struct LocalCLICommand: Equatable, Sendable {
   }
 
   /// The full argument list for a subcommand.
-  /// - Parameter subcommand: For example `["server", "--no-open"]`.
-  /// - Returns: `prefixArguments + subcommand`.
   public func arguments(_ subcommand: [String]) -> [String] {
     prefixArguments + subcommand
   }
@@ -250,10 +226,6 @@ nonisolated public struct LocalCLIResolution: Equatable, Sendable {
   public var warnings: [String]
 
   /// Creates a resolution.
-  /// - Parameters:
-  ///   - command: The command.
-  ///   - loginShellPath: The login-shell `PATH`.
-  ///   - warnings: Non-fatal problems.
   public init(command: LocalCLICommand, loginShellPath: String?, warnings: [String] = []) {
     self.command = command
     self.loginShellPath = loginShellPath
@@ -278,10 +250,6 @@ nonisolated public struct LocalCLIDiscovery: Sendable {
     public var loginShellPath: @Sendable () async throws(LocalServerError) -> String
 
     /// Creates a system description.
-    /// - Parameters:
-    ///   - homeDirectory: Home.
-    ///   - isExecutableFile: Executable check.
-    ///   - loginShellPath: Reads the login shell's `PATH`.
     public init(
       homeDirectory: URL, isExecutableFile: @escaping @Sendable (String) -> Bool,
       loginShellPath: @escaping @Sendable () async throws(LocalServerError) -> String
@@ -292,10 +260,6 @@ nonisolated public struct LocalCLIDiscovery: Sendable {
     }
 
     /// The real file system and `$SHELL -l -i`.
-    /// - Parameters:
-    ///   - runner: Runs the shell.
-    ///   - clock: Times it out.
-    /// - Returns: The live system.
     public static func live(
       runner: any LocalProcessRunning = PosixSpawnProcessRunner(),
       clock: any LocalServerClock = SystemLocalServerClock()
@@ -329,10 +293,6 @@ nonisolated public struct LocalCLIDiscovery: Sendable {
   public var system: System
 
   /// Creates a discovery.
-  /// - Parameters:
-  ///   - configuredPath: The path set in Settings.
-  ///   - developmentCheckout: A development build's source checkout.
-  ///   - system: The system.
   public init(configuredPath: String?, developmentCheckout: URL?, system: System) {
     self.configuredPath = configuredPath
     self.developmentCheckout = developmentCheckout
@@ -346,8 +306,6 @@ nonisolated public struct LocalCLIDiscovery: Sendable {
   }
 
   /// Finds the CLI.
-  /// - Returns: The command, the login-shell `PATH` and any warnings.
-  /// - Throws: `.configuredCLIInvalid` or `.cliNotFound`.
   public func discover() async throws(LocalServerError) -> LocalCLIResolution {
     var warnings: [String] = []
     var loginPath: String?

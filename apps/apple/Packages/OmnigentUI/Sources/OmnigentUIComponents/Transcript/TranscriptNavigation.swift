@@ -64,13 +64,6 @@ struct TranscriptHistoryPrefetch {
   }
 }
 
-/// Where the reads of older history stand, for the transcript to act when one ends.
-struct HistoryRead: Equatable {
-  var isLoading: Bool
-  /// How many reads ended so far.
-  var ended: Int
-}
-
 /// Scroll facts the transcript acts on but never renders, so updating them on every scroll does
 /// not re-render the rows.
 @MainActor

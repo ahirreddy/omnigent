@@ -293,9 +293,6 @@ nonisolated public struct DataTableFind: Hashable, Sendable {
 
   /// Finds ``text`` in `rows` of `table` (the rows it shows, in its order). The match found now
   /// stays on its cell while that still matches, else the first match is found.
-  /// - Parameters:
-  ///   - table: The table.
-  ///   - rows: The rows shown, by index into its rows.
   public mutating func search(_ table: DataTablePreview, rows: [Int]) {
     let needle = Self.needle(text)
     let previous = currentMatch

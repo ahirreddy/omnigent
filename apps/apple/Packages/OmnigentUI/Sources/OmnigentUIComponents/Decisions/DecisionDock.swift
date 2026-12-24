@@ -165,11 +165,7 @@ private final class DecisionDockControl: NativeSlot {
   private weak var requests: DecisionSheetControl?
   private let drafts = DecisionDrafts()
   private let observation = NativeObservation()
-  #if os(macOS)
-    private var requestList: BoundControl<MacDecisionRequestList>?
-  #else
-    private var requestList: BoundControl<MobileDecisionRequestList>?
-  #endif
+  private var requestList: BoundControl<DecisionRequestList>?
 
   func apply(_ next: DecisionDock, in values: NativeViewContext) {
     if source?.state.header.id != next.state.header.id {
@@ -340,26 +336,21 @@ private final class DecisionDockControl: NativeSlot {
     let stack = NativeStack()
     stack.backdrop = ThemeBackdrop(.card(), in: values, radius: Theme.Radius.large)
     let selected = model.selected?.id
+    let rows = model.dockCards.map {
+      row($0, model: model, showsActions: false, selected: selected)
+    }
+    let list = DecisionRequestList(rows: rows)
     #if os(macOS)
-      let rows = model.dockCards.map {
-        row($0, model: model, showsActions: false, selected: selected)
-      }
-      let list = MacDecisionRequestList(rows: rows)
       let scrollRows = values.dynamicTypeSize != .large || values.layoutWidth == .compact
-      if scrollRows {
-        let column = NativeStack(
-          spacing: Theme.Spacing.tiny, insets: .init(Theme.Spacing.extraSmall),
-          views: rows.map { $0.makeView(in: values) })
-        stack.append(NativeScrollPane(content: column, maximumHeight: 156))
-      }
     #else
-      let list = MobileDecisionRequestList(
-        cards: model.dockCards, model: model, selected: selected,
-        sheet: false
-      ) { [weak self] in self?.open($0) }
       let scrollRows = false
     #endif
-    if !scrollRows {
+    if scrollRows {
+      let column = NativeStack(
+        spacing: Theme.Spacing.tiny, insets: .init(Theme.Spacing.extraSmall),
+        views: rows.map { $0.makeView(in: values) })
+      stack.append(NativeScrollPane(content: column, maximumHeight: 156))
+    } else {
       if let requestList {
         requestList.apply(list, in: values)
       } else {
@@ -463,14 +454,7 @@ nonisolated struct InlineDecisionVisibility: Hashable, Sendable {
   /// The on-screen cards whose inline surface shows Approve.
   var approvable: Set<String> = []
 
-  /// Whether a card counts as on screen. It enters once half of it (or half the viewport, for a
-  /// card taller than that) is visible, and leaves below a fifth, so the dock resizing as a card
-  /// crosses the line never makes it flicker. A sliver never counts (``minimumVisible``): over a
-  /// short viewport the dock collapsing would scroll the card away and bring it back, without end.
-  /// - Parameters:
-  ///   - placement: The card and its viewport.
-  ///   - wasOnScreen: The card counted as on screen before this change.
-  /// - Returns: Whether it is on screen now.
+  /// Whether a card counts as on screen (with enter/exit hysteresis and minimum visible height).
   static func isOnScreen(_ placement: InlineDecisionPlacement, wasOnScreen: Bool) -> Bool {
     let top = placement.viewport.minY
     let bottom = placement.viewport.maxY
@@ -625,20 +609,6 @@ final class InlineDecisionReporter: NativeSlot {
   }
 }
 
-struct DecisionSheet {
-  let state: ConversationViewState
-  let actions: ConversationActions
-  @NativeValue var path: [String]
-  let close: @MainActor () -> Void
-
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let sheet = DecisionSheetControl(
-      state: state, actions: actions, selection: path.last, close: close, in: context)
-    sheet.onSelect = { selected in path = selected.map { [$0] } ?? [] }
-    return sheet
-  }
-}
-
 final class DecisionSheetControl: NativeSlot {
   var onSelect: ((String?) -> Void)?
   private var state: ConversationViewState
@@ -727,22 +697,13 @@ final class DecisionSheetControl: NativeSlot {
   }
 
   private func requestList(_ model: DecisionDockModel) -> NativeView {
-    #if os(iOS)
-      return MobileDecisionRequestList(cards: model.cards, model: model, selected: nil, sheet: true)
-      { [weak self] in
-        self?.select($0)
-      }.makeView(in: values)
-    #else
-      let list = NativeStack(spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium))
-      for card in model.cards {
-        let row = DecisionSummaryRow(
-          card: card, phase: state.phase(of: card), context: model.context(for: card),
-          canRespond: false, showsActions: false, act: { _ in },
-          open: { [weak self] in self?.select(card.id) })
-        list.append(row.makeView(in: values))
-      }
-      return NativeScrollPane(content: list)
-    #endif
+    let rows = model.cards.map { card in
+      DecisionSummaryRow(
+        card: card, phase: state.phase(of: card), context: model.context(for: card),
+        canRespond: false, showsActions: false, act: { _ in },
+        open: { [weak self] in self?.select(card.id) })
+    }
+    return DecisionRequestList(rows: rows, sheet: true).makeView(in: values)
   }
 }
 
@@ -780,24 +741,18 @@ struct DecisionReviewScreen {
         context: context, respond: respond, validate: validate, draft: draft
       ).makeView(in: environment)
     }
-    let button = ContentAction(
+    let button = NativeButton(
       "Scroll long lines", symbol: "arrow.left.and.right.text.vertical",
-      iconOnly: true, in: values
-    ) {}
-    button.invoke = { [weak button] in
+      id: "decision-review-wrap", iconOnly: true)
+    button.onPress = { [weak button] in
       wraps.toggle()
       let title = wraps ? "Scroll long lines sideways" : "Wrap long lines"
-      let symbol = wraps ? "arrow.left.and.right.text.vertical" : "text.append"
-      button?.explain(title)
-      button?.describeContent(title)
-      #if os(macOS)
-        button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-      #else
-        button?.configuration?.image = UIImage(systemName: symbol)
-      #endif
+      button?.setHelp(title)
+      button?.setTitle(title)
+      button?.setSymbol(wraps ? "arrow.left.and.right.text.vertical" : "text.append")
       refresh()
     }
-    toggle.content = button.named("decision-review-wrap")
+    toggle.content = button
     refresh()
     return stack.named("decision-review")
   }

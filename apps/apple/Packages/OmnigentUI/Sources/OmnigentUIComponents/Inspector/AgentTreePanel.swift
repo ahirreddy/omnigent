@@ -16,10 +16,7 @@ public struct AgentTreePanel {
   fileprivate let state: AgentTreeState
   fileprivate let actions: AgentTreeActions
 
-  /// Creates the panel.
-  /// - Parameters:
-  ///   - state: The tree.
-  ///   - actions: Open and refresh.
+  /// Creates the agents panel.
   public init(state: AgentTreeState, actions: AgentTreeActions) {
     self.state = state
     self.actions = actions
@@ -168,13 +165,8 @@ struct AgentStatusTile {
     default: icon = contentIcon(activity.tileSymbol, size: 14, color: tint)
     }
     let tile = NativeStack(insets: .init(4), views: [icon])
-    #if os(macOS)
-      tile.wantsLayer = true
-      tile.layer?.backgroundColor = tint.withAlphaComponent(0.15).cgColor
-      tile.layer?.cornerRadius = 6
-    #else
-      tile.backgroundColor = tint.withAlphaComponent(0.15)
-      tile.layer.cornerRadius = 6
+    tile.setSurface(background: tint.withAlphaComponent(0.15), cornerRadius: 6)
+    #if os(iOS)
       tile.accessibilityElementsHidden = true
     #endif
     return SizedContent(tile, width: 22, height: 22)
@@ -329,13 +321,7 @@ private final class AgentRows: NativeSlot {
       text.append(contentLabel(line, font: context.font(.caption1), color: color, lines: 2))
     }
     row.append(text, share: 1)
-    if child.status == .done || child.status == .idle {
-      #if os(macOS)
-        row.alphaValue = 0.75
-      #else
-        row.alpha = 0.75
-      #endif
-    }
+    if child.status == .done || child.status == .idle { row.setOpacity(0.75) }
     return row
   }
 }
@@ -354,84 +340,13 @@ struct AgentTreeGraph {
   }
 
   func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    #if os(macOS)
-      AgentGraphContent(self, in: context)
-    #else
-      MobileAgentGraph(state: state, open: openOtherAgent).makeView(in: context)
-    #endif
+    AgentGraphView(self, in: context)
   }
 
   func update(_ view: NativeView, in context: NativeViewContext) {
-    #if os(macOS)
-      (view as? AgentGraphContent)?.show(self, in: context)
-    #else
-      (view as? BoundControl<MobileAgentGraph>)?.apply(
-        MobileAgentGraph(state: state, open: openOtherAgent), in: context)
-    #endif
+    (view as? AgentGraphView)?.show(self, in: context)
   }
 }
-
-#if os(macOS)
-  private final class AgentGraphContent: NativeLayoutView {
-    private let graph: BoundControl<MacAgentGraph>
-    private let controls = NativeStack()
-    private let material: ThemeBackdrop
-
-    init(_ source: AgentTreeGraph, in context: NativeViewContext) {
-      graph = MacAgentGraph(state: source.state, zoom: 1, open: source.openOtherAgent)
-        .makeView(in: context)
-      material = ThemeBackdrop(.glass(interactive: true), in: context, radius: Theme.Radius.small)
-      super.init(frame: .zero)
-      addSubview(graph)
-      addSubview(controls)
-      controls.backdrop = material
-      setAccessibilityRole(.group)
-      setAccessibilityLabel("Agents graph")
-      setAccessibilityElement(true)
-      addZoom("Zoom in", "plus.magnifyingglass", AgentGraphGeometry.Zoom.larger)
-      addZoom("Zoom out", "minus.magnifyingglass", AgentGraphGeometry.Zoom.smaller)
-      addZoom("Actual size", "1.magnifyingglass", { _ in 1 })
-    }
-
-    private func addZoom(
-      _ title: String, _ symbol: String, _ adjust: @escaping (CGFloat) -> CGFloat
-    ) {
-      let button = ContentAction(
-        title, symbol: symbol, iconOnly: true, in: graph.context.environment
-      ) { [weak self] in
-        guard let self else { return }
-        let current = self.graph.configuration
-        self.graph.apply(
-          MacAgentGraph(state: current.state, zoom: adjust(current.zoom), open: current.open),
-          in: self.graph.context.environment)
-      }
-      button.contentTintColor = .secondaryLabelColor
-      controls.append(button, fixed: 28)
-    }
-
-    func show(_ source: AgentTreeGraph, in context: NativeViewContext) {
-      graph.apply(
-        MacAgentGraph(
-          state: source.state, zoom: graph.configuration.zoom, open: source.openOtherAgent),
-        in: context)
-      material.configure(.glass(interactive: true), in: context, radius: Theme.Radius.small)
-      for case let button as ContentAction in controls.subviews {
-        button.isEnabled = context.isEnabled
-      }
-      requestLayout()
-    }
-
-    override func arrange(in rect: CGRect) {
-      graph.place(in: rect)
-      let inset = Theme.Spacing.small
-      let left = graph.context.environment.isRightToLeft
-      controls.place(
-        in: CGRect(
-          x: left ? inset : rect.maxX - 28 - inset, y: rect.maxY - 84 - inset,
-          width: 28, height: 84))
-    }
-  }
-#endif
 
 // MARK: - AgentTreeListRow
 
@@ -479,13 +394,15 @@ extension AgentTreeState {
 extension AgentTreeNode {
   var canFold: Bool { depth > 0 && childCount > 0 }
   var rowIdentifier: String { depth == 0 ? "agents.main" : "agents.child-\(id)" }
-  var routedModelHelp: String? { routedModel.map { "Smart routing picked \($0)" } }
+  var routedModelHelp: String? { self.routedModel.map { "Smart routing picked \($0)" } }
   var costHelp: String? { costLabel.map { $0.hasPrefix("~") ? "Estimated cost" : "Cost" } }
   var accessibleCost: String? { costLabel.map { "\(costHelp ?? "Cost") \($0)" } }
-  var showsActivitySpinner: Bool { activity == .working || (depth > 0 && activity == .launching) }
+  var showsActivitySpinner: Bool {
+    self.activity == .working || (depth > 0 && self.activity == .launching)
+  }
 
   var rowAccessibilityValue: String {
-    [statusDetail, preview, routedModelHelp, accessibleCost].compactMap { $0 }.joined(
+    [self.statusDetail, self.preview, routedModelHelp, accessibleCost].compactMap { $0 }.joined(
       separator: ", ")
   }
 
@@ -516,12 +433,7 @@ struct AgentTreeCellStyle: Equatable {
     case .needsYou: attention
     case .failed: failure
     case .done: success
-    default:
-      #if os(macOS)
-        .secondaryLabelColor
-      #else
-        .secondaryLabel
-      #endif
+    default: .secondaryLabel
     }
   }
 }
@@ -584,6 +496,7 @@ final class AgentTreeListView: NativeLayoutView {
   }
 
   private func configureList() {
+    list.tableView.configureAccessibility(label: "Agents")
     list.reuseID = { id in
       if case .agent = id { return "agent" }
       return "notice"
@@ -592,7 +505,6 @@ final class AgentTreeListView: NativeLayoutView {
       if case .agent(let sessionID) = id { self?.open(sessionID) }
     }
     #if os(macOS)
-      list.tableView.setAccessibilityLabel("Agents")
       list.selectionMode = .single(allowsEmpty: true)
       list.activatesOnReturn = true
       list.activatesOnSpace = true
@@ -604,67 +516,35 @@ final class AgentTreeListView: NativeLayoutView {
         guard let self, let row = self.rows[id] else { return 38 }
         return self.macRowHeight(row, width: width)
       }
-      list.makeRow = { [weak self] key in
-        guard key == "agent" else { return AgentTreeNoticeCell() }
-        let cell = AgentTreeTableCell()
-        cell.open = { [weak self] id in self?.open(id) }
-        cell.toggle = { [weak self] id in self?.displayed?.toggle(id) }
-        return cell
-      }
-      list.configureRow = { [weak self] view, id, _ in
-        guard let self, let row = self.rows[id] else { return }
-        if case .agent(let node) = row, let displayed = self.displayed,
-          let cell = view as? AgentTreeTableCell
-        {
-          cell.show(
-            node, current: displayed.state.currentID == node.id,
-            collapsed: displayed.collapsed.contains(node.id), canOpen: displayed.open != nil,
-            style: self.style)
-        } else if let cell = view as? AgentTreeNoticeCell, let message = row.message {
-          cell.label.stringValue = message
-          cell.label.textColor = row == .hint ? .secondaryLabelColor : self.style.failure
-        }
-      }
     #else
-      list.tableView.accessibilityLabel = "Agents"
       list.selectionMode = .none
       list.activationPolicy = .singleClick
       list.canSelect = { [weak self] id in
         guard case .agent(let sessionID) = id, let displayed = self?.displayed else { return false }
         return sessionID != displayed.state.currentID && displayed.open != nil
       }
-      list.makeUIKitCell = { _, key in
-        if key == "agent" { return MobileAgentTreeCell(style: .default, reuseIdentifier: key) }
-        return UITableViewCell(style: .default, reuseIdentifier: key)
-      }
-      list.configureUIKitCell = { [weak self] cell, id, _ in
-        guard let self, let row = self.rows[id] else { return }
-        switch row {
-        case .agent(let node):
-          guard let cell = cell as? MobileAgentTreeCell, let displayed = self.displayed else {
-            return
-          }
-          cell.show(
-            node, current: node.id == displayed.state.currentID,
-            collapsed: displayed.collapsed.contains(node.id),
-            canOpen: displayed.open != nil, style: self.style)
-          cell.open = { [weak self] id in self?.open(id) }
-          cell.toggle = { [weak self] id in self?.displayed?.toggle(id) }
-        case .error, .hint:
-          var content = cell.defaultContentConfiguration()
-          content.text = row.message
-          content.textProperties.font = .preferredFont(forTextStyle: .caption1)
-          content.textProperties.color = row == .hint ? .secondaryLabel : self.style.failure
-          if case .error = row {
-            content.image = UIImage(systemName: "exclamationmark.triangle")
-            content.imageProperties.tintColor = content.textProperties.color
-          }
-          cell.contentConfiguration = content
-          cell.backgroundConfiguration = .clear()
-          cell.selectionStyle = .none
-        }
-      }
     #endif
+    list.makeRow = { [weak self] key in
+      guard key == "agent" else { return AgentTreeNoticeRowView() }
+      let cell = AgentTreeRowView()
+      cell.open = { [weak self] id in self?.open(id) }
+      cell.toggle = { [weak self] id in self?.displayed?.toggle(id) }
+      return cell
+    }
+    list.configureRow = { [weak self] view, id, _ in
+      guard let self, let row = self.rows[id] else { return }
+      if case .agent(let node) = row, let displayed = self.displayed,
+        let cell = view as? AgentTreeRowView
+      {
+        cell.show(
+          node, current: displayed.state.currentID == node.id,
+          collapsed: displayed.collapsed.contains(node.id), canOpen: displayed.open != nil,
+          style: self.style)
+      } else if let cell = view as? AgentTreeNoticeRowView, let message = row.message {
+        let isError = row != .hint
+        cell.show(message, isError: isError, color: isError ? self.style.failure : .secondaryLabel)
+      }
+    }
   }
 
   func update(_ next: AgentTreeList, style nextStyle: AgentTreeCellStyle) {
@@ -723,23 +603,3 @@ final class AgentTreeListView: NativeLayoutView {
   #endif
 }
 
-#if os(macOS)
-  private final class AgentTreeNoticeCell: NSTableCellView {
-    let label = NSTextField(wrappingLabelWithString: "")
-
-    init() {
-      super.init(frame: .zero)
-      label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-      addSubview(label)
-      label.translatesAutoresizingMaskIntoConstraints = false
-      NSLayoutConstraint.activate([
-        label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-        label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-        label.centerYAnchor.constraint(equalTo: centerYAnchor),
-      ])
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-  }
-#endif

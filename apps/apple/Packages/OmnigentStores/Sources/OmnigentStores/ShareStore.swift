@@ -61,7 +61,6 @@ public final class ShareStore {
   }
 
   /// Lets people with read access browse the session's files, or stops it.
-  /// - Parameter enabled: Whether read access includes the files.
   public func setWorkspaceFiles(_ enabled: Bool) async {
     await change { core in
       workspaceFiles = try await core.setWorkspaceSharing(sessionId: sessionID, enabled: enabled)
@@ -69,9 +68,6 @@ public final class ShareStore {
   }
 
   /// Grants `userID` `level` (1 read, 2 edit, 3 manage), or changes it, then reloads.
-  /// - Parameters:
-  ///   - userID: The person.
-  ///   - level: The level.
   public func grant(_ userID: String, level: UInt8) async {
     await change {
       _ = try await $0.grantSessionAccess(sessionId: sessionID, userId: userID, level: level)
@@ -79,19 +75,16 @@ public final class ShareStore {
   }
 
   /// Removes `userID`'s access, then reloads.
-  /// - Parameter userID: The person.
   public func revoke(_ userID: String) async {
     await change { try await $0.revokeSessionAccess(sessionId: sessionID, userId: userID) }
   }
 
   /// Lets anyone with the link read the session, or stops it.
-  /// - Parameter isPublic: Whether the link opens it.
   public func setPublic(_ isPublic: Bool) async {
     await setPublicLevel(isPublic ? 1 : nil)
   }
 
   /// Lets anyone with the link read (1) or edit (2) the session, or stops it (`nil`).
-  /// - Parameter level: What the link grants.
   public func setPublicLevel(_ level: UInt8?) async {
     if let level {
       await grant(publicGrantee(), level: level)

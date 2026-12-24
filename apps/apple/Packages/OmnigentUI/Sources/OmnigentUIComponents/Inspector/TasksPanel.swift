@@ -17,8 +17,7 @@ private typealias TaskTable = InspectorTaskTable
 public struct TasksPanel {
   private let content: TasksPanelContent
 
-  /// The tab.
-  /// - Parameter content: What it shows and does.
+  /// Creates the tasks panel.
   public init(content: TasksPanelContent) {
     self.content = content
   }
@@ -287,16 +286,7 @@ struct TaskGlyph {
     center.appendSpace()
     center.append(label)
     center.appendSpace()
-    #if os(macOS)
-      center.wantsLayer = true
-      center.layer?.cornerRadius = 9
-      center.layer?.borderWidth = 1
-      center.layer?.borderColor = tint.cgColor
-    #else
-      center.layer.cornerRadius = 9
-      center.layer.borderWidth = 1
-      center.layer.borderColor = tint.cgColor
-    #endif
+    center.setSurface(border: tint, borderWidth: 1, cornerRadius: 9)
     return SizedContent(center, width: 18, height: 18)
   }
 }
@@ -549,7 +539,7 @@ extension TaskState {
   }
 }
 
-// MARK: - MacInspectorTaskList
+// MARK: - InspectorTaskTable
 
 /// Cross-platform Tasks list backed by ``NativeListView``.
 struct InspectorTaskTable: NativeControlConfiguration {
@@ -558,10 +548,6 @@ struct InspectorTaskTable: NativeControlConfiguration {
   let source: InspectorTaskList
 
   func makeControl(context: Context) -> InspectorTaskListView { InspectorTaskListView() }
-
-  static func releaseControl(_ view: InspectorTaskListView, coordinator: ()) {
-    view.stopClock()
-  }
 
   func refresh(_ view: InspectorTaskListView, context: Context) {
     view.update(source, environment: context.environment)
@@ -572,10 +558,6 @@ final class InspectorTaskListView: NativeLayoutView {
   let list: NativeListView<Int, InspectorTaskRows.ID>
   private var source: InspectorTaskList?
   private var environment = NativeViewContext()
-  #if os(iOS)
-    private var timer: Timer?
-    private var interval: TimeInterval?
-  #endif
 
   override init(frame: CGRect) {
     #if os(macOS)
@@ -588,13 +570,12 @@ final class InspectorTaskListView: NativeLayoutView {
     configureList()
   }
 
-  isolated deinit { stopClock() }
-
   private func configureList() {
     list.selectionMode = .none
     list.highlightStyle = .none
     list.showsSeparators = false
     list.contentInsets = .init(bottom: Theme.Spacing.medium)
+    list.tableView.configureAccessibility(label: "Tasks")
     list.reuseID = { id in
       switch id {
       case .header: "header"
@@ -603,48 +584,28 @@ final class InspectorTaskListView: NativeLayoutView {
       case .workflows: "slot"
       }
     }
-    #if os(macOS)
-      list.tableView.setAccessibilityLabel("Tasks")
-      list.makeRow = { key in
-        switch key {
-        case "header": MacTaskHeaderCell()
-        case "task": MacInspectorTaskCell()
-        case "history": MacTaskHistoryCell()
-        default: MacTaskSlotCell()
-        }
+    list.makeRow = { key in
+      switch key {
+      case "header": TaskHeaderCell()
+      case "task": TaskRowCell()
+      case "history": TaskHistoryCell()
+      default: TaskSlotCell()
       }
-      list.configureRow = { [weak self] view, id, state in
-        self?.configureMac(view, id: id, width: state.width)
+    }
+    list.configureRow = { [weak self] view, id, state in
+      self?.configure(view, id: id, width: state.width)
+    }
+    list.onWidthChanged = { view, width in
+      if let cell = view as? TaskHeaderCell {
+        cell.measure(width: width)
+      } else if let cell = view as? TaskRowCell {
+        cell.measure(width: width)
+      } else if let cell = view as? TaskHistoryCell {
+        cell.measure(width: width)
+      } else if let cell = view as? TaskSlotCell {
+        cell.measure(width: width)
       }
-      list.onWidthChanged = { view, width in
-        if let cell = view as? MacTaskHeaderCell {
-          cell.measure(width: width)
-        } else if let cell = view as? MacInspectorTaskCell {
-          cell.measure(width: width)
-        } else if let cell = view as? MacTaskHistoryCell {
-          cell.measure(width: width)
-        } else if let cell = view as? MacTaskSlotCell {
-          cell.measure(width: width)
-        }
-      }
-    #else
-      list.tableView.accessibilityLabel = "Tasks"
-      list.makeUIKitCell = { _, key in
-        switch key {
-        case "header": MobileTaskHeaderCell(style: .default, reuseIdentifier: key)
-        case "task": MobileInspectorTaskCell(style: .default, reuseIdentifier: key)
-        case "history": MobileTaskHistoryCell(style: .default, reuseIdentifier: key)
-        default: MobileInspectorContentCell(style: .default, reuseIdentifier: key)
-        }
-      }
-      list.configureUIKitCell = { [weak self] cell, id, _ in
-        self?.configureTouch(cell, id: id)
-      }
-      list.onRowDisplayed = { [weak self] _ in self?.updateClock() }
-      attachmentDidChange = { [weak self] attached in
-        if attached { self?.updateClock() } else { self?.stopClock() }
-      }
-    #endif
+    }
   }
 
   func update(_ next: InspectorTaskList, environment: NativeViewContext) {
@@ -664,198 +625,119 @@ final class InspectorTaskListView: NativeLayoutView {
         list.reveal(.task(jump.id), position: .center)
       #endif
     }
-    #if os(iOS)
-      updateClock()
-    #endif
   }
 
-  func stopClock() {
-    #if os(iOS)
-      setInterval(nil)
-    #endif
-  }
-
-  #if os(macOS)
-    private func configureMac(_ cell: NSView, id: InspectorTaskRows.ID, width: CGFloat) {
-      guard let source else { return }
-      if let cell = cell as? MacTaskHeaderCell {
-        cell.show(source, environment: environment, width: width)
-      } else if case .task(let key) = id, let row = source.rows.tasks[key],
-        let cell = cell as? MacInspectorTaskCell
-      {
-        cell.show(
-          row, expanded: source.expanded.contains(key), flashed: source.jump?.id == key,
-          hasMarker: source.hasMarker(key), environment: environment, width: width)
-        cell.open = { [weak self] in self?.source?.showInChat($0) }
-        cell.toggle = { [weak self] in self?.source?.toggle($0) }
-        cell.perform = { [weak self] in self?.source?.perform($0, action: $1) }
-      } else if let cell = cell as? MacTaskHistoryCell {
-        switch id {
-        case .history(let key), .formattedHistory(let key):
-          guard let row = source.rows.tasks[key] else { return }
-          cell.show(
-            row, formatted: id == .formattedHistory(key), environment: environment, width: width)
-        default: return
-        }
-      } else if let cell = cell as? MacTaskSlotCell {
-        cell.show(source, in: environment, width: width)
-      }
-    }
-  #else
-    private func configureTouch(_ cell: UITableViewCell, id: InspectorTaskRows.ID) {
-      guard let source else { return }
+  private func configure(_ view: NativeView, id: InspectorTaskRows.ID, width: CGFloat) {
+    guard let source else { return }
+    if let cell = view as? TaskHeaderCell {
+      cell.show(source, environment: environment, width: width)
+    } else if case .task(let key) = id, let row = source.rows.tasks[key],
+      let cell = view as? TaskRowCell
+    {
+      cell.show(
+        row, expanded: source.expanded.contains(key), flashed: source.jump?.id == key,
+        hasMarker: source.hasMarker(key), environment: environment, width: width)
+      cell.open = { [weak self] in self?.source?.showInChat($0) }
+      cell.toggle = { [weak self] in self?.source?.toggle($0) }
+      cell.perform = { [weak self] in self?.source?.perform($0, action: $1) }
+    } else if let cell = view as? TaskHistoryCell {
       switch id {
-      case .header:
-        (cell as? MobileTaskHeaderCell)?.show(source, environment: environment)
-      case .task(let key):
-        guard let row = source.rows.tasks[key], let cell = cell as? MobileInspectorTaskCell else {
-          return
-        }
-        cell.toggle = { [weak self] in self?.source?.toggle($0) }
-        cell.perform = { [weak self] in self?.source?.perform($0, action: $1) }
-        cell.open = { [weak self] in self?.source?.showInChat($0) }
-        cell.show(
-          row, expanded: source.expanded.contains(key), flashed: source.jump?.id == key,
-          hasMarker: source.hasMarker(key), in: environment)
       case .history(let key), .formattedHistory(let key):
-        guard let row = source.rows.tasks[key], let cell = cell as? MobileTaskHistoryCell else {
-          return
-        }
-        cell.show(row, formatted: id == .formattedHistory(key), environment: environment)
-      case .workflows:
-        guard let cell = cell as? MobileInspectorContentCell else { return }
-        let content = cell.content as? WorkflowTaskSlot ?? WorkflowTaskSlot(frame: .zero)
-        cell.show(content)
-        content.show(source, in: environment)
+        guard let row = source.rows.tasks[key] else { return }
+        cell.show(
+          row, formatted: id == .formattedHistory(key), environment: environment, width: width)
+      default: return
       }
+    } else if let cell = view as? TaskSlotCell {
+      cell.show(source, in: environment, width: width)
     }
-
-    private func updateClock() {
-      guard window != nil else {
-        setInterval(nil)
-        return
-      }
-      let next = list.tableView.visibleCells
-        .compactMap { ($0 as? MobileInspectorTaskCell)?.interval }.min()
-      setInterval(next)
-    }
-
-    private func setInterval(_ next: TimeInterval?) {
-      guard interval != next else { return }
-      interval = next
-      timer?.invalidate()
-      timer = nil
-      guard let next else { return }
-      let timer = Timer(timeInterval: next, repeats: true) { [weak self] _ in
-        MainActor.assumeIsolated {
-          guard let self else { return }
-          let now = Date.now
-          for case let cell as MobileInspectorTaskCell in self.list.tableView.visibleCells
-          where cell.interval != nil { cell.tick(now) }
-        }
-      }
-      timer.tolerance = next * 0.1
-      RunLoop.main.add(timer, forMode: .common)
-      self.timer = timer
-    }
-  #endif
+  }
 }
 
-#if os(macOS)
-  final class MacTaskHistoryCell: NSTableCellView {
-    let card = TaskHistoryCard(frame: .zero)
+final class TaskHistoryCell: NativeLayoutView {
+  let card = TaskHistoryCard(frame: .zero)
+  #if os(macOS)
     private lazy var measuredHeight = heightAnchor.constraint(equalToConstant: 1)
-    override var isFlipped: Bool { true }
+  #endif
 
-    override init(frame: NSRect) {
-      super.init(frame: frame)
-      addSubview(card)
-      card.heightChanged = { [weak self] width in self?.measure(width: width) }
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    addSubview(card)
+    card.heightChanged = { [weak self] width in
+      self?.measure(width: width)
+      self?.invalidateMeasurement()
+    }
+    #if os(macOS)
       measuredHeight.isActive = true
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-    func show(_ row: TaskRowState, formatted: Bool, environment: NativeViewContext, width: CGFloat)
-    {
-      card.updateFormattedGoal(formatted ? row : nil, environment: environment)
-      card.show(row, environment: environment)
-      measure(width: width)
-    }
-
-    func measure(width: CGFloat) {
-      guard width > 1 else { return }
-      let height = card.place(width: width)
-      if height != measuredHeight.constant { measuredHeight.constant = height }
-    }
+    #endif
   }
 
-  private final class MacTaskSlotCell: NSTableCellView {
-    private let content = WorkflowTaskSlot(frame: .zero)
+  func show(_ row: TaskRowState, formatted: Bool, environment: NativeViewContext, width: CGFloat) {
+    card.updateFormattedGoal(formatted ? row : nil, environment: environment)
+    let changed = card.show(row, environment: environment)
+    measure(width: width)
+    if changed { invalidateMeasurement() }
+  }
+
+  func measure(width: CGFloat) {
+    guard width > 1 else { return }
+    let height = card.place(width: width)
+    #if os(macOS)
+      if height != measuredHeight.constant { measuredHeight.constant = height }
+    #endif
+  }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    let width = limit.width ?? bounds.width
+    return CGSize(width: width, height: width > 1 ? card.place(width: width) : 1)
+  }
+
+  override func arrange(in rect: CGRect) {
+    measure(width: rect.width)
+  }
+}
+
+private final class TaskSlotCell: NativeLayoutView {
+  private let content = WorkflowTaskSlot(frame: .zero)
+  #if os(macOS)
     private lazy var measuredHeight = heightAnchor.constraint(equalToConstant: 1)
-    override var isFlipped: Bool { true }
+  #endif
 
-    func show(_ source: InspectorTaskList, in context: NativeViewContext, width: CGFloat) {
-      content.show(source, in: context)
-      measure(width: width)
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    addSubview(content)
+    content.sizeDidChange = { [weak self] in
+      guard let self else { return }
+      self.measure(width: self.content.frame.width)
+      self.invalidateMeasurement()
     }
-
-    func measure(width: CGFloat) {
-      guard width > 1 else { return }
-      let height = ceil(content.preferredSize(in: .init(width: width)).height)
-      content.place(in: CGRect(x: 0, y: 0, width: width, height: height))
-      if height != measuredHeight.constant { measuredHeight.constant = height }
-    }
-
-    override init(frame: NSRect) {
-      super.init(frame: frame)
-      addSubview(content)
-      content.sizeDidChange = { [weak self] in
-        guard let self else { return }
-        self.measure(width: self.content.frame.width)
-      }
+    #if os(macOS)
       measuredHeight.isActive = true
-    }
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+    #endif
   }
-#else
-  final class MobileTaskHistoryCell: UITableViewCell {
-    let card = TaskHistoryCard(frame: .zero)
 
-    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
-      super.init(style: style, reuseIdentifier: reuseIdentifier)
-      selectionStyle = .none
-      backgroundColor = .clear
-      contentView.addSubview(card)
-      card.heightChanged = { [weak self] _ in self?.invalidateHeight() }
-    }
-
-    func show(_ row: TaskRowState, formatted: Bool, environment: NativeViewContext) {
-      card.updateFormattedGoal(formatted ? row : nil, environment: environment)
-      if card.show(row, environment: environment) { invalidateHeight() }
-    }
-
-    private func invalidateHeight() {
-      setNeedsLayout()
-      contentView.invalidateIntrinsicContentSize()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-    override func systemLayoutSizeFitting(
-      _ targetSize: CGSize,
-      withHorizontalFittingPriority horizontalFittingPriority: UILayoutPriority,
-      verticalFittingPriority: UILayoutPriority
-    ) -> CGSize {
-      CGSize(width: targetSize.width, height: card.place(width: targetSize.width))
-    }
-
-    override func layoutSubviews() {
-      super.layoutSubviews()
-      card.place(width: contentView.bounds.width)
-    }
+  func show(_ source: InspectorTaskList, in context: NativeViewContext, width: CGFloat) {
+    content.show(source, in: context)
+    measure(width: width)
   }
-#endif
+
+  func measure(width: CGFloat) {
+    guard width > 1 else { return }
+    let height = ceil(content.preferredSize(in: .init(width: width)).height)
+    content.place(in: CGRect(x: 0, y: 0, width: width, height: height))
+    #if os(macOS)
+      if height != measuredHeight.constant { measuredHeight.constant = height }
+    #endif
+  }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    let width = limit.width ?? bounds.width
+    return CGSize(
+      width: width,
+      height: width > 1 ? ceil(content.preferredSize(in: .init(width: width)).height) : 1)
+  }
+
+  override func arrange(in rect: CGRect) {
+    measure(width: rect.width)
+  }
+}

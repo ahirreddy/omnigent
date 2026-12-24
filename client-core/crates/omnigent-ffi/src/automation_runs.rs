@@ -2,62 +2,12 @@
 //! control and graph. Records mirror `omnigent_core::workflows::automation_runs`.
 
 use omnigent_core::workflows::automation_runs as core;
+pub use omnigent_core::workflows::automation_runs::AutomationRunSteps;
 
 use crate::client::ClientCore;
 use crate::errors::CoreError;
-use crate::session_journal::{GraphRevision, JournalEntry, PlanStep, StepStatus};
+use crate::session_journal::StepStatus;
 use crate::workflows::WorkflowRun;
-
-/// The latest plan one automation run wrote, with each step's newest status.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct AutomationRunSteps {
-    /// The automation run.
-    pub run_id: String,
-    /// The plan entry that started the run; `nil` on older servers.
-    pub plan_id: Option<String>,
-    /// The graph's id or legacy position.
-    pub plan_graph_revision: Option<GraphRevision>,
-    /// The plan is its session's current run.
-    pub is_current: bool,
-    /// The saved workflow the plan runs.
-    pub workflow_id: Option<String>,
-    /// The plan's name.
-    pub plan_name: Option<String>,
-    /// The latest plan's steps.
-    pub steps: Vec<PlanStep>,
-    /// Each step's newest status entry.
-    pub statuses: Vec<JournalEntry>,
-}
-
-impl From<core::AutomationRunSteps> for AutomationRunSteps {
-    fn from(run: core::AutomationRunSteps) -> Self {
-        Self {
-            run_id: run.run_id,
-            plan_id: run.plan_id,
-            plan_graph_revision: run.plan_graph_revision.map(Into::into),
-            is_current: run.is_current,
-            workflow_id: run.workflow_id,
-            plan_name: run.plan_name,
-            steps: run.steps,
-            statuses: run.statuses.into_iter().map(Into::into).collect(),
-        }
-    }
-}
-
-impl From<AutomationRunSteps> for core::AutomationRunSteps {
-    fn from(run: AutomationRunSteps) -> Self {
-        Self {
-            run_id: run.run_id,
-            plan_id: run.plan_id,
-            plan_graph_revision: run.plan_graph_revision.map(Into::into),
-            is_current: run.is_current,
-            workflow_id: run.workflow_id,
-            plan_name: run.plan_name,
-            steps: run.steps,
-            statuses: run.statuses.into_iter().map(Into::into).collect(),
-        }
-    }
-}
 
 /// What a run's agent last wrote about its work.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
@@ -74,7 +24,6 @@ pub struct RunStatusText {
 #[uniffi::export]
 #[must_use]
 pub fn automation_run_status_text(steps: AutomationRunSteps) -> Option<RunStatusText> {
-    let steps: core::AutomationRunSteps = steps.into();
     core::latest_status_text(&steps.statuses).map(|found| RunStatusText {
         status: found.status,
         label: found.status.label().to_owned(),
@@ -87,7 +36,7 @@ pub fn automation_run_status_text(steps: AutomationRunSteps) -> Option<RunStatus
 #[uniffi::export]
 #[must_use]
 pub fn automation_run_takes_actions(steps: AutomationRunSteps) -> bool {
-    core::AutomationRunSteps::from(steps).takes_actions()
+    steps.takes_actions()
 }
 
 /// The run as a workflow run of `session_id`, for its strip, graph and plan control.
@@ -99,9 +48,7 @@ pub fn automation_run_workflow_run(
     started_at: i64,
     session_working: bool,
 ) -> WorkflowRun {
-    core::AutomationRunSteps::from(steps)
-        .as_workflow_run(&session_id, started_at, session_working)
-        .into()
+    steps.as_workflow_run(&session_id, started_at, session_working)
 }
 
 #[uniffi::export]
@@ -118,7 +65,6 @@ impl ClientCore {
         self.sessions()
             .automation_run_steps(&id)
             .await
-            .map(|runs| runs.into_iter().map(Into::into).collect())
             .map_err(CoreError::from)
     }
 }

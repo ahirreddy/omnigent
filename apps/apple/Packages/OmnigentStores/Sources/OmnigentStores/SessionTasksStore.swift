@@ -86,7 +86,6 @@ public final class SessionTasksStore {
 
   /// The stream pushed an entry: it joins the journal read; one the core could not read, or one
   /// that arrives before the journal was read, has what was missed read.
-  /// - Parameter entry: The entry, or `nil` when it could not be read.
   func entryAppended(_ entry: JournalEntry?) async {
     guard case .loaded(let entries) = journal else { return }
     guard let entry else {
@@ -157,8 +156,6 @@ public final class SessionTasksStore {
 /// The plan's Stop: "Stopping…" from the press until the session stops (web `planStops`).
 extension SessionTasksStore {
   /// Starts a Stop, before its message goes out.
-  /// - Parameter latest: The transcript's latest request now.
-  /// - Returns: The Stop, for ``planStopDelivered(_:taken:)``.
   public func beginPlanStop(latest: LatestRequest?) -> PlanStop {
     stopCount += 1
     let stop = PlanStop(id: stopCount, baselineRequestID: latest?.id)
@@ -178,10 +175,6 @@ extension SessionTasksStore {
 
   /// Whether the run is stopping; reading it settles a Stop the session is seen to have
   /// finished, or one another request followed.
-  /// - Parameters:
-  ///   - working: The session works, as the tab reads it.
-  ///   - latest: The transcript's latest request.
-  /// - Returns: Whether "Stopping…" shows.
   public func isPlanStopping(working: Bool, latest: LatestRequest?) -> Bool {
     settlement.stopping(planStop, working: working, latest: latest)
   }
@@ -196,10 +189,6 @@ extension ConnectionStore {
   }
 
   /// The Tasks tab's journal of `sessionID`, created on first use.
-  /// - Parameters:
-  ///   - sessionID: The session.
-  ///   - panel: The same session’s inspector, when the window has one.
-  /// - Returns: The store, or `nil` when the core did not start.
   public func tasks(_ sessionID: String, sharingFeaturesWith panel: SessionPanelStore? = nil)
     -> SessionTasksStore?
   {

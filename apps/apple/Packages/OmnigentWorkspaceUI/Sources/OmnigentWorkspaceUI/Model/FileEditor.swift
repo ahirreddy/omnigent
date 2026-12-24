@@ -83,11 +83,6 @@ public final class FileEditor {
   @ObservationIgnored private var isSaving = false
 
   /// An editor over `text` as read from the server.
-  /// - Parameters:
-  ///   - path: The file.
-  ///   - text: Its text as read.
-  ///   - lineEnding: Its line breaks.
-  ///   - write: Saves `(text, base)` as `WorkspaceDataSource.save` does.
   public init(
     path: String, text: String, lineEnding: LineEnding,
     write: @escaping (String, String?) async throws(WorkspaceFailure) -> FileSaveResult
@@ -277,7 +272,6 @@ public enum UnsavedFileEdits {
   public static var paths: [String] { live.flatMap(\.unsavedPaths) }
 
   /// Saves every unsaved edit.
-  /// - Returns: The paths still unsaved (a save failed or waits on a conflict).
   public static func saveAll() async -> [String] {
     var unsaved: [String] = []
     for model in live { unsaved += await model.saveAll() }
@@ -291,7 +285,6 @@ public enum UnsavedFileEdits {
 
   /// The question for `paths`: "Save changes to “a.rs”?" for one file, else how many.
   /// - Parameter paths: The unsaved files.
-  /// - Returns: The title.
   public static func title(for paths: [String]) -> String {
     if paths.count == 1, let path = paths.first {
       return "Save changes to \u{201C}\(WorkspacePaths.name(of: path))\u{201D}?"

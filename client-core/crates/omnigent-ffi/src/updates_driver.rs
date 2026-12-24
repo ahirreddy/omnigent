@@ -192,13 +192,10 @@ impl Engine {
             };
             post(&tx, Msg::Updates(input));
         });
-        let handle = match sockets.open_socket(request.into(), sink) {
+        let handle = match sockets.open_socket(request, sink) {
             Ok(handle) => handle,
             Err(error) => {
-                self.updates_input(UpdatesInput::ConnectFailed {
-                    attempt,
-                    error: error.into(),
-                });
+                self.updates_input(UpdatesInput::ConnectFailed { attempt, error });
                 return;
             }
         };
@@ -214,10 +211,7 @@ impl Engine {
                 if let Err(error) = handle.send_text(text).await {
                     post(
                         &tx,
-                        Msg::Updates(UpdatesInput::SendFailed {
-                            attempt,
-                            error: error.into(),
-                        }),
+                        Msg::Updates(UpdatesInput::SendFailed { attempt, error }),
                     );
                     break;
                 }

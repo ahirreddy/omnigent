@@ -70,12 +70,7 @@ public final class ForkStore {
   public func loadCatalog(for source: SessionSummary? = nil) async {
     catalog = .loading
     async let session = resolvedSource(source)
-    let result: CreationLoad<CreationCatalog>
-    do {
-      result = .loaded(try await core.creationCatalog())
-    } catch {
-      result = .failed(coreError(error))
-    }
+    let result: CreationLoad<CreationCatalog> = await .fetch { try await core.creationCatalog() }
     original = await session
     catalog = result
   }
@@ -104,14 +99,10 @@ public final class ForkStore {
       return
     }
     models = .loading
-    let result: CreationLoad<ForkModelCatalog>
-    do {
-      result = .loaded(
-        try await core.forkModels(
-          agent: agent, source: original?.configuration,
-          hostId: newSandbox ? nil : hostID, provider: provider))
-    } catch {
-      result = .failed(coreError(error))
+    let result: CreationLoad<ForkModelCatalog> = await .fetch {
+      try await core.forkModels(
+        agent: agent, source: original?.configuration,
+        hostId: newSandbox ? nil : hostID, provider: provider)
     }
     guard generation == modelsGeneration else { return }
     models = result
@@ -119,28 +110,17 @@ public final class ForkStore {
 
   /// Verifies a path or resolves the host's home without listing a whole directory.
   public func probeDirectory(hostID: String, path: String?) async -> Result<String?, CoreError> {
-    do {
-      return .success(try await core.probeHostDirectory(hostId: hostID, path: path))
-    } catch {
-      return .failure(coreError(error))
-    }
+    await coreResult { try await core.probeHostDirectory(hostId: hostID, path: path) }
   }
 
   /// The directories in `path` on `hostID` (its home when `nil`), for the folder browser.
-  /// - Returns: The listing, or why it could not be read.
   public func directory(hostID: String, path: String?) async -> Result<
     HostDirectoryListing, CoreError
   > {
-    do {
-      return .success(try await core.hostDirectory(hostId: hostID, path: path))
-    } catch {
-      return .failure(coreError(error))
-    }
+    await coreResult { try await core.hostDirectory(hostId: hostID, path: path) }
   }
 
   /// The sheet's choices for `source`, from the core.
-  /// - Parameter source: The session being forked.
-  /// - Returns: The agents, defaults and why a start is unavailable.
   public func plan(for source: SessionSummary) -> ForkPlan {
     let resolved = original.flatMap { $0.id == source.id ? $0 : nil } ?? source
     return forkPlan(source: resolved, catalog: catalog.value)
@@ -189,7 +169,6 @@ public final class ForkStore {
 
 extension ConnectionStore {
   /// A fork store for one sheet.
-  /// - Returns: The store, or `nil` when the core did not start.
   public func makeForkStore() -> ForkStore? {
     guard let core else { return nil }
     return ForkStore(core: core)

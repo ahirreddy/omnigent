@@ -43,8 +43,7 @@ nonisolated public struct FolderBrowseError: Error, Hashable, Sendable {
   /// The message.
   public var message: String
 
-  /// Creates an error.
-  /// - Parameter message: The message.
+  /// Creates a browse error with the display message.
   public init(message: String) { self.message = message }
 }
 
@@ -261,32 +260,12 @@ final class HostFolderListView: NativeLayoutView {
       self?.source?.open(path)
     }
 
-    #if os(macOS)
-      list.tableView.setAccessibilityLabel("Folders")
-      list.makeRow = { _ in FolderNameCell(frame: .zero) }
-      list.configureRow = { [weak self] view, path, _ in
-        guard let cell = view as? FolderNameCell, let entry = self?.entriesByPath[path] else {
-          return
-        }
-        cell.show(entry)
-      }
-    #else
-      list.tableView.accessibilityLabel = "Folders"
-      list.makeUIKitCell = { _, key in
-        let cell = UITableViewCell(style: .default, reuseIdentifier: key)
-        cell.accessoryType = .disclosureIndicator
-        return cell
-      }
-      list.configureUIKitCell = { [weak self] cell, path, _ in
-        guard let entry = self?.entriesByPath[path] else { return }
-        var content = cell.defaultContentConfiguration()
-        content.text = entry.name
-        content.image = UIImage(systemName: "folder")
-        cell.contentConfiguration = content
-        cell.accessoryType = .disclosureIndicator
-        cell.accessibilityIdentifier = "folder-browser-row-\(entry.name)"
-      }
-    #endif
+    list.tableView.configureAccessibility(label: "Folders")
+    list.makeRow = { _ in FolderRowView(frame: .zero) }
+    list.configureRow = { [weak self] view, path, _ in
+      guard let cell = view as? FolderRowView, let entry = self?.entriesByPath[path] else { return }
+      cell.show(entry)
+    }
 
     addSubview(list)
   }
@@ -311,49 +290,27 @@ final class HostFolderListView: NativeLayoutView {
   }
 }
 
-#if os(macOS)
-  private final class FolderNameCell: NSTableCellView {
-    private let label = NSTextField(labelWithString: "")
+private final class FolderRowView: NativeLayoutView {
+  private let row = NativeStack(
+    .horizontal, spacing: Theme.Spacing.small,
+    insets: .init(horizontal: Theme.Spacing.small, vertical: 0), alignment: .center)
+  private let label = NativeLabel("", lines: 1)
 
-    override var backgroundStyle: NSView.BackgroundStyle {
-      didSet { label.cell?.backgroundStyle = backgroundStyle }
-    }
-
-    override init(frame: NSRect) {
-      super.init(frame: frame)
-      let symbol = NSImageView()
-      symbol.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
-      symbol.contentTintColor = .controlAccentColor
-      let chevron = NSImageView()
-      chevron.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)
-      chevron.symbolConfiguration = .init(pointSize: 11, weight: .semibold)
-      chevron.contentTintColor = .tertiaryLabelColor
-      label.lineBreakMode = .byTruncatingTail
-      for view in [symbol as NSView, label, chevron] {
-        view.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(view)
-      }
-      NSLayoutConstraint.activate([
-        symbol.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Theme.Spacing.small),
-        symbol.centerYAnchor.constraint(equalTo: centerYAnchor),
-        label.leadingAnchor.constraint(
-          equalTo: symbol.trailingAnchor, constant: Theme.Spacing.small),
-        label.trailingAnchor.constraint(
-          lessThanOrEqualTo: chevron.leadingAnchor, constant: -Theme.Spacing.small),
-        label.centerYAnchor.constraint(equalTo: centerYAnchor),
-        chevron.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Theme.Spacing.small),
-        chevron.centerYAnchor.constraint(equalTo: centerYAnchor),
-      ])
-      symbol.setContentCompressionResistancePriority(.required, for: .horizontal)
-      chevron.setContentCompressionResistancePriority(.required, for: .horizontal)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
-
-    func show(_ entry: FolderListing.Entry) {
-      label.stringValue = entry.name
-      setAccessibilityIdentifier("folder-browser-row-\(entry.name)")
-    }
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    row.append(NativeIcon(symbol: "folder", pointSize: 15, tintColor: .controlAccent))
+    row.append(label, share: 1)
+    row.append(NativeIcon(symbol: "chevron.right", pointSize: 11, tintColor: .tertiaryLabel))
+    addSubview(row)
   }
-#endif
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func show(_ entry: FolderListing.Entry) {
+    label.value = entry.name
+    identify("folder-browser-row-\(entry.name)")
+  }
+
+  override func arrange(in rect: CGRect) { row.place(in: rect) }
+}

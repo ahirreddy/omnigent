@@ -9,17 +9,16 @@ import QuartzCore
   public import UIKit
 #endif
 
-/// What the window's connection line says while the server cannot be reached, and for a moment
-/// once it is back.
+/// Connection status line shown while reconnecting, unreachable, or freshly reconnected.
 nonisolated public enum ConnectionBannerState: Hashable, Sendable {
-  /// The live connection dropped and is being restored on its own; `detail` says why.
+  /// Connection dropped and is automatically restoring; optional detail explains why.
   case reconnecting(detail: String?)
-  /// Retrying stopped, or the server could not be reached; Retry tries again.
+  /// Server could not be reached and Retry is offered.
   case unreachable(detail: String?)
-  /// The connection is back: shown briefly, then gone.
+  /// Connection restored; shown briefly before hiding.
   case reconnected
 
-  /// The line's headline.
+  /// Banner headline.
   public var title: String {
     switch self {
     case .reconnecting: "Connection lost. Reconnecting\u{2026}"
@@ -28,7 +27,7 @@ nonisolated public enum ConnectionBannerState: Hashable, Sendable {
     }
   }
 
-  /// Why, when known.
+  /// Optional reason detail.
   public var detail: String? {
     switch self {
     case .reconnecting(let detail), .unreachable(let detail): detail
@@ -36,7 +35,7 @@ nonisolated public enum ConnectionBannerState: Hashable, Sendable {
     }
   }
 
-  /// What VoiceOver hears when the line appears or changes kind.
+  /// VoiceOver announcement posted when the status kind changes.
   public var announcement: String {
     switch self {
     case .reconnecting: "Connection lost. Reconnecting."
@@ -45,7 +44,6 @@ nonisolated public enum ConnectionBannerState: Hashable, Sendable {
     }
   }
 
-  /// The line's kind, which changing announces again; a new reason or attempt does not.
   var kind: Int {
     switch self {
     case .reconnecting: 0
@@ -55,30 +53,25 @@ nonisolated public enum ConnectionBannerState: Hashable, Sendable {
   }
 }
 
-/// The connection line above the detail: a quiet bar while reconnecting, an orange one with
-/// Retry when the server can't be reached, and a green "Reconnected" that the caller removes
-/// after a moment. Each new kind is announced to VoiceOver.
+/// Connection status bar displayed above detail panes, announcing kind transitions to VoiceOver.
 public struct ConnectionStatusBanner {
   fileprivate let state: ConnectionBannerState
   fileprivate let retry: (@MainActor () -> Void)?
 
-  /// Creates the line.
-  /// - Parameters:
-  ///   - state: What it says.
-  ///   - retry: Tries the server now; shown while it is not back.
+  /// Creates the connection status banner.
   public init(state: ConnectionBannerState, retry: (@MainActor () -> Void)? = nil) {
     self.state = state
     self.retry = retry
   }
 
-  /// Creates the connection line in the originating window.
+  /// Creates the connection status banner view.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
     let line = ConnectionLine(frame: .zero)
     line.show(self, in: context)
     return line
   }
 
-  /// Reuses the controls; only a new kind of status triggers an announcement.
+  /// Updates an existing banner view in place.
   public func update(_ view: NativeView, in context: NativeViewContext) {
     (view as? ConnectionLine)?.show(self, in: context)
   }
@@ -94,14 +87,12 @@ public struct ConnectionStatusBanner {
 
 private final class ConnectionLine: NativeSlot {
   private let line = NativeStack(
-    .horizontal, spacing: Theme.Spacing.small,
-    insets: .init(horizontal: 12, vertical: 6))
+    .horizontal, spacing: Theme.Spacing.small, insets: ContentInsets(horizontal: 12, vertical: 6))
   private let label = contentLabel("", font: .preferredFont(forTextStyle: .callout))
   private let detail = contentLabel(
-    "", font: .preferredFont(forTextStyle: .caption1),
-    color: .secondaryText, lines: 2)
+    "", font: .preferredFont(forTextStyle: .caption1), color: .secondaryText, lines: 2)
   private let icon = NativeSlot(frame: .zero)
-  private let retry = ContentAction("Retry Now", in: .init()) {}
+  private let retry = ContentAction("Retry Now", in: NativeViewContext()) {}
   private var status: ConnectionBannerState?
 
   override init(frame: CGRect) {
@@ -110,9 +101,7 @@ private final class ConnectionLine: NativeSlot {
     line.append(icon)
     line.append(NativeStack(spacing: 1, views: [label, detail]), share: 1)
     line.append(retry.named("connection.retry"))
-    attachmentDidChange = { [weak self] attached in
-      if attached { self?.announce() }
-    }
+    attachmentDidChange = { [weak self] attached in if attached { self?.announce() } }
   }
 
   @available(*, unavailable)
@@ -134,7 +123,11 @@ private final class ConnectionLine: NativeSlot {
     let tint: NativeColor
     switch state {
     case .reconnecting:
-      if changedKind { icon.content = progress() }
+      if changedKind {
+        let spinner = NativeSpinner(size: .small)
+        spinner.configureAccessibility(isElement: false)
+        icon.content = spinner
+      }
       tint = .clear
     case .unreachable:
       icon.content = contentIcon("wifi.exclamationmark", color: Theme.warning.resolve(in: context))
@@ -146,14 +139,8 @@ private final class ConnectionLine: NativeSlot {
     let bar = (line.backdrop as? ThemeBackdrop) ?? ThemeBackdrop(.bar, in: context)
     bar.configure(.bar, in: context)
     line.backdrop = bar
-    #if os(macOS)
-      bar.layer?.backgroundColor = tint.applyingOpacity(0.1).cgColor
-      let attached = unsafe window != nil
-    #else
-      bar.backgroundColor = tint.applyingOpacity(0.1)
-      let attached = window != nil
-    #endif
-    if changedKind && attached { announce() }
+    bar.setSurface(background: tint.applyingOpacity(0.1))
+    if changedKind && isAttachedToWindow { announce() }
     line.invalidateMeasurement()
   }
 
@@ -161,39 +148,22 @@ private final class ConnectionLine: NativeSlot {
     guard let status else { return }
     AccessibilityNotification.Announcement(status.announcement).post()
   }
-
-  private func progress() -> NativeView {
-    #if os(macOS)
-      let spinner = NSProgressIndicator()
-      spinner.style = .spinning
-      spinner.controlSize = .small
-      spinner.setAccessibilityElement(false)
-      spinner.startAnimation(nil)
-    #else
-      let spinner = UIActivityIndicatorView(style: .medium)
-      spinner.isAccessibilityElement = false
-      spinner.startAnimating()
-    #endif
-    return spinner
-  }
 }
 
-/// A short confirmation that hides itself (the web's toasts): "Reply sent to Fix tests",
-/// optionally with one action such as Open.
+/// Short confirmation toast, optionally offering one action button.
 nonisolated public struct TransientBanner: Hashable, Sendable, Identifiable {
-  /// Distinguishes repeats of the same message, so each one restarts the timer.
+  /// Unique token restarting the timer when identical messages repeat.
   public var id = UUID()
-  /// What happened.
+  /// Confirmation message text.
   public var message: String
-  /// The action's title, when it has one.
+  /// Optional action button title.
   public var actionTitle: String?
-
-  /// A status update can override the presenter’s default icon and wait for completion.
+  /// Optional SF Symbol overriding the presenter's default icon.
   public var symbol: String?
-  /// Keeps the banner visible until its owner clears it or the user dismisses it.
+  /// Keeps the banner on screen until cleared or dismissed.
   public var persists = false
 
-  /// Creates a banner.
+  /// Creates a transient banner.
   public init(message: String, actionTitle: String? = nil) {
     self.message = message
     self.actionTitle = actionTitle
@@ -201,7 +171,7 @@ nonisolated public struct TransientBanner: Hashable, Sendable, Identifiable {
 }
 
 extension NativeView {
-  /// Overlays a confirmation. Only its own action and dismiss controls take input.
+  /// Overlays a transient confirmation toast without intercepting input outside it.
   public func transientBanner(
     _ banner: NativeValue<TransientBanner?>, in context: NativeViewContext,
     duration: Duration? = .seconds(4), symbol: String = "checkmark.circle",
@@ -213,7 +183,6 @@ extension NativeView {
   }
 }
 
-/// The timer belongs to one visible message. Replacing that message restarts the full interval.
 final class TransientBannerPresenter: NativeSlot {
   private let banner: NativeValue<TransientBanner?>
   private let action: (@MainActor (TransientBanner) -> Void)?
@@ -242,11 +211,7 @@ final class TransientBannerPresenter: NativeSlot {
     attachmentDidChange = { [weak self] mounted in
       guard let self else { return }
       if mounted {
-        observation.bind {
-          banner.value
-        } update: { [weak self] in
-          self?.display($0)
-        }
+        observation.bind({ banner.value }, update: { [weak self] in self?.display($0) })
       } else {
         observation.cancel()
         display(nil)
@@ -266,9 +231,8 @@ final class TransientBannerPresenter: NativeSlot {
     let width = min(max(0, rect.width - 2 * margin), bar.contentSizeThatFits().width)
     let height = bar.contentSizeThatFits(width: width).height
     bar.place(
-      in: CGRect(
-        x: rect.midX - width / 2, y: max(0, rect.maxY - margin - height),
-        width: width, height: height))
+      x: rect.midX - width / 2, y: max(0, rect.maxY - margin - height), width: width, height: height
+    )
   }
 
   func display(_ current: TransientBanner?) {
@@ -280,7 +244,7 @@ final class TransientBannerPresenter: NativeSlot {
     guard let current else { return }
     let row = NativeStack(
       .horizontal, spacing: Theme.Spacing.medium,
-      insets: .init(horizontal: Theme.Spacing.large, vertical: Theme.Spacing.small))
+      insets: ContentInsets(horizontal: Theme.Spacing.large, vertical: Theme.Spacing.small))
     row.append(contentIcon(current.symbol ?? symbol))
     row.append(contentLabel(current.message, font: context.font(.callout)), share: 1)
     if let title = current.actionTitle, let action {
@@ -291,9 +255,9 @@ final class TransientBannerPresenter: NativeSlot {
       row.append(button.named("transient-banner-action"))
     }
     if dismissible {
-      let dismiss: @MainActor () -> Void = { [weak self] in self?.hide(current) }
-      let close = ContentAction(
-        "Dismiss", symbol: "xmark", iconOnly: true, in: context, action: dismiss)
+      let close = ContentAction("Dismiss", symbol: "xmark", iconOnly: true, in: context) {
+        [weak self] in self?.hide(current)
+      }
       row.append(close.named("transient-banner-dismiss"))
     }
     row.backdrop = ThemeBackdrop(.glass(), in: context, radius: 24)
@@ -337,32 +301,25 @@ final class TransientBannerPresenter: NativeSlot {
   }
 }
 
-/// Copies text and confirms it, as the web's toasts do ("Link copied"): a short banner, and a
-/// haptic on touch. Outside a confirmation host it only copies. It holds no
-/// closure, so it stays equal across updates.
+/// Copies text to the pasteboard and shows a confirmation banner when inside a host.
 public struct CopyAction: Equatable {
   let presenter: CopyConfirmationPresenter?
 
-  /// Copies `text` and shows `confirmation`.
-  /// - Parameters:
-  ///   - text: What to copy.
-  ///   - confirmation: For example "Link copied".
+  /// Copies `text` and displays `confirmation`.
   @MainActor public func callAsFunction(_ text: String, confirmation: String) {
     Pasteboard.copy(text)
     presenter?.confirm?(confirmation)
   }
 
-  /// A file citation may be copied before its location has been verified.
   func filePath(_ text: String) {
     let accepted = Pasteboard.write(text)
     presenter?.confirm?(accepted ? "Copied path" : "Couldn't copy the path")
   }
 
-  /// Equal for the same window's presenter.
+  /// Equal when backed by the same window presenter.
   public static func == (lhs: Self, rhs: Self) -> Bool { lhs.presenter === rhs.presenter }
 }
 
-/// Shows a window's copy confirmations; the host refreshes ``confirm`` on each update.
 @MainActor
 final class CopyConfirmationPresenter {
   var confirm: (@MainActor (String) -> Void)?
@@ -377,7 +334,7 @@ extension NativeViewContext {
     }
   }
 
-  /// Copies with a confirmation; only copies outside a confirmation host.
+  /// Copies with a confirmation toast; copies silently outside a confirmation host.
   public var copyWithConfirmation: CopyAction {
     get { self[CopyWithConfirmationOption.self] }
     set { self[CopyWithConfirmationOption.self] = newValue }
@@ -388,15 +345,15 @@ extension NativeViewContext {
   }
 }
 
-/// One confirmation overlay and presenter per window. Updating the context preserves the timer.
+/// Hosts one copy confirmation overlay per window, preserving its timer across context updates.
 public final class CopyConfirmationHost: NativeLayoutView {
   private let presenter = CopyConfirmationPresenter()
   private let banner = NativeValue<TransientBanner?>.local(nil)
   private let overlay: TransientBannerPresenter
-  /// The child context whose copy action displays this host's confirmation banner.
+  /// Child context whose copy action routes confirmations to this host.
   public private(set) var context: NativeViewContext
 
-  /// Create this before building the workspace and pass its context to the content.
+  /// Creates the confirmation host for a window.
   public init(in context: NativeViewContext) {
     self.context = context
     overlay = TransientBannerPresenter(content: nil, banner: banner, context: context)
@@ -417,14 +374,14 @@ public final class CopyConfirmationHost: NativeLayoutView {
   @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
 
-  /// Refreshes the window values and keeps the same copy action.
+  /// Refreshes window values while keeping the same copy confirmation presenter.
   public func update(_ context: NativeViewContext) {
     self.context = context
     self.context.copyWithConfirmation = CopyAction(presenter: presenter)
     overlay.context = self.context
   }
 
-  /// The workspace, kept below the transient banner.
+  /// Workspace content displayed beneath the confirmation toast.
   public var content: NativeView? {
     get { overlay.content }
     set { overlay.content = newValue }
@@ -436,7 +393,7 @@ public final class CopyConfirmationHost: NativeLayoutView {
 }
 
 extension NativeViewContext {
-  /// Wraps a fixed root in a window's copy-confirmation host.
+  /// Wraps a root view in a window's copy-confirmation host.
   public func copyConfirmations(_ build: (NativeViewContext) -> NativeView) -> NativeView {
     let host = CopyConfirmationHost(in: self)
     host.content = build(host.context)
@@ -444,7 +401,6 @@ extension NativeViewContext {
   }
 }
 
-/// A copy action shared by menus and context menus.
 struct ConfirmedCopyButton {
   let title: String
   let systemImage: String
@@ -456,47 +412,5 @@ struct ConfirmedCopyButton {
       .init(title: title, symbol: systemImage) { [copy = context.copyWithConfirmation] in
         copy(text, confirmation: confirmation)
       })
-  }
-}
-
-/// A local confirmation restores the previous title and symbol after the last click.
-struct CopyButton {
-  let text: String
-  var label = "Copy"
-  var showsLabel = false
-  var confirmationDuration: Duration = .seconds(2)
-
-  func makeView(in context: NativeViewContext) -> ContentAction {
-    let button = ContentAction(
-      label, symbol: "doc.on.doc", iconOnly: !showsLabel, in: context
-    ) {}
-    let copy = context.copyWithConfirmation
-    var restore: Task<Void, Never>?
-    button.invoke = { [weak button] in
-      guard let button else { return }
-      copy(text, confirmation: "Copied")
-      show(true, on: button)
-      restore?.cancel()
-      restore = Task { [weak button] in
-        do { try await Task.sleep(for: Theme.Timing.pause(confirmationDuration)) } catch { return }
-        if let button { show(false, on: button) }
-      }
-    }
-    return button
-  }
-
-  private func show(_ copied: Bool, on button: ContentAction) {
-    let title = copied ? "Copied" : label
-    let symbol = copied ? "checkmark" : "doc.on.doc"
-    #if os(macOS)
-      button.setAccessibilityLabel(title)
-      if showsLabel { button.title = title } else { button.toolTip = title }
-      button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-    #else
-      button.accessibilityLabel = title
-      if showsLabel { button.configuration?.title = title }
-      button.configuration?.image = UIImage(systemName: symbol)
-    #endif
-    (button.contentParent as? NativeLayoutView)?.invalidateMeasurement()
   }
 }

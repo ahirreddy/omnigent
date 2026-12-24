@@ -587,10 +587,6 @@ final class TerminalOutputPacer {
   private var isSynchronizing = false
   private var waiter: Task<Void, Never>?
 
-  /// - Parameters:
-  ///   - probe: Reads the surface's frames.
-  ///   - feed: Parses output into the surface.
-  ///   - commit: Commits the layer changes made so far, so a frame put on the layer shows.
   init(
     probe: TerminalFrameProbe, feed: @escaping @MainActor ([UInt8]) -> Void,
     commit: @escaping @MainActor () -> Void

@@ -172,18 +172,6 @@
     static var list = TranscriptListKind.table
   }
 
-  /// Runs `body` with ``LiveTranscriptHost`` showing the transcript in `list`, as a launch that
-  /// picks it does.
-  @MainActor
-  func overTranscriptList<Result>(
-    _ list: TranscriptListKind, _ body: () async throws -> Result
-  ) async rethrows -> Result {
-    let hosted = HostedTranscriptList.list
-    HostedTranscriptList.list = list
-    defer { HostedTranscriptList.list = hosted }
-    return try await body()
-  }
-
   /// The table transcript over a live conversation, independent of the selected list.
   @MainActor
   struct TableTranscriptHost {
@@ -282,48 +270,9 @@
       return max(0, document.frame.height - scrollView.contentView.bounds.height)
     }
 
-    /// How far through the content the middle of the viewport is, from 0 to 1.
-    var fractionRead: CGFloat {
-      guard let scrollView else { return 0 }
-      let viewport = scrollView.contentView.bounds.height
-      return (offset + viewport / 2) / (maximumOffset + viewport)
-    }
-
-    /// Visits the end to settle estimated heights before measuring.
-    func distanceToEnd() -> CGFloat {
-      let reading = offset
-      for _ in 0..<3 { move(to: maximumOffset) }
-      let distance = offset - reading
-      move(to: reading)
-      return distance
-    }
-
     /// The table transcript's controller, when the window shows the table.
     var tableController: TranscriptTableController? {
       (scrollView?.documentView as? NSTableView)?.delegate as? TranscriptTableController
-    }
-
-    /// The table anchors to a row. The reference stack uses the offset.
-    struct ReaderPlace {
-      var row: String?
-      var offset: CGFloat
-    }
-
-    var readerPlace: ReaderPlace {
-      if let anchor = tableController?.readingAnchor() {
-        return ReaderPlace(row: anchor.id, offset: anchor.offset)
-      }
-      return ReaderPlace(row: nil, offset: offset)
-    }
-
-    /// How far what the reader sees moved since they were at `place`.
-    func distance(from place: ReaderPlace) -> CGFloat {
-      guard let row = place.row, let controller = tableController else {
-        return abs(offset - place.offset)
-      }
-      guard let index = controller.model.index(of: row) else { return .infinity }
-      let top = controller.clipView.bounds.minY + controller.insets.top
-      return abs(top - (controller.tableView.rect(ofRow: index).minY + place.offset))
     }
 
     /// Moves the position with no gesture, as a layout pass does.
@@ -333,42 +282,6 @@
       scrollView.reflectScrolledClipView(scrollView.contentView)
       screen.settle()
     }
-  }
-
-  /// Keeps a run loop source firing on the main thread, as a stream of events or callbacks does.
-  @MainActor
-  final class BusyMainRunLoop: NSObject {
-    private var isRunning = false
-
-    func start() {
-      isRunning = true
-      requeue()
-    }
-
-    func stop() {
-      isRunning = false
-    }
-
-    private func requeue() {
-      perform(#selector(fire), on: .main, with: nil, waitUntilDone: false)
-    }
-
-    @objc private func fire() {
-      if isRunning { requeue() }
-    }
-  }
-
-  /// Presses the Mac's key for the previous or next user message: Option-Command-Up or -Down.
-  @MainActor
-  func pressMessageKey(
-    _ direction: TranscriptNavigation.Direction, on window: OffscreenWindow<NSView>
-  ) throws {
-    let (keyCode, arrow): (UInt16, String) =
-      direction == .previous ? (126, "\u{F700}") : (125, "\u{F701}")
-    try window.press(
-      keyCode: keyCode, characters: arrow, modifiers: [.command, .option, .numericPad])
-    // The jump is an animated scroll: it gets the time a click's own settling gives one.
-    window.settle()
   }
 
   // An expectation on the driver would otherwise print the whole window's view tree.

@@ -150,11 +150,7 @@ final class ConversationHost: NativeLayoutView {
       let (screen, local, available, watchComposer) = result
       queue.update(chat, terminalAvailable: available, in: local)
       watch.update(watchComposer, attached: true, in: local)
-      if let view = body.content {
-        screen.update(view, in: local)
-      } else {
-        body.content = screen.makeView(in: local)
-      }
+      body.mount(screen, in: local)
     }
   }
 

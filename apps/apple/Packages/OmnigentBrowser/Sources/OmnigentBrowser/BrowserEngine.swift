@@ -233,8 +233,6 @@ nonisolated public struct BrowserAgentDevToolsEndpoint: Sendable, Equatable,
 /// targets it was given.
 public protocol BrowserAgentDevToolsGate: AnyObject {
   /// Opens the endpoint if needed, once the engine runs.
-  /// - Parameter scope: The session.
-  /// - Returns: The session's endpoint.
   /// - Throws: When the engine does not start or no loopback port can be opened.
   func agentDevToolsEndpoint(scope: String) async throws(BrowserError)
     -> BrowserAgentDevToolsEndpoint
@@ -361,11 +359,7 @@ public final class BrowserPreferences {
     }
   }
 
-  /// Creates preferences with an explicit default.
-  /// - Parameters:
-  ///   - defaults: The store; tests pass a private suite.
-  ///   - defaultEngine: The engine until the user picks one.
-  ///   - allowedEngines: Engines a stored choice may name.
+  /// Creates preferences with an explicit default and allowed engines.
   public init(
     defaults: UserDefaults = .standard, defaultEngine: BrowserEngineKind,
     allowedEngines: [BrowserEngineKind] = BrowserEngineKind.supportedOnThisPlatform

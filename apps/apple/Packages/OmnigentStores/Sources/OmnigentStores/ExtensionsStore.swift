@@ -29,10 +29,6 @@ public final class ExtensionsStore {
   }
 
   /// Extension `extensionID`'s page at `route`.
-  /// - Parameters:
-  ///   - extensionID: The extension.
-  ///   - route: The page's path segment.
-  /// - Returns: The extension and its page, when both exist.
   public func page(extensionID: String, route: String) -> (Extension, ExtensionPage)? {
     guard let extensionItem = extensions.first(where: { $0.id == extensionID }),
       let page = extensionItem.pages.first(where: { $0.route == route })
@@ -52,7 +48,6 @@ public final class ExtensionsStore {
   }
 
   /// Reads the catalog; the extensions last read stay until it answers.
-  /// - Returns: The extensions now known.
   @discardableResult
   public func reload() async -> [Extension] {
     let generation = generation

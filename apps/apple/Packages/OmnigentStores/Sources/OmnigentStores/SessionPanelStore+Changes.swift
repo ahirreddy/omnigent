@@ -190,7 +190,6 @@ extension SessionPanelStore {
   }
 
   /// Marks a file viewed (collapsing it) or not.
-  /// - Parameter path: The file.
   public func toggleViewed(_ path: String) {
     guard let key = viewedKey else { return }
     let marking = !viewedState.viewed.contains(path)
@@ -245,7 +244,6 @@ extension SessionPanelStore {
   }
 
   /// Collapses or expands one file; the reader then owns its collapse.
-  /// - Parameter path: The file.
   public func toggleCollapsed(_ path: String) {
     let collapse = !isCollapsed(path)
     let key = patchKey
@@ -263,7 +261,6 @@ extension SessionPanelStore {
   }
 
   /// Collapses every visible file, or expands them all when all are collapsed.
-  /// - Parameter paths: The visible files.
   public func toggleAllCollapsed(_ paths: [String]) {
     let collapse = !paths.allSatisfy { isCollapsed($0) }
     let key = patchKey
@@ -312,7 +309,6 @@ extension SessionPanelStore {
   }
 
   /// Jumps to a file from the file list: it opens and scrolls to its header.
-  /// - Parameter path: The file.
   public func jumpToFile(_ path: String) {
     reveal(path)
     updateChangesView { $0.topPath = path }
@@ -320,21 +316,16 @@ extension SessionPanelStore {
   }
 
   /// Notes the file at the top of the view as the diff scrolls.
-  /// - Parameter path: The file.
   public func setTopFile(_ path: String) {
     if changesView.topPath != path { updateChangesView { $0.topPath = path } }
   }
 
   /// Shows a large file's diff.
-  /// - Parameter path: The file.
   public func showLargeFile(_ path: String) {
     updateChangesView { _ = $0.shownLargeFiles.insert(path) }
   }
 
   /// Shows or hides a file's earlier (outdated) comments.
-  /// - Parameters:
-  ///   - path: The file.
-  ///   - shown: Show them.
   public func setEarlierCommentsShown(_ path: String, _ shown: Bool) {
     updateChangesView { view in
       if shown {
@@ -348,13 +339,11 @@ extension SessionPanelStore {
   // MARK: - Filters and modes
 
   /// Narrows the list by path.
-  /// - Parameter query: The filter text.
   public func setPathFilter(_ query: String) {
     updateChangesView { $0.pathFilter = query }
   }
 
   /// Hides or shows viewed files.
-  /// - Parameter hide: Hide them.
   public func setHideViewed(_ hide: Bool) {
     updateChangesView { $0.hideViewed = hide }
   }
@@ -369,7 +358,6 @@ extension SessionPanelStore {
   }
 
   /// Shows the changed files or the commit list, leaving an open commit.
-  /// - Parameter commits: Show the commit list.
   public func setCommitsShown(_ commits: Bool) {
     updateChangesView { view in
       view.mode = commits ? .commits : .changes
@@ -379,7 +367,6 @@ extension SessionPanelStore {
   }
 
   /// Opens one commit's patch.
-  /// - Parameter sha: The commit.
   public func openCommit(_ sha: String) {
     updateChangesView { view in
       view.mode = .commit(sha)
@@ -389,7 +376,6 @@ extension SessionPanelStore {
   }
 
   /// Shows only the changes after `sha` up to the head, or every change from the PR base.
-  /// - Parameter sha: The commit, or `nil` for the PR base.
   public func setSinceSha(_ sha: String?) {
     updateChangesView { view in
       view.sinceSha = sha
@@ -405,7 +391,6 @@ extension SessionPanelStore {
 /// `PullRequestChangesTab` keeps them.
 extension SessionPanelStore {
   /// The diff scrolled as request `token` asked; a view shown later does not scroll again.
-  /// - Parameter token: The request's token.
   public func scrollFinished(_ token: Int) {
     if changesView.scroll?.token == token { updateChangesView { $0.scroll = nil } }
   }
@@ -413,10 +398,6 @@ extension SessionPanelStore {
   // MARK: - Expanding context
 
   /// Expands a gap of unchanged lines, reading the file's text first when needed.
-  /// - Parameters:
-  ///   - path: The file.
-  ///   - gap: The gap.
-  ///   - expansion: Which way.
   public func expandContext(_ path: String, gap: DiffGap, _ expansion: DiffExpansion) async {
     if fileContext[path]?.text == nil {
       guard await loadFileContext(path) else { return }
@@ -433,7 +414,6 @@ extension SessionPanelStore {
   }
 
   /// Reads `path`'s text at the head for expanding context.
-  /// - Returns: Whether it was read.
   private func loadFileContext(_ path: String) async -> Bool {
     guard let url = openPullRequest, let info = detail.value, let pullRequest = info.pullRequest
     else { return false }
@@ -479,7 +459,6 @@ extension SessionPanelStore {
   }
 
   /// Changes the query; the match at or below the top of the view becomes the active one.
-  /// - Parameter query: The query.
   public func setFindQuery(_ query: String) {
     updateChangesView { view in
       view.find.query = query
@@ -535,7 +514,6 @@ extension SessionPanelStore {
   }
 
   /// Steps to the next or previous match, wrapping.
-  /// - Parameter forward: Toward the end.
   public func stepFind(forward: Bool) {
     let matches = findResults.visible.matches
     guard !matches.isEmpty else { return }
@@ -567,7 +545,6 @@ extension SessionPanelStore {
   /// Steps to the next or previous unresolved review conversation, wrapping: its file opens,
   /// filters hiding it clear, an outdated one's earlier comments show, and the diff scrolls to
   /// it.
-  /// - Parameter forward: Toward the end.
   public func navigateUnresolvedThread(forward: Bool) {
     guard isReviewing else { return }
     let unresolved = (reviewThreads.value?.threads ?? []).filter { !$0.resolved }

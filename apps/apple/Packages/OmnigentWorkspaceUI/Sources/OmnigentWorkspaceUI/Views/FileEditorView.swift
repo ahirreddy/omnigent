@@ -55,11 +55,11 @@ final class FileEditorPane: WorkspaceSurface {
     super.init(frame: frame)
     addSubview(saveBar)
     selectionBar.identify("workspace.editor.selection")
+    save.setHelp("Save (Command-S)")
+    revert.setHelp("Discard unsaved changes")
     #if os(macOS)
       save.keyEquivalent = "s"
       save.keyEquivalentModifierMask = .command
-      save.toolTip = "Save (Command-S)"
-      revert.toolTip = "Discard unsaved changes"
       for button in [save, revert, toggle] { button.isBordered = false }
     #endif
     toggle.invoke = { [weak self] in
@@ -134,22 +134,15 @@ final class FileEditorPane: WorkspaceSurface {
     conflict.show(
       message, symbol: "exclamationmark.triangle.fill", color: .systemOrange,
       controls: [keep, load], context: context)
-    #if os(macOS)
-      conflict.wantsLayer = true
-      conflict.layer?.backgroundColor = NSColor.systemOrange.withAlphaComponent(0.12).cgColor
-    #else
-      conflict.backgroundColor = UIColor.systemOrange.withAlphaComponent(0.12)
-    #endif
+    conflict.setSurface(background: NativeColor.systemOrange.withAlphaComponent(0.12))
     load.isEnabled = context.isEnabled
     keep.isEnabled = context.isEnabled
   }
 
   private func updateSaveBar(_ editor: FileEditor, rich: Bool) {
     toggle.rename(source ? "Formatted Editor" : "Edit Markdown Source")
-    #if os(macOS)
-      toggle.toolTip =
-        source ? "Return to formatted editing" : "Select and edit across the entire Markdown file"
-    #endif
+    toggle.setHelp(
+      source ? "Return to formatted editing" : "Select and edit across the entire Markdown file")
     toggle.isEnabled = context.isEnabled
     revert.isEnabled = context.isEnabled && editor.isDirty && editor.status != .saving
     save.isEnabled = revert.isEnabled && editor.conflict == nil
@@ -191,11 +184,9 @@ final class FileEditorPane: WorkspaceSurface {
       button.isEnabled = context.isEnabled && item.enabled
       button.invoke = item.perform
       let help = String(localized: item.help, locale: context.locale)
+      button.setHelp(help)
       #if os(macOS)
         button.isBordered = false
-        button.toolTip = help
-      #else
-        button.accessibilityHint = help
       #endif
       return button
     }
@@ -297,14 +288,9 @@ private final class EditorBar: WorkspaceSurface {
     loading = false
     label.value = message
     display(icon, when: symbol != nil)
-    if let symbol { icon.show(symbol: symbol) } else { icon.image = nil }
-    #if os(macOS)
-      label.textColor = color ?? .secondaryLabelColor
-      icon.contentTintColor = color ?? .secondaryLabelColor
-    #else
-      label.textColor = color ?? .secondaryLabel
-      icon.tintColor = color ?? .secondaryLabel
-    #endif
+    let tint = color ?? .secondaryLabel
+    label.textColor = tint
+    if let symbol { icon.show(symbol: symbol, tintColor: tint) } else { icon.image = nil }
     commands.use(context)
     commands.show(controls)
   }
@@ -551,11 +537,10 @@ struct CodeEditorTextView: WorkspaceScreen {
       else { return }
       #if os(macOS)
         textView.setSelectedRange(request.range)
-        textView.scrollRangeToVisible(request.range)
       #else
         textView.selectedRange = request.range
-        textView.scrollRangeToVisible(request.range)
       #endif
+      textView.scrollRangeToVisible(request.range)
     }
 
     /// Loads the editor's text into `storage` when it was replaced, or recolors after a theme
@@ -715,12 +700,8 @@ struct CodeEditorTextView: WorkspaceScreen {
 // MARK: - Editor Highlighter
 
 #if os(macOS)
-  typealias PlatformColor = NSColor
-  typealias PlatformFont = NSFont
   typealias TextEditActions = NSTextStorageEditActions
 #else
-  typealias PlatformColor = UIColor
-  typealias PlatformFont = UIFont
   typealias TextEditActions = NSTextStorage.EditActions
 #endif
 
@@ -740,8 +721,8 @@ final class EditorHighlighter: NSObject, NSTextStorageDelegate {
 
   private let markdownEditing: Bool
   private var highlighter: SyntaxHighlighter?
-  private var font: PlatformFont
-  private var colors: [SyntaxToken: PlatformColor] = [:]
+  private var font: NativeFont
+  private var colors: [SyntaxToken: NativeColor] = [:]
   private(set) var scheme: InterfaceScheme
   /// Counts character edits, so a background scan of an older text is not applied.
   private var findRanges: [NSRange] = []
@@ -762,17 +743,13 @@ final class EditorHighlighter: NSObject, NSTextStorageDelegate {
   }
 
   /// The editor's font: the code typography at the source view's size.
-  static var codeFont: PlatformFont {
+  static var codeFont: NativeFont {
     CodeTypography.shared.nativeFont(size: 12)
   }
 
   /// The attributes of uncolored text.
   var baseAttributes: [NSAttributedString.Key: Any] {
-    #if os(macOS)
-      [.font: font, .foregroundColor: NSColor.textColor]
-    #else
-      [.font: font, .foregroundColor: UIColor.label]
-    #endif
+    [.font: font, .foregroundColor: NativeColor.primaryLabel]
   }
 
   /// Switches to `scheme`'s colors; the caller colors the whole text again.
@@ -889,7 +866,7 @@ final class EditorHighlighter: NSObject, NSTextStorageDelegate {
     return colored
   }
 
-  private static func colors(_ scheme: InterfaceScheme) -> [SyntaxToken: PlatformColor] {
+  private static func colors(_ scheme: InterfaceScheme) -> [SyntaxToken: NativeColor] {
     let tokens: [SyntaxToken] = [.keyword, .string, .comment, .number, .type]
     return Dictionary(
       uniqueKeysWithValues: tokens.map {

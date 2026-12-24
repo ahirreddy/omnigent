@@ -457,8 +457,6 @@ enum FormFieldHint {
   static func number(_ value: Double) -> String {
     value.formatted(.number.grouping(.never))
   }
-
-  /// A hint line.
 }
 
 struct OptionPreview {
@@ -694,12 +692,8 @@ struct OptionRow {
       line.append(contentIcon(trailing, color: context.controlAccent))
     }
     let view = PressableContent(line, label: option.label, in: context, action: action)
-    #if os(macOS)
-      view.button.setAccessibilityValue(isSelected ? "Selected" : "Not selected")
-    #else
-      view.button.accessibilityValue = isSelected ? "Selected" : "Not selected"
-      if isSelected { view.button.accessibilityTraits.insert(.selected) }
-    #endif
+    view.button.configureAccessibility(
+      value: isSelected ? "Selected" : "Not selected", selected: isSelected)
     return view
   }
 }

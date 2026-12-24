@@ -36,16 +36,7 @@ nonisolated extension OmnigentCoreFFI.ActivityKind: @retroactive CaseIterable {
 /// One titled block of detail text inside an activity or a session section.
 public typealias DetailSection = OmnigentCoreFFI.DetailSection
 
-nonisolated extension OmnigentCoreFFI.DetailSection: @retroactive Identifiable {
-  /// Creates a prose detail section.
-  /// - Parameters:
-  ///   - id: Stable id within the parent.
-  ///   - title: Heading.
-  ///   - text: Body text.
-  public init(id: String, title: String, text: String) {
-    self.init(id: id, title: title, text: text, isCode: false)
-  }
-}
+nonisolated extension OmnigentCoreFFI.DetailSection: @retroactive Identifiable {}
 
 /// What an attachment holds.
 public typealias AttachmentKind = OmnigentCoreFFI.AttachmentKind
@@ -73,35 +64,6 @@ nonisolated extension OmnigentCoreFFI.Attachment: @retroactive Identifiable {
   public init(_ attachment: Self) {
     self = attachment
   }
-
-  /// Creates a non-embedded attachment descriptor.
-  /// - Parameters:
-  ///   - id: Stable id within the row.
-  ///   - kind: What it holds.
-  ///   - title: File name or label.
-  ///   - reference: File id or URL.
-  ///   - mimeType: Media type.
-  public init(
-    id: String, kind: AttachmentKind, title: String, reference: String? = nil,
-    mimeType: String? = nil
-  ) {
-    self.init(
-      id: id, kind: kind, title: title, reference: reference, mimeType: mimeType, isEmbedded: false)
-  }
-
-  /// Creates an attachment descriptor without a MIME type.
-  /// - Parameters:
-  ///   - id: Stable id within the row.
-  ///   - kind: What it holds.
-  ///   - title: File name or label.
-  ///   - reference: File id or URL.
-  ///   - isEmbedded: The bytes were inline.
-  public init(
-    id: String, kind: AttachmentKind, title: String, reference: String? = nil, isEmbedded: Bool
-  ) {
-    self.init(
-      id: id, kind: kind, title: title, reference: reference, mimeType: nil, isEmbedded: isEmbedded)
-  }
 }
 
 /// What Retry does for a failed turn (the core's `FailureRecovery`).
@@ -112,13 +74,6 @@ public typealias Activity = OmnigentCoreFFI.Activity
 
 nonisolated extension OmnigentCoreFFI.Activity {
   /// Creates an activity without a failure recovery action.
-  /// - Parameters:
-  ///   - kind: What the row shows.
-  ///   - title: Headline.
-  ///   - summary: One bounded line.
-  ///   - status: Reported status.
-  ///   - details: Detail blocks.
-  ///   - isFailure: Whether the core classified it as a failure.
   public init(
     kind: ActivityKind, title: String, summary: String = "", status: String? = nil,
     details: [DetailSection] = [], isFailure: Bool = false
@@ -129,8 +84,6 @@ nonisolated extension OmnigentCoreFFI.Activity {
   }
 
   /// The text of the detail section with `id`.
-  /// - Parameter id: The detail id.
-  /// - Returns: Its text, if present.
   public func detail(_ id: String) -> String? {
     details.first { $0.id == id }?.text
   }
@@ -139,14 +92,6 @@ nonisolated extension OmnigentCoreFFI.Activity {
 /// One answered question of a user's reply to Codex async questions.
 public typealias QuestionReply = OmnigentCoreFFI.QuestionReply
 
-nonisolated extension OmnigentCoreFFI.QuestionReply {
-  /// Creates an answered question without a named prompt.
-  /// - Parameter answer: The answer.
-  public init(answer: String) {
-    self.init(question: nil, answer: answer)
-  }
-}
-
 /// The server's disposition for a startup prompt without a transcript item.
 public typealias StartupDelivery = OmnigentCoreFFI.StartupDelivery
 
@@ -154,6 +99,7 @@ public typealias StartupDelivery = OmnigentCoreFFI.StartupDelivery
 
 /// One transcript or activity row, keyed by a stable id, backed by the core's
 /// ``OmnigentCoreFFI/Row`` inside a copy-on-write box for O(1) snapshot equality.
+@dynamicMemberLookup
 nonisolated public struct Row: Hashable, Sendable, Identifiable {
   /// The core transcript row record.
   public var core: OmnigentCoreFFI.Row {
@@ -170,66 +116,6 @@ nonisolated public struct Row: Hashable, Sendable, Identifiable {
     get { record.fields.core.id }
     set { update(\.core.id, to: newValue) }
   }
-  /// Who the row belongs to.
-  public var role: RowRole {
-    get { record.fields.core.role }
-    set { update(\.core.role, to: newValue) }
-  }
-  /// The plain text.
-  public var text: String {
-    get { record.fields.core.text }
-    set { update(\.core.text, to: newValue) }
-  }
-  /// Still receiving deltas.
-  public var isStreaming: Bool {
-    get { record.fields.core.isStreaming }
-    set { update(\.core.isStreaming, to: newValue) }
-  }
-  /// The typed presentation of a non-text row.
-  public var activity: Activity? {
-    get { record.fields.core.activity }
-    set { update(\.core.activity, to: newValue) }
-  }
-  /// Attachment descriptors.
-  public var attachments: [Attachment] {
-    get { record.fields.core.attachments }
-    set { update(\.core.attachments, to: newValue) }
-  }
-  /// The tool call the row belongs to.
-  public var callId: String? {
-    get { record.fields.core.callId }
-    set { update(\.core.callId, to: newValue) }
-  }
-  /// The response (turn) the row belongs to.
-  public var responseId: String? {
-    get { record.fields.core.responseId }
-    set { update(\.core.responseId, to: newValue) }
-  }
-  /// Cut off by a stop or interrupt.
-  public var interrupted: Bool {
-    get { record.fields.core.interrupted }
-    set { update(\.core.interrupted, to: newValue) }
-  }
-  /// The human author.
-  public var author: String? {
-    get { record.fields.core.author }
-    set { update(\.core.author, to: newValue) }
-  }
-  /// The agent that wrote it.
-  public var agent: String? {
-    get { record.fields.core.agent }
-    set { update(\.core.agent, to: newValue) }
-  }
-  /// A live preview or event row that a persisted item may replace.
-  public var isEphemeral: Bool {
-    get { record.fields.core.isEphemeral }
-    set { update(\.core.isEphemeral, to: newValue) }
-  }
-  /// Routine bookkeeping that belongs in an activity drawer, not the transcript.
-  public var isActivityOnly: Bool {
-    get { record.fields.core.isActivityOnly }
-    set { update(\.core.isActivityOnly, to: newValue) }
-  }
   /// When the server wrote it; live previews have none.
   public var createdAt: Date? {
     get { record.fields.createdAt }
@@ -240,26 +126,27 @@ nonisolated public struct Row: Hashable, Sendable, Identifiable {
       record = Record(fields)
     }
   }
-  /// The session that sent this user message; its sender line is not in ``text``.
-  public var originSessionId: String? {
-    get { record.fields.core.originSessionId }
-    set { update(\.core.originSessionId, to: newValue) }
-  }
-  /// A user message that is only a reply to Codex async questions: each answered question, in
-  /// order, which ``text`` shows as the web does. Empty for any other row.
-  public var questionReplies: [QuestionReply] {
-    get { record.fields.core.questionReplies }
-    set { update(\.core.questionReplies, to: newValue) }
-  }
-  /// The disposition of a startup input which has no transcript item.
-  public var startupDelivery: StartupDelivery? {
-    get { record.fields.core.startupDelivery }
-    set { update(\.core.startupDelivery, to: newValue) }
-  }
   /// The local send time while a mid-turn native prompt is waiting for its transcript echo.
   public var awaitingAgentSince: Date? {
     get { record.fields.awaitingAgentSince }
     set { update(\.awaitingAgentSince, to: newValue) }
+  }
+
+  /// Forwards mutable core row properties through the copy-on-write box.
+  public subscript<Value>(dynamicMember keyPath: WritableKeyPath<OmnigentCoreFFI.Row, Value>)
+    -> Value
+  {
+    get { record.fields.core[keyPath: keyPath] }
+    set {
+      var fields = record.fields
+      fields.core[keyPath: keyPath] = newValue
+      record = Record(fields)
+    }
+  }
+
+  /// Forwards read-only core row properties.
+  public subscript<Value>(dynamicMember keyPath: KeyPath<OmnigentCoreFFI.Row, Value>) -> Value {
+    record.fields.core[keyPath: keyPath]
   }
 
   /// Wraps a core transcript row directly without copying nested records.
@@ -281,24 +168,6 @@ nonisolated public struct Row: Hashable, Sendable, Identifiable {
   }
 
   /// Creates a row.
-  /// - Parameters:
-  ///   - id: Stable id.
-  ///   - role: Owner.
-  ///   - text: Plain text.
-  ///   - isStreaming: Still receiving deltas.
-  ///   - activity: Typed activity.
-  ///   - attachments: Attachments.
-  ///   - callId: Tool call id.
-  ///   - responseId: Turn id.
-  ///   - interrupted: Cut off.
-  ///   - author: Human author.
-  ///   - agent: Agent name.
-  ///   - isEphemeral: Live preview or event row.
-  ///   - isActivityOnly: Belongs in the activity drawer.
-  ///   - createdAt: When the server wrote it.
-  ///   - originSessionId: The session that sent it.
-  ///   - questionReplies: The questions it answers.
-  ///   - startupDelivery: The disposition of a startup input without a committed item.
   public init(
     id: String, role: RowRole, text: String = "", isStreaming: Bool = false,
     activity: Activity? = nil, attachments: [Attachment] = [], callId: String? = nil,
@@ -366,10 +235,6 @@ nonisolated public struct TranscriptStatus: Hashable, Sendable {
   public var activityTitle: String?
 
   /// Creates a status.
-  /// - Parameters:
-  ///   - isEmpty: No transcript rows yet.
-  ///   - lastInterrupted: The last transcript row was interrupted.
-  ///   - activityTitle: The latest in-progress tool's title.
   public init(isEmpty: Bool, lastInterrupted: Bool, activityTitle: String?) {
     self.isEmpty = isEmpty
     self.lastInterrupted = lastInterrupted
@@ -377,7 +242,6 @@ nonisolated public struct TranscriptStatus: Hashable, Sendable {
   }
 
   /// The status of `rows`.
-  /// - Parameter rows: Rows in order; activity-only rows are skipped.
   public init(rows: [Row]) {
     let transcript = rows.filter { !$0.isActivityOnly }
     self.init(
@@ -412,9 +276,6 @@ public struct LiveTranscriptRows {
   private let history: (@MainActor () -> History)?
 
   /// Creates a reader. When paging is supplied, the transcript observes it alongside its rows.
-  /// - Parameters:
-  ///   - history: Returns the current paging state. Without it the supplied view state applies.
-  ///   - read: Returns the current rows and revision.
   public init(
     history: (@MainActor () -> History)? = nil,
     read: @escaping @MainActor () -> (rows: [Row], revision: UInt64)

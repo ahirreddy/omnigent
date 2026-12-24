@@ -136,7 +136,6 @@ public final class SessionTabGroups {
   // MARK: Showing
 
   /// Shows a page: a session's tabs (made on first show) or a session-less page.
-  /// - Parameter destination: The page; `nil` shows nothing.
   public func show(_ destination: SidebarDestination?) {
     if let sessionID = destination?.sessionID { _ = group(sessionID) }
     guard page != destination else { return }
@@ -171,8 +170,6 @@ public final class SessionTabGroups {
 
   /// Leaves the shown session for the most recently shown other one, keeping its tabs: it is
   /// being archived, and the server has not answered yet.
-  /// - Parameter sessionIDs: The sessions on their way out.
-  /// - Returns: Whether the window was showing one of them.
   @discardableResult
   public func showAway(from sessionIDs: Set<String>) -> Bool {
     guard let shown = currentSessionID, sessionIDs.contains(shown) else { return false }
@@ -181,20 +178,12 @@ public final class SessionTabGroups {
   }
 
   /// Shows a session with its primary chat selected, as links to its conversation do.
-  /// - Parameter sessionID: The session.
   public func showChat(_ sessionID: String) {
     group(sessionID).open(.chat(sessionID: sessionID))
     show(.session(sessionID))
   }
 
   /// Opens content in its session. Browser and new-tab pages use the currently shown session.
-  /// - Parameters:
-  ///   - content: What to open.
-  ///   - select: Select the tab and show its session.
-  ///   - title: A title to show before the content is built.
-  ///   - browserState: Browser restore state.
-  ///   - browserLinkSessionID: The nested conversation whose browser page opened this tab.
-  /// - Returns: The tab, or `nil` for a page or when no session is shown to hold it.
   @discardableResult
   public func open(
     _ content: AppTabContent, select: Bool = true, title: String? = nil,
@@ -213,7 +202,6 @@ public final class SessionTabGroups {
   }
 
   /// Selects a tab of any session and shows that session.
-  /// - Parameter id: The tab.
   public func select(_ id: String) {
     guard let (sessionID, _) = tab(id) else { return }
     groups[sessionID]?.select(id)
@@ -222,24 +210,18 @@ public final class SessionTabGroups {
 
   /// Shows other content in a tab of any session, in place (a new side chat's tab once the side
   /// chat exists).
-  /// - Parameters:
-  ///   - id: The tab.
-  ///   - content: What it shows now.
   public func replace(_ id: String, with content: AppTabContent) {
     guard let (sessionID, _) = tab(id) else { return }
     groups[sessionID]?.replace(id, with: content)
   }
 
   /// Closes a tab of any session.
-  /// - Parameter id: The tab.
   public func close(_ id: String) {
     guard let (sessionID, _) = tab(id) else { return }
     groups[sessionID]?.close(id)
   }
 
   /// A session's group, made from its saved tabs when it has none yet.
-  /// - Parameter sessionID: The session.
-  /// - Returns: The group.
   public func group(_ sessionID: String) -> TabStore {
     if let group = groups[sessionID] { return group }
     let loaded = loadSaved?(sessionID)
@@ -262,7 +244,6 @@ public final class SessionTabGroups {
 
   /// Removes sessions' groups without remembering them: the sessions were archived or deleted.
   /// A removed shown session gives way to the most recently shown other one.
-  /// - Parameter sessionIDs: The sessions.
   public func removeSessions(_ sessionIDs: Set<String>) {
     if let displacedSession, sessionIDs.contains(displacedSession) { self.displacedSession = nil }
     trimGrids(removing: sessionIDs)
@@ -362,10 +343,6 @@ extension SessionTabGroups {
   /// Saved tabs fit for `sessionID`'s group: its own tabs, the tabs of the side chats and
   /// sub-agents shown there, browser and new-tab pages, with its
   /// primary chat (added first among the unpinned tabs when missing) and a valid selection.
-  /// - Parameters:
-  ///   - snapshot: The saved tabs.
-  ///   - sessionID: The group's session.
-  /// - Returns: The tabs to make the group with.
   nonisolated static func normalized(_ snapshot: TabWindowSnapshot, for sessionID: String)
     -> TabWindowSnapshot
   {
@@ -406,8 +383,6 @@ extension SessionTabGroups {
 
 extension SessionTabGroups {
   /// A tab of any session, with its session.
-  /// - Parameter id: The tab.
-  /// - Returns: The session and the tab.
   public func tab(_ id: String) -> (sessionID: String, tab: AppTab)? {
     // A titlebar status reader for the shown group need only observe that group's tabs.
     let shownID = recentSessions.first
@@ -431,8 +406,6 @@ extension SessionTabGroups {
   /// conversations at most. A split session shows two tabs, one in each pane. A shown tab of
   /// another kind takes no conversation's place, and under a session-less page they all stay
   /// hidden, ready for the way back.
-  /// - Parameter limit: The most conversations to keep, a shown one included.
-  /// - Returns: The tabs, in a stable order (by session, then strip order).
   public func keptAlive(limit: Int = TabStore.keptAliveLimit) -> [AppTab] {
     var places = KeptPlaces(conversations: limit)
     var kept: Set<String> = []
@@ -492,8 +465,6 @@ extension SessionTabGroups {
   }
 
   /// A session's Chat or Terminal choice, for the window's life.
-  /// - Parameter sessionID: The session (a side chat's own session for a side chat).
-  /// - Returns: The choice.
   func viewChoice(_ sessionID: String) -> SessionViewChoice {
     if let choice = viewChoices[sessionID] { return choice }
     let choice = SessionViewChoice()
@@ -502,16 +473,11 @@ extension SessionTabGroups {
   }
 
   /// Whether a session's chat shows its transcript or its agent's terminal.
-  /// - Parameter sessionID: The session.
-  /// - Returns: The mode; Chat until something chose.
   func viewMode(_ sessionID: String) -> SessionViewMode {
     viewChoice(sessionID).mode ?? .chat
   }
 
   /// Shows a session's chat as its transcript or its agent's terminal.
-  /// - Parameters:
-  ///   - mode: Chat or Terminal.
-  ///   - sessionID: The session.
   func setViewMode(_ mode: SessionViewMode, for sessionID: String) {
     let choice = viewChoice(sessionID)
     if choice.mode != mode { choice.mode = mode }
@@ -582,11 +548,6 @@ struct SessionTabsLifecycle {
 
   /// A closed session is gone. A 404 alone can be a proxy whose backend is restarting, so it
   /// counts once a loaded list, read from the same server, doesn't have the session either.
-  /// - Parameters:
-  ///   - answers: What the server said about each open session.
-  ///   - isListLoaded: Whether the session list has loaded.
-  ///   - listed: The sessions in that list.
-  /// - Returns: The sessions whose tabs should leave.
   static func missing(
     _ answers: [SessionAnswer], isListLoaded: Bool, listed: Set<String>
   ) -> Set<String> {
@@ -614,10 +575,6 @@ struct SessionTabsLifecycle {
   }
 
   /// The sessions deleted (gone from the list) or archived between two lists.
-  /// - Parameters:
-  ///   - previous: Archived flags by session id, before.
-  ///   - current: Archived flags by session id, now.
-  /// - Returns: The sessions whose tabs should leave.
   static func departed(previous: [String: Bool], current: [String: Bool]) -> Set<String> {
     Set(
       previous.compactMap { id, wasArchived in

@@ -42,9 +42,6 @@ extension ConnectionStore {
 
   /// Discovers `serverURL`, then connects: a saved credential is used when there is one,
   /// otherwise ``phase`` becomes `signInRequired` with the methods to offer.
-  /// - Parameters:
-  ///   - serverURL: The server URL as typed.
-  ///   - expectedUserID: The account to restore on an accounts server.
   public func connect(serverURL: String, expectedUserID: String? = nil) async {
     await discover(serverURL: serverURL)
     guard let core, discovery != nil else { return }
@@ -403,7 +400,6 @@ extension ConnectionStore {
 
   /// Deletes this device's saved copy of `serverURL`'s sessions, for every account, as removing
   /// the server from the app should. A failure is recorded in ``issues``.
-  /// - Parameter serverURL: The server, as typed or canonical.
   public func forgetSavedServer(_ serverURL: String) {
     core?.forgetSavedServer(serverUrl: serverURL)
   }
@@ -449,10 +445,6 @@ extension ConnectionStore {
   }
 
   /// One read of the offered pages.
-  /// - Parameters:
-  ///   - pages: The store that keeps them.
-  ///   - failuresBefore: The failed reads in a row before this one.
-  /// - Returns: How long to wait before the next try, or `nil` when there is none to make.
   private func readOfferedPages(_ pages: PagesStore, failuresBefore: Int) async -> Duration? {
     let read = await pages.readOffered()
     guard !Task.isCancelled else { return nil }
@@ -500,8 +492,6 @@ extension ConnectionStore {
 
   /// How many file changes reached the workspace of `sessionID`: its own agent's, and those of
   /// the open sessions that work in the same directory. A reader is told of this session's alone.
-  /// - Parameter sessionID: The session.
-  /// - Returns: The count; it only ever grows.
   public func fileChanges(in sessionID: String) -> Int {
     access(keyPath: \.[fileChangesIn: sessionID])
     return self[fileChangesIn: sessionID]
@@ -545,11 +535,6 @@ extension ConnectionStore {
   // A plan's Stop seen alike from a workflow run's row and its session's Tasks tab (the web's
   // `planStops`, kept by session).
   /// Stops `run`'s plan from its row; its session's Tasks tab shows "Stopping…" at once too.
-  /// - Parameters:
-  ///   - run: The run.
-  ///   - planName: The plan's name, which the stop message names.
-  ///   - workflowID: The workflow whose page lists the run; `nil` for an automation's run.
-  /// - Returns: Whether the session took the stop message.
   @discardableResult
   public func stopWorkflowRun(_ run: WorkflowRun, planName: String?, workflowID: String?) async
     -> Bool
@@ -564,8 +549,6 @@ extension ConnectionStore {
 
   /// The runs stopping: those whose row took Stop, and those whose session's Tasks tab took one
   /// that hasn't settled.
-  /// - Parameter runs: The runs a page shows.
-  /// - Returns: Their ids.
   public func stoppingRuns(_ runs: [WorkflowRun]) -> Set<String> {
     var stopping = workflows?.stoppingRuns ?? []
     for run in runs {
@@ -642,9 +625,6 @@ nonisolated public enum SidebarLoadSignposts {
   public static var isEnabled: Bool { signposter.isEnabled }
 
   /// Marks a moment of the load: `name` with `detail`, and the thread's CPU time so far.
-  /// - Parameters:
-  ///   - name: The moment, a literal.
-  ///   - detail: Counts and kinds, never what a session says.
   public static func mark(_ name: StaticString, _ detail: @autoclosure () -> String = "") {
     guard signposter.isEnabled else { return }
     let cpu = threadCPUMilliseconds()
@@ -653,11 +633,6 @@ nonisolated public enum SidebarLoadSignposts {
   }
 
   /// Runs `body` inside an interval named `name`, its end carrying `detail` and the CPU time.
-  /// - Parameters:
-  ///   - name: The interval, a literal.
-  ///   - detail: Counts and kinds, read after `body`.
-  ///   - body: The work.
-  /// - Returns: What `body` returns.
   public static func measure<Result>(
     _ name: StaticString, detail: (Result) -> String = { _ in "" }, _ body: () throws -> Result
   ) rethrows -> Result {
@@ -671,8 +646,6 @@ nonisolated public enum SidebarLoadSignposts {
   }
 
   /// What a sidebar event is, with its rows; `nil` for other events.
-  /// - Parameter event: The core's event.
-  /// - Returns: Its kind and counts.
   public static func kind(of event: CoreEvent) -> String? {
     switch event {
     case .connectionChanged(let phase): "phase \(phase.signpostName)"

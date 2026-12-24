@@ -33,7 +33,6 @@ extension ConversationContainer {
 /// A transcript in the web's `.jsonl` export format, for the save panel.
 struct TranscriptExport: Sendable {
   static let contentType = contentType(forExtension: "jsonl")
-  static var readableContentTypes: [UTType] { [contentType] }
 
   let text: String
 
@@ -41,14 +40,6 @@ struct TranscriptExport: Sendable {
   var fileContents: Data { Data(text.utf8) }
 
   init(text: String) {
-    self.text = text
-  }
-
-  /// A transcript read from a file's bytes.
-  init(fileContents: Data?) throws {
-    guard let fileContents, let text = String(bytes: fileContents, encoding: .utf8) else {
-      throw CocoaError(.fileReadCorruptFile)
-    }
     self.text = text
   }
 
@@ -217,11 +208,6 @@ extension ConversationContainer {
   /// Reads the whole transcript, then asks where to save it.
   func exportTranscript() {
     TranscriptExport.read(conversation, into: { export = $0 }, report: { failures.append($0) })
-  }
-
-  /// The save panel closed: a file that couldn't be written goes in the alert.
-  func exportFinished(_ result: Result<URL, any Error>) {
-    TranscriptExport.finished(result) { failures.append($0) }
   }
 
   /// The right panel's tabs, open files and "Open new" menu; none where the window shows the
@@ -419,10 +405,6 @@ final class ConversationModeRoute {
   }
 
   /// The screen's binding.
-  /// - Parameters:
-  ///   - remembered: The window's memory of the choice; `nil` without tabs.
-  ///   - source: This object’s binding, whose `mode` projection compares equal.
-  /// - Returns: The binding.
   func mode(
     _ remembered: SessionViewChoice?, _ source: NativeValue<ConversationModeRoute>
   ) -> NativeValue<SessionViewMode> {
@@ -488,11 +470,6 @@ final class ConversationPanelRoute {
 
   /// The screen's binding, after updating what shows before the chat chooses (only a change is
   /// written, so the first render already has the right default).
-  /// - Parameters:
-  ///   - preference: The stored default (Settings).
-  ///   - isSheet: The panel is a sheet (compact width), where it starts closed.
-  ///   - source: This object’s binding, whose `isShown` projection compares equal.
-  /// - Returns: The binding.
   func isShown(
     default preference: WorkspacePanelDefault, isSheet: Bool,
     _ source: NativeValue<ConversationPanelRoute>
@@ -502,7 +479,6 @@ final class ConversationPanelRoute {
   }
 
   /// Sets whether the panel shows before the chat chooses; only a change is written.
-  /// - Parameter shows: Whether it shows.
   func startsShown(_ shows: Bool) {
     if storage == nil, showsByDefault != shows { showsByDefault = shows }
   }
@@ -618,10 +594,6 @@ final class ComposerTextSource {
   }
 
   /// The draft for the screen, without reading the text here.
-  /// - Parameters:
-  ///   - composer: The conversation's composer.
-  ///   - source: This object’s binding, whose `text` projection compares equal.
-  /// - Returns: The draft.
   func draft(_ composer: ComposerStore, _ source: NativeValue<ComposerTextSource>) -> ComposerDraft
   {
     self.composer = composer

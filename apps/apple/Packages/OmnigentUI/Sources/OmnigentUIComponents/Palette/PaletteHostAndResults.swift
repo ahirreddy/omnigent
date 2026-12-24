@@ -64,12 +64,11 @@ final class PagePaletteSources {
     let source: PagePaletteSource
 
     var isVisible: Bool {
+      guard let view, view.isAttachedToWindow else { return false }
       #if os(macOS)
-        guard let view, unsafe view.window != nil else { return false }
         return !view.isHiddenOrHasHiddenAncestor
       #else
-        guard view?.window != nil else { return false }
-        var ancestor = view
+        var ancestor: UIView? = view
         while let current = ancestor {
           if current.isHidden || current.alpha == 0 { return false }
           ancestor = current.superview
@@ -254,7 +253,7 @@ private final class SessionPaletteHost {
   }
 }
 
-// MARK: - MacPaletteResults
+// MARK: - PaletteResultsList
 
 private enum PaletteListSectionID: Hashable {
   case group(Int, String)
@@ -270,6 +269,8 @@ private enum PaletteListRowID: Hashable {
 @MainActor
 final class PaletteResultsList {
   private let list: NativeListView<PaletteListSectionID, PaletteListRowID>
+  private let measureResult = PaletteResultRowView(frame: .zero)
+  private let measureStatus = PaletteStatusRowView(frame: .zero)
   private var results: PaletteResultList?
   private var entriesByID: [String: PaletteEntry] = [:]
   private var selectionColor: NativeColor = .clear
@@ -277,84 +278,37 @@ final class PaletteResultsList {
   var view: NativeView { list }
 
   init() {
-    #if os(macOS)
-      list = NativeListView(style: .plain, scrolls: true, rowHeight: .automatic(estimated: 44))
-      list.setContentHuggingPriority(.defaultLow, for: .vertical)
-      list.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
-      list.setContentHuggingPriority(.defaultLow, for: .horizontal)
-      list.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    #else
-      list = NativeListView(style: .plain, scrolls: true, rowHeight: .automatic(estimated: 56))
-      list.setContentHuggingPriority(.defaultLow, for: .vertical)
-      list.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
-    #endif
+    list = NativeListView(style: .plain, scrolls: true, rowHeight: .fixed(44))
     list.acceptsFirstResponder = false
     list.floatsGroupRows = true
     list.selectionMode = .none
     list.highlightStyle = .none
+    list.activationPolicy = .singleClick
+    list.tableView.identify("palette-results")
+    #if os(iOS)
+      list.tableView.selectionFollowsFocus = false
+    #endif
+    list.canSelect = { [weak self] row in
+      guard case .entry(let id) = row else { return false }
+      return self?.entriesByID[id]?.isEnabled == true
+    }
+    list.onActivate = { [weak self] row, _ in
+      if case .entry(let id) = row { _ = self?.activateEntry(id) }
+    }
     list.reuseID = {
       if case .status = $0 { return "palette-status" }
       return "palette-result"
     }
-    configurePlatform()
-  }
-
-  private func configurePlatform() {
-    #if os(macOS)
-      list.tableView.setAccessibilityIdentifier("palette-results")
-      list.makeRow = { key in
-        key == "palette-status" ? MacPaletteStatusCell() : MacPaletteResultCell()
-      }
-      list.configureRow = { [weak self] view, row, _ in
-        guard let self else { return }
-        switch row {
-        case .entry(let id):
-          guard let cell = view as? MacPaletteResultCell, let entry = entriesByID[id] else { return }
-          configureMacCell(cell, entry)
-        case .status:
-          guard let cell = view as? MacPaletteStatusCell, let status = results?.status else {
-            return
-          }
-          cell.show(status)
-        }
-      }
-    #else
-      list.tableView.backgroundColor = .clear
-      list.tableView.accessibilityIdentifier = "palette-results"
-      list.tableView.selectionFollowsFocus = false
-      list.activationPolicy = .singleClick
-      list.canSelect = { [weak self] row in
-        guard case .entry(let id) = row else { return false }
-        return self?.entriesByID[id]?.isEnabled == true
-      }
-      list.onActivate = { [weak self] row, _ in
-        if case .entry(let id) = row { _ = self?.activateEntry(id) }
-      }
-      list.makeUIKitCell = { _, key in
-        if key == "palette-status" {
-          return MobilePaletteStatusCell(style: .default, reuseIdentifier: key)
-        }
-        return MobilePaletteCell(style: .default, reuseIdentifier: key)
-      }
-      list.configureUIKitCell = { [weak self] cell, row, _ in
-        guard let self else { return }
-        cell.selectionStyle = .none
-        switch row {
-        case .entry(let id):
-          guard let cell = cell as? MobilePaletteCell, let entry = entriesByID[id], let results
-          else { return }
-          cell.show(entry, highlighted: results.highlighted(entry)) { [weak self] in
-            self?.activateEntry(id) ?? false
-          }
-          cell.mark(results.selection == entry.id, color: selectionColor)
-        case .status:
-          guard let cell = cell as? MobilePaletteStatusCell, let status = results?.status else {
-            return
-          }
-          cell.show(status)
-        }
-      }
-    #endif
+    list.rowHeight = .measured(estimated: 48) { [weak self] row, width in
+      self?.measureHeight(for: row, width: width) ?? 48
+    }
+    list.makeRow = { key in
+      key == "palette-status"
+        ? PaletteStatusRowView(frame: .zero) : PaletteResultRowView(frame: .zero)
+    }
+    list.configureRow = { [weak self] view, row, _ in
+      self?.configure(view, for: row)
+    }
   }
 
   func update(_ next: PaletteResultList, color: NativeColor) {
@@ -387,6 +341,35 @@ final class PaletteResultsList {
     }
   }
 
+  private func configure(_ view: NativeView, for row: PaletteListRowID) {
+    switch row {
+    case .entry(let id):
+      guard let cell = view as? PaletteResultRowView, let entry = entriesByID[id], let results
+      else { return }
+      cell.show(
+        entry, highlighted: results.highlighted(entry), selected: entry.id == results.selection,
+        selectionColor: selectionColor
+      ) { [weak self] in self?.activateEntry(id) ?? false }
+    case .status:
+      guard let cell = view as? PaletteStatusRowView, let status = results?.status else { return }
+      cell.show(status)
+    }
+  }
+
+  private func measureHeight(for row: PaletteListRowID, width: CGFloat) -> CGFloat {
+    switch row {
+    case .entry(let id):
+      guard let entry = entriesByID[id], let results else { return 48 }
+      measureResult.show(
+        entry, highlighted: results.highlighted(entry), selected: false, selectionColor: .clear)
+      return ceil(measureResult.preferredSize(in: .init(width: width)).height)
+    case .status:
+      guard let status = results?.status else { return 36 }
+      measureStatus.show(status)
+      return ceil(measureStatus.preferredSize(in: .init(width: width)).height)
+    }
+  }
+
   private func buildSections(for list: PaletteResultList)
     -> [NativeListSection<PaletteListSectionID, PaletteListRowID>]
   {
@@ -410,51 +393,6 @@ final class PaletteResultsList {
 
   private func markSelection(_ id: String?, selected: Bool) {
     guard let id, let view = list.visibleRowView(for: .entry(id)) else { return }
-    #if os(macOS)
-      (view as? MacPaletteResultCell)?.mark(selected, color: selectionColor)
-    #else
-      (view as? MobilePaletteCell)?.mark(selected, color: selectionColor)
-    #endif
+    (view as? PaletteResultRowView)?.mark(selected, color: selectionColor)
   }
-
-  #if os(macOS)
-    private func configureMacCell(_ cell: MacPaletteResultCell, _ entry: PaletteEntry) {
-      guard let results else { return }
-      cell.show(entry, highlighted: results.highlighted(entry))
-      cell.mark(entry.id == results.selection, color: selectionColor)
-      cell.activate = { [weak self] id in _ = self?.activateEntry(id) }
-    }
-  #endif
 }
-
-#if os(macOS)
-  @MainActor
-  final class MacPaletteTable {
-    private let list = PaletteResultsList()
-    var scroll: NSView { list.view }
-
-    func update(_ next: PaletteResultList, environment: NativeViewContext) {
-      list.update(next, color: ThemeColor.selection.resolve(in: environment))
-    }
-  }
-#else
-  final class MobilePaletteController: UIViewController {
-    let list = PaletteResultsList()
-
-    init(style: UITableView.Style = .plain) {
-      super.init(nibName: nil, bundle: nil)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
-
-    override func loadView() {
-      view = list.view
-    }
-
-    func update(_ next: PaletteResultList, color: UIColor) {
-      loadViewIfNeeded()
-      list.update(next, color: color)
-    }
-  }
-#endif

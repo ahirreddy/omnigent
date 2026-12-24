@@ -21,6 +21,7 @@ use super::session::SessionConfiguration;
 
 /// How much a mode lets the agent do without asking, lowest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum ApprovalRisk {
     /// Reads and plans only.
     ReadOnly,
@@ -56,6 +57,7 @@ impl ApprovalModeField {
 
 /// One mode.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ApprovalModeOption {
     /// The wire value.
     pub value: String,

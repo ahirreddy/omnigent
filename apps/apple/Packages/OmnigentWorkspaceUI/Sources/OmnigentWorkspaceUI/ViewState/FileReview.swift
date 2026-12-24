@@ -36,15 +36,6 @@ nonisolated public struct FileCommentLine: Hashable, Sendable, Identifiable {
   public var htmlOccurrence: Int?
 
   /// A comment.
-  /// - Parameters:
-  ///   - id: Its id.
-  ///   - line: The 1-based line it starts on.
-  ///   - body: The comment.
-  ///   - anchor: The commented text.
-  ///   - author: Who left it.
-  ///   - createdAt: When.
-  ///   - isOpen: Not yet sent or resolved.
-  ///   - canModify: The viewer may edit and delete it.
   public init(
     id: String, line: UInt64?, body: String, anchor: String? = nil, author: String? = nil,
     createdAt: Date = .now, isOpen: Bool = true, canModify: Bool = true
@@ -68,9 +59,6 @@ nonisolated public struct PdfMark: Hashable, Sendable {
   public var rects: [CGRect]
 
   /// A mark.
-  /// - Parameters:
-  ///   - page: The page.
-  ///   - rects: The lines.
   public init(page: Int, rects: [CGRect]) {
     self.page = page
     self.rects = rects
@@ -95,13 +83,6 @@ nonisolated public struct FileTextSpan: Hashable, Sendable {
   public var pdfMark: PdfMark?
 
   /// A span.
-  /// - Parameters:
-  ///   - path: The file.
-  ///   - start: The start offset.
-  ///   - end: The end offset, exclusive.
-  ///   - firstLine: The first line.
-  ///   - lastLine: The last line.
-  ///   - text: The text.
   public init(
     path: String, start: UInt64, end: UInt64, firstLine: UInt64, lastLine: UInt64, text: String
   ) {
@@ -114,12 +95,6 @@ nonisolated public struct FileTextSpan: Hashable, Sendable {
   }
 
   /// `range` of `text`, or `nil` when it is empty or only whitespace.
-  /// - Parameters:
-  ///   - range: The selected range.
-  ///   - text: The file's text, with `\n` line breaks.
-  ///   - path: The file.
-  ///   - crlf: The file on disk breaks lines with `\r\n`: offsets and text count each `\r`.
-  /// - Returns: The span.
   public static func selection(
     _ range: Range<String.Index>, in text: String, path: String, crlf: Bool = false
   ) -> Self? {
@@ -140,11 +115,6 @@ nonisolated public struct FileTextSpan: Hashable, Sendable {
   }
 
   /// The 1-based `line` of `text`, without its line break, or `nil` past the last line.
-  /// - Parameters:
-  ///   - line: The line.
-  ///   - text: The file's text, with `\n` line breaks.
-  ///   - path: The file.
-  /// - Returns: The span.
   public static func line(_ line: UInt64, in text: String, path: String) -> Self? {
     guard let range = range(ofLine: line, in: text) else { return nil }
     let start = UInt64(text[..<range.lowerBound].unicodeScalars.count)
@@ -179,12 +149,6 @@ nonisolated public struct FileTextSpan: Hashable, Sendable {
 
   /// Text selected in an HTML file's rendered preview, stored as the web stores it: the
   /// rendered text, with the offsets of the same text in the source.
-  /// - Parameters:
-  ///   - selected: The rendered text.
-  ///   - range: Where it is in `text`, in characters; `nil` when the source doesn't have it.
-  ///   - text: The file's source.
-  ///   - path: The file.
-  /// - Returns: The span; its lines are the source's.
   public static func html(
     _ selected: String, range: Range<UInt64>?, in text: String, path: String
   ) -> Self {
@@ -207,11 +171,6 @@ nonisolated public struct FileTextSpan: Hashable, Sendable {
   }
 
   /// Text selected on a PDF's page.
-  /// - Parameters:
-  ///   - text: The text.
-  ///   - mark: Where it is.
-  ///   - path: The file.
-  /// - Returns: The span; its offsets are set when the comment is stored.
   public static func pdf(_ text: String, mark: PdfMark, path: String) -> Self {
     var span = Self(
       path: path, start: 0, end: 0, firstLine: UInt64(mark.page), lastLine: UInt64(mark.page),

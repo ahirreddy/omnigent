@@ -10,9 +10,6 @@ nonisolated public struct PullRequestViewedScope: Hashable, Sendable {
   public var user: String
 
   /// Creates a scope.
-  /// - Parameters:
-  ///   - server: The server's address.
-  ///   - user: The user.
   public init(server: String, user: String) {
     self.server = server
     self.user = user
@@ -31,11 +28,6 @@ nonisolated public struct PullRequestViewedIdentity: Hashable, Sendable {
   public var number: UInt64
 
   /// Creates an identity.
-  /// - Parameters:
-  ///   - provider: The provider's id; empty reads as GitHub.
-  ///   - host: The forge host.
-  ///   - repository: `owner/name`.
-  ///   - number: The number.
   public init(provider: String, host: String, repository: String, number: UInt64) {
     self.provider = provider.isEmpty ? "github" : provider
     self.host = host
@@ -77,9 +69,6 @@ public final class PullRequestViewedMarks {
   private(set) var version = 0
 
   /// Marks kept in `defaults`.
-  /// - Parameters:
-  ///   - defaults: Where they are stored.
-  ///   - now: The clock, for ages.
   public init(defaults: UserDefaults, now: @escaping @MainActor () -> Date = { Date() }) {
     self.defaults = defaults
     self.now = now
@@ -114,11 +103,6 @@ public final class PullRequestViewedMarks {
   }
 
   /// Which of a pull request's files are viewed and changed, given each file's fingerprint now.
-  /// - Parameters:
-  ///   - scope: Server and user.
-  ///   - pullRequest: The pull request.
-  ///   - fingerprint: Each file's current fingerprint.
-  /// - Returns: The state.
   public func state(
     _ scope: PullRequestViewedScope, _ pullRequest: PullRequestViewedIdentity,
     fingerprint: (String) -> String
@@ -140,12 +124,6 @@ public final class PullRequestViewedMarks {
 
   /// Marks `paths` viewed at their current fingerprints, or unmarks them (forgetting every
   /// fingerprint).
-  /// - Parameters:
-  ///   - paths: The files.
-  ///   - viewed: Mark or unmark.
-  ///   - scope: Server and user.
-  ///   - pullRequest: The pull request.
-  ///   - fingerprint: Each file's current fingerprint.
   public func set(
     _ paths: [String], viewed: Bool, _ scope: PullRequestViewedScope,
     _ pullRequest: PullRequestViewedIdentity, fingerprint: (String) -> String

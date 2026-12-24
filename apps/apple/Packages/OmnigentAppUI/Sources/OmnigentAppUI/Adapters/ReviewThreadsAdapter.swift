@@ -29,11 +29,6 @@ enum ReviewThreadsAdapter {
 
   /// The diff's annotations for `files`: threads, local comments, the new thread, and choosing
   /// lines.
-  /// - Parameters:
-  ///   - panel: The session's panel store.
-  ///   - files: The diff's files.
-  ///   - canEdit: The caller can change the session.
-  /// - Returns: The annotations; none when the host has no review threads.
   static func annotations(
     _ panel: SessionPanelStore, files: [OmnigentWorkspaceUI.FileDiff], canEdit: Bool
   ) -> StackedDiffAnnotations {
@@ -220,11 +215,10 @@ enum ReviewThreadsAdapter {
       ) {
         Task { await panel.setThreadResolution(action == .resolve, thread: thread) }
       }
-      button.isEnabled =
-        environment.isEnabled && panel.pendingEdit == nil && !panel.hasUnconfirmedPullRequestWrite
+      button.isEnabled = environment.isEnabled && !panel.isPullRequestBusy
       return button
     }
-    actions.isBusy = panel.pendingEdit != nil || panel.hasUnconfirmedPullRequestWrite
+    actions.isBusy = panel.isPullRequestBusy
     if panel.offersPendingReview {
       actions.canPublishImmediately = panel.canPublishReviewComment
       if permissions.canEdit && panel.canAddPendingReviewDraft {
@@ -363,10 +357,6 @@ extension ReviewThreadsAdapter {
 extension ReviewThreadsAdapter {
   /// The source for `thread`'s suggestions; `nil` when no comment suggests anything or the
   /// lines can't be read whole.
-  /// - Parameters:
-  ///   - thread: The conversation.
-  ///   - file: Its file's diff at the revision shown; `nil` when read at another one.
-  /// - Returns: The lines and where they start.
   static func suggestionSource(_ thread: ReviewThread, file: OmnigentWorkspaceUI.FileDiff?)
     -> PullRequestSuggestionSource?
   {

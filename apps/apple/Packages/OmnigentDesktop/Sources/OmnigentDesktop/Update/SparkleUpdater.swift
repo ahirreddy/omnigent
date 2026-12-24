@@ -48,7 +48,6 @@
     let updater: any SparkleUpdaterDriver
 
     /// Creates the updater for the main bundle. It does nothing until `start()`.
-    /// - Parameter reportIssue: Receives start failures and aborted update cycles.
     public convenience init(reportIssue: @escaping SparkleUpdaterIssueReporter) {
       self.init(reportIssue: reportIssue) { callbacks in
         SPUUpdater(
@@ -59,9 +58,6 @@
     }
 
     /// Creates the updater over the driver `makeUpdater` builds around these callbacks.
-    /// - Parameters:
-    ///   - reportIssue: Receives start failures and aborted update cycles.
-    ///   - makeUpdater: Builds the driver, given the delegate it should report aborts to.
     init(
       reportIssue: @escaping SparkleUpdaterIssueReporter,
       makeUpdater: (Callbacks) -> any SparkleUpdaterDriver
@@ -71,8 +67,6 @@
     }
 
     /// Starts scheduled background checks, honoring the user's Sparkle preferences.
-    /// - Throws: `SparkleUpdaterIssue.startFailed` when the bundle's Sparkle configuration is
-    ///   invalid. It is also passed to the issue reporter.
     public func start() throws(SparkleUpdaterIssue) {
       do {
         try updater.start()

@@ -31,14 +31,12 @@
     }
 
     /// Notes when an announced pause ends.
-    /// - Parameter note: The views' announcement.
     private static func notePause(_ note: Notification) {
       guard let seconds = note.userInfo?[secondsKey] as? Double, seconds > 0 else { return }
       noteEnd(CFAbsoluteTimeGetCurrent() + seconds + wakeGrace)
     }
 
     /// Keeps an end, dropping those already passed.
-    /// - Parameter end: When a pause ends, as an absolute time.
     static func noteEnd(_ end: CFAbsoluteTime) {
       let now = CFAbsoluteTimeGetCurrent()
       ends.withLock { ends in
@@ -48,8 +46,6 @@
     }
 
     /// Whether a pause ends from now until `deadline`.
-    /// - Parameter deadline: An absolute time.
-    /// - Returns: Whether one does.
     static func hasPause(endingBefore deadline: CFAbsoluteTime) -> Bool {
       let now = CFAbsoluteTimeGetCurrent()
       return ends.withLock { ends in ends.contains { $0 > now && $0 < deadline } }

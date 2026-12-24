@@ -318,12 +318,6 @@ extension ServerSession {
 /// page titles and loading from the browser host.
 enum TabAdapter {
   /// The strip's state.
-  /// - Parameters:
-  ///   - tabs: The window's tabs.
-  ///   - session: The connection and its stores.
-  ///   - browser: The browser host, if this build has one.
-  ///   - issue: A save or restore problem.
-  /// - Returns: The state.
   static func state(
     _ tabs: TabStore, session: ServerSession, browser: (any BrowserTabHosting)?, issue: String?
   ) -> TabsState {
@@ -344,12 +338,6 @@ enum TabAdapter {
   }
 
   /// One tab.
-  /// - Parameters:
-  ///   - tab: The tab.
-  ///   - session: The connection and its stores.
-  ///   - browser: The browser host.
-  ///   - sideChats: Side chat numbers in the open tab strip.
-  /// - Returns: The strip's tab.
   static func item(
     _ tab: AppTab, session: ServerSession, browser: (any BrowserTabHosting)?,
     sideChats: SideChatNumbers? = nil
@@ -524,8 +512,6 @@ enum TabAdapter {
 
   /// Reads a chat tab's status line for its tooltip, in the tab's own body: the shell building
   /// the strip's state then does not redraw for the session's header, decisions and sections.
-  /// - Parameter session: The connection and its stores.
-  /// - Returns: The reader.
   static func statusDetails(_ session: ServerSession) -> TabStatusDetails {
     TabStatusDetails(owner: session) { tabID in
       guard case .chat(let id) = session.tabs.tab(tabID)?.tab.content,
@@ -537,11 +523,6 @@ enum TabAdapter {
   }
 
   /// The title worth saving for a tab, so a restored strip shows it before content loads.
-  /// - Parameters:
-  ///   - tab: The tab.
-  ///   - session: The stores.
-  ///   - browser: The browser host.
-  /// - Returns: The title, or `nil` when there is nothing better than the kind's name.
   static func cachedTitle(
     _ tab: AppTab, session: ServerSession, browser: (any BrowserTabHosting)?
   ) -> String? {
@@ -558,10 +539,6 @@ enum TabAdapter {
   }
 
   /// A page's title, else its host (without `www.`), else "Browser"; never blank.
-  /// - Parameters:
-  ///   - title: The page's reported title.
-  ///   - url: The page's URL.
-  /// - Returns: The title to show.
   static func pageTitle(_ title: String, url: URL?) -> String {
     let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
     if !trimmed.isEmpty { return trimmed }

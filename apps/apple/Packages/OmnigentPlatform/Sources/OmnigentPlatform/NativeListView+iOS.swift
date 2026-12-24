@@ -85,6 +85,8 @@
   @MainActor
   protocol TouchListBridgeOwner: AnyObject {
     var sectionCount: Int { get }
+    var activatesOnReturn: Bool { get }
+    var activatesOnSpace: Bool { get }
     func rowCount(in section: Int) -> Int
     func headerTitle(in section: Int) -> String?
     func footerTitle(in section: Int) -> String?
@@ -100,6 +102,8 @@
     func trailingSwipe(at path: IndexPath) -> UISwipeActionsConfiguration?
     func leadingSwipe(at path: IndexPath) -> UISwipeActionsConfiguration?
     func handleDoubleTap(_ recognizer: UITapGestureRecognizer)
+    func handleKeyDown(_ key: NativeListKey) -> Bool
+    func handleKeyboardActivation(command: Bool) -> Bool
   }
 
   extension NativeListView: TouchListBridgeOwner {
@@ -369,6 +373,69 @@
         return
       }
       onActivate?(id, NativeListActivation(trigger: .doubleClick, commandModifier: false))
+    }
+
+    func handleKeyDown(_ key: NativeListKey) -> Bool {
+      guard isEnabled, let onKeyDown else { return false }
+      return onKeyDown(key)
+    }
+
+    func handleKeyboardActivation(command: Bool) -> Bool {
+      guard isEnabled else { return false }
+      let target = sections.flatMap(\.rows).first { selection.contains($0) }
+      guard let target else { return false }
+      onActivate?(target, NativeListActivation(trigger: .keyboard, commandModifier: command))
+      return true
+    }
+  }
+
+  @MainActor
+  final class NativeListUITableView: UITableView {
+    weak var owner: (any TouchListBridgeOwner)?
+    var canAcceptFirstResponder = true
+
+    override var canBecomeFirstResponder: Bool { canAcceptFirstResponder }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+      if let key = presses.first?.key {
+        let disallowed: UIKeyModifierFlags = [.command, .control, .alternate]
+        if key.modifierFlags.intersection(disallowed).isEmpty,
+          let mapped = Self.mapKey(key), owner?.handleKeyDown(mapped) == true
+        {
+          return
+        }
+        if key.keyCode == .keyboardReturnOrEnter, owner?.activatesOnReturn == true,
+          key.modifierFlags.isSubset(of: [.command])
+        {
+          if owner?.handleKeyboardActivation(command: key.modifierFlags.contains(.command)) == true
+          {
+            return
+          }
+        } else if key.keyCode == .keyboardSpacebar, owner?.activatesOnSpace == true,
+          key.modifierFlags.isEmpty
+        {
+          if owner?.handleKeyboardActivation(command: false) == true { return }
+        }
+      }
+      super.pressesBegan(presses, with: event)
+    }
+
+    private static func mapKey(_ key: UIKey) -> NativeListKey? {
+      switch key.keyCode {
+      case .keyboardUpArrow: return .up
+      case .keyboardDownArrow: return .down
+      case .keyboardLeftArrow: return .left
+      case .keyboardRightArrow: return .right
+      case .keyboardReturnOrEnter: return .activate
+      case .keyboardEscape: return .escape
+      default:
+        let chars = key.characters
+        guard !chars.isEmpty,
+          let first = chars.unicodeScalars.first?.value,
+          first >= 0x20 && first != 0x7F
+        else { return nil }
+        return .character(chars)
+      }
     }
   }
 

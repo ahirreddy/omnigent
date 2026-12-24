@@ -65,14 +65,6 @@ final class ExtensionPageController {
   @ObservationIgnored private(set) var isDark = false
 
   /// Creates a mount of `page`.
-  /// - Parameters:
-  ///   - extensionItem: The page's extension.
-  ///   - page: The page.
-  ///   - bundle: Where its bundle comes from.
-  ///   - services: The host methods.
-  ///   - timeout: How long activation and each request may take.
-  ///   - makeNonce: A new mount's nonce.
-  ///   - port: The page's end of the channel; the frame's relay when `nil`.
   init(
     extensionItem: Extension, page: ExtensionPage, bundle: ExtensionBundleSource,
     services: any ExtensionHostServices, timeout: Duration = .seconds(10),
@@ -477,11 +469,6 @@ final class ExtensionUserStorage {
   private let key: String
 
   /// Storage for one extension of one user on one server.
-  /// - Parameters:
-  ///   - server: The server's base URL.
-  ///   - userID: The signed-in user.
-  ///   - extensionID: The extension.
-  ///   - defaults: Where values are kept.
   init(server: String, userID: String, extensionID: String, defaults: UserDefaults = .standard) {
     self.defaults = defaults
     let parts = [server, userID, extensionID].map {

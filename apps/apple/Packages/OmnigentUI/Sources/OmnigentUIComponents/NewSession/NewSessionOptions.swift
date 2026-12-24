@@ -75,20 +75,7 @@ nonisolated public struct NewSessionOptions: Hashable, Sendable {
   /// The server-configured MCP services it can start with; `nil` where the server has none.
   public var mcpServices: McpLaunchServices?
 
-  /// Creates options.
-  /// - Parameters:
-  ///   - folder: Folder.
-  ///   - recentFolders: Recents.
-  ///   - isSandbox: New sandbox.
-  ///   - repositories: Sandbox repositories.
-  ///   - profiles: The sandbox profile picker.
-  ///   - offersWorktrees: Git repository.
-  ///   - worktrees: Existing worktrees.
-  ///   - worktree: Worktree choice.
-  ///   - harnessNotice: The not-ready or sign-in notice.
-  ///   - setUpName: The Set Up button's agent name.
-  ///   - isPlanMode: Plan mode is armed.
-  ///   - defaultBaseBranch: The base pre-filled for a new branch.
+  /// Creates the start options displayed alongside the new-session composer.
   public init(
     folder: String? = nil, recentFolders: [String] = [], isSandbox: Bool = false,
     repositories: SandboxRepositoriesState = SandboxRepositoriesState(),
@@ -504,10 +491,7 @@ public struct McpLaunchActions {
   /// the browser's own session; `nil` offers none.
   public var signIn: (@MainActor () -> Void)?
 
-  /// Creates actions.
-  /// - Parameters:
-  ///   - toggle: Turn a service on or off.
-  ///   - reload: Read the services again.
+  /// Creates the MCP launch toggle and reload callbacks.
   public init(
     toggle: @escaping @MainActor (String, Bool) -> Void, reload: @escaping @MainActor () -> Void
   ) {
@@ -532,13 +516,7 @@ nonisolated public struct McpLaunchServices: Hashable, Sendable {
     /// It goes with the session.
     public var isSelected: Bool
 
-    /// Creates a service.
-    /// - Parameters:
-    ///   - id: Service id.
-    ///   - title: Name.
-    ///   - description: About it.
-    ///   - connection: Whether the viewer can use it.
-    ///   - isSelected: It goes with the session.
+    /// Creates an MCP launch service entry.
     public init(
       id: String, title: String, description: String? = nil, connection: McpServiceConnection,
       isSelected: Bool
@@ -583,11 +561,7 @@ nonisolated public struct McpLaunchServices: Hashable, Sendable {
   /// How many are selected: the remembered count while the list is unknown.
   public var selectedCount: Int
 
-  /// Creates the state.
-  /// - Parameters:
-  ///   - phase: The read.
-  ///   - services: Services.
-  ///   - selectedCount: Selected, as the chip counts them.
+  /// Creates the launch services registry snapshot.
   public init(phase: Phase, services: [Service], selectedCount: Int) {
     self.phase = phase
     self.services = services

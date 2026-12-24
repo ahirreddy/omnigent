@@ -20,6 +20,7 @@ nonisolated extension OmnigentCoreFFI.SessionListStatus: @retroactive CaseIterab
 
 /// One session as the list shows it, backed by the core's ``OmnigentCoreFFI/SessionSummary``
 /// plus client-derived attention and project mute state.
+@dynamicMemberLookup
 nonisolated public struct SessionSummary: Hashable, Sendable, Identifiable {
   /// The core session summary record.
   public var record: OmnigentCoreFFI.SessionSummary
@@ -33,106 +34,25 @@ nonisolated public struct SessionSummary: Hashable, Sendable, Identifiable {
     get { record.id }
     set { record.id = newValue }
   }
-  /// Title, or "Untitled session".
-  public var title: String {
-    get { record.title }
-    set { record.title = newValue }
-  }
-  /// The secondary line.
-  public var preview: String {
-    get { record.preview }
-    set { record.preview = newValue }
-  }
-  /// List status.
-  public var status: SessionListStatus {
-    get { record.status }
-    set { record.status = newValue }
-  }
-  /// Below edit permission, or unknown permission.
-  public var isReadOnly: Bool {
-    get { record.isReadOnly }
-    set { record.isReadOnly = newValue }
-  }
-  /// Last activity, Unix seconds.
-  public var updatedAt: Int64 {
-    get { record.updatedAt }
-    set { record.updatedAt = newValue }
-  }
-  /// Workspace path or label.
-  public var workspace: String {
-    get { record.workspace }
-    set { record.workspace = newValue }
-  }
-  /// Agent display name.
-  public var agentName: String {
-    get { record.agentName }
-    set { record.agentName = newValue }
-  }
-  /// Pinned.
-  public var isPinned: Bool {
-    get { record.isPinned }
-    set { record.isPinned = newValue }
-  }
-  /// Archived.
-  public var isArchived: Bool {
-    get { record.isArchived }
-    set { record.isArchived = newValue }
-  }
-  /// The caller's permission level, when known.
-  public var permissionLevel: Int64? {
-    get { record.permissionLevel }
-    set { record.permissionLevel = newValue }
-  }
-  /// For a failed session: the last error, or a generic message.
-  public var failureMessage: String? {
-    get { record.failureMessage }
-    set { record.failureMessage = newValue }
-  }
-  /// Whether the caller may rename it.
-  public var canRename: Bool {
-    get { record.canRename }
-    set { record.canRename = newValue }
-  }
-  /// Whether the caller may pin it.
-  public var canPin: Bool {
-    get { record.canPin }
-    set { record.canPin = newValue }
-  }
-  /// Whether the caller may archive it.
-  public var canArchive: Bool {
-    get { record.canArchive }
-    set { record.canArchive = newValue }
-  }
-  /// Stop can end its live process.
-  public var canStop: Bool {
-    get { record.canStop }
-    set { record.canStop = newValue }
-  }
-  /// A session family member nested under another representative: it is never pinned or moved
-  /// on its own, and takes no pin slot.
-  public var isNestedMember: Bool {
-    get { record.isNestedMember }
-    set { record.isNestedMember = newValue }
-  }
-  /// The nested-agent family it belongs to; `nil` for a session on its own or someone else's.
-  public var family: SessionFamilyInfo? {
-    get { record.family }
-    set { record.family = newValue }
-  }
   /// The automation whose runs start from a copy of it; deleting the session deletes it too.
   public var automationSourceID: String? {
     get { record.automationSourceId }
     set { record.automationSourceId = newValue }
   }
-  /// A session created by running an automation.
-  public var isAutomationRun: Bool {
-    get { record.isAutomationRun }
-    set { record.isAutomationRun = newValue }
+
+  /// Forwards mutable core summary properties.
+  public subscript<Value>(
+    dynamicMember keyPath: WritableKeyPath<OmnigentCoreFFI.SessionSummary, Value>
+  ) -> Value {
+    get { record[keyPath: keyPath] }
+    set { record[keyPath: keyPath] = newValue }
   }
-  /// The caller muted it: no unread, badge or notifications for them.
-  public var isMuted: Bool {
-    get { record.isMuted }
-    set { record.isMuted = newValue }
+
+  /// Forwards read-only core summary properties.
+  public subscript<Value>(dynamicMember keyPath: KeyPath<OmnigentCoreFFI.SessionSummary, Value>)
+    -> Value
+  {
+    record[keyPath: keyPath]
   }
 
   /// Wraps a core summary with the core's attention for it (no read state).
@@ -148,26 +68,6 @@ nonisolated public struct SessionSummary: Hashable, Sendable, Identifiable {
   }
 
   /// Creates a summary.
-  /// - Parameters:
-  ///   - id: Session id.
-  ///   - title: Title.
-  ///   - preview: Secondary line.
-  ///   - status: List status.
-  ///   - isReadOnly: Read only.
-  ///   - updatedAt: Last activity, Unix seconds.
-  ///   - workspace: Workspace label.
-  ///   - agentName: Agent name.
-  ///   - isPinned: Pinned.
-  ///   - isArchived: Archived.
-  ///   - permissionLevel: Permission level.
-  ///   - failureMessage: Last failure.
-  ///   - canRename: May rename.
-  ///   - canPin: May pin.
-  ///   - canArchive: May archive.
-  ///   - attention: Attention; `nil` derives it from `status` and `failureMessage`.
-  ///   - canStop: Stop can end it.
-  ///   - isNestedMember: Nested under another family representative.
-  ///   - family: Its nested-agent family.
   public init(
     id: String, title: String, preview: String = "", status: SessionListStatus = .idle,
     isReadOnly: Bool = false, updatedAt: Int64 = 0, workspace: String = "",
@@ -186,7 +86,7 @@ nonisolated public struct SessionSummary: Hashable, Sendable, Identifiable {
   }
 
   /// ``updatedAt`` as a date.
-  public var updatedDate: Date { Date(timeIntervalSince1970: TimeInterval(updatedAt)) }
+  public var updatedDate: Date { Date(timeIntervalSince1970: TimeInterval(record.updatedAt)) }
 }
 
 /// Which sessions a list shows.
@@ -265,14 +165,6 @@ nonisolated public struct SessionListViewState: Hashable, Sendable {
   public var now: Date?
 
   /// Creates list state.
-  /// - Parameters:
-  ///   - sessions: Filtered, ordered sessions.
-  ///   - filter: Active filter.
-  ///   - unreadIds: Unread sessions.
-  ///   - attentionCounts: Pending decisions per session.
-  ///   - filterCounts: Badge counts per filter.
-  ///   - phase: Loading state.
-  ///   - now: Reference date for grouping.
   public init(
     sessions: [SessionSummary], filter: SessionFilter = .all, unreadIds: Set<String> = [],
     attentionCounts: [String: Int] = [:], filterCounts: [SessionFilter: Int] = [:],
@@ -362,21 +254,6 @@ public struct SessionListActions {
   public var retry: (@MainActor () -> Void)?
 
   /// Creates actions.
-  /// - Parameters:
-  ///   - setPinned: Pin or unpin.
-  ///   - setArchived: Archive or restore.
-  ///   - rename: Rename.
-  ///   - setUnread: Mark read or unread.
-  ///   - share: Share.
-  ///   - fork: Fork.
-  ///   - moveToProject: Move to a project.
-  ///   - stop: Stop.
-  ///   - delete: Delete.
-  ///   - leave: Leave.
-  ///   - openInNewWindow: Open in a new window.
-  ///   - webURL: Web link.
-  ///   - newSession: New session.
-  ///   - retry: Retry loading.
   public init(
     setPinned: (@MainActor (SessionSummary, Bool) -> Void)? = nil,
     setArchived: (@MainActor (SessionSummary, Bool) -> Void)? = nil,
@@ -459,9 +336,6 @@ nonisolated public struct SessionGroupSorts: Hashable, Sendable, Codable {
   public var customOrder: [String: [String]]
 
   /// Creates the sorts.
-  /// - Parameters:
-  ///   - chosen: The chosen sort by group key.
-  ///   - customOrder: Each project's custom order by group key.
   public init(chosen: [String: SessionGroupSort] = [:], customOrder: [String: [String]] = [:]) {
     self.chosen = chosen
     self.customOrder = customOrder
@@ -469,10 +343,6 @@ nonisolated public struct SessionGroupSorts: Hashable, Sendable, Codable {
 
   /// The sort `group` shows: the chosen one, or its default. Pinned keeps the pin order (Custom),
   /// or the creation date where the list is ordered by it; a project lists recent activity first.
-  /// - Parameters:
-  ///   - group: The group.
-  ///   - listSort: The session list's own ordering.
-  /// - Returns: The sort in effect.
   public func sort(of group: SessionGroup, listSort: SessionSort) -> SessionGroupSort {
     if let sort = chosen[group.key] { return sort }
     guard group == .pinned else { return .recent }
@@ -488,10 +358,6 @@ nonisolated public struct SessionGroupSorts: Hashable, Sendable, Codable {
   }
 
   /// Chooses `sort` for `group`. A project's first Custom keeps the rows where they are.
-  /// - Parameters:
-  ///   - sort: The sort.
-  ///   - group: The group.
-  ///   - shown: The group's session ids as they show now, top to bottom.
   public mutating func choose(_ sort: SessionGroupSort, for group: SessionGroup, shown: [String]) {
     chosen[group.key] = sort
     let isRemembered = customOrder[group.key]?.isEmpty == false
@@ -501,9 +367,6 @@ nonisolated public struct SessionGroupSorts: Hashable, Sendable, Codable {
   }
 
   /// Sorts `group` by Custom with `shown` as its order (a row dragged within it, or Move).
-  /// - Parameters:
-  ///   - group: The group.
-  ///   - shown: The group's session ids in their new order, top to bottom.
   public mutating func reorder(_ group: SessionGroup, shown: [String]) {
     chosen[group.key] = .custom
     guard group != .pinned else { return }
@@ -549,9 +412,6 @@ nonisolated public struct SessionGroupSorts: Hashable, Sendable, Codable {
 
   /// Forgets what `state` shows is gone: deleted projects, once the projects are read, and
   /// sessions that left a project whose members are all loaded with none hidden.
-  /// - Parameters:
-  ///   - state: The sidebar.
-  ///   - isSearching: A search hides the sessions it does not match.
   public mutating func prune(to state: SidebarViewState, isSearching: Bool) {
     // Only the default grouping lists the projects.
     guard state.display.groupBy == .default else { return }
@@ -577,13 +437,6 @@ nonisolated public struct SessionGroupSorts: Hashable, Sendable, Codable {
 
 nonisolated extension SessionGroupSort {
   /// `sessions` as this sort shows them; ties keep the order given.
-  /// - Parameters:
-  ///   - sessions: The group's sessions, in the list's order (most recent first).
-  ///   - createdAt: When a session was created, Unix seconds.
-  ///   - custom: The remembered order for Custom, by ``SessionSummary/orderKey``. Sessions it
-  ///     does not name go first, as given,
-  ///     so none keeps the order given (Pinned's is the server's pin order).
-  /// - Returns: The sessions in order.
   func ordered(
     _ sessions: [SessionSummary], createdAt: (SessionSummary) -> Int64, custom: [String]
   ) -> [SessionSummary] {
@@ -666,9 +519,6 @@ nonisolated extension OmnigentCoreFFI.AttentionState: @retroactive CaseIterable,
   }
 
   /// The state a list status implies, for summaries that carry no attention of their own.
-  /// - Parameters:
-  ///   - status: The list status.
-  ///   - failure: The last failure, if any.
   public init(status: SessionListStatus, failure: String?) {
     switch status {
     case .needsResponse: self = .needsYou
@@ -723,12 +573,6 @@ nonisolated extension OmnigentCoreFFI.SessionFamily {
   }
 
   /// Creates a family using UI property names.
-  /// - Parameters:
-  ///   - id: The family id.
-  ///   - representativeID: The representative's session id.
-  ///   - representativeTitle: The representative's title.
-  ///   - isPinned: The viewer pinned the family.
-  ///   - pinnedAt: The family pin's sort value.
   public init(
     id: String, representativeID: String? = nil, representativeTitle: String? = nil,
     isPinned: Bool = false, pinnedAt: String? = nil
@@ -743,11 +587,11 @@ nonisolated extension SessionSummary {
   /// The representative a nested member hangs under; `nil` for a representative or any other
   /// session. A nested member's pin, project and drag are its representative's.
   public var nestedUnder: String? {
-    isNestedMember ? family?.representativeID : nil
+    record.isNestedMember ? record.family?.representativeID : nil
   }
 
   /// The key a saved order places it by: its family's, so the family moves as one.
-  var orderKey: String { family?.id ?? id }
+  var orderKey: String { record.family?.id ?? record.id }
 }
 
 // MARK: - SessionProject
@@ -786,13 +630,6 @@ nonisolated public struct SessionProject: Hashable, Sendable, Identifiable {
   }
 
   /// Creates a project.
-  /// - Parameters:
-  ///   - id: Project id.
-  ///   - name: Name.
-  ///   - sessionIds: Session ids.
-  ///   - projectID: The server's id, when first-class.
-  ///   - icon: An emoji icon.
-  ///   - isMuted: Whether this folder silences its sessions.
   public init(
     id: String, name: String, sessionIds: [String], projectID: String? = nil, icon: String? = nil,
     isMuted: Bool = false
@@ -841,13 +678,6 @@ nonisolated public struct SessionRowPullRequest: Hashable, Sendable {
   /// Wraps a core pull request record directly.
   public init(_ record: OmnigentCoreFFI.RowPullRequest) {
     self.record = record
-  }
-
-  /// Creates a PR from UI values.
-  public init(number: UInt64, status: String? = nil, checkedAt: Date? = nil) {
-    record = OmnigentCoreFFI.RowPullRequest(
-      number: number, status: Self.statusValue(status),
-      checkedAt: checkedAt.map { Int64($0.timeIntervalSince1970) })
   }
 
   private static func statusValue(_ label: String?) -> PullRequestStatus {

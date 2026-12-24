@@ -25,35 +25,19 @@ public protocol WorkspaceDataSource: AnyObject {
   func prepareFolderNavigation() async
 
   /// One page of a directory, in tree order.
-  /// - Parameters:
-  ///   - path: The directory, `""` for the root.
-  ///   - cursor: The previous page's `nextCursor`.
-  /// - Returns: The page.
-  /// - Throws: The failure to show.
   func listDirectory(_ path: String, after cursor: String?) async throws(WorkspaceFailure)
     -> DirectoryPage
 
   /// A file and its preview.
   /// - Parameter path: The file.
-  /// - Returns: The file.
-  /// - Throws: The failure to show.
   func readFile(_ path: String) async throws(WorkspaceFailure) -> WorkspaceFile
 
   /// Files whose name or path contains `query`, anywhere in the workspace.
-  /// - Parameters:
-  ///   - query: The text to find.
-  ///   - folder: The folder to search, relative to the working folder.
-  ///   - include: Comma-separated globs a match must match; empty for any.
-  ///   - exclude: Comma-separated globs a match must not match.
-  /// - Returns: The matches.
-  /// - Throws: The failure to show.
   func searchPaths(_ query: String, under folder: String, include: String, exclude: String)
     async throws(WorkspaceFailure) -> PathSearchResult
 
   /// Lines whose text matches `query`.
   /// - Parameter query: The search.
-  /// - Returns: The matches, grouped by file.
-  /// - Throws: The failure to show.
   func searchContent(_ query: ContentSearchQuery) async throws(WorkspaceFailure)
     -> ContentSearchResult
 
@@ -68,14 +52,10 @@ public protocol WorkspaceDataSource: AnyObject {
   var comparisonPreferenceKey: String? { get }
 
   /// The session's changed files.
-  /// - Returns: The list.
-  /// - Throws: The failure to show.
   func changes() async throws(WorkspaceFailure) -> ChangesList
 
   /// The diff of a changed file.
   /// - Parameter path: The file.
-  /// - Returns: The diff.
-  /// - Throws: The failure to show.
   func diff(_ path: String) async throws(WorkspaceFailure) -> FileDiff
 
   /// The file's location on GitHub, if its workspace has a recognized repository.
@@ -84,87 +64,46 @@ public protocol WorkspaceDataSource: AnyObject {
   /// The absolute location of `path` on the machine running the environment, when known
   /// (the core's `absolute_location` over the environment's reported root).
   /// - Parameter path: An environment-relative path.
-  /// - Returns: The absolute path, or `nil` when the root is unknown.
   func absoluteLocation(of path: String) -> String?
 
   /// The file's whole content, for sharing it or previewing it in another app.
   /// - Parameter path: The file.
-  /// - Returns: Its bytes.
-  /// - Throws: The failure to show.
   func fileContents(_ path: String) async throws(WorkspaceFailure) -> WorkspaceFileContents
 
   /// The whole file with no size cap, as the web's Download reads it.
   /// - Parameter path: The file.
-  /// - Returns: Its bytes.
-  /// - Throws: The failure to show.
   func download(_ path: String) async throws(WorkspaceFailure) -> WorkspaceFileContents
 
   /// `length` bytes of a video from `offset`, for the player to stream it.
-  /// - Parameters:
-  ///   - path: The video.
-  ///   - offset: The first byte.
-  ///   - length: How many bytes, at least one.
-  /// - Returns: The bytes and what the server said about the file.
-  /// - Throws: The failure to show.
   func readVideo(_ path: String, offset: UInt64, length: UInt64) async throws(WorkspaceFailure)
     -> WorkspaceVideoChunk
 
   /// The chapters of a recording, from its `<path>.chapters.vtt` file; none when it has none.
   /// - Parameter path: The recording.
-  /// - Returns: The chapters file and its chapters, by start.
   func videoChapters(_ path: String) async -> VideoChapters
 
   /// The table of a data file's edited text, as the core parses it.
-  /// - Parameters:
-  ///   - text: The unsaved text.
-  ///   - path: The `.csv` or `.tsv` file.
-  /// - Returns: The table, or `nil` when the text has no rows or the source cannot parse it.
   func dataTable(_ text: String, path: String) -> DataTablePreview?
 
   /// Saves an edit of a text file. With `base` (the text the edit started from) a change by
   /// someone else since is a conflict and nothing is written; without it the file is overwritten.
-  /// - Parameters:
-  ///   - path: The file.
-  ///   - text: The whole new text.
-  ///   - base: The text the edit started from.
-  /// - Returns: Whether it was saved.
-  /// - Throws: The failure to show.
   func save(_ path: String, text: String, base: String?) async throws(WorkspaceFailure)
     -> FileSaveResult
 
   /// The review comments on a file, open and sent, each with the line of `text` it starts on.
-  /// - Parameters:
-  ///   - path: The file.
-  ///   - text: The file's text.
-  /// - Returns: The comments, in file order.
-  /// - Throws: The failure to show.
   func comments(on path: String, text: String) async throws(WorkspaceFailure)
     -> [FileCommentLine]
 
   /// Where text selected in an HTML file's rendered preview is in its source, as the core
   /// matches it: the `occurrence` (0-based, counting only rendered text), whitespace-tolerant.
-  /// - Parameters:
-  ///   - selected: The rendered text.
-  ///   - occurrence: Which copy of it was selected.
-  ///   - html: The file's source.
-  /// - Returns: The character range, or `nil` when the source doesn't have it.
   func htmlSourceRange(of selected: String, occurrence: Int, in html: String) -> Range<UInt64>?
 
   /// Leaves a review comment on a span of a file.
-  /// - Parameters:
-  ///   - body: The comment.
-  ///   - span: What it is about.
-  /// - Throws: The failure to show.
   func addComment(_ body: String, on span: FileTextSpan) async throws(WorkspaceFailure)
 
   // `open` mirrors the core's `Option<bool>`: `nil` keeps the state.
   // swiftlint:disable discouraged_optional_boolean
   /// Changes a comment's text, or resolves (`open` false) or reopens it.
-  /// - Parameters:
-  ///   - id: The comment.
-  ///   - body: The new text; `nil` keeps it.
-  ///   - open: The new state; `nil` keeps it.
-  /// - Throws: The failure to show.
   func updateComment(_ id: String, body: String?, open: Bool?) async throws(WorkspaceFailure)
   // swiftlint:enable discouraged_optional_boolean
 
@@ -208,12 +147,6 @@ extension WorkspaceDataSource {
   public func repositoryLink(for path: String) -> RepositoryFileLink? { nil }
 
   /// Files whose name or path contains `query` throughout the workspace.
-  /// - Parameters:
-  ///   - query: The text to find.
-  ///   - include: Comma-separated globs to include.
-  ///   - exclude: Comma-separated globs to exclude.
-  /// - Returns: The matches.
-  /// - Throws: The failure to show.
   public func searchPaths(_ query: String, include: String = "", exclude: String = "")
     async throws(WorkspaceFailure) -> PathSearchResult
   {
@@ -223,8 +156,6 @@ extension WorkspaceDataSource {
   /// The content from the viewer's preview: complete text or a complete image. A source that
   /// can read raw bytes (the core's) overrides this, so binary files share too.
   /// - Parameter path: The file.
-  /// - Returns: Its bytes.
-  /// - Throws: The failure to show, also when the preview is not the whole file.
   public func fileContents(_ path: String) async throws(WorkspaceFailure)
     -> WorkspaceFileContents
   {
@@ -242,8 +173,6 @@ extension WorkspaceDataSource {
 
   /// The previewed content; a source that downloads raw bytes (the core's) overrides this.
   /// - Parameter path: The file.
-  /// - Returns: Its bytes.
-  /// - Throws: The failure to show.
   public func download(_ path: String) async throws(WorkspaceFailure) -> WorkspaceFileContents {
     try await fileContents(path)
   }
@@ -251,12 +180,6 @@ extension WorkspaceDataSource {
   // These defaults answer at once; the requirements are async for the core's reads.
   // swiftlint:disable async_without_await
   /// No streaming; a source that reads byte ranges (the core's) overrides this.
-  /// - Parameters:
-  ///   - path: The video.
-  ///   - offset: The first byte.
-  ///   - length: How many bytes.
-  /// - Returns: Never.
-  /// - Throws: Always, ``WorkspaceFailure/Kind/unavailable``.
   public func readVideo(_ path: String, offset: UInt64, length: UInt64)
     async throws(WorkspaceFailure) -> WorkspaceVideoChunk
   {
@@ -266,26 +189,16 @@ extension WorkspaceDataSource {
 
   /// Not found; a source that matches HTML (the core's) overrides this. The comment then keeps
   /// its text without offsets, as the web's does when its match fails.
-  /// - Parameters:
-  ///   - selected: The rendered text.
-  ///   - occurrence: Which copy.
-  ///   - html: The source.
-  /// - Returns: `nil`.
   public func htmlSourceRange(of selected: String, occurrence: Int, in html: String)
     -> Range<UInt64>?
   { nil }
 
   /// No chapters; a source that reads the chapters file (the core's) overrides this.
   /// - Parameter path: The recording.
-  /// - Returns: None.
   public func videoChapters(_ path: String) async -> VideoChapters { .none }
   // swiftlint:enable async_without_await
 
   /// No parsing; a source with the core's parser overrides this, so edits show in the table.
-  /// - Parameters:
-  ///   - text: The unsaved text.
-  ///   - path: The file.
-  /// - Returns: `nil`.
   public func dataTable(_ text: String, path: String) -> DataTablePreview? { nil }
 }
 
@@ -386,10 +299,6 @@ nonisolated public struct VideoChapter: Hashable, Sendable {
   public var title: String
 
   /// A chapter.
-  /// - Parameters:
-  ///   - time: Start, in seconds.
-  ///   - end: End, in seconds.
-  ///   - title: The title.
   public init(time: Double, end: Double, title: String) {
     self.time = time
     self.end = end
@@ -405,9 +314,6 @@ nonisolated public struct VideoChapters: Hashable, Sendable {
   public var chapters: [VideoChapter]
 
   /// Chapters.
-  /// - Parameters:
-  ///   - file: The chapters file.
-  ///   - chapters: The chapters, by start.
   public init(file: String?, chapters: [VideoChapter]) {
     self.file = file
     self.chapters = chapters
@@ -430,11 +336,6 @@ nonisolated public struct WorkspaceVideoChunk: Hashable, Sendable {
   public var videoType: String?
 
   /// A chunk.
-  /// - Parameters:
-  ///   - data: The bytes.
-  ///   - offset: Where they start.
-  ///   - totalLength: The file's size.
-  ///   - videoType: The accepted video type.
   public init(data: Data, offset: UInt64, totalLength: UInt64?, videoType: String?) {
     self.data = data
     self.offset = offset
@@ -453,10 +354,6 @@ nonisolated public struct WorkspaceFileContents: Hashable, Sendable {
   public var truncated: Bool
 
   /// Content.
-  /// - Parameters:
-  ///   - path: Environment-relative path.
-  ///   - data: The bytes.
-  ///   - truncated: The server returned only part of the file.
   public init(path: String, data: Data, truncated: Bool = false) {
     self.path = path
     self.data = data
@@ -487,12 +384,6 @@ public struct WorkspaceActions {
   public var canEdit = false
 
   /// Hooks.
-  /// - Parameters:
-  ///   - reveal: Reveal an absolute path.
-  ///   - openExternally: Open an absolute path in an editor.
-  ///   - mention: Insert a path reference into the composer.
-  ///   - share: Share an environment-relative file.
-  ///   - quickLook: Preview an environment-relative file.
   public init(
     reveal: ((String) -> Void)? = nil, openExternally: ((String) -> Void)? = nil,
     mention: ((String) -> Void)? = nil, share: ((String) -> Void)? = nil,

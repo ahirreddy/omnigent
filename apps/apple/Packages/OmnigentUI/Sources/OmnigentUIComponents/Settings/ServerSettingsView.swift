@@ -84,12 +84,6 @@ public struct ServerSettingsView: SettingsContent {
         hasMore: state.hasMoreArchived, actions: actions,
         selectedProject: state.selectedArchiveProject,
         revision: state.archiveProjectRevision, projectFailure: state.archiveProjectFailure)
-    default: administration(pane)
-    }
-  }
-
-  private func administration(_ pane: ServerSettingsPane?) -> (any SettingsPane)? {
-    switch pane {
     case .adminGeneral:
       AdminGeneralPane(sharing: state.sharing, advisor: state.advisor, actions: actions)
     case .members:
@@ -228,11 +222,12 @@ private final class ServerSettingsList: NativeSlot {
       if let error = source.state.errorMessage { form.stack.append(context.settingsError(error)) }
       let groups = ServerPaneSections(source.state.panes)
       let name = servers.first { $0.id == source.selectedServer.value }?.name ?? "Server"
-      append(groups.general, title: name, to: form, source: source, in: context)
-      append(groups.customize, title: "Customize", to: form, source: source, in: context)
-      append(groups.admin, title: "Admin", to: form, source: source, in: context)
-      if groups.hasArchived {
-        append([.archived], title: nil, to: form, source: source, in: context)
+      let sections: [(String?, [ServerSettingsPane])] = [
+        (name, groups.general), ("Customize", groups.customize), ("Admin", groups.admin),
+        (nil, groups.hasArchived ? [.archived] : []),
+      ]
+      for (title, panes) in sections {
+        append(panes, title: title, to: form, source: source, in: context)
       }
       form.apply(context)
       return form
@@ -267,7 +262,6 @@ private final class ServerSettingsList: NativeSlot {
     }
   #endif
 }
-/// Pane identity includes the account so a server switch never reuses a password or a token.
 private final class ServerSettingsDetail: NativeSlot {
   private struct Key: Equatable {
     let server: String?
@@ -354,7 +348,6 @@ private final class ServerSettingsDetail: NativeSlot {
     }
   }
 
-  /// Preserve a draft and its scroll position while the server processes a write.
   private func lockControls(_ busy: Bool) {
     #if os(macOS)
       if busy {
@@ -367,12 +360,11 @@ private final class ServerSettingsDetail: NativeSlot {
       } else {
         shield.removeFromSuperview()
       }
-      page.alphaValue = busy ? 0.55 : 1
     #else
       if busy { page.endEditing(true) }
       page.isUserInteractionEnabled = !busy
-      page.alpha = busy ? 0.55 : 1
     #endif
+    page.setOpacity(busy ? 0.55 : 1)
   }
 
   #if os(iOS)
@@ -384,7 +376,6 @@ private final class ServerSettingsDetail: NativeSlot {
   #endif
 }
 
-/// The ordered groups offered by the current server and account.
 struct ServerPaneSections {
   let general: [ServerSettingsPane]
   let customize: [ServerSettingsPane]
@@ -405,7 +396,6 @@ struct ServerPaneSections {
 
 // MARK: - AccountSettingsPane
 
-/// Password and SSO accounts share the identity row and sign-out action.
 struct AccountSettingsPane: SettingsPane {
   let account: ServerAccountState?
   let actions: ServerSettingsActions
@@ -462,7 +452,6 @@ struct AccountSettingsPane: SettingsPane {
   }
 }
 
-/// Password fields survive failed submissions and refreshes of the surrounding account.
 struct ChangePasswordPane: SettingsPane {
   let actions: ServerSettingsActions
 
@@ -506,7 +495,6 @@ struct ChangePasswordPane: SettingsPane {
 
 // MARK: - AdvisorSettingsPanes
 
-/// The workspace setting also governs the caller's ability to opt in.
 struct AdvisorSettingsPane: SettingsPane {
   let state: AdvisorViewState?
   let actions: AdvisorActions
@@ -560,7 +548,6 @@ private func advisorFailure(
   return ContentPair(message, ContentAction("Retry", in: context, action: retry))
 }
 
-/// Workspace switch, shared instructions, and immediate runs for selected users.
 struct AdvisorAdminSections: SettingsPane {
   let state: AdvisorViewState
   let actions: AdvisorActions
@@ -611,9 +598,8 @@ struct AdvisorAdminSections: SettingsPane {
       "Prompt",
       text: NativeValue(
         get: { draft.value ?? prompt }, set: { draft.value = $0 }), lines: 11...24, in: context)
-    field.identify("settings.advisor-prompt")
-    field.describeContent("Prompt")
-    field.setFont(.monospacedSystemFont(ofSize: context.font(.callout).pointSize, weight: .regular))
+    field.configureAccessibility(id: "settings.advisor-prompt", label: "Prompt")
+    field.setFont(.monospaced(size: context.font(.callout).pointSize))
     form.onUpdate { context in
       field.setEditable(context.isEnabled && !input.value.state.isSavingPrompt)
     }
@@ -657,8 +643,7 @@ struct AdvisorAdminSections: SettingsPane {
   {
     let users = NativeValue.local("")
     let field = ContentField("alice@example.com, bob@example.com or *", text: users, in: context)
-    field.field.describeContent("Users to run for")
-    field.field.identify("settings.advisor-run-users")
+    field.field.configureAccessibility(id: "settings.advisor-run-users", label: "Users to run for")
     #if os(iOS)
       field.field.autocapitalizationType = .none
       field.field.autocorrectionType = .no
@@ -670,10 +655,9 @@ struct AdvisorAdminSections: SettingsPane {
       input.value.actions.run?(users.value)
     }
     let summary = ObservedContent {
-      guard let message = input.value.state.runSummary else { return nil }
-      let label = context.formDetail(message)
-      label.identify("settings.advisor-run-summary")
-      return label
+      input.value.state.runSummary.map {
+        context.formDetail($0).named("settings.advisor-run-summary")
+      }
     }
     let error = ObservedContent { input.value.state.runError.map(context.settingsError) }
     return settingsGroup(
@@ -708,8 +692,6 @@ nonisolated public enum TitleInstructionsState: Hashable, Sendable {
   }
 }
 
-/// Settings > Sessions: title instructions the server adds when it names the caller's sessions,
-/// as the web's General > Sessions control.
 struct SessionTitleInstructionsPane: SettingsPane {
   let state: TitleInstructionsState
   let actions: ServerSettingsActions
@@ -762,8 +744,8 @@ struct SessionTitleInstructionsPane: SettingsPane {
     let editor = ContentField(
       "e.g. Start every title with the ticket id, like OMNI-123.",
       text: draft, lines: 6...14, in: context)
-    editor.describeContent("Title instructions")
-    editor.identify("settings.session-title-instructions")
+    editor.configureAccessibility(
+      id: "settings.session-title-instructions", label: "Title instructions")
     var loaded: TitleInstructionsState?
     form.onUpdate { context in
       let state = input.value.state
@@ -790,9 +772,8 @@ struct SessionTitleInstructionsPane: SettingsPane {
     case .failed:
       status = "Couldn't load your title instructions."
       if let retry = actions.load {
-        let button = ContentAction("Retry", in: context) { retry(.sessions) }
-        button.identify(prefix + "retry")
-        buttons.append(button)
+        buttons.append(
+          ContentAction("Retry", in: context) { retry(.sessions) }.named(prefix + "retry"))
       }
     case .loading:
       status = "Loading…"
@@ -803,22 +784,20 @@ struct SessionTitleInstructionsPane: SettingsPane {
       tooLong = count > limit
       status = "\(count) / \(limit) characters" + (tooLong ? " — shorten to save" : "")
       if !saved.isEmpty {
-        let clear = ContentAction("Clear", in: context) { persist(nil) }
-        clear.identify(prefix + "clear")
+        let clear = ContentAction("Clear", in: context) { persist(nil) }.named(prefix + "clear")
         clear.isEnabled =
           context.isEnabled && !saving && !dirty && actions.saveTitleInstructions != nil
         buttons.append(clear)
       }
       let save = ContentAction(saving ? "Saving…" : "Save", in: context) {
         persist(trimmed.isEmpty ? nil : trimmed)
-      }
-      save.identify(prefix + "save")
+      }.named(prefix + "save")
       save.isEnabled =
         context.isEnabled && dirty && !tooLong && !saving && actions.saveTitleInstructions != nil
       buttons.append(save)
     }
     let label = context.formDetail(status, color: tooLong ? .systemRed : .secondaryText)
-    label.identify(prefix + "status")
+      .named(prefix + "status")
     return context.settingsActions(buttons, leading: label)
   }
 }

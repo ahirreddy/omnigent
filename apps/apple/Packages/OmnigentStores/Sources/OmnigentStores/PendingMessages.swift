@@ -47,12 +47,6 @@ public struct PendingMessages: Equatable, Sendable {
   }
 
   /// Adds a message being sent, unless it has nothing to show.
-  /// - Parameters:
-  ///   - text: The message.
-  ///   - attachments: Its files.
-  ///   - transcript: The rows on screen now.
-  ///   - awaitingAgentSince: When the prompt was sent into a running native turn.
-  /// - Returns: The new row's id, or `nil` for a message with no text or files.
   mutating func add(
     text: String, attachments: [Attachment], transcript: [Row], awaitingAgentSince: Date? = nil
   ) -> String? {
@@ -95,11 +89,6 @@ public struct PendingMessages: Equatable, Sendable {
   }
 
   /// Records the persisted item the server acknowledged for a message.
-  /// - Parameters:
-  ///   - rowID: The message's row.
-  ///   - itemID: The item, when the server persisted one.
-  ///   - pendingID: The pending input, when the server queued it.
-  ///   - queued: Whether the sender explicitly chose to queue the input.
   mutating func acknowledge(
     _ rowID: String, itemID: String?, pendingID: String? = nil, queued: Bool = false
   ) {
@@ -111,7 +100,6 @@ public struct PendingMessages: Equatable, Sendable {
   }
 
   /// Removes a message that was not sent.
-  /// - Parameter rowID: The message's row.
   mutating func withdraw(_ rowID: String) {
     let before = entries.count
     entries.removeAll { $0.rowID == rowID }
@@ -121,7 +109,6 @@ public struct PendingMessages: Equatable, Sendable {
   /// Retires the messages `transcript` now holds: by item id, else by text on a user row newer
   /// than the message (a stream echo can beat the acknowledgement, and a native terminal has no
   /// item id to compare until it consumes the input).
-  /// - Parameter transcript: The server's rows.
   mutating func retireEchoes(in transcript: [Row]) {
     guard !entries.isEmpty else { return }
     let before = entries.count

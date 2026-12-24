@@ -7,42 +7,34 @@ public import OmnigentPlatform
   public import UIKit
 #endif
 
-/// Where a Settings search result leads.
+/// Destination navigated to when picking a Settings search result.
 nonisolated public enum SettingsSearchTarget: Hashable, Sendable {
-  /// A category of the page (the Mac sidebar's, or an iPhone and iPad page), by title.
+  /// Settings category by title.
   case category(String)
-  /// A pane of a server's settings.
+  /// Pane inside server settings.
   case serverPane(ServerSettingsPane)
-  /// A row of the Keyboard Shortcuts sheet.
+  /// Keyboard Shortcuts sheet.
   case shortcut
 }
 
-/// One Settings search result: a row, a pane or a keyboard shortcut.
+/// One searchable Settings row, pane, or keyboard shortcut.
 nonisolated public struct SettingsSearchEntry: Hashable, Sendable, Identifiable {
   /// Stable identity.
   public let id: String
-  /// The row's name, as its page shows it.
+  /// Visible row title.
   public let title: String
-  /// Where it is, for the result's second line ("Appearance › Transcript").
+  /// Breadcrumb location shown on the second line.
   public let location: String
-  /// Other words it is found by.
+  /// Additional search keywords.
   public let keywords: [String]
-  /// A shortcut's keys, as the menu bar writes them.
+  /// Formatted shortcut chord when representing a keyboard shortcut.
   public let keys: String?
-  /// Where picking it goes.
+  /// Destination navigated to when chosen.
   public let target: SettingsSearchTarget
-  /// The row's accessibility identifier, which the page scrolls to and marks; `nil` for a pane.
+  /// Optional row accessibility identifier scrolled to and highlighted.
   public let anchor: String?
 
-  /// Creates an entry.
-  /// - Parameters:
-  ///   - id: Identity.
-  ///   - title: The row's name.
-  ///   - location: Where it is.
-  ///   - keywords: Other words.
-  ///   - keys: A shortcut's keys.
-  ///   - target: Where it goes.
-  ///   - anchor: The row's accessibility identifier.
+  /// Creates a Settings search entry.
   public init(
     id: String, title: String, location: String, keywords: [String] = [], keys: String? = nil,
     target: SettingsSearchTarget, anchor: String? = nil
@@ -57,23 +49,18 @@ nonisolated public struct SettingsSearchEntry: Hashable, Sendable, Identifiable 
   }
 }
 
-/// What this build, server and account show, so search offers only results that land on a row.
+/// Scope of visible categories and server panes available to Settings search.
 nonisolated public struct SettingsSearchScope: Hashable, Sendable {
-  /// The categories shown, by title, in order.
+  /// Visible categories in display order.
   public var categories: [String]
-  /// The panes the server's settings offer.
+  /// Visible server settings panes.
   public var serverPanes: [ServerSettingsPane]
-  /// The Servers category's title, when the panes sit under one (the Mac).
+  /// Title of the parent Servers category on macOS, if any.
   public var serversCategory: String?
-  /// The Mac, whose rows differ in places.
+  /// Whether macOS-only rows are included.
   public var isMac: Bool
 
-  /// Creates a scope.
-  /// - Parameters:
-  ///   - categories: The categories shown.
-  ///   - serverPanes: The server panes offered.
-  ///   - serversCategory: The category the panes sit under.
-  ///   - isMac: The Mac.
+  /// Creates a Settings search scope.
   public init(
     categories: [String], serverPanes: [ServerSettingsPane], serversCategory: String? = nil,
     isMac: Bool
@@ -85,138 +72,121 @@ nonisolated public struct SettingsSearchScope: Hashable, Sendable {
   }
 }
 
-/// The Settings search index: every category and server pane shown, the rows inside them that
-/// always show, and the keyboard shortcuts, as the web's Settings search finds them.
+/// Catalog and ranking logic for Settings search results.
 public enum SettingsSearchIndex {
-  /// A row the catalog knows: its category, section and accessibility identifier.
   struct Row {
     let category: String
     let section: String
     let title: String
     let anchor: String
-    var keywords: [String] = []
-    var macOnly = false
+    let keywords: [String]
+    let macOnly: Bool
+
+    init(
+      _ category: String, _ section: String, _ title: String, _ anchor: String,
+      _ keywords: [String] = [], macOnly: Bool = false
+    ) {
+      self.category = category
+      self.section = section
+      self.title = title
+      self.anchor = anchor
+      self.keywords = keywords
+      self.macOnly = macOnly
+    }
   }
 
-  /// The rows that always show in their category, by the title the page gives them.
   static let rows: [Row] = [
     Row(
-      category: "General", section: "Composer", title: "Send with Command-Return",
-      anchor: "settings.submit-with-command-return",
-      keywords: ["return", "enter", "newline", "submit"]),
+      "General", "Composer", "Send with Command-Return", "settings.submit-with-command-return",
+      ["return", "enter", "newline", "submit"]),
+    Row("General", "Composer", "Always steer", "settings.always-steer", ["queue", "follow-up"]),
     Row(
-      category: "General", section: "Composer", title: "Always steer",
-      anchor: "settings.always-steer", keywords: ["queue", "follow-up"]),
+      "General", "Projects", "Kanban board views", "settings.project-kanban-board",
+      ["board", "project"]),
     Row(
-      category: "General", section: "Projects", title: "Kanban board views",
-      anchor: "settings.project-kanban-board", keywords: ["board", "project"]),
+      "General", "Sessions", "Automatically name new sessions",
+      "settings.background-session-titles", ["title", "rename"]),
     Row(
-      category: "General", section: "Sessions", title: "Automatically name new sessions",
-      anchor: "settings.background-session-titles", keywords: ["title", "rename"]),
+      "General", "Links and Sub-agents", "Open links in the in-app browser",
+      "settings.open-links-in-app", ["browser", "url"]),
     Row(
-      category: "General", section: "Links and Sub-agents",
-      title: "Open links in the in-app browser", anchor: "settings.open-links-in-app",
-      keywords: ["browser", "url"]),
+      "General", "Links and Sub-agents", "Open sub-agents in a new window",
+      "settings.open-subagents-in-panel", ["subagent", "window"]),
     Row(
-      category: "General", section: "Links and Sub-agents",
-      title: "Open sub-agents in a new window", anchor: "settings.open-subagents-in-panel",
-      keywords: ["subagent", "window"]),
-    Row(
-      category: "General", section: "Browser", title: "Browser engine",
-      anchor: "settings.browserEngine", keywords: ["chromium", "webkit"], macOnly: true),
-    Row(
-      category: "General", section: "Browsing", title: "Search engine",
-      anchor: "settings.browser.searchEngine", keywords: ["google"], macOnly: true),
-    Row(
-      category: "Notifications", section: "Notifications", title: "Play sound",
-      anchor: "settings.notifications.play-sound", keywords: ["sound", "alert"],
+      "General", "Browser", "Browser engine", "settings.browserEngine", ["chromium", "webkit"],
       macOnly: true),
     Row(
-      category: "Local Server", section: "Menu Bar", title: "Show Omnigent in the menu bar",
-      anchor: "settings.local-server.menu-bar", keywords: ["status item"], macOnly: true),
-    Row(
-      category: "Appearance", section: "Theme", title: "Mode", anchor: "settings.appearance",
-      keywords: ["dark", "light", "system"]),
-    Row(
-      category: "Appearance", section: "Theme", title: "Terminal theme",
-      anchor: "settings.terminal-theme", keywords: ["dark", "light"]),
-    Row(
-      category: "Appearance", section: "Theme", title: "Theme palette",
-      anchor: "settings.theme", keywords: ["color", "colour"]),
-    Row(
-      category: "Appearance", section: "Theme", title: "Use system accent",
-      anchor: "settings.system-accent", keywords: ["color", "accent"]),
-    Row(
-      category: "Appearance", section: "Transcript", title: "Transcript style",
-      anchor: "settings.transcript-style", keywords: ["chat", "cli"]),
-    Row(
-      category: "Appearance", section: "Transcript", title: "Output rendering",
-      anchor: "settings.output-rendering", keywords: ["markdown"]),
-    Row(
-      category: "Appearance", section: "Transcript", title: "Content width",
-      anchor: "settings.content-width", keywords: ["wide", "narrow"]),
-    Row(
-      category: "Appearance", section: "Chat defaults", title: "Hide unconfigured harnesses",
-      anchor: "settings.hide-unconfigured-harnesses", keywords: ["picker", "agents"]),
-    Row(
-      category: "Appearance", section: "Chat defaults", title: "Default transcript view",
-      anchor: "settings.default-transcript-view", keywords: ["terminal", "chat"]),
-    Row(
-      category: "Appearance", section: "Session list", title: "Harness icons",
-      anchor: "settings.harness-icon", keywords: ["sidebar", "icon"]),
-    Row(
-      category: "Appearance", section: "Session list",
-      title: "Show Pin and Archive buttons on session rows",
-      anchor: "settings.session-row-quick-actions", keywords: ["sidebar", "pin", "archive"],
+      "General", "Browsing", "Search engine", "settings.browser.searchEngine", ["google"],
       macOnly: true),
     Row(
-      category: "Appearance", section: "Tabs", title: "Use tiling manager",
-      anchor: "settings.tab-tiling", keywords: ["split", "panes", "side by side", "layout"]),
+      "Notifications", "Notifications", "Play sound", "settings.notifications.play-sound",
+      ["sound", "alert"], macOnly: true),
     Row(
-      category: "Appearance", section: "Workspace", title: "Workspace panel",
-      anchor: "settings.workspace-panel", keywords: ["right panel", "inspector"]),
+      "Local Server", "Menu Bar", "Show Omnigent in the menu bar",
+      "settings.local-server.menu-bar", ["status item"], macOnly: true),
+    Row("Appearance", "Theme", "Mode", "settings.appearance", ["dark", "light", "system"]),
+    Row("Appearance", "Theme", "Terminal theme", "settings.terminal-theme", ["dark", "light"]),
+    Row("Appearance", "Theme", "Theme palette", "settings.theme", ["color", "colour"]),
     Row(
-      category: "Appearance", section: "Workspace",
-      title: "Widen the window when opening the workspace panel",
-      anchor: "settings.widen-workspace-window", keywords: ["right panel", "inspector", "resize"],
-      macOnly: true),
+      "Appearance", "Theme", "Use system accent", "settings.system-accent", ["color", "accent"]),
     Row(
-      category: "Appearance", section: "Workspace", title: "Default tab",
-      anchor: "settings.workspace-tab", keywords: ["right panel", "files"]),
+      "Appearance", "Transcript", "Transcript style", "settings.transcript-style", ["chat", "cli"]),
+    Row("Appearance", "Transcript", "Output rendering", "settings.output-rendering", ["markdown"]),
     Row(
-      category: "Appearance", section: "Code typography", title: "Code font size",
-      anchor: "settings.code-font-size", keywords: ["monospace", "text size"]),
+      "Appearance", "Transcript", "Content width", "settings.content-width", ["wide", "narrow"]),
     Row(
-      category: "Appearance", section: "Code typography", title: "Code font family",
-      anchor: "settings.code-font-family", keywords: ["monospace", "typeface"]),
+      "Appearance", "Chat defaults", "Hide unconfigured harnesses",
+      "settings.hide-unconfigured-harnesses", ["picker", "agents"]),
     Row(
-      category: "Appearance", section: "Code typography", title: "Heavier code font",
-      anchor: "settings.code-font-weight", keywords: ["bold", "weight"]),
+      "Appearance", "Chat defaults", "Default transcript view",
+      "settings.default-transcript-view", ["terminal", "chat"]),
     Row(
-      category: "Appearance", section: "Settings data", title: "Export settings",
-      anchor: "settings.data.export", keywords: ["backup", "file"]),
+      "Appearance", "Session list", "Harness icons", "settings.harness-icon", ["sidebar", "icon"]),
     Row(
-      category: "Appearance", section: "Settings data", title: "Import settings",
-      anchor: "settings.data.import", keywords: ["restore", "file"]),
+      "Appearance", "Session list", "Show Pin and Archive buttons on session rows",
+      "settings.session-row-quick-actions", ["sidebar", "pin", "archive"], macOnly: true),
     Row(
-      category: "Appearance", section: "Settings data", title: "Reset to defaults",
-      anchor: "settings.data.reset", keywords: ["restore"]),
+      "Appearance", "Tabs", "Use tiling manager", "settings.tab-tiling",
+      ["split", "panes", "side by side", "layout"]),
     Row(
-      category: "Terminal", section: "Appearance", title: "Terminal preset",
-      anchor: "settings.terminal-preset",
-      keywords: ["palette", "colors", "iTerm2", "Nord", "Ghostty"]),
+      "Appearance", "Workspace", "Workspace panel", "settings.workspace-panel",
+      ["right panel", "inspector"]),
     Row(
-      category: "Terminal", section: "Font", title: "Terminal font size",
-      anchor: "settings.terminal-font-size", keywords: ["text", "points", "zoom"]),
+      "Appearance", "Workspace", "Widen the window when opening the workspace panel",
+      "settings.widen-workspace-window", ["right panel", "inspector", "resize"], macOnly: true),
     Row(
-      category: "Terminal", section: "Font", title: "Terminal font family",
-      anchor: "settings.terminal-font-family", keywords: ["monospace", "typeface"]),
+      "Appearance", "Workspace", "Default tab", "settings.workspace-tab",
+      ["right panel", "files"]),
     Row(
-      category: "Terminal", section: "Behavior", title: "Copying from terminals",
-      anchor: "settings.terminal-clipboard", keywords: ["clipboard", "copy"]),
+      "Appearance", "Code typography", "Code font size", "settings.code-font-size",
+      ["monospace", "text size"]),
+    Row(
+      "Appearance", "Code typography", "Code font family", "settings.code-font-family",
+      ["monospace", "typeface"]),
+    Row(
+      "Appearance", "Code typography", "Heavier code font", "settings.code-font-weight",
+      ["bold", "weight"]),
+    Row(
+      "Appearance", "Settings data", "Export settings", "settings.data.export",
+      ["backup", "file"]),
+    Row(
+      "Appearance", "Settings data", "Import settings", "settings.data.import",
+      ["restore", "file"]),
+    Row("Appearance", "Settings data", "Reset to defaults", "settings.data.reset", ["restore"]),
+    Row(
+      "Terminal", "Appearance", "Terminal preset", "settings.terminal-preset",
+      ["palette", "colors", "iTerm2", "Nord", "Ghostty"]),
+    Row(
+      "Terminal", "Font", "Terminal font size", "settings.terminal-font-size",
+      ["text", "points", "zoom"]),
+    Row(
+      "Terminal", "Font", "Terminal font family", "settings.terminal-font-family",
+      ["monospace", "typeface"]),
+    Row(
+      "Terminal", "Behavior", "Copying from terminals", "settings.terminal-clipboard",
+      ["clipboard", "copy"]),
   ]
 
-  /// A row inside a server pane.
   struct PaneRow {
     let pane: ServerSettingsPane
     let title: String
@@ -224,7 +194,6 @@ public enum SettingsSearchIndex {
     let keywords: [String]
   }
 
-  /// Rows inside server panes, shown wherever their pane is.
   static let paneRows: [PaneRow] = [
     PaneRow(
       pane: .sessions, title: "Session title instructions",
@@ -240,9 +209,7 @@ public enum SettingsSearchIndex {
       keywords: ["claude", "codex", "history"]),
   ]
 
-  /// Every result `scope` shows: categories, server panes, their rows, then shortcuts.
-  /// - Parameter scope: What this build, server and account show.
-  /// - Returns: The entries, in page order.
+  /// Builds searchable entries for all categories, server panes, rows, and shortcuts in `scope`.
   public static func entries(_ scope: SettingsSearchScope) -> [SettingsSearchEntry] {
     let categories = Set(scope.categories)
     var entries = scope.categories.map { category in
@@ -269,7 +236,6 @@ public enum SettingsSearchIndex {
             keywords: row.keywords, target: .serverPane(pane), anchor: row.anchor))
       }
     }
-    // Shortcuts' send keys follow the send preference.
     let groups = ShortcutGuide.groups(
       submitWithCommandReturn: ComposerPreferences.commandReturnSends, isMac: scope.isMac)
     for group in groups {
@@ -284,12 +250,7 @@ public enum SettingsSearchIndex {
     return entries
   }
 
-  /// The entries `query` finds, best first: a chord ("cmd k", "⌥B") finds the shortcuts bound
-  /// to it; words find titles first, then locations and other words.
-  /// - Parameters:
-  ///   - query: What was typed.
-  ///   - entries: The index.
-  /// - Returns: The matches; none for a blank query.
+  /// Ranks matching entries for `query` (supporting shortcut chords and text prefixes).
   public static func results(_ query: String, in entries: [SettingsSearchEntry])
     -> [SettingsSearchEntry]
   {
@@ -308,12 +269,9 @@ public enum SettingsSearchIndex {
         ranked[rank].append(entry)
       }
     }
-    // Best rank first; page order within a rank.
     return ranked.flatMap(\.self)
   }
 
-  /// How well `entry` matches: 0 a title starting with the phrase, 1 a title word starting with
-  /// it, 2 a title holding it, 3 every word found anywhere; `nil` for no match.
   private static func rank(_ entry: SettingsSearchEntry, words: [String], phrase: String) -> Int? {
     let title = entry.title.lowercased()
     if title.hasPrefix(phrase) { return 0 }
@@ -329,12 +287,8 @@ public enum SettingsSearchIndex {
   }
 }
 
-/// A key chord as typed in Settings search ("cmd k", "opt+b", "⌥B") or as the Keyboard
-/// Shortcuts sheet writes one ("⌥⌘S").
 nonisolated struct SettingsSearchChord: Hashable {
-  /// The modifier symbols, in the menu bar's order (⌃⌥⇧⌘).
   let modifiers: String
-  /// The key, upper-cased.
   let key: String
 
   private static let order: [Character] = ["⌃", "⌥", "⇧", "⌘"]
@@ -347,12 +301,10 @@ nonisolated struct SettingsSearchChord: Hashable {
     "space": "SPACE", "up": "↑", "down": "↓", "left": "←", "right": "→",
   ]
 
-  /// Reads a typed chord: at least one modifier and exactly one key.
   init?(query: String) {
     var tokens: [String] = []
     for part in query.lowercased().split(whereSeparator: { $0 == " " || $0 == "+" }) {
       var rest = Substring(part)
-      // "⌥b" and "⌘⇧k": peel the leading symbols off as their own tokens.
       while let first = rest.first, Self.order.contains(first) {
         tokens.append(String(first))
         rest = rest.dropFirst()
@@ -380,17 +332,14 @@ nonisolated struct SettingsSearchChord: Hashable {
     self.key = key
   }
 
-  /// A key word or a single character, upper-cased.
   private static func key(_ token: String) -> String? {
     if let word = keyWords[token] { return word }
     return token.count == 1 ? token.uppercased() : nil
   }
 
-  /// The chords a shortcut row's keys name: "⌥⌘S", "⌃⌘1–9 / ⌃⌘0", "Esc or ⌘.".
   static func chords(in keys: String) -> [Self] {
-    let separators = [" / ", " or ", "–"]
     var parts = [keys]
-    for separator in separators {
+    for separator in [" / ", " or ", "–"] {
       parts = parts.flatMap { $0.components(separatedBy: separator) }
     }
     return parts.compactMap { part in
@@ -405,28 +354,22 @@ nonisolated struct SettingsSearchChord: Hashable {
 
 // MARK: - SettingsSearchViews
 
-/// What Settings search needs from the page's owner: the index for what this build, server and
-/// account show, and how to reach what the page itself can't (a server's pane).
+/// Search inputs and navigation hooks supplied by the Settings page host.
 public struct SettingsSearchConfiguration {
-  /// Every result the page can land on.
+  /// Searchable entries for the current scope.
   public var entries: [SettingsSearchEntry] {
     get { readEntries() }
     set { readEntries = { newValue } }
   }
   private var readEntries: @MainActor () -> [SettingsSearchEntry]
-  /// Set to focus the search field (the palette's Search Settings…); the field clears it.
+  /// Focuses the search field while true; cleared once focused.
   public var focusRequest: NativeValue<Bool>
-  /// Reads the selected server's settings permissions when a search starts.
+  /// Loads server pane permissions when a search begins.
   public var loadServerPanes: @MainActor () async -> Void
-  /// Shows a pane of the server's settings.
+  /// Navigates to the requested server settings pane.
   public var openServerPane: @MainActor (ServerSettingsPane) -> Void
 
-  /// Creates the configuration.
-  /// - Parameters:
-  ///   - entries: The index.
-  ///   - focusRequest: Focuses the field while set.
-  ///   - loadServerPanes: Refreshes the selected server's results.
-  ///   - openServerPane: Shows a server pane.
+  /// Creates a Settings search configuration.
   public init(
     entries: @autoclosure @escaping @MainActor () -> [SettingsSearchEntry],
     focusRequest: NativeValue<Bool>,
@@ -440,12 +383,11 @@ public struct SettingsSearchConfiguration {
   }
 }
 
-/// A row Settings search scrolls to, once per pick.
+/// Settings search row reveal request.
 public typealias SettingsReveal = SettingsRowRequest
 
 extension NativeViewContext {
-  /// Where a search result's row waits to be revealed, for panes pushed below the search
-  /// (a server's panes on iPhone and iPad); `nil` where the page reveals rows itself.
+  /// Pending search reveal request forwarded to pushed settings panes.
   public var settingsRevealRequest: NativeValue<SettingsReveal?>? {
     get { self[SettingsRevealRequestOption.self] }
     set { self[SettingsRevealRequestOption.self] = newValue }
@@ -456,42 +398,7 @@ extension NativeViewContext {
   }
 }
 
-/// A result's two lines: the setting, then where it is (or a shortcut's keys).
-public struct SettingsSearchResultRow {
-  private let entry: SettingsSearchEntry
-
-  /// Creates the row.
-  /// - Parameter entry: The result.
-  public init(entry: SettingsSearchEntry) { self.entry = entry }
-
-  /// The row.
-  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let line = NativeStack(.horizontal, spacing: Theme.Spacing.small)
-    line.append(contentLabel(entry.title, font: context.font(.body), lines: 1), share: 1)
-    if let keys = entry.keys {
-      let size = context.font(.caption1).pointSize
-      line.append(
-        contentLabel(
-          keys, font: .monospacedSystemFont(ofSize: size, weight: .regular),
-          color: .secondaryText, lines: 1))
-    }
-    let detail = contentLabel(
-      entry.location, font: context.font(.caption1), color: .secondaryText,
-      lines: 1)
-    let row = NativeStack(spacing: 1, views: [line, detail])
-    let label = [entry.title, entry.location, entry.keys].compactMap { $0 }.joined(separator: ", ")
-    #if os(macOS)
-      row.setAccessibilityElement(true)
-      row.setAccessibilityLabel(label)
-    #else
-      row.isAccessibilityElement = true
-      row.accessibilityLabel = label
-    #endif
-    return row
-  }
-}
-
-/// Owns one search pick, including a pick that waits for its pane to load.
+/// Coordinates scrolling to and briefly highlighting a matched Settings search row.
 public final class NativeSettingsReveal {
   private let request: NativeValue<SettingsReveal?>
   private let observer = NativeObservation()
@@ -499,21 +406,21 @@ public final class NativeSettingsReveal {
   private var marked: SettingsReveal?
   private var clear: Task<Void, Never>?
   private var lookup: Task<Void, Never>?
-  /// Reapply the context when a highlight begins or ends.
+  /// Invoked when highlight state changes so the owner can reapply context.
   public var changed: (@MainActor () -> Void)?
 
-  /// Tracks this pane's search request.
+  /// Tracks search reveal requests from `request`.
   public init(request: NativeValue<SettingsReveal?>) {
     self.request = request
-    observer.bind {
-      request.value
-    } update: { [weak self] next in
-      guard let self, pending != next else { return }
-      changed?()
-    }
+    observer.bind(
+      { request.value },
+      update: { [weak self] next in
+        guard let self, pending != next else { return }
+        changed?()
+      })
   }
 
-  /// Pass the updated context to the mounted rows, including newly loaded controls.
+  /// Writes active request and highlight metadata into `context`.
   public func update(_ context: inout NativeViewContext) {
     let next = request.value
     if pending != next {
@@ -529,10 +436,7 @@ public final class NativeSettingsReveal {
     context.settingsRevealRequest = request
     context.foundSettingsRow = NativeValue(
       get: { [weak self] in self?.marked },
-      set: { [weak self] pick in
-        guard let pick else { return }
-        self?.found(pick)
-      })
+      set: { [weak self] pick in if let pick { self?.found(pick) } })
   }
 
   private func found(_ pick: SettingsReveal) {
@@ -549,7 +453,7 @@ public final class NativeSettingsReveal {
     }
   }
 
-  /// Finds plain controls after layout. AppKit form rows can also report matches directly.
+  /// Scrolls to and focuses the matching control inside `root` once mounted.
   public func reveal(in root: NativeView) {
     guard let pick = request.value else { return }
     lookup?.cancel()
@@ -561,11 +465,9 @@ public final class NativeSettingsReveal {
         guard let window = unsafe row.window else { return }
         root.layoutSubtreeIfNeeded()
         row.scrollToVisible(row.bounds)
-        if let control = row as? NSControl, control.isEnabled {
-          window.makeFirstResponder(control)
-        }
+        if let control = row as? NSControl, control.isEnabled { window.makeFirstResponder(control) }
       #else
-        guard row.window != nil else { return }
+        guard row.isAttachedToWindow else { return }
         root.layoutIfNeeded()
         var ancestor = row.superview
         while let view = ancestor {

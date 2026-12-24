@@ -33,14 +33,6 @@ enum AgentTreeAdapter {
     }
   }
 
-  /// The Agents tab over the conversation's spawn tree.
-  static func panel(
-    _ conversation: ConversationStore, open: @escaping @MainActor (String) -> Void,
-    in context: NativeViewContext = .init()
-  ) -> NativeView {
-    AgentTreePanelHost(conversation: conversation, open: open).makeView(in: context)
-  }
-
   /// What changes when this chat's own sub-agents start or change state, so the tree is read
   /// again then.
   static func childSignature(_ store: ConversationStore) -> [String] {
@@ -151,13 +143,6 @@ struct ForkContext: Equatable {
 /// the sheet's choices make.
 enum ForkAdapter {
   /// The sheet for `context`.
-  /// - Parameters:
-  ///   - context: What is being forked.
-  ///   - plan: The core's choices for the source.
-  ///   - models: The chosen host's models for the chosen agent.
-  ///   - isForking: Whether the request is in flight (or blocked), which disables the sheet.
-  ///   - errorMessage: The request's or the catalog's failure.
-  /// - Returns: The sheet's state.
   static func state(
     context: ForkContext, plan: ForkPlan, models: [ModelChoice] = [], isForking: Bool,
     errorMessage: String?
@@ -199,23 +184,6 @@ enum ForkAdapter {
     return options
   }
 
-  /// The request for the sheet's choices. Keeping the source's agent sends no agent, and a
-  /// start launches on the plan's host in `directory`.
-  /// - Parameters:
-  ///   - context: What is being forked.
-  ///   - plan: The core's choices for the source.
-  ///   - agentID: The chosen agent.
-  ///   - directory: The chosen directory.
-  ///   - start: Whether to start the fork ("Clone & start").
-  /// - Returns: The request.
-  static func request(
-    context: ForkContext, plan: ForkPlan, agentID: String, directory: String, start: Bool
-  ) -> ForkRequest {
-    request(
-      context: context, plan: plan,
-      choices: ForkChoices(agentID: agentID, directory: directory, start: start))
-  }
-
   /// The request for every choice in the sheet: a start on the chosen host (else the
   /// source's) with an optional worktree branch, or a new sandbox, and the run configuration.
   static func request(context: ForkContext, plan: ForkPlan, choices: ForkChoices) -> ForkRequest {
@@ -240,8 +208,6 @@ enum ForkAdapter {
   }
 
   /// The row a "Fork from here" cuts after: a settled assistant message with a response.
-  /// - Parameter row: The transcript row.
-  /// - Returns: Its response id, or `nil` when it cannot be a fork point.
   static func forkPoint(_ row: OmnigentUIComponents.Row) -> String? {
     guard row.role == .assistant, !row.isStreaming, !row.isEphemeral else { return nil }
     return row.responseId
@@ -281,16 +247,10 @@ enum ShareAdapter {
   }
 
   /// The sheet's state.
-  /// - Parameters:
-  ///   - store: The session's sharing.
-  ///   - link: The session's link.
-  /// - Returns: The state.
   static func state(_ store: ShareStore, link: URL?) -> ShareViewState {
     let grants = (store.grants.value ?? []).filter {
       !$0.isOwner && $0.userId != publicGrantee()
     }
-    let loadError: String? =
-      if case .failed(let error) = store.grants { error.message } else { nil }
     let policy = store.policy
     var blockedReason: String?
     if policy?.sharingRestricted == true,
@@ -316,8 +276,8 @@ enum ShareAdapter {
         ShareGrant(
           id: grant.userId, principal: grant.userId, role: grant.level >= 2 ? .edit : .read)
       },
-      link: link, isSaving: store.isSaving || store.grants == .loading,
-      errorMessage: store.error?.message ?? loadError)
+      link: link, isSaving: store.isSaving || store.grants.isLoading,
+      errorMessage: store.error?.message ?? store.grants.errorMessage)
     if policy?.sharingReadOnly == true {
       state.roles = [.read]
       state.isReadOnlySharing = true
@@ -342,10 +302,6 @@ enum ShareAdapter {
   static func level(_ role: ShareGrant.Role) -> UInt8 { role == .edit ? 2 : 1 }
 
   /// The sheet's actions.
-  /// - Parameters:
-  ///   - store: The session's sharing.
-  ///   - openAutomation: Opens an automation's page on its share sheet.
-  /// - Returns: The actions.
   static func actions(
     _ store: ShareStore, openAutomation: (@MainActor (String) -> Void)? = nil
   ) -> ShareActions {
@@ -443,11 +399,6 @@ enum ExecutionLogsAdapter {
 @MainActor
 enum BrowserTargetAdapter {
   /// The chip's state.
-  /// - Parameters:
-  ///   - panel: The session's panel store, which reads the choice.
-  ///   - isShared: The session is someone else's or shared with others: This Mac is off.
-  /// - Returns: `nil`, which hides the chip, until the server offers the agent browser and the
-  ///   choice is read.
   static func state(_ panel: SessionPanelStore?, isShared: Bool) -> BrowserTargetState? {
     guard let panel, panel.offersAgentBrowser, let target = panel.browserTarget else {
       return nil
@@ -457,7 +408,6 @@ enum BrowserTargetAdapter {
   }
 
   /// What picking a browser does: saves it, and reports a refusal through `report`.
-  /// - Returns: `nil` where the server offers no agent browser.
   static func chooser(
     _ panel: SessionPanelStore?, report: @escaping @MainActor (String) -> Void
   ) -> (@MainActor (BrowserTargetChoice) -> Void)? {
@@ -497,8 +447,6 @@ enum BrowserTargetAdapter {
 /// Maps the core's terminal records onto the components' states.
 enum TerminalAdapter {
   /// The session header's Chat/Terminal state from the core's harness terminal.
-  /// - Parameter harness: `SessionTerminalsStore.harness`.
-  /// - Returns: The status; `unavailable` offers "Resume sandbox".
   static func status(_ harness: HarnessTerminal) -> OmnigentUIComponents.TerminalStatus {
     switch harness {
     case .notTerminalFirst: .none

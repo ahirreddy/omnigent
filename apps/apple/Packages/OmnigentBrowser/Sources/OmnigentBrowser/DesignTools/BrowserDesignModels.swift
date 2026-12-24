@@ -349,10 +349,7 @@ nonisolated public enum BrowserDesignMarkDrawing {
   /// A text mark's size, in points.
   static let textSize: CGFloat = 18
 
-  /// Draws `marks` in `context`, whose coordinates are points from the top left (y down).
-  /// - Parameters:
-  ///   - marks: The marks, oldest first.
-  ///   - context: The context.
+  /// Draws `marks` (oldest first) in `context`, whose coordinates are points from top left (y down).
   public static func draw(_ marks: [BrowserDesignMark], in context: CGContext) {
     for mark in marks { draw(mark, in: context) }
   }

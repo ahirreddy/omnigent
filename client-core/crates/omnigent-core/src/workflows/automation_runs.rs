@@ -13,7 +13,8 @@ use crate::session_journal::{
 
 /// The latest plan one automation run wrote within its invocation, with each step's newest
 /// status.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct AutomationRunSteps {
     /// The automation run.
     pub run_id: String,

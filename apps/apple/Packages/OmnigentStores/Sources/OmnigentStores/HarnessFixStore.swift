@@ -55,10 +55,6 @@ public final class HarnessFixStore {
 
   /// Starts fixing `harness` on `hostID` in `mode`. Switching asks first; Update installs the
   /// latest version; Reconfigure runs Codex's device sign-in when the host supports it.
-  /// - Parameters:
-  ///   - mode: What to do.
-  ///   - detail: The harness's details on the host.
-  ///   - hostID: The host.
   public func begin(_ mode: HarnessFixMode, detail: HarnessDetail, hostID: String) async {
     cancel()
     switch mode {
@@ -161,12 +157,8 @@ public final class HarnessFixStore {
   public func loadStartup(harness: String, hostID: String, hostName: String) async {
     let key = "\(hostID)/\(harness)"
     if startup[key] != nil { return }
-    startup[key] = .loading
-    do {
-      startup[key] = .loaded(
-        try await core.harnessStartup(hostId: hostID, harness: harness, hostName: hostName))
-    } catch {
-      startup[key] = .failed(coreError(error))
+    await loadEntry(on: self, \.startup, for: key) {
+      try await core.harnessStartup(hostId: hostID, harness: harness, hostName: hostName)
     }
   }
 
@@ -289,8 +281,6 @@ private struct PendingLogin {
 
 extension ConnectionStore {
   /// Fixes for harnesses beyond setup, over `setup`'s catalog.
-  /// - Parameter setup: The harness setup store the fixes update.
-  /// - Returns: The store, or `nil` without a core.
   public func harnessFix(setup: HarnessSetupStore) -> HarnessFixStore? {
     core.map { HarnessFixStore(core: $0, setup: setup) }
   }

@@ -410,10 +410,6 @@ extension ConnectedServerView {
 
   /// Opens links to the connected server's web app (`…/c/<id>`, `?message=`, `/settings/<x>`,
   /// `/usage`) in this window, and everything else with `fallback`.
-  /// - Parameters:
-  ///   - fallback: The browser opener.
-  ///   - openSettings: The window's Settings, for settings links.
-  /// - Returns: The opener.
   func serverLinkOpener(
     _ fallback: ExternalURLOpener, openSettings: OpenSettingsDestinationAction?
   ) -> ExternalURLOpener {
@@ -473,8 +469,6 @@ extension ConnectedServerView {
 // swiftlint:enable cyclomatic_complexity
 
 // MARK: - Extensions
-
-// MARK: Extension pages and the window's restored page
 
 extension ConnectedServerView {
   /// Usage, or an extension's page.
@@ -536,8 +530,6 @@ extension ConnectedServerView {
 }
 
 // MARK: - Workflows
-
-// MARK: Workflows
 
 extension ConnectedServerView {
   /// The Workflows page and a workflow's page.
@@ -659,8 +651,6 @@ extension ConnectedServerView {
 }
 
 // MARK: - Board
-
-// MARK: Project boards
 
 extension ConnectedServerView {
   /// A project's board, keyed by its folder so each project starts unfiltered with its composer

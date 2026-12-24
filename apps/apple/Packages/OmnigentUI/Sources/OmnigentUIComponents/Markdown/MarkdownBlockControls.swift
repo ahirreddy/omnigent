@@ -194,15 +194,6 @@ struct TextExportDocument {
   }
 }
 
-enum TextExporter {
-  /// What the alert says about a finished save; `nil` when it went through.
-  static func failureMessage(for result: Result<URL, any Error>) -> String? {
-    guard case .failure(let error) = result else { return nil }
-    return error.localizedDescription
-  }
-
-}
-
 enum MarkdownTableControl: String, CaseIterable {
   case copy, download, expand
 

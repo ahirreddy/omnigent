@@ -8,49 +8,23 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-#if os(macOS)
-  typealias DecisionFilesBase = NSView
-  typealias DecisionFileSymbol = NSImage
-#else
-  typealias DecisionFilesBase = UIView
-  typealias DecisionFileSymbol = UIImage
-#endif
-
 /// One native accessibility element per changed path, sized by the enclosing request card.
-struct DecisionFileRows {
+struct DecisionFileRows: NativeControlConfiguration {
   let files: [DecisionFileChange]
   let code: MessageCodeFont
-}
 
-#if os(macOS)
-  extension DecisionFileRows: NativeControlConfiguration {
-    typealias Coordinator = Void
-    typealias Control = DecisionFilesView
-    func makeControl(context: Context) -> DecisionFilesView { DecisionFilesView(frame: .zero) }
-    func refresh(_ view: DecisionFilesView, context: Context) {
-      view.update(files, style: DecisionFileStyle(context.environment, code: code))
-    }
-    func measure(_ proposal: ControlSizeLimit, control nsView: DecisionFilesView, context: Context)
-      -> CGSize?
-    {
-      nsView.size(at: proposal.width)
-    }
+  typealias Coordinator = Void
+  typealias Control = DecisionFilesView
+  func makeControl(context: Context) -> DecisionFilesView { DecisionFilesView(frame: .zero) }
+  func refresh(_ view: DecisionFilesView, context: Context) {
+    view.update(files, style: DecisionFileStyle(context.environment, code: code))
   }
-#else
-  extension DecisionFileRows: NativeControlConfiguration {
-    typealias Coordinator = Void
-    typealias Control = DecisionFilesView
-    func makeControl(context: Context) -> DecisionFilesView { DecisionFilesView(frame: .zero) }
-    func refresh(_ view: DecisionFilesView, context: Context) {
-      view.update(files, style: DecisionFileStyle(context.environment, code: code))
-    }
-    func measure(_ proposal: ControlSizeLimit, control uiView: DecisionFilesView, context: Context)
-      -> CGSize?
-    {
-      uiView.size(at: proposal.width)
-    }
+  func measure(_ proposal: ControlSizeLimit, control view: DecisionFilesView, context: Context)
+    -> CGSize?
+  {
+    view.size(at: proposal.width)
   }
-#endif
+}
 
 struct DecisionFileStyle: Equatable {
   let name: PlatformFont
@@ -64,23 +38,18 @@ struct DecisionFileStyle: Equatable {
   let pixel: CGFloat
 
   init(_ environment: NativeViewContext, code: MessageCodeFont) {
+    let base = environment.font(.caption1)
     #if os(macOS)
-      let base = NSFont.preferredFont(forTextStyle: .caption1)
       name = code.font(size: 12, weight: code.isHeavier ? .medium : .regular)
-      separator = .separatorColor
     #else
-      let traits = UITraitCollection(
-        preferredContentSizeCategory: environment.dynamicTypeSize.category)
-      let base = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traits)
       if environment.layoutWidth == .compact {
-        let footnote = UIFont.preferredFont(forTextStyle: .footnote, compatibleWith: traits)
-        name = .monospacedSystemFont(ofSize: footnote.pointSize, weight: .regular)
+        name = .monospaced(size: environment.font(.footnote).pointSize)
       } else {
         name = code.font(size: 12, weight: code.isHeavier ? .medium : .regular)
       }
-      separator = .separator
     #endif
-    caption = .monospacedDigitSystemFont(ofSize: base.pointSize, weight: .regular)
+    separator = .separator
+    caption = .monospacedDigit(size: base.pointSize)
     primary = NativeColor.primaryText.resolved(in: environment)
     secondary = NativeColor.secondaryText.resolved(in: environment)
     added = ThemeColor.diffAdded.resolve(in: environment)
@@ -100,18 +69,12 @@ struct DecisionFileStyle: Equatable {
       string: value, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: paragraph])
   }
 
-  func symbol(_ kind: DecisionFileChange.Kind?) -> DecisionFileSymbol? {
-    let symbol = FileChangeList.symbol(kind)
-    #if os(macOS)
-      return NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-        .withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors: [secondary]))
-    #else
-      return UIImage(systemName: symbol)?.withTintColor(secondary, renderingMode: .alwaysOriginal)
-    #endif
+  func symbol(_ kind: DecisionFileChange.Kind?) -> NativeImage? {
+    .symbol(FileChangeList.symbol(kind), pointSize: caption.pointSize, tint: secondary)
   }
 }
 
-final class DecisionFilesView: DecisionFilesBase {
+final class DecisionFilesView: NativeLayoutView {
   private var rows: [DecisionFileRow] = []
   private var files: [DecisionFileChange] = []
   private var style: DecisionFileStyle?
@@ -137,12 +100,10 @@ final class DecisionFilesView: DecisionFilesBase {
     }
     #if os(macOS)
       setAccessibilityChildren(rows)
-      needsLayout = true
     #else
       accessibilityElements = rows
-      setNeedsLayout()
     #endif
-    invalidateIntrinsicContentSize()
+    invalidateMeasurement()
   }
 
   func size(at proposed: CGFloat?) -> CGSize {
@@ -151,38 +112,27 @@ final class DecisionFilesView: DecisionFilesBase {
     return CGSize(width: width, height: rows.reduce(0) { $0 + $1.height(at: width) })
   }
 
-  private func placeRows() {
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize { size(at: limit.width) }
+
+  override func arrange(in rect: CGRect) {
     var top: CGFloat = 0
     for row in rows {
-      let height = row.height(at: bounds.width)
-      row.frame = CGRect(x: 0, y: top, width: bounds.width, height: height)
+      let height = row.height(at: rect.width)
+      row.place(x: 0, y: top, width: rect.width, height: height)
       top += height
     }
   }
-
-  #if os(macOS)
-    override var isFlipped: Bool { true }
-    override func layout() {
-      super.layout()
-      placeRows()
-    }
-  #else
-    override func layoutSubviews() {
-      super.layoutSubviews()
-      placeRows()
-    }
-  #endif
 }
 
 /// A changed path and its line counts, drawn together and read as a single file.
-final class DecisionFileRow: DecisionFilesBase {
+final class DecisionFileRow: NativeLayoutView {
   private struct Content {
     let file: DecisionFileChange
     let style: DecisionFileStyle
     let name: NSAttributedString
     let directory: NSAttributedString?
     let suffix: [NSAttributedString]
-    let symbol: DecisionFileSymbol?
+    let symbol: NativeImage?
     let symbolSize: CGFloat
     let nameHeight: CGFloat
     let idealWidth: CGFloat
@@ -287,20 +237,13 @@ final class DecisionFileRow: DecisionFilesBase {
     if changed { content = Content(file, style: style) }
     self.divides = divides
     metrics = nil
-    #if os(macOS)
-      setAccessibilityElement(true)
-      setAccessibilityRole(.staticText)
-      setAccessibilityLabel(content?.label)
-      toolTip = file.path
-      needsDisplay = true
-    #else
+    #if os(iOS)
       isOpaque = false
       contentMode = .redraw
-      isAccessibilityElement = true
-      accessibilityTraits = .staticText
-      accessibilityLabel = content?.label
-      setNeedsDisplay()
     #endif
+    configureAccessibility(label: content?.label, role: .staticText, isElement: true)
+    setToolTip(file.path)
+    setNeedsRedraw()
   }
 
   private func layout(at width: CGFloat) -> Layout? {
@@ -316,7 +259,6 @@ final class DecisionFileRow: DecisionFilesBase {
   func height(at width: CGFloat) -> CGFloat { layout(at: width)?.height ?? 0 }
 
   #if os(macOS)
-    override var isFlipped: Bool { true }
     @objc var drawnText: String {
       guard let content else { return "" }
       return

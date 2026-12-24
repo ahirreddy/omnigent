@@ -90,6 +90,7 @@ nonisolated extension AgentRole: @retroactive CaseIterable {
 }
 
 /// One agent of the spawn tree, wrapping the core's ``AgentNode`` plus UI cost tag.
+@dynamicMemberLookup
 nonisolated public struct AgentTreeNode: Hashable, Sendable, Identifiable {
   /// The core node payload.
   public var core: AgentNode
@@ -111,55 +112,21 @@ nonisolated public struct AgentTreeNode: Hashable, Sendable, Identifiable {
     get { Int(core.depth) }
     set { core.depth = UInt32(max(0, newValue)) }
   }
-  /// Its name.
-  public var name: String {
-    get { core.name }
-    set { core.name = newValue }
-  }
-  /// The harness reported for this session, if known.
-  public var harness: String? {
-    get { core.harness }
-    set { core.harness = newValue }
-  }
-  /// What it does.
-  public var role: AgentTreeRole {
-    get { core.role }
-    set { core.role = newValue }
-  }
-  /// Where it stands.
-  public var activity: AgentTreeActivity {
-    get { core.activity }
-    set { core.activity = newValue }
-  }
-  /// "Working", "Needs you"...
-  public var statusLabel: String {
-    get { core.statusLabel }
-    set { core.statusLabel = newValue }
-  }
-  /// The first error line behind a failure.
-  public var statusDetail: String? {
-    get { core.statusDetail }
-    set { core.statusDetail = newValue }
-  }
-  /// Finished or idle, so shown dimmed.
-  public var isSettled: Bool {
-    get { core.isSettled }
-    set { core.isSettled = newValue }
-  }
-  /// Its latest message, one line.
-  public var preview: String? {
-    get { core.preview }
-    set { core.preview = newValue }
-  }
-  /// The model smart routing picked for it.
-  public var routedModel: String? {
-    get { core.routedModel }
-    set { core.routedModel = newValue }
-  }
   /// Sub-agents listed under it.
   public var childCount: Int {
     get { Int(core.childCount) }
     set { core.childCount = UInt32(max(0, newValue)) }
+  }
+
+  /// Forwards mutable core node properties.
+  public subscript<Value>(dynamicMember keyPath: WritableKeyPath<AgentNode, Value>) -> Value {
+    get { core[keyPath: keyPath] }
+    set { core[keyPath: keyPath] = newValue }
+  }
+
+  /// Forwards read-only core node properties.
+  public subscript<Value>(dynamicMember keyPath: KeyPath<AgentNode, Value>) -> Value {
+    core[keyPath: keyPath]
   }
 
   /// Creates a node directly from the core's ``AgentNode``.
@@ -168,36 +135,22 @@ nonisolated public struct AgentTreeNode: Hashable, Sendable, Identifiable {
     self.costLabel = costLabel
   }
 
-  /// Creates a node from UI values.
-  public init(
-    id: String, parentID: String? = nil, depth: Int = 0, name: String,
-    harness: String? = nil, role: AgentTreeRole = .generic, activity: AgentTreeActivity = .idle,
-    statusLabel: String = "Idle", statusDetail: String? = nil, isSettled: Bool = false,
-    preview: String? = nil, routedModel: String? = nil, childCount: Int = 0
-  ) {
-    self.core = AgentNode(
-      sessionId: id, parentId: parentID, depth: UInt32(max(0, depth)), name: name, role: role,
-      activity: activity, statusLabel: statusLabel, statusDetail: statusDetail,
-      isSettled: isSettled, preview: preview, routedModel: routedModel,
-      childCount: UInt32(max(0, childCount)), isSideChat: false, harness: harness)
-  }
-
   var knownHarness: HarnessAppearance? {
-    guard let harness else { return nil }
+    guard let harness = core.harness else { return nil }
     let appearance = HarnessAppearance(harness: harness)
     return appearance.identifier == "fallback" ? nil : appearance
   }
 
   var accessibilityLabel: String {
-    if let label = knownHarness?.label, label != name {
-      return "\(name), \(label), \(statusLabel)"
+    if let label = knownHarness?.label, label != core.name {
+      return "\(core.name), \(label), \(core.statusLabel)"
     }
-    return "\(name), \(statusLabel)"
+    return "\(core.name), \(core.statusLabel)"
   }
 
   /// "Working: tunnel closed".
   public var statusHelp: String {
-    statusDetail.map { "\(statusLabel): \($0)" } ?? statusLabel
+    core.statusDetail.map { "\(core.statusLabel): \($0)" } ?? core.statusLabel
   }
 }
 
@@ -255,16 +208,16 @@ public struct AgentTreeActions {
 
 /// The graph view's top-down layout (web `subagentGraphLayout`): each agent centered over its
 /// sub-agents, siblings side by side.
-nonisolated public enum AgentTreeLayout {
+nonisolated enum AgentTreeLayout {
   /// A node's size.
-  public static let nodeSize = CGSize(width: 180, height: 64)
+  static let nodeSize = CGSize(width: 180, height: 64)
   /// Space between siblings.
-  public static let horizontalGap: CGFloat = 32
+  static let horizontalGap: CGFloat = 32
   /// Space between levels.
-  public static let verticalGap: CGFloat = 36
+  static let verticalGap: CGFloat = 36
 
   /// Node centers, and the size the tree takes, with its top-left corner at the origin.
-  public static func layout(_ nodes: [AgentTreeNode]) -> (centers: [String: CGPoint], size: CGSize)
+  static func layout(_ nodes: [AgentTreeNode]) -> (centers: [String: CGPoint], size: CGSize)
   {
     guard let root = nodes.first else { return ([:], .zero) }
     // Parents come first, so taking each id once under a parent already placed can't form a cycle.
@@ -397,17 +350,6 @@ nonisolated public struct SubagentChild: Hashable, Sendable, Identifiable {
   public var startedAt: Date?
 
   /// Creates a child.
-  /// - Parameters:
-  ///   - id: Child session id.
-  ///   - sectionID: Section id.
-  ///   - title: Title.
-  ///   - agent: Agent or tool.
-  ///   - goal: Goal.
-  ///   - activity: Latest message.
-  ///   - error: Failure.
-  ///   - status: Status.
-  ///   - statusLabel: Status word; the status's title when `nil`.
-  ///   - startedAt: Start.
   public init(
     id: String, sectionID: String? = nil, title: String, agent: String? = nil,
     goal: String? = nil, activity: String? = nil, error: String? = nil,
@@ -450,7 +392,6 @@ nonisolated public struct SubagentGroup: Hashable, Sendable {
   public var children: [SubagentChild]
 
   /// Creates a group.
-  /// - Parameter children: Children.
   public init(children: [SubagentChild]) {
     self.children = children
   }
@@ -458,7 +399,6 @@ nonisolated public struct SubagentGroup: Hashable, Sendable {
   /// The children of `state`'s `child-<id>` sections; `nil` when the session has none. A child
   /// with an unanswered mirrored request needs the user whatever its section says, so a pending
   /// request is never hidden.
-  /// - Parameter state: The parent conversation.
   public init?(state: ConversationViewState) {
     let children: [SubagentChild] = state.sections.compactMap { section in
       guard section.id.hasPrefix("child-"), let id = section.sessionId else { return nil }
@@ -490,10 +430,6 @@ nonisolated public struct SubagentGroup: Hashable, Sendable {
   public var tally: [SubagentChild] { children.filter(\.status.isTallied) }
 
   /// "Subagent · Write auth tests" for a mirrored card, when its child is known.
-  /// - Parameters:
-  ///   - card: A card.
-  ///   - state: The parent conversation.
-  /// - Returns: The context, or `nil` when the card is not mirrored.
   public static func context(for card: DecisionCard, in state: ConversationViewState) -> String? {
     guard card.isMirrored else { return nil }
     let title =
@@ -508,7 +444,8 @@ nonisolated public struct SubagentGroup: Hashable, Sendable {
 nonisolated extension DecisionCard {
   /// The card was mirrored from another (child) session.
   public var isMirrored: Bool {
-    !carryingSessionId.isEmpty && !targetSessionId.isEmpty && targetSessionId != carryingSessionId
+    !self.carryingSessionId.isEmpty && !self.targetSessionId.isEmpty
+      && self.targetSessionId != self.carryingSessionId
   }
 }
 
@@ -581,9 +518,6 @@ nonisolated public struct AdvisorViewState: Hashable, Sendable {
     return true
   }
 }
-
-/// Whose switch a change flips, backed directly by ``AdvisorScopeRecord``.
-public typealias AdvisorSwitch = AdvisorScopeRecord
 
 /// What Omni Advisor's controls do.
 public struct AdvisorActions {

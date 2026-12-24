@@ -20,13 +20,7 @@ public struct ProjectBoardView {
   let composer: () -> NativeView
   let quickView: (String) -> NativeView
 
-  /// Creates the page.
-  /// - Parameters:
-  ///   - state: The project, its lanes and what is open.
-  ///   - actions: What the board does.
-  ///   - projectActions: The sidebar's project actions: settings, rename and delete.
-  ///   - composer: New session's composer, filed in the project, floated over the lanes.
-  ///   - quickView: A session's chat, beside the lanes.
+  /// Creates the project board page with its lanes, actions, floating composer, and quick view.
   public init(
     state: ProjectBoardViewState, actions: ProjectBoardActions, projectActions: SidebarActions,
     composer: @escaping () -> NativeView,
@@ -197,11 +191,10 @@ final class ProjectBoardPane: NativeLayoutView {
     let label = state.isLoadingMore ? "Loading…" : "Load More Sessions"
     #if os(macOS)
       more.title = label
-      more.setAccessibilityLabel(label)
     #else
       more.configuration?.title = label
-      more.accessibilityLabel = label
     #endif
+    more.configureAccessibility(label: label)
     updatePanels(loaded: loaded)
     invalidateMeasurement()
   }
@@ -407,13 +400,12 @@ final class ProjectBoardHeader: NativeLayoutView {
     settings.identify("project-board-settings")
     actionsButton.identify("project-board-actions")
     create.identify("project-board-new-session")
+    title.configureAccessibility(role: .header)
     #if os(macOS)
       create.isBordered = true
       create.bezelStyle = .push
-      title.setAccessibilityRole(.init(rawValue: "AXHeading"))
       actionsButton.invoke = { [weak self] in self?.showMenu() }
     #else
-      title.accessibilityTraits.insert(.header)
       actionsButton.showsMenuAsPrimaryAction = true
     #endif
   }
@@ -442,13 +434,11 @@ final class ProjectBoardHeader: NativeLayoutView {
     let label = "Project actions for \(project.name)"
     let value = board.state.isComposerShown ? "Shown" : "Hidden"
     for button in [settings, create, actionsButton] { button.isEnabled = context.isEnabled }
+    actionsButton.configureAccessibility(label: label)
+    create.configureAccessibility(value: value)
     #if os(macOS)
-      actionsButton.setAccessibilityLabel(label)
-      create.setAccessibilityValue(value)
       create.bezelColor = context.controlAccent
     #else
-      actionsButton.accessibilityLabel = label
-      create.accessibilityValue = value
       var config = UIButton.Configuration.filled()
       config.image = UIImage(systemName: "plus.bubble")
       config.imagePadding = 6
@@ -549,15 +539,10 @@ final class ProjectBoardQuickView: NativeLayoutView {
     addSubview(divider)
     addSubview(grip)
     grip.addGestureRecognizer(Pan(target: self, action: #selector(panned(_:))))
-    identify("project-board-quick-view")
+    configureAccessibility(
+      id: "project-board-quick-view", label: "Session quick view", role: .group)
     open.identify("project-board-quick-view-open")
     close.identify("project-board-quick-view-close")
-    #if os(macOS)
-      setAccessibilityRole(.group)
-      setAccessibilityLabel("Session quick view")
-    #else
-      accessibilityLabel = "Session quick view"
-    #endif
   }
 
   @available(*, unavailable)

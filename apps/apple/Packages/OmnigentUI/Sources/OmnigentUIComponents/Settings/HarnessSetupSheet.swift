@@ -132,17 +132,12 @@ public struct HarnessSetupActions {
   }
 }
 
-/// The web's harness setup dialog: the server's steps as a checklist, each with Install, the
-/// credential form (adopt a credential found on the host, sign in with a subscription, an API
-/// key, or a gateway) or a command to copy. With nothing to do here it points at `omni setup`.
+/// Checklist sheet for installing a harness and configuring its credentials.
 public struct HarnessSetupSheet: SettingsContent {
   private let state: HarnessSetupSheetState
   private let actions: HarnessSetupActions
 
-  /// Creates the sheet.
-  /// - Parameters:
-  ///   - state: The checklist.
-  ///   - actions: Install, save and close.
+  /// Creates the harness setup sheet.
   public init(state: HarnessSetupSheetState, actions: HarnessSetupActions) {
     self.state = state
     self.actions = actions
@@ -170,13 +165,10 @@ public struct HarnessSetupSheet: SettingsContent {
         ObservedContent(
           reading: { input.value.state.allDone },
           render: { ready in
-            let close = ContentAction(ready ? "Done" : "Close", in: context) {
+            let close = context.settingsCancel(ready ? "Done" : "Close") {
               input.value.actions.close()
             }
             close.identify("harness-setup-close")
-            #if os(macOS)
-              close.keyEquivalent = "\u{1B}"
-            #endif
             return context.settingsActions([close])
           }))
       return page
@@ -188,7 +180,6 @@ public struct HarnessSetupSheet: SettingsContent {
     (view as? ContentFormHost<Self>)?.input.value = self
   }
 
-  /// A status notice or a credential check must not replace an active secure field.
   private enum Checklist: Equatable {
     case loading
     case manual(String, String)
@@ -231,15 +222,12 @@ public struct HarnessSetupSheet: SettingsContent {
       messages.append(context.formDetail("\(state.name) is ready on \(state.hostName)."))
     }
     if let notice = state.notice {
-      let label = contentCaption(
-        notice, symbol: "checkmark.circle.fill", in: context, color: .systemGreen)
-      label.identify("harness-setup-notice")
-      messages.append(label)
+      messages.append(
+        contentCaption(notice, symbol: "checkmark.circle.fill", in: context, color: .systemGreen)
+          .named("harness-setup-notice"))
     }
     if let error = state.errorMessage {
-      let label = context.settingsError(error)
-      label.identify("harness-setup-error")
-      messages.append(label)
+      messages.append(context.settingsError(error).named("harness-setup-error"))
     }
     return messages
   }
@@ -297,7 +285,7 @@ public struct HarnessSetupSheet: SettingsContent {
     case .command(let command): return CopyCommandButton(command: command).makeView(in: context)
     case .install:
       let install = ContentAction("Install", in: context, action: actions.install)
-      install.identify("harness-setup-install")
+        .named("harness-setup-install")
       install.isEnabled = context.isEnabled && !state.isInstalling
       if state.isInstalling {
         return NativeStack(
@@ -316,10 +304,9 @@ public struct HarnessSetupSheet: SettingsContent {
           credential.value = step.id
           actions.credentialFormOpened()
         }
-      }
+      }.named("harness-setup-add-credential")
       button.isEnabled = enabled && context.isEnabled
       button.explain(enabled ? nil : "Install first, then set up sign-in.")
-      button.identify("harness-setup-add-credential")
       return button
     }
   }
@@ -338,8 +325,7 @@ public struct HarnessSetupSheet: SettingsContent {
 
 // MARK: - HarnessCredentialForm
 
-/// The credential options, equally weighted: a credential found on the host, a subscription
-/// sign-in command, an API key, or a gateway.
+/// Credential entry options: host adoption, subscription command, API key, or gateway.
 public struct HarnessCredentialForm: SettingsContent {
   let hostName: String
   let loginCommand: String?

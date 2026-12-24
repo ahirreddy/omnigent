@@ -66,11 +66,6 @@ public final class WorkspaceStore: WorkspaceDataSource {
   // MARK: WorkspaceDataSource
 
   /// One page of the directory `path`, in tree order.
-  /// - Parameters:
-  ///   - path: The directory, `""` for the root.
-  ///   - cursor: The previous page's `nextCursor`.
-  /// - Returns: The page.
-  /// - Throws: The failure to show.
   public func listDirectory(_ path: String, after cursor: String?) async throws(WorkspaceFailure)
     -> OmnigentWorkspaceUI.DirectoryPage
   {
@@ -80,9 +75,6 @@ public final class WorkspaceStore: WorkspaceDataSource {
   }
 
   /// The file `path` and its preview.
-  /// - Parameter path: The file.
-  /// - Returns: The file.
-  /// - Throws: The failure to show.
   public func readFile(_ path: String) async throws(WorkspaceFailure)
     -> OmnigentWorkspaceUI.WorkspaceFile
   {
@@ -93,11 +85,6 @@ public final class WorkspaceStore: WorkspaceDataSource {
   }
 
   /// Where text selected in an HTML file's preview is in its source, as the core matches it.
-  /// - Parameters:
-  ///   - selected: The rendered text.
-  ///   - occurrence: Which copy of it was selected.
-  ///   - html: The file's source.
-  /// - Returns: The character range, or `nil` when the source doesn't have it.
   public func htmlSourceRange(of selected: String, occurrence: Int, in html: String)
     -> Range<UInt64>?
   {
@@ -107,9 +94,6 @@ public final class WorkspaceStore: WorkspaceDataSource {
   }
 
   /// The file `path`'s bytes as the server returned them, binary files included.
-  /// - Parameter path: The file.
-  /// - Returns: The content.
-  /// - Throws: The failure to show.
   public func fileContents(_ path: String) async throws(WorkspaceFailure)
     -> OmnigentWorkspaceUI.WorkspaceFileContents
   {
@@ -121,9 +105,6 @@ public final class WorkspaceStore: WorkspaceDataSource {
   }
 
   /// The whole file `path`, downloaded without the read cap.
-  /// - Parameter path: The file.
-  /// - Returns: Its bytes.
-  /// - Throws: The failure to show.
   public func download(_ path: String) async throws(WorkspaceFailure)
     -> OmnigentWorkspaceUI.WorkspaceFileContents
   {
@@ -134,12 +115,6 @@ public final class WorkspaceStore: WorkspaceDataSource {
   }
 
   /// `length` bytes of the video `path` from `offset`, with the type the player accepts it as.
-  /// - Parameters:
-  ///   - path: The video.
-  ///   - offset: The first byte.
-  ///   - length: How many bytes.
-  /// - Returns: The bytes and what the server said about the file.
-  /// - Throws: The failure to show.
   public func readVideo(_ path: String, offset: UInt64, length: UInt64)
     async throws(WorkspaceFailure) -> WorkspaceVideoChunk
   {
@@ -152,8 +127,6 @@ public final class WorkspaceStore: WorkspaceDataSource {
   }
 
   /// The chapters of the recording `path`, from its `.chapters.vtt` file; none without one.
-  /// - Parameter path: The recording.
-  /// - Returns: The chapters file and its chapters, by start.
   public func videoChapters(_ path: String) async -> VideoChapters {
     let chaptersPath = videoChaptersPath(path: path)
     let file: OmnigentCoreFFI.WorkspaceFile
@@ -173,13 +146,6 @@ public final class WorkspaceStore: WorkspaceDataSource {
   }
 
   /// Files whose name or path contains `query`, anywhere in the environment.
-  /// - Parameters:
-  ///   - query: The text to find.
-  ///   - folder: The folder to search, relative to the working folder.
-  ///   - include: Comma-separated globs a match must match.
-  ///   - exclude: Comma-separated globs a match must not match.
-  /// - Returns: The matches.
-  /// - Throws: The failure to show.
   public func searchPaths(_ query: String, under folder: String, include: String, exclude: String)
     async throws(WorkspaceFailure) -> OmnigentWorkspaceUI.PathSearchResult
   {
@@ -194,9 +160,6 @@ public final class WorkspaceStore: WorkspaceDataSource {
   }
 
   /// Lines whose text matches `query`, grouped by file.
-  /// - Parameter query: The search.
-  /// - Returns: The matches.
-  /// - Throws: The failure to show.
   public func searchContent(_ query: OmnigentWorkspaceUI.ContentSearchQuery)
     async throws(WorkspaceFailure) -> OmnigentWorkspaceUI.ContentSearchResult
   {
@@ -207,8 +170,6 @@ public final class WorkspaceStore: WorkspaceDataSource {
   }
 
   /// The session's changed files, sorted by path, with totals.
-  /// - Returns: The list.
-  /// - Throws: The failure to show.
   public func changes() async throws(WorkspaceFailure) -> OmnigentWorkspaceUI.ChangesList {
     try await call {
       try await core.workspaceChanges(sessionId: sessionID, environmentId: environmentID)
@@ -216,9 +177,6 @@ public final class WorkspaceStore: WorkspaceDataSource {
   }
 
   /// The diff of the changed file `path`.
-  /// - Parameter path: The file.
-  /// - Returns: The diff.
-  /// - Throws: The failure to show.
   public func diff(_ path: String) async throws(WorkspaceFailure) -> OmnigentWorkspaceUI.FileDiff {
     try await call {
       try await core.workspaceFileDiff(
@@ -227,12 +185,6 @@ public final class WorkspaceStore: WorkspaceDataSource {
   }
 
   /// Saves an edit of `path`; with `base` the core first checks nobody else changed the file.
-  /// - Parameters:
-  ///   - path: The file.
-  ///   - text: The new text.
-  ///   - base: The text the edit started from.
-  /// - Returns: Whether it was saved.
-  /// - Throws: The failure to show.
   public func save(_ path: String, text: String, base: String?) async throws(WorkspaceFailure)
     -> FileSaveResult
   {
@@ -247,11 +199,6 @@ public final class WorkspaceStore: WorkspaceDataSource {
 
   /// The review comments on `path`, open and sent, each with the line of `text` it starts on.
   /// The viewer may edit and delete their own comments and unattributed ones, as the server.
-  /// - Parameters:
-  ///   - path: The file.
-  ///   - text: Its text.
-  /// - Returns: The comments.
-  /// - Throws: The failure to show.
   public func comments(on path: String, text: String) async throws(WorkspaceFailure)
     -> [OmnigentWorkspaceUI.FileCommentLine]
   {
@@ -275,11 +222,6 @@ public final class WorkspaceStore: WorkspaceDataSource {
 
   // swiftlint:disable discouraged_optional_boolean
   /// Edits, resolves (`open` false) or reopens a comment.
-  /// - Parameters:
-  ///   - id: The comment.
-  ///   - body: The new text; `nil` keeps it.
-  ///   - open: The new state; `nil` keeps it.
-  /// - Throws: The failure to show.
   public func updateComment(_ id: String, body: String?, open: Bool?)
     async throws(WorkspaceFailure)
   {
@@ -291,15 +233,11 @@ public final class WorkspaceStore: WorkspaceDataSource {
   // swiftlint:enable discouraged_optional_boolean
 
   /// Deletes a comment.
-  /// - Parameter id: The comment.
-  /// - Throws: The failure to show.
   public func deleteComment(_ id: String) async throws(WorkspaceFailure) {
     try await call { try await core.deleteSessionComment(sessionId: sessionID, commentId: id) }
   }
 
   /// Sends comments to the agent as one message; the core reopens them when it fails.
-  /// - Parameter ids: The comments.
-  /// - Throws: The failure to show.
   public func sendCommentsToAgent(_ ids: [String]) async throws(WorkspaceFailure) {
     _ = try await call {
       try await core.sendCommentsToAgent(sessionId: sessionID, commentIds: ids)
@@ -307,10 +245,6 @@ public final class WorkspaceStore: WorkspaceDataSource {
   }
 
   /// Leaves a review comment on `span`.
-  /// - Parameters:
-  ///   - body: The comment.
-  ///   - span: The commented range.
-  /// - Throws: The failure to show.
   public func addComment(_ body: String, on span: FileTextSpan) async throws(WorkspaceFailure) {
     // A PDF's selection is stored as the web stores it: its page, lines and text.
     let pdf = Self.pdfAnchor(span)
@@ -324,8 +258,6 @@ public final class WorkspaceStore: WorkspaceDataSource {
 
   /// The absolute location of `path` under the environment's root, once
   /// ``loadEnvironment()`` read it; `nil` before. An invalid path is recorded in ``lastError``.
-  /// - Parameter path: An environment-relative path.
-  /// - Returns: The absolute path.
   public func absoluteLocation(of path: String) -> String? {
     if path.hasPrefix("/") {
       guard canBrowseHost else { return nil }
@@ -356,8 +288,6 @@ public final class WorkspaceStore: WorkspaceDataSource {
   }
 
   /// The workspace view's failure for a core error, keeping its kind and the core's text.
-  /// - Parameter error: The error.
-  /// - Returns: The failure to show.
   public static func failure(_ error: CoreError) -> WorkspaceFailure {
     guard case .Workspace(let kind, let message, _) = error else {
       return WorkspaceFailure(
@@ -434,7 +364,6 @@ extension WorkspaceStore {
   }
 
   /// Checks the workspace when a panel opens or its connection recovers.
-  /// - Parameter reconnections: The connection’s recovery count.
   public func checkPanelEnvironment(reconnections: Int) async {
     guard checkedConnection != reconnections else { return }
     await loadEnvironment()
@@ -577,10 +506,6 @@ extension WorkspaceStore {
   }
 
   /// The table of a data file's unsaved text, as the core parses it.
-  /// - Parameters:
-  ///   - text: The edited text.
-  ///   - path: The file.
-  /// - Returns: The table, or `nil` without rows.
   public func dataTable(_ text: String, path: String) -> DataTablePreview? {
     workspaceDataTable(text: text, path: path).map(WorkspaceMapping.dataTable)
   }

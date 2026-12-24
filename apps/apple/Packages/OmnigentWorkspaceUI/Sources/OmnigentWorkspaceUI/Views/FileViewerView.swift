@@ -28,15 +28,7 @@ public struct FileViewerView: WorkspaceScreen {
   /// Whether the comments panel shows, kept across files and launches.
   static let showsCommentsKey = "workspace.showsComments"
 
-  /// A viewer.
-  /// - Parameters:
-  ///   - file: The file and its preview.
-  ///   - line: A 1-based line to scroll to and mark.
-  ///   - source: Used for absolute paths.
-  ///   - actions: Host hooks for reveal and open.
-  ///   - editor: Edits the file's text; `nil` keeps it read-only.
-  ///   - review: Comments and agent actions; `nil` hides them.
-  ///   - linkedCommentID: A comment requested when opening the document.
+  /// Creates a file viewer screen.
   public init(
     file: WorkspaceFile, line: UInt64? = nil, source: any WorkspaceDataSource,
     actions: WorkspaceActions = .none, editor: FileEditor? = nil,

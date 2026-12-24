@@ -1,3 +1,4 @@
+import Foundation
 import Network
 import Synchronization
 
@@ -9,24 +10,24 @@ public enum TestServerError: Error, Sendable {
   case sendFailed(String)
 }
 
-/// Starts a listener on an ephemeral loopback port and waits until it is ready.
+/// Starts a loopback TCP listener on an ephemeral port and waits until it is ready.
 enum ListenerStart {
-  /// Starts `listener` and returns its port once it reports `ready`. The connection handler is
-  /// installed before the listener starts, because Network.framework rejects a listener that
-  /// starts without one.
-  /// - Parameters:
-  ///   - listener: A listener that has not been started.
-  ///   - queue: The queue the listener's callbacks run on.
-  ///   - onConnection: Receives each accepted connection.
-  /// - Returns: The bound port.
-  /// - Throws: The listener's failure if it fails before becoming ready.
-  static func start(
-    _ listener: NWListener,
-    queue: DispatchQueue,
-    onConnection: @escaping @Sendable (NWConnection) -> Void
-  ) async throws -> UInt16 {
-    listener.newConnectionHandler = onConnection
-    return try await withCheckedThrowingContinuation { continuation in
+  static func startLoopback(
+    queueLabel: String,
+    configure: (NWParameters) -> Void = { _ in },
+    onConnection: @escaping @Sendable (ConnectionBox, DispatchQueue) -> Void
+  ) async throws -> (listener: NWListener, port: UInt16) {
+    let parameters = NWParameters.tcp
+    parameters.acceptLocalOnly = true
+    parameters.requiredInterfaceType = .loopback
+    configure(parameters)
+    let listener = try NWListener(using: parameters, on: .any)
+    let queue = DispatchQueue(label: queueLabel)
+    // Network.framework rejects a listener started without a connection handler.
+    listener.newConnectionHandler = { connection in
+      onConnection(ConnectionBox(connection), queue)
+    }
+    let port: UInt16 = try await withCheckedThrowingContinuation { continuation in
       let resumed = Mutex(false)
       listener.stateUpdateHandler = { state in
         switch state {
@@ -46,15 +47,60 @@ enum ListenerStart {
       }
       listener.start(queue: queue)
     }
+    return (listener, port)
   }
 }
 
-/// Returns true the first time it is called and false afterwards, so a continuation is resumed
-/// once.
 private func resumeOnce(_ flag: borrowing Mutex<Bool>) -> Bool {
   flag.withLock { resumed -> Bool in
     let first = !resumed
     resumed = true
     return first
+  }
+}
+
+/// Owns one accepted connection. `NWConnection` is not `Sendable`, but this wrapper only calls
+/// its thread-safe `start`, `receive`, `send`, and `cancel`, and each connection is used by a
+/// single serving task.
+final class ConnectionBox: @unchecked Sendable {
+  let connection: NWConnection
+
+  init(_ connection: NWConnection) {
+    self.connection = connection
+  }
+
+  /// The next bytes received. Empty when the peer closed the connection.
+  func receive() async throws -> Data {
+    try await withCheckedThrowingContinuation { continuation in
+      connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) {
+        content, _, _, error in
+        if let error {
+          continuation.resume(throwing: error)
+        } else {
+          continuation.resume(returning: content ?? Data())
+        }
+      }
+    }
+  }
+
+  /// Sends `data` and waits until it has been handed to the network.
+  func send(
+    _ data: Data,
+    context: NWConnection.ContentContext = .defaultMessage
+  ) async throws {
+    try await withCheckedThrowingContinuation {
+      (continuation: CheckedContinuation<Void, any Error>) in
+      connection.send(
+        content: data,
+        contentContext: context,
+        isComplete: true,
+        completion: .contentProcessed { error in
+          if let error {
+            continuation.resume(throwing: error)
+          } else {
+            continuation.resume()
+          }
+        })
+    }
   }
 }

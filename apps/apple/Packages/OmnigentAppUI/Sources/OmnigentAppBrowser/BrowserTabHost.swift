@@ -35,13 +35,6 @@ public final class BrowserTabHost: BrowserTabHosting {
   var devToolsTargets: [UUID: String] = [:]
 
   /// Creates the host.
-  /// - Parameters:
-  ///   - environment: The browser's profiles, history and prompts.
-  ///   - agent: The agent browser, for read-only agent tabs; `nil` where the app runs no agent
-  ///     browser (the App Store edition, iOS).
-  ///   - logger: The app log.
-  ///   - keyboardShortcuts: Pages install their own shortcuts (iPad keyboards); off where a menu
-  ///     bar's Browser menu (`BrowserTabCommands`) owns them.
   public init(
     environment: BrowserEnvironment, agent: AgentBrowserController?, logger: Logger,
     keyboardShortcuts: Bool = false
@@ -59,7 +52,6 @@ public final class BrowserTabHost: BrowserTabHosting {
     }
   }
 
-  /// See ``BrowserTabHosting``.
   public func makePage(url: URL?) -> (id: UUID, state: Data?) {
     makePage(url: url, engine: nil)
   }
@@ -71,7 +63,6 @@ public final class BrowserTabHost: BrowserTabHosting {
     return (model.id, encode(model))
   }
 
-  /// See ``BrowserTabHosting``.
   public func content(
     for id: UUID, restoring state: Data?, navigation: BrowserTabNavigation?,
     in context: NativeViewContext = .init(), onChange: @escaping @MainActor () -> Void
@@ -107,19 +98,16 @@ public final class BrowserTabHost: BrowserTabHosting {
     (view as? AgentBrowserMirror)?.update(in: context)
   }
 
-  /// See ``BrowserTabHosting``.
   public func canStep(_ id: UUID, by offset: Int) -> Bool {
     guard let model = models[id] else { return false }
     return offset < 0 ? model.canGoBack : model.canGoForward
   }
 
-  /// See ``BrowserTabHosting``.
   public func step(_ id: UUID, by offset: Int) {
     guard let model = models[id] else { return }
     if offset < 0 { model.goBack() } else { model.goForward() }
   }
 
-  /// See ``BrowserTabHosting``.
   public func status(of id: UUID) -> BrowserTabStatus? {
     guard let model = models[id] else { return nil }
     let error = model.pageError.map { !$0.isCancellation } ?? false
@@ -133,7 +121,6 @@ public final class BrowserTabHost: BrowserTabHosting {
       agentControl: model.agentControl.map(Self.badge))
   }
 
-  /// See ``BrowserTabHosting``.
   public func reusableLinkURL(of id: UUID) -> URL? {
     guard let model = models[id], model.profileID == environment.profiles.defaultProfileID,
       !model.isClosed, model.agentControl == nil, model.pageError?.isCancellation != false
@@ -142,13 +129,11 @@ public final class BrowserTabHost: BrowserTabHosting {
     return model.urlForConversationLink
   }
 
-  /// See ``BrowserTabHosting``.
   public func snapshot(of id: UUID) throws -> Data? {
     guard let model = models[id] else { return nil }
     return try JSONEncoder().encode(model.snapshotForRestore())
   }
 
-  /// See ``BrowserTabHosting``.
   public func close(_ id: UUID) throws -> Data? {
     devToolsTargets[id] = nil
     guard let model = models.removeValue(forKey: id) else { return nil }
@@ -156,13 +141,10 @@ public final class BrowserTabHost: BrowserTabHosting {
   }
 
   /// The live page of a browser tab, for menu commands routed to it.
-  /// - Parameter id: The page.
-  /// - Returns: The page, or `nil` before it is built.
   public func page(_ id: UUID) -> BrowserTabModel? {
     models[id]
   }
 
-  /// See ``BrowserTabHosting``.
   public func agentContent(for sessionID: String, in context: NativeViewContext = .init())
     -> NativeView?
   {
@@ -170,12 +152,10 @@ public final class BrowserTabHost: BrowserTabHosting {
     return AgentBrowserMirror(tab: tab, in: context)
   }
 
-  /// See ``BrowserTabHosting``.
   public func attach(window: UUID, tabs: SessionTabGroups) {
     windows[window] = tabs
   }
 
-  /// See ``BrowserTabHosting``.
   public func isPageShown(_ id: UUID, outside window: UUID) -> Bool {
     windows.contains { other, tabs in
       other != window
@@ -185,19 +165,16 @@ public final class BrowserTabHost: BrowserTabHosting {
     }
   }
 
-  /// See ``BrowserTabHosting``.
   public func detach(window: UUID) {
     windows[window] = nil
     designOutboxes[window] = nil
   }
 
-  /// See ``BrowserTabHosting``.
   public func attachDesignRequests(window: UUID, outbox: DesignRequestOutbox) {
     designOutboxes[window] = outbox
   }
 
   /// A window closed for good: its browser pages close with it.
-  /// - Parameter window: The window.
   public func windowClosed(_ window: UUID) {
     designOutboxes[window] = nil
     guard let tabs = windows.removeValue(forKey: window) else { return }
@@ -254,12 +231,14 @@ public final class BrowserTabHost: BrowserTabHosting {
     models.first { $0.value === model }?.key
   }
 
-  /// The window and session group holding `pageID`, and its tab.
-  private func location(of pageID: UUID) -> (window: SessionTabGroups, tab: AppTab)? {
-    for tabs in windows.values {
-      for group in tabs.groups.values {
+  /// The window, session and tab holding `pageID`.
+  func location(of pageID: UUID) -> (
+    windowID: UUID, window: SessionTabGroups, sessionID: String, tab: AppTab
+  )? {
+    for (windowID, tabs) in windows {
+      for (sessionID, group) in tabs.groups {
         if let tab = group.tabs.first(where: { $0.content == .browser(browserID: pageID) }) {
-          return (tabs, tab)
+          return (windowID, tabs, sessionID, tab)
         }
       }
     }
@@ -405,8 +384,8 @@ extension BrowserTabHost {
   func queueDesignRequest(_ request: BrowserDesignRequest, from model: BrowserTabModel)
     throws(BrowserError)
   {
-    guard let pageID = pageID(of: model), let place = session(holding: pageID),
-      let outbox = designOutboxes[place.window]
+    guard let pageID = pageID(of: model), let place = location(of: pageID),
+      let outbox = designOutboxes[place.windowID]
     else {
       throw .designToolFailed(
         "This page isn't in a session's tabs, so there's no agent to send it to.")
@@ -421,17 +400,6 @@ extension BrowserTabHost {
       case .failed(let message): tools?.show(message, isError: true)
       }
     }
-  }
-
-  /// The window and session whose tabs hold `pageID`.
-  func session(holding pageID: UUID) -> (window: UUID, sessionID: String)? {
-    for (window, tabs) in windows {
-      for (sessionID, group) in tabs.groups
-      where group.tabs.contains(where: { $0.content == .browser(browserID: pageID) }) {
-        return (window, sessionID)
-      }
-    }
-    return nil
   }
 }
 
@@ -500,8 +468,6 @@ extension BrowserTabHost {
 
   /// Lists `sessionID`'s browser tabs in every window, building pages it has not shown yet.
   /// A page that has not reported its target yet joins a later listing.
-  /// - Parameter sessionID: The session.
-  /// - Returns: The tabs.
   public func devToolsTabs(sessionID: String) async -> [BrowserDevToolsTab] {
     var listed: [BrowserDevToolsTab] = []
     for tab in sessionBrowserTabs(sessionID) {
@@ -516,11 +482,6 @@ extension BrowserTabHost {
   /// Opens a background tab in `sessionID`'s tab set, in the user's default profile, for the
   /// agent. It never takes the window's selection, and it stays on Chromium (the engine with
   /// DevTools) whatever the user's engine preference.
-  /// - Parameters:
-  ///   - sessionID: The session.
-  ///   - url: The first page; `nil` opens a blank page.
-  ///   - stopTurn: Stops the session's turn, for the agent strip's Stop.
-  /// - Returns: The new tab.
   /// - Throws: When no window can hold the tab or the page does not start.
   public func openDevToolsTab(
     sessionID: String, url: URL?, stopTurn: @escaping @MainActor () -> Void
@@ -555,25 +516,13 @@ extension BrowserTabHost {
   /// - Throws: `tabClosed` when the session has no such page.
   public func closeDevToolsTab(sessionID: String, targetID: String) throws(BrowserError) {
     let id = try page(target: targetID, sessionID: sessionID)
-    for tabs in windows.values {
-      for group in tabs.groups.values {
-        if let tab = group.tabs.first(where: { $0.content == .browser(browserID: id) }) {
-          tabs.close(tab.id)
-          keepHeldSessionsOpen()
-          return
-        }
-      }
-    }
-    throw .tabClosed
+    guard let place = location(of: id) else { throw .tabClosed }
+    place.window.close(place.tab.id)
+    keepHeldSessionsOpen()
   }
 
   /// Records what the agent does on a page: `active`, `idle`, or `released` when its
   /// connection ended. The user's own control is never overridden by the agent's reports.
-  /// - Parameters:
-  ///   - sessionID: The session.
-  ///   - targetID: The page's DevTools target.
-  ///   - state: `active`, `idle` or `released`.
-  ///   - stopTurn: Stops the session's turn, for the agent strip's Stop.
   /// - Throws: `tabClosed` for an unknown page, `notAllowed` for an unknown state.
   public func setDevToolsAgentState(
     sessionID: String, targetID: String, state: String,

@@ -20,50 +20,37 @@ pub use omnigent_core::terminal::{
 };
 
 use crate::client::ClientCore;
-use crate::errors::CoreError;
+use crate::errors::{CoreError, error_kind_map};
 use crate::events::CoreEvent;
 use crate::host::{MessageSink, SocketEvent, WebSocketHandle, WebSocketTransport};
 use crate::runtime::{Host, Sessions, post};
 
-/// [`core::TerminalError`]'s variants.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-#[allow(
-    missing_docs,
-    reason = "each variant mirrors the TerminalError variant of the same name"
-)]
-pub enum TerminalErrorKind {
-    NotConnected,
-    InvalidIdentifier,
-    InvalidRequest,
-    Unauthorized,
-    Forbidden,
-    NotFound,
-    RunnerUnavailable,
-    Rejected,
-    Redirected,
-    HttpStatus,
-    Transport,
-    MalformedResponse,
+error_kind_map! {
+    /// [`core::TerminalError`]'s variants.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+    #[allow(
+        missing_docs,
+        reason = "each variant mirrors the TerminalError variant of the same name"
+    )]
+    pub enum TerminalErrorKind => terminal_kind(&core::TerminalError) {
+        NotConnected,
+        InvalidIdentifier { .. },
+        InvalidRequest { .. },
+        Unauthorized { .. },
+        Forbidden { .. },
+        NotFound { .. },
+        RunnerUnavailable { .. },
+        Rejected { .. },
+        Redirected { .. },
+        HttpStatus { .. },
+        Transport(_),
+        MalformedResponse { .. },
+    }
 }
 
 pub(crate) fn terminal_error(error: core::TerminalError) -> CoreError {
-    use core::TerminalError as E;
-    let kind = match &error {
-        E::NotConnected => TerminalErrorKind::NotConnected,
-        E::InvalidIdentifier { .. } => TerminalErrorKind::InvalidIdentifier,
-        E::InvalidRequest { .. } => TerminalErrorKind::InvalidRequest,
-        E::Unauthorized { .. } => TerminalErrorKind::Unauthorized,
-        E::Forbidden { .. } => TerminalErrorKind::Forbidden,
-        E::NotFound { .. } => TerminalErrorKind::NotFound,
-        E::RunnerUnavailable { .. } => TerminalErrorKind::RunnerUnavailable,
-        E::Rejected { .. } => TerminalErrorKind::Rejected,
-        E::Redirected { .. } => TerminalErrorKind::Redirected,
-        E::HttpStatus { .. } => TerminalErrorKind::HttpStatus,
-        E::Transport(_) => TerminalErrorKind::Transport,
-        E::MalformedResponse { .. } => TerminalErrorKind::MalformedResponse,
-    };
     CoreError::Terminal {
-        kind,
+        kind: terminal_kind(&error),
         requires_sign_in: error.requires_sign_in(),
         message: error.to_string(),
     }
@@ -478,13 +465,10 @@ impl AttachLoop {
             };
             post(&tx, AttachMsg::Input(input));
         });
-        let handle = match transport.open_socket(request.into(), sink) {
+        let handle = match transport.open_socket(request, sink) {
             Ok(handle) => handle,
             Err(error) => {
-                self.handle(core::AttachInput::ConnectFailed {
-                    attempt,
-                    error: error.into(),
-                });
+                self.handle(core::AttachInput::ConnectFailed { attempt, error });
                 return;
             }
         };
@@ -510,10 +494,7 @@ impl AttachLoop {
                 if let Err(error) = sent {
                     post(
                         &tx,
-                        AttachMsg::Input(core::AttachInput::SendFailed {
-                            attempt,
-                            error: error.into(),
-                        }),
+                        AttachMsg::Input(core::AttachInput::SendFailed { attempt, error }),
                     );
                     break;
                 }

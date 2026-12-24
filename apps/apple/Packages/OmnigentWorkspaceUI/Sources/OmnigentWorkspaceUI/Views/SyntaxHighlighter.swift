@@ -56,7 +56,6 @@ nonisolated public struct SyntaxHighlighter: Sendable {
 
   /// The spans of `line`.
   /// - Parameter line: One line, without its newline.
-  /// - Returns: Non-overlapping spans, in order.
   public func spans(in line: String) -> [Span] {
     if markup { return markupSpans(in: line, offset: 0) }
     return scan(Array(line.utf16))
@@ -65,7 +64,6 @@ nonisolated public struct SyntaxHighlighter: Sendable {
   /// The spans of `text`, which may hold many lines. Block comments and multi-line strings
   /// continue across lines; line comments and ordinary strings end with their line.
   /// - Parameter text: The text.
-  /// - Returns: Non-overlapping spans, in order, in UTF-16 offsets of `text`.
   public func spans(inText text: String) -> [Span] {
     guard markup else { return scan(Array(text.utf16)) }
     var spans: [Span] = []

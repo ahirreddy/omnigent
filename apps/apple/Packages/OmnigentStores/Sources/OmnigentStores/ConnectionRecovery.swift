@@ -41,11 +41,6 @@ struct ConnectionRecovery: Equatable {
   var reachability: ConnectionReachability { disruption ?? .online }
 
   /// Applies one observation.
-  /// - Parameters:
-  ///   - server: The server shown, or `nil` when none is (signed out, sign-in screen).
-  ///   - signal: What the connection says now.
-  /// - Returns: Whether this observation ends a disruption: the moment to clear warnings, read
-  ///   again what changed and say the connection is back.
   mutating func observe(server: String?, signal: ReachabilitySignal) -> Bool {
     let normalized = server.map(Self.normalized)
     if normalized != self.server {
@@ -108,10 +103,6 @@ public final class ConnectionHealth {
   }
 
   /// Applies one observation of the connection.
-  /// - Parameters:
-  ///   - server: The server shown, `nil` when none is.
-  ///   - signal: What the connection says now.
-  /// - Returns: Whether it ends a disruption.
   func observe(server: String?, signal: ReachabilitySignal) -> Bool {
     let before = recovery
     let recovered = recovery.observe(server: server, signal: signal)

@@ -412,15 +412,9 @@ impl Engine {
                 },
             );
         });
-        match streams.open_stream(request.into(), sink) {
+        match streams.open_stream(request, sink) {
             Ok(handle) => self.keep_stream_handle(session_id, attempt, handle),
-            Err(error) => self.stream_input(
-                session_id,
-                StreamInput::OpenFailed {
-                    attempt,
-                    error: error.into(),
-                },
-            ),
+            Err(error) => self.stream_input(session_id, StreamInput::OpenFailed { attempt, error }),
         }
     }
 
@@ -674,9 +668,7 @@ impl Engine {
             });
         }
         if let Some(entry) = applied.effects.journal_entry {
-            let entry = omnigent_core::session_journal::JournalEntry::from_value(&entry)
-                .ok()
-                .map(Into::into);
+            let entry = omnigent_core::session_journal::JournalEntry::from_value(&entry).ok();
             self.emit(CoreEvent::SessionJournalAppended {
                 session_id: session_id.to_owned(),
                 entry,

@@ -189,10 +189,8 @@ final class WorkspaceStatus: WorkspaceSurface {
   private var performAction: (() -> Void)?
   private var progress: LoadingCaptionView?
   private var showsSelectableDetail = false
-  #if os(macOS)
-    private var isInline = false
-    private var spinner: NSProgressIndicator?
-  #endif
+  private var isInline = false
+  private let spinner = NativeSpinner(size: .small, spinning: false)
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -216,9 +214,7 @@ final class WorkspaceStatus: WorkspaceSurface {
     for child in [message, selectableDetail, action, icon] as [NativeView] {
       child.removeFromSuperview()
     }
-    #if os(macOS)
-      configureInline(false, loading: false)
-    #endif
+    configureInline(false, loading: false)
     requestLayout()
   }
 
@@ -242,9 +238,7 @@ final class WorkspaceStatus: WorkspaceSurface {
     message.value = detail
     selectableDetail.text = detail
     showsSelectableDetail = selectable && !detail.isEmpty && !inline
-    #if os(macOS)
-      configureInline(inline, loading: inline && symbol == nil)
-    #endif
+    configureInline(inline, loading: inline && symbol == nil)
     display(message, when: !detail.isEmpty && !showsSelectableDetail)
     display(selectableDetail, when: showsSelectableDetail)
     display(action, when: perform != nil)
@@ -259,49 +253,33 @@ final class WorkspaceStatus: WorkspaceSurface {
     requestLayout()
   }
 
-  #if os(macOS)
-    private func configureInline(_ inline: Bool, loading: Bool) {
-      if isInline != inline {
-        isInline = inline
-        title.font = inline ? WorkspaceTextStyle.heading.font : WorkspaceTextStyle.title.font
-        title.align(inline ? .natural : .center)
-        message.align(inline ? .natural : .center)
-      }
-      if loading, spinner == nil {
-        let activity = NSProgressIndicator()
-        activity.style = .spinning
-        activity.controlSize = .small
-        activity.setAccessibilityLabel(title.value)
-        addSubview(activity)
-        activity.startAnimation(nil)
-        spinner = activity
-      } else if !loading, let spinner {
-        spinner.stopAnimation(nil)
-        spinner.removeFromSuperview()
-        self.spinner = nil
-      }
+  private func configureInline(_ inline: Bool, loading: Bool) {
+    if isInline != inline {
+      isInline = inline
+      title.font = inline ? WorkspaceTextStyle.heading.font : WorkspaceTextStyle.title.font
+      title.align(inline ? .natural : .center)
+      message.align(inline ? .natural : .center)
     }
+    spinner.isSpinning = loading
+    spinner.configureAccessibility(label: title.value)
+    display(spinner, when: loading)
+  }
 
-    private func placeInlineHint() {
-      let available = max(0, bounds.width - 32)
-      let headingWidth = max(0, available - 20)
-      let height = max(14, title.height(for: headingWidth))
-      let reverse = userInterfaceLayoutDirection == .rightToLeft
-      let symbol: NSView = spinner ?? icon
-      symbol.place(
-        x: reverse ? bounds.width - 30 : 16, y: 6 + floor((height - 14) / 2), width: 14, height: 14)
-      title.place(x: reverse ? 16 : 36, y: 6, width: headingWidth, height: height)
-      message.place(x: 16, y: height + 10, width: available, height: message.height(for: available))
-    }
-  #endif
+  private func placeInlineHint() {
+    let available = max(0, bounds.width - 32)
+    let headingWidth = max(0, available - 20)
+    let height = max(14, title.height(for: headingWidth))
+    let symbol: NativeView = spinner.isSpinning ? spinner : icon
+    position(symbol, leading: 16, top: 6 + floor((height - 14) / 2), width: 14, height: 14)
+    position(title, leading: 36, top: 6, width: headingWidth, height: height)
+    message.place(x: 16, y: height + 10, width: available, height: message.height(for: available))
+  }
 
   override func placeContents() {
-    #if os(macOS)
-      if isInline {
-        placeInlineHint()
-        return
-      }
-    #endif
+    if isInline {
+      placeInlineHint()
+      return
+    }
     if let progress {
       progress.place(in: bounds)
       return

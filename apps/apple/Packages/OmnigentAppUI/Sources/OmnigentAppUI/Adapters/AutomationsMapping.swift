@@ -15,10 +15,9 @@ enum AutomationsMapping {
     let arranged = arrangeAutomations(
       automations: all, filter: filter, sort: sort, search: search)
     let rows = arranged.map { row($0, pages: pages, now: now) }
-    let isLoading = if case .loading = pages.automations { true } else { false }
     var state = AutomationsViewState(
-      rows: rows, hasAny: !all.isEmpty, isLoading: isLoading,
-      loadError: pages.automations.error?.message, actionError: pages.automationError?.message)
+      rows: rows, hasAny: !all.isEmpty, isLoading: pages.automations.isLoading,
+      loadError: pages.automations.errorMessage, actionError: pages.automationError?.message)
     if pages.offered?.automationTriggers == true {
       state.templates = TriggerTemplate.allCards
     }
@@ -134,15 +133,6 @@ enum AutomationsMapping {
   }
 
   /// What to save. Without an editable schedule the edited automation's rule is kept as it is.
-  /// - Parameters:
-  ///   - draft: The editor's fields.
-  ///   - prompt: The prompt to send: the draft's, or its trigger's rendered one.
-  ///   - saved: The automation being edited.
-  ///   - sessionModes: Whether the server takes a session mode.
-  ///   - sendsOverrides: Whether the agent takes a model, effort and permission mode.
-  ///   - sendsMcpServices: Whether the server takes the runs' MCP services.
-  ///   - storesWorkflow: Whether the server accepts a structured workflow selection.
-  /// - Returns: The draft the core saves.
   static func request(
     _ draft: AutomationDraftState, prompt: String, saved: Automation?, sessionModes: Bool,
     sendsOverrides: Bool, sendsMcpServices: Bool = false, storesWorkflow: Bool = false
@@ -176,13 +166,6 @@ enum AutomationsMapping {
   }
 
   /// Why the draft's schedule can't be saved, in the web's words.
-  /// - Parameters:
-  ///   - schedule: The schedule; `nil` keeps the saved rule, which is always allowed.
-  ///   - saved: The automation being edited, whose unchanged rule may keep a past end.
-  ///   - anchored: The server runs custom schedules and run-count endings.
-  ///   - now: The current time.
-  ///   - limits: What bounds a minute schedule here.
-  /// - Returns: The problem, or `nil`.
   static func scheduleProblem(
     _ schedule: ScheduleChoice?, saved: Automation?, anchored: Bool, now: Date,
     limits: ScheduleLimits = ScheduleLimits(
@@ -196,8 +179,6 @@ enum AutomationsMapping {
     let unchanged = saved.map { storedRule($0) == schedule.rrule } ?? false
     return schedule.validationProblem(now: now, allowPastEnd: unchanged, limits: limits)
   }
-
-  static func describe(_ choice: ScheduleChoice) -> String { choice.summary }
 }
 
 extension AutomationsMapping {
@@ -206,17 +187,13 @@ extension AutomationsMapping {
     pages: PagesStore, filter: AutomationsFilter, sort: AutomationsSort = .nextRun,
     search: String, now: Date
   ) -> SharedAutomationsState {
-    let all = pages.sharedAutomations.value ?? []
-    var shared = SharedAutomationsState()
-    shared.rows = arrangeAutomations(
-      automations: all, filter: filter, sort: sort, search: search
-    ).map { row($0, pages: pages, now: now) }
-    shared.hasAny = !all.isEmpty
-    shared.isLoading = pages.sharedAutomations == .loading || pages.sharedAutomations == .idle
-    shared.loadError = pages.sharedAutomations.error?.message
-    shared.hasMore = pages.sharedAutomationsCursor != nil
-    shared.isLoadingMore = pages.isLoadingMoreSharedAutomations
-    return shared
+    PagedListProjection.make(
+      pages.sharedAutomations, cursor: pages.sharedAutomationsCursor,
+      isLoadingMore: pages.isLoadingMoreSharedAutomations
+    ) { all in
+      arrangeAutomations(automations: all, filter: filter, sort: sort, search: search)
+        .map { row($0, pages: pages, now: now) }
+    }
   }
 }
 
@@ -317,7 +294,6 @@ extension AutomationsMapping {
     guard let creation else { return nil }
     return { hostID, path in
       await creation.directory(hostID: hostID, path: path)
-        .map(NewSessionAdapter.listing)
         .mapError { FolderBrowseError(message: $0.message) }
     }
   }
@@ -330,10 +306,10 @@ extension AutomationsMapping {
     guard let query else { return .notRepository }
     guard query.isOnline else { return .hostOffline }
     guard let creation else { return .unavailable }
-    switch await creation.worktrees(hostID: query.hostID, path: query.path) {
-    case .success(let worktrees): return worktrees.isEmpty ? .notRepository : .repository
-    case .failure: return .unavailable
-    }
+    guard case .success(let worktrees) = await creation.worktrees(
+      hostID: query.hostID, path: query.path)
+    else { return .unavailable }
+    return worktrees.isEmpty ? .notRepository : .repository
   }
 }
 

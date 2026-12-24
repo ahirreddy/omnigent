@@ -145,7 +145,6 @@ enum SessionToolsAdapter {
   /// Opens a new side chat next to this chat, whatever the harness; its first message creates
   /// it. A `quote` (selected transcript text) starts its draft quoted; a `question` typed after
   /// `/side` is sent at once.
-  /// - Returns: Whether it opened; a window without tabs says why not.
   @discardableResult
   static func startSideChat(
     _ store: ConversationStore, routes: Routes, quote: String? = nil, question: String = ""
@@ -180,10 +179,6 @@ enum SessionToolsAdapter {
   }
 
   /// The tray's task indicators.
-  /// - Parameters:
-  ///   - store: The conversation.
-  ///   - screen: The screen's state, for the sub-agent sections and their requests.
-  /// - Returns: The indicators.
   static func indicators(_ store: ConversationStore, screen: ConversationViewState)
     -> ComposerTaskIndicators
   {

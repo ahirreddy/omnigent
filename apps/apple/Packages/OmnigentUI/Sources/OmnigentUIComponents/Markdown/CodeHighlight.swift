@@ -687,21 +687,4 @@ final class CodeHighlightCache {
       setImage(UIImage(systemName: "text.word.spacing", withConfiguration: symbol), for: .normal)
     }
   }
-
-  struct CodeWrapControl: NativeControlConfiguration {
-    @NativeValue var wraps: Bool
-
-    typealias Coordinator = Void
-    typealias Control = TouchCodeWrapButton
-    func makeControl(context: Context) -> TouchCodeWrapButton {
-      TouchCodeWrapButton(type: .system)
-    }
-
-    func refresh(_ button: TouchCodeWrapButton, context: Context) {
-      button.tintColor = .secondaryLabel
-      button.show(wrapped: wraps, symbol: .init(pointSize: context.environment.typeRamp.body)) {
-        wraps = $0
-      }
-    }
-  }
 #endif

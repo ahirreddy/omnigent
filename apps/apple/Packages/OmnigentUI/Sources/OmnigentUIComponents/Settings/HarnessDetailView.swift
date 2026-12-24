@@ -167,8 +167,7 @@ public struct HarnessDetailActions {
   }
 }
 
-/// A harness's details on the selected host: its status, the warning with its fix, the
-/// credential with Switch Account or Reconfigure, and the read-only startup command.
+/// Harness status, credential actions, catalog tabs, and startup configuration.
 public struct HarnessDetailView: SettingsContent {
   private let state: HarnessDetailState
   private let actions: HarnessDetailActions
@@ -241,8 +240,8 @@ public struct HarnessDetailView: SettingsContent {
 
   private func header(in context: NativeViewContext) -> NativeView {
     let back = ContentAction(
-      "Harnesses", symbol: "chevron.backward", in: context, action: actions.back)
-    back.identify("harness-detail-back")
+      "Harnesses", symbol: "chevron.backward", in: context, action: actions.back
+    ).named("harness-detail-back")
     let title = NativeStack(spacing: 2, views: [context.formHeading(state.name)])
     if let status = state.status {
       title.append(context.formDetail(status, color: state.isReady ? .systemGreen : .systemOrange))
@@ -254,10 +253,9 @@ public struct HarnessDetailView: SettingsContent {
       context.settingsCaption("Machine"), context.settingsCaption(state.hostName))
     var rows: [NativeView] = [name, machine]
     if let notice = state.notice {
-      let success = contentCaption(
-        notice, symbol: "checkmark.circle.fill", in: context, color: .systemGreen)
-      success.identify("harness-detail-notice")
-      rows.append(success)
+      rows.append(
+        contentCaption(notice, symbol: "checkmark.circle.fill", in: context, color: .systemGreen)
+          .named("harness-detail-notice"))
     }
     if let warning = state.warning {
       let label = contentCaption(
@@ -265,7 +263,7 @@ public struct HarnessDetailView: SettingsContent {
         color: .systemOrange)
       if let action = warning.action {
         let fix = ContentAction(action, in: context, action: actions.fixWarning)
-        fix.identify("harness-detail-fix")
+          .named("harness-detail-fix")
         rows.append(ContentPair(label, fix))
       } else {
         rows.append(label)
@@ -283,9 +281,9 @@ public struct HarnessDetailView: SettingsContent {
     line.append(
       context.settingsCaption(state.credentialLabel, detail: state.credentialDescription), share: 1)
     if let action = state.credentialAction {
-      let fix = ContentAction(action, in: context, action: actions.fixCredential)
-      fix.identify("harness-detail-credential-action")
-      line.append(fix)
+      line.append(
+        ContentAction(action, in: context, action: actions.fixCredential)
+          .named("harness-detail-credential-action"))
     } else if state.isReady {
       line.append(context.formDetail("Configured", color: .systemGreen))
     }
@@ -308,7 +306,6 @@ public struct HarnessDetailView: SettingsContent {
   }
 }
 
-/// The host's read-only startup command, environment and arguments.
 struct HarnessStartupSections: SettingsContent {
   let startup: HarnessStartupState
 
@@ -415,8 +412,7 @@ public struct HarnessFixActions {
   }
 }
 
-/// Switches a harness's account, signs it in with a device code, updates it, or walks through a
-/// sign-in command run on the host, with Check Again.
+/// Repair sheet for switching accounts, device sign-in, updates, or setup commands.
 public struct HarnessFixSheet: SettingsContent {
   private let state: HarnessFixSheetState
   private let actions: HarnessFixActions
@@ -471,9 +467,9 @@ public struct HarnessFixSheet: SettingsContent {
       rows.append(CopyCommandButton(command: command).makeView(in: context))
       rows.append(context.formDetail(hint))
       if stillNotReady {
-        let label = context.settingsError("Still not signed in on \(host).")
-        label.identify("harness-fix-still-not-ready")
-        rows.append(label)
+        rows.append(
+          context.settingsError("Still not signed in on \(host).")
+            .named("harness-fix-still-not-ready"))
       }
     case .needsSetup(let message):
       rows.append(
@@ -483,15 +479,12 @@ public struct HarnessFixSheet: SettingsContent {
       rows.append(
         context.settingsCaption(
           "Nothing changed on \(host). Try again, or run setup in a terminal on that machine."))
-      let failure = context.settingsError(message)
-      failure.identify("harness-fix-error")
-      rows.append(failure)
+      rows.append(context.settingsError(message).named("harness-fix-error"))
       rows.append(CopyCommandButton(command: "omni setup").makeView(in: context))
     case .done(let message):
-      let label = contentCaption(
-        message, symbol: "checkmark.circle.fill", in: context, color: .systemGreen)
-      label.identify("harness-fix-done")
-      rows.append(label)
+      rows.append(
+        contentCaption(message, symbol: "checkmark.circle.fill", in: context, color: .systemGreen)
+          .named("harness-fix-done"))
     }
     return settingsGroup(in: context, rows: rows)
   }
@@ -521,33 +514,29 @@ public struct HarnessFixSheet: SettingsContent {
 
   private func toolbar(_ email: NativeValue<String>, in context: NativeViewContext) -> NativeView {
     func close(_ title: String) -> ContentAction {
-      let button = ContentAction(title, in: context, action: actions.close)
-      #if os(macOS)
-        button.keyEquivalent = "\u{1B}"
-      #endif
-      return button
+      context.settingsCancel(title, action: actions.close)
     }
     switch state.phase {
     case .confirmSwitch:
       let change = ContentAction("Sign Out and Switch", in: context) {
         let address = email.value.trimmingCharacters(in: .whitespaces)
         actions.confirmSwitch(address.isEmpty ? nil : address)
-      }
-      change.identify("harness-fix-confirm-switch")
+      }.named("harness-fix-confirm-switch")
       return context.settingsActions([close("Cancel"), change])
     case .runCommand:
       let check = ContentAction(
-        state.isChecking ? "Checking…" : "Check Again", in: context,
-        action: actions.checkAgain)
+        state.isChecking ? "Checking…" : "Check Again", in: context, action: actions.checkAgain
+      ).named("harness-fix-check-again")
       check.isEnabled = context.isEnabled && !state.isChecking
-      check.identify("harness-fix-check-again")
       return context.settingsActions([close("Close"), check])
     case .needsSetup:
-      let setup = ContentAction("Continue Setup…", in: context, action: actions.continueSetup)
-      return context.settingsActions([close("Close"), setup])
+      return context.settingsActions([
+        close("Close"),
+        ContentAction("Continue Setup…", in: context, action: actions.continueSetup),
+      ])
     case .failed:
       let retry = ContentAction("Try Again", in: context, action: actions.retry)
-      retry.identify("harness-fix-retry")
+        .named("harness-fix-retry")
       return context.settingsActions([close("Close"), retry])
     case .done: return context.settingsActions([close("Done")])
     case .working, .deviceCode, .waitingForOtherSignIn:
@@ -556,7 +545,6 @@ public struct HarnessFixSheet: SettingsContent {
   }
 }
 
-/// Device sign-in keeps the one-time code visible while the host waits for authorization.
 struct HarnessDeviceCodeSection: SettingsContent {
   let link: URL?
   let code: String
@@ -568,8 +556,7 @@ struct HarnessDeviceCodeSection: SettingsContent {
     }
     let open = ContentAction("Open Sign-In Page", symbol: "arrow.up.right.square", in: context) {
       context.openURL(link)
-    }
-    open.identify("harness-fix-open-link")
+    }.named("harness-fix-open-link")
     let links = NativeStack(
       .horizontal, spacing: 10,
       views: [
@@ -581,10 +568,8 @@ struct HarnessDeviceCodeSection: SettingsContent {
         context.settingsCaption(
           "1. Open the ChatGPT sign-in page and choose the account for Codex."), links,
       ])
-    let font = NativeFont.monospacedSystemFont(
-      ofSize: context.font(.title2).pointSize, weight: .semibold)
-    let label = contentLabel(code, font: font, selectable: true)
-    label.identify("harness-fix-code")
+    let font = NativeFont.monospaced(size: context.font(.title2).pointSize, weight: .semibold)
+    let label = contentLabel(code, font: font, selectable: true).named("harness-fix-code")
     let copy = CopyValueButton(value: code, title: "Copy Code").makeView(in: context)
     let second = NativeStack(
       spacing: 8,
@@ -596,7 +581,6 @@ struct HarnessDeviceCodeSection: SettingsContent {
       in: context, rows: [first, second, DeviceSignInTimer(expiresAt: expiresAt)])
   }
 
-  /// `m:ss` until `date`, never negative.
   static func countdown(until date: Date, now: Date) -> String {
     // A server's expiry can be any 64-bit value, which needn't fit an `Int` once it is relative.
     let remaining = date.timeIntervalSince(now).rounded(.up)
@@ -635,19 +619,12 @@ struct CopyValueButton: SettingsContent {
   let title: String
 
   func makeView(in context: NativeViewContext) -> NativeView {
-    let copied = NativeValue.local(false)
-    return ObservedContent(
-      reading: { copied.value },
-      render: { done in
-        let button = ContentAction(
-          done ? "Copied" : title, symbol: done ? "checkmark" : "doc.on.doc",
-          in: context
-        ) {
-          Pasteboard.copy(value)
-          copied.value = true
-        }
-        button.describeContent(title)
-        return button
-      })
+    let button = ContentAction(title, symbol: "doc.on.doc", in: context) {}
+    button.describeContent(title)
+    button.invoke = { [weak button] in
+      Pasteboard.copy(value)
+      button?.setPresentation(title: "Copied", symbol: "checkmark")
+    }
+    return button
   }
 }

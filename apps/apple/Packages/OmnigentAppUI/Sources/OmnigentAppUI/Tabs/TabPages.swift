@@ -82,16 +82,20 @@ struct TerminalTabView: PageAdapter {
     if let view = local.view {
       view.openTerminalURL = opener
       view.isEnabled = context.isEnabled
-      #if os(iOS)
-        local.body.content = view
-        page.show(local.column)
-      #else
-        page.show(view)
-      #endif
+      presentBody(view, in: page)
       view.updateFocus(isShown: page.isVisible, isActive: context.isActiveTabPane)
     } else {
       pending(in: page)
     }
+  }
+
+  private func presentBody(_ content: NativeView, in page: PageAdapterContent<Self>) {
+    #if os(iOS)
+      local.body.content = content
+      page.show(local.column)
+    #else
+      page.show(content)
+    #endif
   }
 
   private func pending(in page: PageAdapterContent<Self>) {
@@ -114,13 +118,7 @@ struct TerminalTabView: PageAdapter {
         "Terminal Closed", symbol: "terminal",
         message: "This terminal is no longer running in the session.", actions: actions)
     } else {
-      let loading = LoadingCaptionView(title: "Attaching the terminal\u{2026}")
-      #if os(iOS)
-        local.body.content = loading
-        page.show(local.column)
-      #else
-        page.show(loading)
-      #endif
+      presentBody(LoadingCaptionView(title: "Attaching the terminal\u{2026}"), in: page)
     }
   }
 
@@ -315,11 +313,6 @@ public enum RemoteBrowserAvailability {
   public static let fixtureDefault = "OmnigentRemoteBrowserFixture"
 
   /// The connector for a connection: the fixture host when its default is on, else the core's.
-  /// - Parameters:
-  ///   - core: The connection's core.
-  ///   - sandbox: Private viewer access through the paired or local Mac.
-  ///   - defaults: Where the switches are read.
-  /// - Returns: The connector, or `nil` without a core.
   public static func connector(
     core: ClientCore?, sandbox: (any SandboxChromeTransport)? = nil,
     defaults: UserDefaults = .standard
@@ -332,8 +325,6 @@ public enum RemoteBrowserAvailability {
   }
 
   /// Whether a development default offers remote tabs without asking the server.
-  /// - Parameter defaults: Where the switches are read.
-  /// - Returns: `true` when either default is on.
   public static func forced(defaults: UserDefaults = .standard) -> Bool {
     defaults.bool(forKey: enabledDefault) || defaults.bool(forKey: fixtureDefault)
   }
@@ -344,7 +335,6 @@ enum RemoteBrowserOffer { case available, disabled, unknown }
 extension ServerSession {
   /// Asks the server whether it offers remote tabs, then reads the remote browser profiles of a
   /// session's machine for the new-tab menus.
-  /// - Parameter sessionID: The session, or `nil` for none.
   func loadRemoteBrowserProfiles(_ sessionID: String?) async {
     _ = await refreshRemoteBrowserOffer()
     guard !Task.isCancelled, let sessionID, remoteBrowsers?.backend == .hostedTab,
@@ -466,10 +456,11 @@ struct RemoteBrowserTabContainer: PageAdapter {
   func render(in page: PageAdapterContent<Self>) {
     page.identify("remote-browser-tab/\(sessionID)/\(tabID)")
     if page.isVisible { attach() }
+    func unavailable(_ title: String, _ message: String) {
+      page.unavailable(title, symbol: TabKind.remoteBrowser.systemImage, message: message)
+    }
     if session.remoteBrowsers == nil {
-      page.unavailable(
-        "Remote Browser Unavailable", symbol: TabKind.remoteBrowser.systemImage,
-        message: "Remote browser tabs are turned off in this build.")
+      unavailable("Remote Browser Unavailable", "Remote browser tabs are turned off in this build.")
     } else if let store = local.store {
       let screen = RemoteTabContent(
         store: store, reopen: reopen, showSessions: showSessions, switcher: tabsButton())
@@ -483,24 +474,19 @@ struct RemoteBrowserTabContainer: PageAdapter {
     } else if RemoteBrowserTabs.isChromeTab(tabID),
       session.remoteBrowserTarget(in: sessionID, chrome: true)?.mode == .view
     {
-      page.unavailable(
-        "Chrome Unavailable", symbol: TabKind.remoteBrowser.systemImage,
-        message: "Only the session owner can open Chrome.")
+      unavailable("Chrome Unavailable", "Only the session owner can open Chrome.")
     } else if tabID == RemoteBrowserTabs.chromeTabID, session.remoteBrowsers?.backend == .hostedTab
     {
-      page.unavailable(
-        "Chrome Unavailable", symbol: TabKind.remoteBrowser.systemImage,
-        message: "This server no longer offers session Chrome. Open a new Remote Browser tab.")
+      unavailable(
+        "Chrome Unavailable",
+        "This server no longer offers session Chrome. Open a new Remote Browser tab.")
     } else if tabID == RemoteBrowserTabs.sandboxTabID, session.remoteBrowserOfferAccount != nil {
-      page.unavailable(
-        "Sandbox Chrome Unavailable", symbol: TabKind.remoteBrowser.systemImage,
-        message:
-          "Check that your sandbox is running and its CLI is installed on the Mac, then reopen Remote Chrome."
+      unavailable(
+        "Sandbox Chrome Unavailable",
+        "Check that your sandbox is running and its CLI is installed on the Mac, then reopen Remote Chrome."
       )
     } else if session.remoteBrowserUnavailable {
-      page.unavailable(
-        "Remote Browser Unavailable", symbol: TabKind.remoteBrowser.systemImage,
-        message: "This server doesn't offer remote browser tabs.")
+      unavailable("Remote Browser Unavailable", "This server doesn't offer remote browser tabs.")
     } else {
       page.show(LoadingCaptionView(title: "Opening the remote browser\u{2026}"))
     }

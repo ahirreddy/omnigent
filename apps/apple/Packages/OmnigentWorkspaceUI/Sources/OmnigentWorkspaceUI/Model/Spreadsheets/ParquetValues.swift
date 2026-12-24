@@ -41,12 +41,6 @@ nonisolated enum ParquetText {
   static let skippedNested = "(too many values to preview)"
 
   /// `value` as a cell shows it, for example `2026-03-01` for a date column.
-  /// - Parameters:
-  ///   - value: The value.
-  ///   - isDate: The column is a `DATE`, which shows no time.
-  ///   - limit: The most characters to build for a nested value; past it the text is cut and
-  ///     ends in `…`.
-  /// - Returns: The text.
   static func cell(_ value: ParquetValue, isDate: Bool, limit: Int = .max) -> String {
     switch value {
     case .missing, .null: return ""
@@ -177,11 +171,6 @@ nonisolated struct ParquetLeafData {
 /// structs, lists and maps from the schema.
 nonisolated enum ParquetAssembly {
   /// A leaf's values per row, nested in a list for each non-required level of its path.
-  /// - Parameters:
-  ///   - data: The leaf's levels and values.
-  ///   - path: The repetition of each node from the schema's root (required) to the leaf.
-  /// - Returns: One value per row.
-  /// - Throws: ``ParquetMalformed`` when the levels and values don't agree.
   static func lists(_ data: ParquetLeafData, path: [ParquetRepetition]) throws(ParquetMalformed)
     -> [ParquetValue]
   {
@@ -208,11 +197,6 @@ nonisolated enum ParquetAssembly {
   }
 
   /// Replaces the leaf columns under `node` in `data` with `node`'s own values.
-  /// - Parameters:
-  ///   - data: Values per row, by node key.
-  ///   - node: The schema node.
-  ///   - depth: How many lists deep `node`'s values sit in each row.
-  /// - Throws: ``ParquetMalformed`` when a child's values are missing or don't line up.
   static func nested(_ data: inout [String: [ParquetValue]], _ node: ParquetSchemaNode, depth: Int)
     throws(ParquetMalformed)
   {

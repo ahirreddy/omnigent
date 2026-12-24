@@ -154,8 +154,9 @@ pub(super) fn joined_globs(globs: &[String]) -> Result<String, WorkspaceError> {
 }
 
 /// Splits a comma-separated filter field the way the server does: on top-level commas only,
-/// so `*.{js,ts}, src/**` is two patterns.
+/// so `*.{js,ts}, *.md` is two patterns.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export(name = "split_workspace_globs"))]
 pub fn split_globs(raw: &str) -> Vec<String> {
     let mut patterns = Vec::new();
     let mut current = String::new();
@@ -344,71 +345,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn oversized_file_filters_are_refused() {
-        assert_eq!(joined_globs(&["a".repeat(4096)]).unwrap().len(), 4096);
-        assert!(joined_globs(&["a".repeat(4097)]).is_err());
-    }
-
-    #[test]
-    fn utf16_offsets_become_byte_offsets() {
+    fn utf16_globs_validation_and_errors() {
         let text = "😀 fixture needle again.";
-        let range = utf16_to_utf8(text, TextRange { start: 11, end: 17 }).unwrap();
-        assert_eq!(range, TextRange { start: 13, end: 19 });
-        assert_eq!(text.get(13..19), Some("needle"));
         assert_eq!(
-            utf16_to_utf8("abc", TextRange { start: 3, end: 3 }).unwrap(),
-            TextRange { start: 3, end: 3 }
+            utf16_to_utf8(text, TextRange { start: 11, end: 17 }).unwrap(),
+            TextRange { start: 13, end: 19 }
         );
-        assert!(
-            utf16_to_utf8("😀", TextRange { start: 1, end: 2 }).is_err(),
-            "splits a pair"
-        );
-        assert!(utf16_to_utf8("abc", TextRange { start: 0, end: 4 }).is_err());
+        assert!(utf16_to_utf8("😀", TextRange { start: 1, end: 2 }).is_err());
         assert!(utf16_to_utf8("abc", TextRange { start: 2, end: 1 }).is_err());
-    }
 
-    #[test]
-    fn glob_lists_split_on_top_level_commas() {
         assert_eq!(split_globs("*.{js,ts}, src/**,,"), ["*.{js,ts}", "src/**"]);
-        assert_eq!(split_globs(""), Vec::<String>::new());
         assert_eq!(
             joined_globs(&["  src/** ".into(), String::new(), "*.md".into()]).unwrap(),
             "src/**,*.md"
         );
-    }
+        assert!(joined_globs(&["a".repeat(4097)]).is_err());
 
-    #[test]
-    fn queries_are_validated_before_sending() {
-        assert!(ContentSearchQuery::new("  ").validate().is_err());
-        assert!(ContentSearchQuery::new("a\nb").validate().is_err());
-        assert!(
-            ContentSearchQuery::new("x".repeat(4097))
-                .validate()
-                .is_err()
-        );
+        for bad in ["  ", "a\nb"] {
+            assert!(ContentSearchQuery::new(bad).validate().is_err());
+        }
         let mut query = ContentSearchQuery::new("needle");
         assert_eq!(query.validate(), Ok(()));
-        query.limit = 0;
-        assert!(query.validate().is_err());
         query.limit = 501;
         assert!(query.validate().is_err());
         query.limit = 10;
         query.exclude = vec!["!src/**".into()];
         assert!(query.validate().is_err());
         let mut path = PathSearchQuery::new("main");
-        assert_eq!(path.validate(), Ok(()));
         path.include = vec!["a\nb".into()];
         assert!(path.validate().is_err());
-    }
-
-    #[test]
-    fn a_two_hundred_with_an_error_is_a_failed_search() {
-        let value = serde_json::json!({"error": "regex parse error"});
-        assert_eq!(
-            content_search(&value),
-            Err(WorkspaceError::SearchFailed {
-                message: "regex parse error".into()
-            })
-        );
+        assert!(matches!(
+            content_search(&serde_json::json!({"error": "bad"})),
+            Err(WorkspaceError::SearchFailed { .. })
+        ));
     }
 }

@@ -207,18 +207,17 @@ final class RequestSincePicker: NativeSlot {
         input.state.label, symbol: "chevron.down",
         in: context
       ) {}
-    button.describeContent("Changes since")
-    button.explain("Changes since")
-    button.identify("pr-changes-since")
+    button.configureAccessibility(
+      id: "pr-changes-since", label: "Changes since", value: input.state.label,
+      help: "Changes since")
+    button.setToolTip("Changes since")
     button.isEnabled = context.isEnabled
     #if os(macOS)
       button.title = input.state.label
       button.imagePosition = .imageTrailing
-      button.setAccessibilityValue(input.state.label)
     #else
       button.configuration?.title = input.state.label
       button.configuration?.imagePlacement = .trailing
-      button.accessibilityValue = input.state.label
     #endif
     button.invoke = { [weak self, weak button] in
       guard let self, let button else { return }
@@ -247,14 +246,8 @@ final class RequestSincePicker: NativeSlot {
 
 // MARK: - PullRequestCommitCard
 
-#if os(macOS)
-  typealias CommitCardView = NSView
-#else
-  typealias CommitCardView = UIView
-#endif
-
 /// The same two-line timeline card is drawn by each platform's reusable list cells.
-final class PullRequestCommitCard: CommitCardView {
+final class PullRequestCommitCard: NativeView {
   struct Style: Equatable {
     let titleFont: PlatformFont
     let detailFont: PlatformFont
@@ -267,31 +260,22 @@ final class PullRequestCommitCard: CommitCardView {
     let borderWidth: CGFloat
 
     init(_ environment: NativeViewContext) {
-      #if os(iOS)
-        let traits = UITraitCollection(
-          preferredContentSizeCategory: environment.dynamicTypeSize.category)
-        titleFont = .preferredFont(forTextStyle: .callout, compatibleWith: traits)
-        detailFont = .preferredFont(forTextStyle: .caption1, compatibleWith: traits)
-      #else
-        titleFont = .preferredFont(forTextStyle: .callout)
-        detailFont = .preferredFont(forTextStyle: .caption1)
-      #endif
+      titleFont = environment.font(.callout)
+      detailFont = environment.font(.caption1)
       surface = ThemeColor.surface.resolve(in: environment)
       border = ThemeColor.border.resolve(in: environment)
       text = ThemeColor.primary.resolve(in: environment)
       secondary = ThemeColor.secondary.resolve(in: environment)
       line = text.withAlphaComponent(0.13)
-      rightToLeft = environment.layoutDirection == .rightToLeft
+      rightToLeft = environment.isRightToLeft
       borderWidth = environment.colorSchemeContrast == .increased ? 1.5 : 0.5
     }
 
     var rowHeight: CGFloat {
       titleHeight + detailHeight + Theme.Spacing.tiny + 4 * Theme.Spacing.small
     }
-    var titleHeight: CGFloat { ceil(titleFont.ascender - titleFont.descender + titleFont.leading) }
-    var detailHeight: CGFloat {
-      ceil(detailFont.ascender - detailFont.descender + detailFont.leading)
-    }
+    var titleHeight: CGFloat { titleFont.lineHeight }
+    var detailHeight: CGFloat { detailFont.lineHeight }
   }
 
   private var style: Style?
@@ -341,11 +325,7 @@ final class PullRequestCommitCard: CommitCardView {
           ]))
     }
     details = value
-    #if os(macOS)
-      needsDisplay = true
-    #else
-      setNeedsDisplay()
-    #endif
+    setNeedsRedraw()
     return true
   }
 
@@ -434,31 +414,20 @@ final class PullRequestCommitListView: NativeLayoutView {
         NativeListAction(title: PullRequestCommitHistory.openInTabTitle) { openInTab(sha) }
       ]
     }
+    list.tableView.configureAccessibility(label: "Commit history")
     #if os(macOS)
-      list.tableView.setAccessibilityLabel("Commit history")
       list.selectionMode = .single(allowsEmpty: true)
-      list.reuseID = { _ in "commit-row" }
-      list.makeRow = { _ in MacCommitHistoryCell() }
-      list.configureRow = { [weak self] view, sha, _ in
-        guard let self, let history = self.history, let style = self.style,
-          let commit = self.commits[sha], let cell = view as? MacCommitHistoryCell
-        else { return }
-        cell.show(commit, style: style, history: history, now: .now)
-      }
     #else
-      list.tableView.accessibilityLabel = "Commit history"
       list.selectionMode = .none
-      list.reuseID = { _ in "commit" }
-      list.makeUIKitCell = { _, key in
-        MobileCommitHistoryCell(style: .default, reuseIdentifier: key)
-      }
-      list.configureUIKitCell = { [weak self] cell, sha, _ in
-        guard let self, let history = self.history, let style = self.style,
-          let commit = self.commits[sha], let cell = cell as? MobileCommitHistoryCell
-        else { return }
-        cell.show(commit, style: style, history: history, now: .now)
-      }
     #endif
+    list.reuseID = { _ in "commit-row" }
+    list.makeRow = { _ in CommitHistoryRowView(frame: .zero) }
+    list.configureRow = { [weak self] view, sha, _ in
+      guard let self, let history = self.history, let style = self.style,
+        let commit = self.commits[sha], let cell = view as? CommitHistoryRowView
+      else { return }
+      cell.show(commit, style: style, history: history, now: .now)
+    }
   }
 
   func update(_ next: PullRequestCommitHistory, environment: NativeViewContext) {
@@ -473,42 +442,51 @@ final class PullRequestCommitListView: NativeLayoutView {
 }
 
 #if os(macOS)
-  final class MacCommitHistoryCell: NSTableCellView {
-    let card = PullRequestCommitCard(frame: .zero)
-    private var sha = ""
-    private var open: (@MainActor (String) -> Void)?
-    private var openInTab: (@MainActor (String) -> Void)?
+  typealias MacCommitHistoryCell = CommitHistoryRowView
+#endif
 
-    override init(frame: NSRect) {
-      super.init(frame: frame)
-      card.autoresizingMask = [.width, .height]
-      card.frame = bounds
-      card.setAccessibilityElement(false)
-      addSubview(card)
-      setAccessibilityElement(true)
-      setAccessibilityRole(.button)
+final class CommitHistoryRowView: NativeLayoutView {
+  let card = PullRequestCommitCard(frame: .zero)
+  private var sha = ""
+  private var open: (@MainActor (String) -> Void)?
+  private var openInTab: (@MainActor (String) -> Void)?
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    card.configureAccessibility(isElement: false)
+    #if os(iOS)
+      card.isOpaque = false
+      card.backgroundColor = .clear
+      card.contentMode = .redraw
+      card.isUserInteractionEnabled = false
+    #endif
+    addSubview(card)
+    configureAccessibility(role: .button, isElement: true)
+    attachContextMenu { [weak self] in
+      guard let self, let openInTab = self.openInTab else { return [] }
+      let id = self.sha
+      return [NativeMenuItem(title: PullRequestCommitHistory.openInTabTitle) { openInTab(id) }]
     }
+  }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-    func show(
-      _ commit: PullRequestCommitRow, style: PullRequestCommitCard.Style,
-      history: PullRequestCommitHistory, now: Date
-    ) {
-      let hadTabAction = openInTab != nil
-      sha = commit.sha
-      open = history.open
-      openInTab = history.openInTab
-      guard
-        card.show(commit, style: style, enabled: open != nil, now: now)
-          || hadTabAction != (openInTab != nil)
-      else { return }
-      setAccessibilityIdentifier("pr-commit-\(commit.shortSha)")
-      setAccessibilityLabel(commit.historyLabel(now: now))
+  func show(
+    _ commit: PullRequestCommitRow, style: PullRequestCommitCard.Style,
+    history: PullRequestCommitHistory, now: Date
+  ) {
+    let hadTabAction = openInTab != nil
+    sha = commit.sha
+    open = history.open
+    openInTab = history.openInTab
+    guard
+      card.show(commit, style: style, enabled: open != nil, now: now)
+        || hadTabAction != (openInTab != nil)
+    else { return }
+    configureAccessibility(
+      id: "pr-commit-\(commit.shortSha)", label: commit.historyLabel(now: now), role: .button)
+    setToolTip(commit.authoredDate?.formatted(date: .abbreviated, time: .shortened))
+    let tabTitle = PullRequestCommitHistory.openInTabTitle
+    #if os(macOS)
       setAccessibilityEnabled(open != nil)
-      toolTip = commit.authoredDate?.formatted(date: .abbreviated, time: .shortened)
-      let tabTitle = PullRequestCommitHistory.openInTabTitle
       setAccessibilityCustomActions(
         openInTab == nil
           ? []
@@ -517,91 +495,36 @@ final class PullRequestCommitListView: NativeLayoutView {
               self?.openTab() ?? false
             }
           ])
-    }
-
-    override func accessibilityPerformPress() -> Bool {
-      guard let open else { return false }
-      open(sha)
-      return true
-    }
-
-    override func menu(for event: NSEvent) -> NSMenu? {
-      guard openInTab != nil else { return super.menu(for: event) }
-      let menu = NSMenu()
-      let item = menu.addItem(
-        withTitle: PullRequestCommitHistory.openInTabTitle, action: #selector(openMenuCommit(_:)),
-        keyEquivalent: "")
-      item.target = self
-      item.representedObject = sha
-      return menu
-    }
-
-    @objc private func openMenuCommit(_ sender: NSMenuItem) {
-      if let id = sender.representedObject as? String { openInTab?(id) }
-    }
-
-    private func openTab() -> Bool {
-      guard let openInTab else { return false }
-      openInTab(sha)
-      return true
-    }
-  }
-#else
-  final class MobileCommitHistoryCell: UITableViewCell {
-    let card = PullRequestCommitCard(frame: .zero)
-    private var sha = ""
-    private var open: (@MainActor (String) -> Void)?
-    private var openInTab: (@MainActor (String) -> Void)?
-
-    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
-      super.init(style: style, reuseIdentifier: reuseIdentifier)
-      isAccessibilityElement = true
-      backgroundColor = .clear
-      card.isOpaque = false
-      card.backgroundColor = .clear
-      card.contentMode = .redraw
-      card.isUserInteractionEnabled = false
-      card.isAccessibilityElement = false
-      card.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-      card.frame = contentView.bounds
-      contentView.addSubview(card)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-    func show(
-      _ commit: PullRequestCommitRow, style: PullRequestCommitCard.Style,
-      history: PullRequestCommitHistory, now: Date
-    ) {
-      let hadTabAction = openInTab != nil
-      sha = commit.sha
-      open = history.open
-      openInTab = history.openInTab
-      guard
-        card.show(commit, style: style, enabled: open != nil, now: now)
-          || hadTabAction != (openInTab != nil)
-      else { return }
-      accessibilityIdentifier = "pr-commit-\(commit.shortSha)"
-      accessibilityLabel = commit.historyLabel(now: now)
-      accessibilityTraits = open == nil ? [.button, .notEnabled] : .button
-      let tabTitle = PullRequestCommitHistory.openInTabTitle
+    #else
+      if open == nil { accessibilityTraits.insert(.notEnabled) }
       accessibilityCustomActions =
         openInTab == nil
         ? nil
         : [
           UIAccessibilityCustomAction(name: tabTitle) { [weak self] _ in
-            guard let self, let openInTab else { return false }
-            openInTab(sha)
-            return true
+            self?.openTab() ?? false
           }
         ]
-    }
+    #endif
+  }
 
+  private func openTab() -> Bool {
+    guard let openInTab else { return false }
+    openInTab(sha)
+    return true
+  }
+
+  #if os(macOS)
+    override func accessibilityPerformPress() -> Bool {
+      guard let open else { return false }
+      open(sha)
+      return true
+    }
+  #else
     override func accessibilityActivate() -> Bool {
       guard let open else { return false }
       open(sha)
       return true
     }
-  }
-#endif
+  #endif
+}

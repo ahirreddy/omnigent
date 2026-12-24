@@ -9,12 +9,6 @@ public import OmnigentPlatform
   public import UIKit
 #endif
 
-#if os(macOS)
-  private typealias ActivityList = MacPullRequestActivityList
-#else
-  private typealias ActivityList = MobilePullRequestActivityList
-#endif
-
 /// The Comments tab: the PR's conversation comments with its commits and force pushes in one
 /// chronological feed, as the web's `PullRequestCommentsTab`, and a field that posts a comment.
 struct PullRequestCommentsView {
@@ -77,8 +71,8 @@ private final class RequestCommentsContent: NativeLayoutView {
   }
 
   func show(_ source: PullRequestCommentsView, in context: NativeViewContext) {
-    let list = ActivityList(feed: PullRequestActivityFeed(view: source, in: context))
-    if let view = feed.content as? BoundControl<ActivityList> {
+    let list = PullRequestActivityList(feed: PullRequestActivityFeed(view: source, in: context))
+    if let view = feed.content as? BoundControl<PullRequestActivityList> {
       view.apply(list, in: context)
     } else {
       feed.content = list.makeView(in: context)
@@ -170,33 +164,33 @@ final class PullRequestCommentView: ActivityPlatformView {
   private var body: String?
   private var measuredWidth: CGFloat?
   private lazy var measuredHeight = heightAnchor.constraint(equalToConstant: 1)
+  var heightChanged: (() -> Void)?
   #if os(macOS)
+    private static let verticalPadding: CGFloat = 0
     private var blockStyle: TranscriptTableTextStyle?
     private var blocks: MacSentMessageBody?
     var readsBlockEnvironment: Bool { blockStyle != nil }
-    var heightChanged: (() -> Void)?
     override var isFlipped: Bool { true }
+  #else
+    private static let verticalPadding = Theme.Spacing.extraSmall
   #endif
+  var totalHeight: CGFloat { measuredHeight.constant + 2 * Self.verticalPadding }
   private let supplementary = NativeSlot(frame: .zero)
 
   init(in parent: ActivityPlatformView) {
     super.init(frame: .zero)
     #if os(macOS)
-      wantsLayer = true
-      setAccessibilityElement(true)
-      setAccessibilityRole(.group)
-      let vertical: CGFloat = 0
+      configureAccessibility(role: .group, isElement: true)
     #else
       shouldGroupAccessibilityChildren = true
-      let vertical = Theme.Spacing.extraSmall
     #endif
     translatesAutoresizingMaskIntoConstraints = false
     parent.addSubview(self)
     NSLayoutConstraint.activate([
       leadingAnchor.constraint(equalTo: parent.leadingAnchor, constant: Theme.Spacing.medium),
       trailingAnchor.constraint(equalTo: parent.trailingAnchor, constant: -Theme.Spacing.medium),
-      topAnchor.constraint(equalTo: parent.topAnchor, constant: vertical),
-      bottomAnchor.constraint(equalTo: parent.bottomAnchor, constant: -vertical),
+      topAnchor.constraint(equalTo: parent.topAnchor, constant: Self.verticalPadding),
+      bottomAnchor.constraint(equalTo: parent.bottomAnchor, constant: -Self.verticalPadding),
     ])
   }
 
@@ -296,18 +290,11 @@ final class PullRequestCommentView: ActivityPlatformView {
   }
 
   private func surface(_ values: NativeViewContext?) {
-    #if os(macOS)
-      guard let surface = layer else { return }
-    #else
-      let surface = layer
-    #endif
-    surface.cornerCurve = .continuous
-    surface.cornerRadius = Theme.Radius.small
-    surface.borderColor = values.map { ThemeColor.border.resolve(in: $0).cgColor }
-    surface.borderWidth = values.map { $0.colorSchemeContrast == .increased ? 1.5 : 0.5 } ?? 0
-    surface.backgroundColor = values.map {
-      ThemeColor.surface.resolve(in: $0).cgColor
-    }
+    setSurface(
+      background: values.map { ThemeColor.surface.resolve(in: $0) },
+      border: values.map { ThemeColor.border.resolve(in: $0) },
+      borderWidth: values.map { $0.colorSchemeContrast == .increased ? 1.5 : 0.5 } ?? 0,
+      cornerRadius: Theme.Radius.small)
   }
 
   private func setSupplementary(_ content: NativeView?, top: CGFloat, inset: CGFloat) {
@@ -334,9 +321,8 @@ final class PullRequestCommentView: ActivityPlatformView {
         let previous = self.measuredHeight.constant
         self.updateHeight(bottom, inset: inset)
         guard previous != self.measuredHeight.constant else { return }
-        #if os(macOS)
-          self.heightChanged?()
-        #else
+        self.heightChanged?()
+        #if os(iOS)
           self.invalidateIntrinsicContentSize()
         #endif
       }
@@ -673,10 +659,6 @@ nonisolated public struct PullRequestSuggestionSource: Hashable, Sendable {
   public var original: Bool
 
   /// Creates a source.
-  /// - Parameters:
-  ///   - line: First line number.
-  ///   - lines: The lines.
-  ///   - original: From the comment's snippet.
   public init(line: UInt64, lines: [String], original: Bool) {
     self.line = line
     self.lines = lines
@@ -738,13 +720,9 @@ struct PullRequestSuggestionView {
           .horizontal, spacing: Theme.Spacing.small,
           insets: .init(horizontal: Theme.Spacing.small, vertical: 0), alignment: .start)
         row.backdrop = ThemeBackdrop(.card(tint: color.opacity(0.1)), in: context, radius: 0)
-        let number = contentLabel(
-          String(source.line + UInt64(index)), font: font, color: .secondaryText)
-        #if os(macOS)
-          number.alignment = .right
-        #else
-          number.textAlignment = .right
-        #endif
+        let number = NativeLabel(
+          String(source.line + UInt64(index)), font: font, secondary: true)
+        number.align(.right)
         row.append(number, fixed: max(28, number.contentSizeThatFits().width))
         row.append(contentLabel(sign, font: font, color: color.resolve(in: context)))
         row.append(reviewText(line.isEmpty ? " " : line, font: font), share: 1)
@@ -761,28 +739,7 @@ struct PullRequestSuggestionView {
 public func reviewText(_ text: String, font: NativeFont, color: NativeColor = .primaryText)
   -> NativeView
 {
-  #if os(macOS)
-    return contentLabel(text, font: font, color: color, selectable: true)
-  #else
-    let view = RequestSelectableText(frame: .zero, textContainer: nil)
-    view.isEditable = false
-    view.isSelectable = true
-    view.isScrollEnabled = false
-    view.textContainerInset = .zero
-    view.textContainer.lineFragmentPadding = 0
-    view.backgroundColor = .clear
-    view.textColor = color
-    view.text = text
-    view.font = font
-    return view
-  #endif
+  let view = NativeSelectableText(text, font: font)
+  view.textColor = color
+  return view
 }
-
-#if os(iOS)
-  private final class RequestSelectableText: UITextView, NativeMeasuring {
-    func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-      sizeThatFits(
-        CGSize(width: limit.width ?? .greatestFiniteMagnitude, height: .greatestFiniteMagnitude))
-    }
-  }
-#endif

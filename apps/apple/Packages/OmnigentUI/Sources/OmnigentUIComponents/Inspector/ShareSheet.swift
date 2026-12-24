@@ -17,11 +17,7 @@ public struct ShareSheet {
   /// How long "Copied!" shows.
   var copiedDuration: Duration = .seconds(2)
 
-  /// Creates the sheet.
-  /// - Parameters:
-  ///   - state: Access and grants.
-  ///   - actions: Changes.
-  ///   - done: Close.
+  /// Creates the share sheet.
   public init(state: ShareViewState, actions: ShareActions, done: @escaping @MainActor () -> Void) {
     self.state = state
     self.actions = actions

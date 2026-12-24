@@ -1,2 +1,0 @@
-{"request": {"method": "GET", "path": "/api/2.0/omnigent/v1/me"}, "status": 200, "response": {"user_id": null}}
-{"request": {"method": "GET", "path": "/api/2.0/omnigent/v1/me"}, "status": 200, "response": {"user_id": " "}}

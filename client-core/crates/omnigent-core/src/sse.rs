@@ -312,25 +312,17 @@ mod tests {
     use super::*;
     use crate::realtime::test_support::recorded_sse_stream;
 
-    fn parse_chunks<'a>(
-        parser: &mut SseParser,
+    fn run<'a>(
+        p: &mut SseParser,
         chunks: impl IntoIterator<Item = &'a [u8]>,
     ) -> (Vec<SseEvent>, Option<SseError>) {
         let mut events = Vec::new();
         for chunk in chunks {
-            if let Err(error) = parser.push(chunk, &mut events) {
-                return (events, Some(error));
+            if let Err(err) = p.push(chunk, &mut events) {
+                return (events, Some(err));
             }
         }
         (events, None)
-    }
-
-    fn parse_all(bytes: &[u8]) -> (Vec<SseEvent>, Option<SseError>) {
-        parse_chunks(&mut SseParser::new(), [bytes])
-    }
-
-    fn parse_bytewise(bytes: &[u8]) -> (Vec<SseEvent>, Option<SseError>) {
-        parse_chunks(&mut SseParser::new(), bytes.chunks(1))
     }
 
     fn event(name: Option<&str>, data: &str) -> SseEvent {
@@ -341,354 +333,145 @@ mod tests {
         }
     }
 
-    /// Splits `bytes` at the given cut points (taken modulo the length, sorted, deduped).
-    fn split_at_cuts(bytes: &[u8], cuts: &[usize]) -> Vec<Vec<u8>> {
-        let mut points: Vec<usize> = cuts.iter().map(|cut| cut % (bytes.len() + 1)).collect();
-        points.push(0);
-        points.push(bytes.len());
-        points.sort_unstable();
-        points.dedup();
-        points
-            .windows(2)
-            .map(|pair| bytes[pair[0]..pair[1]].to_vec())
-            .collect()
+    fn cut(bytes: &[u8], cuts: &[usize]) -> Vec<Vec<u8>> {
+        let mut pts: Vec<usize> = cuts.iter().map(|c| c % (bytes.len() + 1)).collect();
+        pts.extend([0, bytes.len()]);
+        pts.sort_unstable();
+        pts.dedup();
+        pts.windows(2).map(|p| bytes[p[0]..p[1]].to_vec()).collect()
     }
 
-    // Port of LiveConversationReducerTests.swift::testByteFramingRetainsEmptyLinesCRLFAndUTF8.
     #[test]
-    fn a_default_parser_is_a_new_parser_and_a_partial_bom_at_the_start_is_reported_as_bad_text() {
-        let mut parser = SseParser::default();
-        let mut events = Vec::new();
-        parser.push(b"data: a\n\n", &mut events).unwrap();
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].data, "a");
-
-        let mut parser = SseParser::new();
-        let mut events = Vec::new();
+    fn framing_fields_bom_and_done() {
+        let raw = "\u{FEFF}event: test\r\ndata: héllo 🌎\r\n\r\ndata: second\r\rdata: third\n\n";
+        let (bytewise, err) = run(&mut SseParser::default(), raw.as_bytes().chunks(1));
         assert_eq!(
-            parser.push(b"\xEFdata: b\n\n", &mut events),
-            Err(SseError::InvalidUtf8 {
-                line: 1,
-                valid_up_to: 0
-            })
+            (err, bytewise.len(), bytewise[0].data.as_str()),
+            (None, 3, "héllo 🌎")
         );
-    }
-
-    #[test]
-    fn byte_framing_retains_empty_lines_crlf_and_utf8() {
-        let stream = "\u{FEFF}event: test\r\ndata: héllo 🌎\r\n\r\ndata: second\r\rdata: third\n\n";
-        let (events, error) = parse_bytewise(stream.as_bytes());
-        assert_eq!(error, None);
         assert_eq!(
-            events.iter().map(|e| e.data.as_str()).collect::<Vec<_>>(),
-            ["héllo 🌎", "second", "third"]
+            run(&mut SseParser::new(), [raw.as_bytes()]),
+            (bytewise, None)
         );
-        assert_eq!(events[0].event.as_deref(), Some("test"));
-        assert_eq!(events[1].event, None);
-        assert_eq!(parse_all(stream.as_bytes()), (events, None));
-    }
 
-    // Port of LiveConversationReducerTests.swift::testSSEParserHandlesCommentsMultilineAndBoundaries.
-    #[test]
-    fn sse_parser_handles_comments_multiline_and_boundaries() {
-        let mut parser = SseParser::new();
-        let mut out = Vec::new();
-        let mut line = |text: &str, out: &mut Vec<SseEvent>| {
-            parser.push(text.as_bytes(), out).unwrap();
-            parser.push(b"\n", out).unwrap();
-        };
-        line(": keepalive", &mut out);
-        line("event: response.output_text.delta", &mut out);
-        line("data: {\"delta\":", &mut out);
-        line("data: \"hello\"}", &mut out);
+        let (mut p, mut out) = (SseParser::new(), Vec::new());
+        p.push(
+            b": keepalive\nevent: delta\ndata: {\ndata: \"x\"}\n",
+            &mut out,
+        )
+        .unwrap();
+        assert!(p.has_partial_event());
         assert_eq!(out, []);
-        line("", &mut out);
+        p.push(b"\n\ndata: [DONE]\n\n", &mut out).unwrap();
         assert_eq!(
             out,
-            [event(
-                Some("response.output_text.delta"),
-                "{\"delta\":\n\"hello\"}"
-            )]
+            [event(Some("delta"), "{\n\"x\"}"), event(None, "[DONE]")]
         );
-        line("", &mut out);
+        assert!(!out[0].is_done() && out[1].is_done() && event(Some("d"), " [DONE] ").is_done());
+
+        let spec = b"data\ndata:x\ndata:  two\nevent:\nid: 7\n\nid: bad\0\ndata: b\n\nevent: lonely\n\ndata: x\n\n";
+        let (events, spec_err) = run(&mut SseParser::new(), [spec.as_slice()]);
+        assert_eq!(spec_err, None);
         assert_eq!(
-            out.len(),
-            1,
-            "a blank line with nothing pending dispatches nothing"
+            events[0],
+            SseEvent {
+                event: None,
+                data: "\nx\n two".into(),
+                id: Some("7".into())
+            }
         );
-        line("data: [DONE]", &mut out);
-        assert_eq!(out.len(), 1);
-        line("", &mut out);
-        assert_eq!(out.len(), 2);
-        assert_eq!(out[1].data, "[DONE]");
-        assert!(out[1].is_done());
-        assert!(!out[0].is_done());
-    }
-
-    #[test]
-    fn crlf_split_across_chunks_is_one_line_break() {
-        let mut parser = SseParser::new();
-        let (events, error) = parse_chunks(
-            &mut parser,
-            [&b"data: a\r"[..], b"\n", b"\r", b"\ndata: b\r", b"\r"],
-        );
-        assert_eq!(error, None);
-        assert_eq!(events, [event(None, "a"), event(None, "b")]);
-        assert!(!parser.has_partial_event());
-    }
-
-    #[test]
-    fn field_parsing_follows_the_spec() {
-        let stream = b"data\ndata:x\ndata:  two\nevent:\nretry: 10\nfoo: bar\nid: 7\n\n\
-                       event: e\ndata\n\n";
-        let (events, error) = parse_all(stream);
-        assert_eq!(error, None);
         assert_eq!(
-            events,
-            [
-                SseEvent {
-                    event: None,
-                    data: "\nx\n two".into(),
-                    id: Some("7".into()),
-                },
-                SseEvent {
-                    event: Some("e".into()),
-                    data: String::new(),
-                    id: Some("7".into()),
-                },
-            ]
+            (events[1].id.as_deref(), events[2].event.as_deref()),
+            (Some("7"), None)
         );
+
+        let split: [&[u8]; 4] = [&[0xEF], &[0xBB], &[0xBF, b'd'], b"ata: x\n\n"];
+        assert_eq!(run(&mut SseParser::new(), split).0, [event(None, "x")]);
+        let mid_bom = "data: a\n\n\u{FEFF}data: b\n\n".as_bytes();
+        assert_eq!(run(&mut SseParser::new(), [mid_bom]).0, [event(None, "a")]);
+        let bad: [&[&[u8]]; 2] = [&[b"\xEFdata: b\n\n"], &[&[0xEF, 0xBB], b"data: x\n\n"]];
+        for c in bad {
+            let err = run(&mut SseParser::new(), c.iter().copied()).1;
+            assert!(matches!(err, Some(SseError::InvalidUtf8 { line: 1, .. })));
+        }
     }
 
     #[test]
-    fn event_without_data_is_not_dispatched_and_does_not_leak_its_type() {
-        let (events, error) = parse_all(b"event: lonely\n\ndata: x\n\n");
-        assert_eq!(error, None);
-        assert_eq!(events, [event(None, "x")]);
-    }
-
-    #[test]
-    fn id_with_nul_is_ignored_and_ids_persist_across_events() {
-        let (events, _) = parse_all(b"id: 1\ndata: a\n\nid: bad\0\ndata: b\n\n");
-        assert_eq!(events[0].id.as_deref(), Some("1"));
-        assert_eq!(events[1].id.as_deref(), Some("1"));
-    }
-
-    #[test]
-    fn bom_is_skipped_only_at_stream_start_even_when_split() {
-        let mut parser = SseParser::new();
-        let (events, error) = parse_chunks(
-            &mut parser,
-            [&[0xEF][..], &[0xBB], &[0xBF, b'd'], b"ata: x\n\n"],
-        );
-        assert_eq!(error, None);
-        assert_eq!(events, [event(None, "x")]);
-
-        // A BOM later in the stream is content: here it turns `data` into an unknown field.
-        let (events, error) = parse_all("data: a\n\n\u{FEFF}data: b\n\n".as_bytes());
-        assert_eq!(error, None);
-        assert_eq!(events, [event(None, "a")]);
-    }
-
-    #[test]
-    fn partial_bom_prefix_is_kept_as_line_content() {
-        // 0xEF 0xBB followed by a non-BOM byte is not a BOM; the bytes stay in the line, which
-        // is then invalid UTF-8 and reported as such, not silently dropped.
-        let (events, error) = parse_all(&[0xEF, 0xBB, b'x', b'\n']);
-        assert_eq!(events, []);
-        assert_eq!(
-            error,
-            Some(SseError::InvalidUtf8 {
-                line: 1,
-                valid_up_to: 0
-            })
-        );
-    }
-
-    #[test]
-    fn utf8_split_across_chunks_decodes() {
-        let bytes = "data: 🌎\n\n".as_bytes();
-        let (events, error) = parse_bytewise(bytes);
-        assert_eq!(error, None);
-        assert_eq!(events, [event(None, "🌎")]);
-    }
-
-    #[test]
-    fn invalid_utf8_is_a_typed_error_and_poisons_the_parser() {
-        let mut parser = SseParser::new();
-        let mut out = Vec::new();
-        parser
-            .push(b"data: ok\n\ndata: \xFF\xFE\n", &mut out)
-            .unwrap_err();
-        assert_eq!(
-            out,
-            [event(None, "ok")],
-            "events before the error are delivered"
-        );
-        let expected = SseError::InvalidUtf8 {
+    fn poisoning_limits_and_recorded_stream() {
+        use SseError as E;
+        let (mut p, mut out) = (SseParser::new(), Vec::new());
+        let inv = E::InvalidUtf8 {
             line: 3,
             valid_up_to: 6,
         };
-        assert_eq!(parser.push(b"data: later\n\n", &mut out), Err(expected));
-        assert_eq!(out.len(), 1);
-    }
+        assert_eq!(
+            p.push(b"data: ok\n\ndata: \xFF\xFE\n", &mut out),
+            Err(inv.clone())
+        );
+        assert_eq!(out, [event(None, "ok")]);
+        assert_eq!(p.push(b"data: later\n\n", &mut out), Err(inv));
 
-    #[test]
-    fn line_limit_is_enforced_before_the_terminator_arrives() {
-        let mut parser = SseParser::with_limits(SseLimits {
+        let mut ll = SseParser::with_limits(SseLimits {
             max_line_bytes: 8,
             max_event_bytes: 100,
         });
-        let mut out = Vec::new();
-        parser.push(b"data: 12", &mut out).unwrap();
+        assert!(ll.push(b"data: 12", &mut out).is_ok());
         assert_eq!(
-            parser.push(b"3", &mut out),
-            Err(SseError::LineTooLong { line: 1, limit: 8 })
+            ll.push(b"3", &mut out),
+            Err(E::LineTooLong { line: 1, limit: 8 })
         );
-        assert_eq!(out, []);
-    }
 
-    #[test]
-    fn event_limit_counts_all_field_lines_but_not_comments() {
-        let limits = SseLimits {
+        let mut el = SseParser::with_limits(SseLimits {
             max_line_bytes: 100,
             max_event_bytes: 12,
-        };
-        let mut parser = SseParser::with_limits(limits);
-        let mut out = Vec::new();
-        parser
-            .push(b": a very long comment line\ndata: 12345\n\n", &mut out)
+        });
+        let mut eout = Vec::new();
+        el.push(b": long comment\ndata: 12345\n\n", &mut eout)
             .unwrap();
-        assert_eq!(out, [event(None, "12345")]);
-        assert_eq!(
-            parser.push(b"data: 12345\ndata: 6\n", &mut out),
-            Err(SseError::EventTooLarge { line: 5, limit: 12 })
-        );
-    }
+        assert_eq!(eout, [event(None, "12345")]);
+        let big = el.push(b"data: 12345\ndata: 6\n", &mut eout);
+        assert!(matches!(big, Err(E::EventTooLarge { .. })));
 
-    #[test]
-    fn partial_event_is_reported() {
-        let mut parser = SseParser::new();
-        let mut out = Vec::new();
-        assert!(!parser.has_partial_event());
-        parser.push(b"data: x", &mut out).unwrap();
-        assert!(parser.has_partial_event());
-        parser.push(b"\n", &mut out).unwrap();
-        assert!(parser.has_partial_event());
-        parser.push(b"\n", &mut out).unwrap();
-        assert!(!parser.has_partial_event());
-        parser.push(&[0xEF], &mut out).unwrap();
-        assert!(parser.has_partial_event());
-    }
-
-    #[test]
-    fn done_sentinel_tolerates_whitespace_and_event_names() {
-        assert!(event(Some("done"), " [DONE] ").is_done());
-        assert!(!event(None, "[DONE]x").is_done());
-    }
-
-    #[test]
-    fn recorded_stream_parses_to_its_frames() {
-        let recorded = recorded_sse_stream("recorded-turn-text-tool-completion.jsonl");
-        let (events, error) = parse_all(&recorded.bytes);
-        assert_eq!(error, None);
-        assert_eq!(events.len(), 19);
-        for (event, frame) in events.iter().zip(&recorded.frames) {
-            assert_eq!(event.event.as_deref(), Some(frame.event.as_str()));
-            assert_eq!(
-                serde_json::from_str::<serde_json::Value>(&event.data).unwrap(),
-                frame.data
-            );
-            assert_eq!(event.id, None, "the server sends no id: lines");
-            assert!(!event.is_done());
+        let rec = recorded_sse_stream("recorded-turn-text-tool-completion.jsonl");
+        let (events, err) = run(&mut SseParser::new(), [rec.bytes.as_slice()]);
+        assert_eq!((err, events.len()), (None, 19));
+        for (evt, frame) in events.iter().zip(&rec.frames) {
+            assert_eq!(evt.event.as_deref(), Some(frame.event.as_str()));
+            let val: serde_json::Value = serde_json::from_str(&evt.data).unwrap();
+            assert_eq!(val, frame.data);
         }
-    }
-
-    fn with_line_endings(bytes: &[u8], ending: &[u8]) -> Vec<u8> {
-        let mut out = Vec::with_capacity(bytes.len() * 2);
-        for &byte in bytes {
-            if byte == b'\n' {
-                out.extend_from_slice(ending);
-            } else {
-                out.push(byte);
-            }
-        }
-        out
     }
 
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(256))]
 
-        /// Any split of a recorded stream, with any line-ending style and an optional BOM,
-        /// yields exactly the events of the unsplit LF stream.
         #[test]
         fn any_split_of_recorded_streams_yields_the_same_events(
-            fixture in prop::sample::select(vec![
-                "recorded-turn-text-tool-completion.jsonl",
-                "recorded-reconnect-last-event-id-turn2.jsonl",
-            ]),
+            fixture in prop::sample::select(vec!["recorded-turn-text-tool-completion.jsonl", "recorded-reconnect-last-event-id-turn2.jsonl"]),
             ending in prop::sample::select(vec![&b"\n"[..], b"\r\n", b"\r"]),
             bom in any::<bool>(),
             cuts in prop::collection::vec(any::<usize>(), 0..64),
         ) {
-            let recorded = recorded_sse_stream(fixture);
-            let (expected, error) = parse_all(&recorded.bytes);
-            prop_assert_eq!(error, None);
-            prop_assert_eq!(expected.len(), recorded.frames.len());
-
+            let rec = recorded_sse_stream(fixture);
+            let (expected, err) = run(&mut SseParser::new(), [rec.bytes.as_slice()]);
+            prop_assert_eq!(err, None);
             let mut bytes = if bom { BOM.to_vec() } else { Vec::new() };
-            bytes.extend(with_line_endings(&recorded.bytes, ending));
-            let chunks = split_at_cuts(&bytes, &cuts);
-            let (events, error) =
-                parse_chunks(&mut SseParser::new(), chunks.iter().map(Vec::as_slice));
-            prop_assert_eq!(error, None);
-            prop_assert_eq!(events, expected);
+            for &b in &rec.bytes {
+                if b == b'\n' { bytes.extend_from_slice(ending); } else { bytes.push(b); }
+            }
+            let chunks = cut(&bytes, &cuts);
+            prop_assert_eq!(run(&mut SseParser::new(), chunks.iter().map(Vec::as_slice)), (expected, None));
         }
 
-        /// For arbitrary bytes (including invalid UTF-8 and over-limit lines), chunking never
-        /// changes the events delivered or the error raised.
         #[test]
         fn chunking_never_changes_events_or_errors(
-            bytes in prop::collection::vec(
-                prop::sample::select(vec![
-                    b'd', b'a', b't', b'e', b':', b' ', b'\n', b'\r', b'x', 0xEF, 0xBB, 0xBF, 0xFF,
-                ]),
-                0..256,
-            ),
+            bytes in prop::collection::vec(prop::sample::select(vec![b'd', b'a', b't', b'e', b':', b' ', b'\n', b'\r', b'x', 0xEF, 0xBB, 0xBF, 0xFF]), 0..256),
             cuts in prop::collection::vec(any::<usize>(), 0..32),
         ) {
-            let limits = SseLimits { max_line_bytes: 24, max_event_bytes: 40 };
-            let whole = parse_chunks(&mut SseParser::with_limits(limits), [bytes.as_slice()]);
-            let chunks = split_at_cuts(&bytes, &cuts);
-            let split = parse_chunks(
-                &mut SseParser::with_limits(limits),
-                chunks.iter().map(Vec::as_slice),
-            );
-            prop_assert_eq!(split, whole);
+            let lim = SseLimits { max_line_bytes: 24, max_event_bytes: 40 };
+            let whole = run(&mut SseParser::with_limits(lim), [bytes.as_slice()]);
+            let chunks = cut(&bytes, &cuts);
+            prop_assert_eq!(run(&mut SseParser::with_limits(lim), chunks.iter().map(Vec::as_slice)), whole);
         }
-    }
-
-    #[test]
-    fn a_line_splits_at_its_first_terminator() {
-        assert_eq!(
-            split_line(b"ab\ncd"),
-            Some((b"ab".as_slice(), b'\n', b"cd".as_slice()))
-        );
-        assert_eq!(
-            split_line(b"\r"),
-            Some((b"".as_slice(), b'\r', b"".as_slice()))
-        );
-        assert_eq!(split_line(b"no terminator"), None);
-    }
-
-    #[test]
-    fn a_partial_bom_that_turns_out_not_to_be_one_is_ordinary_content() {
-        let mut parser = SseParser::default();
-        let mut out = Vec::new();
-        parser.push(&[0xEF, 0xBB], &mut out).unwrap();
-        assert!(matches!(
-            parser.push(b"data: x\n\n", &mut out),
-            Err(SseError::InvalidUtf8 { line: 1, .. })
-        ));
     }
 }

@@ -14,11 +14,6 @@
   /// user is looking at, and posts. Failures go to the desktop's issue reporter.
   public enum DesktopAttention {
     /// The desktop event for a core notification.
-    /// - Parameters:
-    ///   - notification: What the core decided to show.
-    ///   - serverURL: The window's server.
-    ///   - sessionTitle: The session's title, when the notification has none.
-    /// - Returns: The event.
     /// - Throws: `ServerOriginError` when `serverURL` is not a server URL.
     public static func event(
       for notification: AttentionNotification, serverURL: URL, sessionTitle: String?
@@ -42,12 +37,6 @@
     /// Posts every pending notification of `notifications`. An input request becomes one
     /// actionable notification per request the session waits on, read fresh through `source`;
     /// when that read fails it posts the plain notification instead.
-    /// - Parameters:
-    ///   - notifications: The store; its pending notifications are taken.
-    ///   - list: Session titles.
-    ///   - serverURL: The window's server.
-    ///   - desktop: The shell.
-    ///   - source: The window's connection, for actionable requests.
     public static func deliverPending(
       _ notifications: NotificationsStore, list: SessionListStore, serverURL: URL,
       desktop: DesktopController, source: (any SupervisionDecisionSource)? = nil
@@ -104,10 +93,6 @@
 
     /// The notification for a host that went offline; the policy drops it when the user turned
     /// "A runner goes offline" off.
-    /// - Parameters:
-    ///   - host: The host.
-    ///   - serverURL: The window's server.
-    /// - Returns: The event.
     /// - Throws: `ServerOriginError` when `serverURL` is not a server URL.
     public static func event(
       hostWentOffline host: HostWentOffline, serverURL: URL
@@ -219,9 +204,6 @@
   /// to the notification's server (``SupervisionActionRouter``).
   public enum DesktopSupervision {
     /// Registers the categories and handles their actions.
-    /// - Parameters:
-    ///   - desktop: The shell.
-    ///   - connections: The windows' connections.
     public static func install(
       on desktop: DesktopController, connections: SupervisionConnections = .shared
     ) {
@@ -339,16 +321,11 @@
     public init() {}
 
     /// Starts listing `connection`'s sessions for the window `instance`.
-    /// - Parameters:
-    ///   - connection: The window's connection.
-    ///   - serverURL: Its server.
-    ///   - instance: The window.
     public func register(_ connection: ConnectionStore, serverURL: URL, instance: UUID) {
       windows[instance] = Registration(serverURL: serverURL, connection: connection)
     }
 
     /// Stops listing the window `instance`.
-    /// - Parameter instance: The window.
     public func unregister(_ instance: UUID) {
       windows[instance] = nil
     }

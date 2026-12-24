@@ -7,8 +7,7 @@ import Synchronization
   public import UIKit
 #endif
 
-/// A theme color resolved at render time from the environment's theme and color scheme, so a
-/// theme switch restyles everything live.
+/// Theme color resolved at render time from the active theme and color scheme.
 nonisolated public struct ThemeColor: Hashable, Sendable {
   enum Role: Hashable, Sendable {
     case accent
@@ -47,63 +46,55 @@ nonisolated public struct ThemeColor: Hashable, Sendable {
   let role: Role
   var alpha: Double = 1
 
-  /// `--primary`: the single primary action on a screen (Send, Approve, Submit), and nothing
-  /// else. Toolbar items, chips, links, selection and decoration use the other roles. Darkened
-  /// where needed so its label (``onAccent``) reads at WCAG AA, or AAA under Increase Contrast.
+  /// Primary action fill darkened as needed so ``onAccent`` meets WCAG AA/AAA.
   public static let accent = Self(role: .accent)
-  /// `--primary` as the tint of system controls on iOS (links, pickers, sheet and alert
-  /// actions), as the web draws its controls: the theme accent, its lightness moved until it
-  /// reads as text on the canvas and the sidebar.
+  /// Theme accent adjusted to read as text on the canvas and sidebar for system controls.
   public static let controlTint = Self(role: .controlTint)
-  /// `--brand-accent` exactly as the palette defines it, for swatches. Draw "needs you" with
-  /// ``attention``.
+  /// Unmodified brand accent from the palette, for swatches.
   public static let brandAccent = Self(role: .brandAccent)
-  /// "Needs you" text and glyphs: the brand accent, with its lightness moved until it reads at
-  /// WCAG AA (AAA under Increase Contrast) on the canvas, the sidebar, a selected row and its
-  /// own 15% capsule.
+  /// Contrast-adjusted brand accent for "needs you" text and glyphs.
   public static let attention = Self(role: .attention)
-  /// The "needs you" capsule's tint behind ``attention`` text, laid over ``surface``.
+  /// Translucent fill behind ``attention`` text on a capsule.
   public static let attentionFill = Self(role: .attentionFill)
-  /// Secondary text (section headers, metadata) that reads at WCAG AA on the canvas, the
-  /// sidebar and a selected row, where the system's secondary label can fall below it.
+  /// Secondary text guaranteed to meet WCAG AA across canvas, sidebar, and selected rows.
   public static let mutedText = Self(role: .mutedText)
-  /// `--link`.
+  /// Link color.
   public static let link = Self(role: .link)
-  /// `--selection-background`: the text selection highlight.
+  /// Text selection highlight.
   public static let selection = Self(role: .selection)
-  /// A selected row or item: the theme's hue, softened (the web's `--sidebar-active`).
+  /// Softened theme hue for selected rows.
   public static let rowSelection = Self(role: .rowSelection)
-  /// A focused or drop-targeted field's border: neutral, so focus never reads as an action.
+  /// Neutral border color for focused or drop-targeted fields.
   public static let focus = Self(role: .focus)
-  /// Running: muted, as the web's running spinner.
+  /// Muted tint for running indicators.
   public static let running = Self(role: .running)
-  /// `--success`.
+  /// Success status color.
   public static let success = Self(role: .success)
-  /// `--warning`.
+  /// Warning status color.
   public static let warning = Self(role: .warning)
-  /// `--info`.
+  /// Informational status color.
   public static let info = Self(role: .info)
-  /// `--destructive`.
+  /// Destructive / error status color.
   public static let failure = Self(role: .failure)
   /// Diff added lines.
   public static let diffAdded = Self(role: .diffAdded)
   /// Diff removed lines.
   public static let diffRemoved = Self(role: .diffRemoved)
-  /// The approval card icon.
+  /// Approval card icon.
   public static let approval = Self(role: .approval)
   /// Pull request open or ready.
   public static let prGreen = Self(role: .prGreen)
-  /// Pull request conflicts, failing or closed.
+  /// Pull request conflicts, failing, or closed.
   public static let prRed = Self(role: .prRed)
   /// Pull request checks running.
   public static let prAmber = Self(role: .prAmber)
   /// Pull request merged.
   public static let prPurple = Self(role: .prPurple)
-  /// The user bubble fill: neutral, as the web's `bg-muted`.
+  /// Neutral fill for user message bubbles.
   public static let userBubble = Self(role: .userBubble)
-  /// The system primary color.
+  /// System primary label color.
   public static let primary = Self(role: .primary)
-  /// The system secondary color.
+  /// System secondary label color.
   public static let secondary = Self(role: .secondary)
 
   static let surface = Self(role: .surface)
@@ -112,23 +103,17 @@ nonisolated public struct ThemeColor: Hashable, Sendable {
   static let codeSurface = Self(role: .codeSurface)
   static let onAccent = Self(role: .onAccent)
 
-  /// A fixed system color that does not change with the theme.
-  /// - Parameter color: The color.
-  /// - Returns: The style.
+  /// Wraps a fixed system color that does not change with the theme.
   public static func system(_ color: NativeColor) -> Self { Self(role: .fixed(color)) }
 
-  /// The same color at `opacity` times its alpha.
-  /// - Parameter opacity: 0 to 1.
-  /// - Returns: The style.
+  /// Returns the color with its alpha scaled by `opacity`.
   public func opacity(_ opacity: Double) -> Self {
     var copy = self
     copy.alpha *= opacity
     return copy
   }
 
-  /// Resolves against the environment's theme and scheme.
-  /// - Parameter environment: The environment.
-  /// - Returns: The color.
+  /// Resolves against the environment's theme, scheme, and contrast setting.
   @MainActor public func resolve(in environment: NativeViewContext) -> NativeColor {
     let base =
       surface(environment) ?? brand(environment)
@@ -192,62 +177,44 @@ nonisolated public struct ThemeColor: Hashable, Sendable {
 
   private var fallback: NativeColor {
     switch role {
-    case .primary: NativeColor.primaryText
+    case .primary: .primaryText
     case .fixed(let color): color
-    default: NativeColor.secondaryText
+    default: .secondaryText
     }
   }
 }
 
-/// Contrast-safe forms of the theme's brand colors. Each starts from the palette's color and
-/// moves only its lightness until it reaches WCAG AA (AAA under Increase Contrast) on every
-/// surface it is drawn on, so no palette, light or dark, yields unreadable text or labels.
+/// Contrast-safe brand colors shifted in lightness until they meet WCAG AA/AAA on all surfaces.
 nonisolated enum ThemeContrast {
-  /// What a role is computed for: one palette in one scheme and contrast setting.
   struct Key: Hashable, Sendable {
     let palette: ThemePalette
     let dark: Bool
     let increased: Bool
   }
 
-  /// The derived colors for one ``Key``.
   struct Roles: Hashable, Sendable {
-    /// The primary action's fill and its label.
     let primaryFill: SRGB
     let onPrimary: SRGB
-    /// The accent as a control tint (toggles, bar buttons, alert actions), legible as text on
-    /// the canvas and the sidebar.
     let controlTint: SRGB
-    /// "Needs you" text and glyphs, legible on the canvas, the sidebar and their own capsule.
     let attention: SRGB
-    /// How much of ``attention`` tints its capsule.
     let capsuleOpacity: Double
-    /// Secondary text, legible on the canvas, the sidebar, a selected row and the composer's
-    /// glass.
     let mutedText: SRGB
-    /// How much of the accent tints a selected row.
     let rowSelectionOpacity: Double
   }
 
-  /// The tints a "needs you" capsule may lay under its text, strongest first. Light text on a
-  /// dark theme lightens its own capsule, so a fainter tint keeps it legible.
   static let capsuleOpacities = [0.15, 0.12, 0.09, 0.06]
-
   private static let cache = Mutex<[Key: Roles]>([:])
 
-  /// The roles for `key`, computed once per palette, scheme and contrast setting.
   static func roles(_ key: Key) -> Roles {
     if let cached = cache.withLock({ $0[key] }) { return cached }
     let roles = derive(key)
     cache.withLock { entries in
-      // Only an edited Custom theme adds keys; start over rather than grow without bound.
       if entries.count > 64 { entries.removeAll() }
       entries[key] = roles
     }
     return roles
   }
 
-  /// The roles for the environment's theme, scheme and contrast setting.
   @MainActor static func roles(in environment: NativeViewContext) -> Roles {
     let dark = environment.colorScheme == .dark
     return roles(
@@ -256,12 +223,10 @@ nonisolated enum ThemeContrast {
         increased: environment.colorSchemeContrast == .increased))
   }
 
-  /// Minimum contrast for text: WCAG AA, or AAA under Increase Contrast.
   static func textMinimum(increased: Bool) -> Double {
     CLIPalette.textMinimum(increased: increased)
   }
 
-  /// The surfaces text is drawn on: the canvas, a card, the sidebar (themed and system).
   static func surfaces(_ key: Key) -> [SRGB] {
     let palette = key.palette
     let canvas = palette.canvas.map { composite($0, over: .white) } ?? defaultCanvas(key.dark)
@@ -270,7 +235,6 @@ nonisolated enum ThemeContrast {
     return [canvas, surface(canvas, dark: key.dark), systemSidebar, sidebar]
   }
 
-  /// A selected sidebar row: the softened accent over the sidebar (``ThemeColor/rowSelection``).
   static func selectedRows(_ key: Key) -> [SRGB] {
     selectedRows(key, opacity: roles(key).rowSelectionOpacity)
   }
@@ -281,8 +245,6 @@ nonisolated enum ThemeContrast {
     }
   }
 
-  /// The selected row's tint: stronger under Increase Contrast, but never so strong that the
-  /// row's text loses its minimum (with room for secondary text) on a light accent.
   static func rowSelectionOpacity(_ key: Key) -> Double {
     let strongest: SRGB = key.dark ? .white : .black
     let headroom = textMinimum(increased: key.increased) + 1
@@ -297,7 +259,6 @@ nonisolated enum ThemeContrast {
     return opacity
   }
 
-  /// The composer's tinted glass, over the bare canvas and over dense transcript text.
   static func glass(_ key: Key) -> [SRGB] {
     let canvas = surfaces(key)[0]
     return GlassStyle.contrastBackgrounds(
@@ -305,25 +266,19 @@ nonisolated enum ThemeContrast {
       foreground: key.dark ? .white : .black, increased: key.increased)
   }
 
-  /// The card surface over `canvas`, as ``ThemeColor/surface``.
   static func surface(_ canvas: SRGB, dark: Bool) -> SRGB {
     canvas.mixed(with: dark ? .white : .black, by: dark ? 0.06 : 0.025)
   }
 
-  /// The "needs you" capsule's fill: the text color's tint over the opaque card surface.
   static func capsule(_ text: SRGB, key: Key, opacity: Double) -> SRGB {
     surface(surfaces(key)[0], dark: key.dark).mixed(with: text, by: opacity)
   }
 
-  /// A fill for the primary action and its label that read at `minimum`: the accent, darkened
-  /// as far as a white label needs. The Mac draws a prominent button's label white whatever its
-  /// foreground style, so the fill, not the label, adapts.
   static func primaryAction(_ accent: SRGB, minimum: Double) -> (fill: SRGB, label: SRGB) {
     let fill = shift(accent, toward: .black, until: { SRGB.contrast(.white, $0) >= minimum })
     return (fill?.color ?? .black, .white)
   }
 
-  /// `color` moved toward `target` in 2% steps until `passes`, with how far it moved.
   static func shift(_ color: SRGB, toward target: SRGB, until passes: (SRGB) -> Bool) -> (
     color: SRGB, amount: Double
   )? {
@@ -336,15 +291,12 @@ nonisolated enum ThemeContrast {
     return nil
   }
 
-  /// The brand accent as "needs you" text, legible on every surface and on its own capsule,
-  /// with the strongest capsule tint that allows it.
   static func attention(_ brand: SRGB, key: Key, minimum: Double) -> (
     color: SRGB, capsuleOpacity: Double
   ) {
     let surfaces = surfaces(key)
     var color = brand
     for opacity in capsuleOpacities {
-      // The capsule's tint is the color itself, so settle the two together.
       color = brand
       for _ in 0..<6 {
         let backgrounds = surfaces + [capsule(color, key: key, opacity: opacity)]
@@ -379,17 +331,11 @@ nonisolated enum ThemeContrast {
       rowSelectionOpacity: selection)
   }
 
-  /// The canvas when the theme keeps the system background.
-  private static func defaultCanvas(_ dark: Bool) -> SRGB {
-    dark ? SRGB(hex: 0x1E1E1E) : .white
-  }
-
-  /// The system sidebar: the lighter of the dark materials, the darker of the light ones.
+  private static func defaultCanvas(_ dark: Bool) -> SRGB { dark ? SRGB(hex: 0x1E1E1E) : .white }
   private static func defaultSidebar(_ dark: Bool) -> SRGB {
     dark ? SRGB(hex: 0x323236) : SRGB(hex: 0xE3E3E8)
   }
 
-  /// `color` (which may be translucent) composited over `background`.
   static func composite(_ color: NativeColor, over background: SRGB) -> SRGB {
     let resolved = color.components
     let opaque = SRGB(
@@ -399,47 +345,28 @@ nonisolated enum ThemeContrast {
 }
 
 nonisolated extension NativeColor {
-  /// A color from a 24-bit sRGB value.
+  /// Creates a color from a 24-bit sRGB hex value.
   public convenience init(hex: UInt32, alpha: Double = 1) {
+    let red = Double((hex >> 16) & 0xFF) / 255
+    let green = Double((hex >> 8) & 0xFF) / 255
+    let blue = Double(hex & 0xFF) / 255
     #if os(macOS)
-      self.init(
-        srgbRed: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255,
-        blue: Double(hex & 0xFF) / 255, alpha: alpha)
+      self.init(srgbRed: red, green: green, blue: blue, alpha: alpha)
     #else
-      self.init(
-        red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255,
-        blue: Double(hex & 0xFF) / 255, alpha: alpha)
+      self.init(red: red, green: green, blue: blue, alpha: alpha)
     #endif
   }
 
-  /// Platform label color, including light, dark and increased contrast variants.
-  public static var primaryText: NativeColor {
-    #if os(macOS)
-      .labelColor
-    #else
-      .label
-    #endif
-  }
+  /// Platform primary text color.
+  public static var primaryText: NativeColor { .primaryLabel }
 
-  /// Platform color for supplementary text.
-  public static var secondaryText: NativeColor {
-    #if os(macOS)
-      .secondaryLabelColor
-    #else
-      .secondaryLabel
-    #endif
-  }
+  /// Platform supplementary text color.
+  public static var secondaryText: NativeColor { .secondaryLabel }
 
-  /// Platform accent chosen in system settings.
-  public static var systemAccent: NativeColor {
-    #if os(macOS)
-      .controlAccentColor
-    #else
-      .tintColor
-    #endif
-  }
+  /// Platform system accent color.
+  public static var systemAccent: NativeColor { .controlAccent }
 
-  /// Captures a dynamic system color for fixed drawing, text layout and cache keys.
+  /// Captures a dynamic system color for fixed drawing, text layout, and cache keys.
   @MainActor public func resolved(in context: NativeViewContext) -> NativeColor {
     #if os(macOS)
       let appearance: NSAppearance.Name =
@@ -463,7 +390,7 @@ nonisolated extension NativeColor {
     #endif
   }
 
-  /// Composes an additional opacity with the palette's existing alpha channel.
+  /// Composes an additional opacity multiplier with the existing alpha channel.
   public func applyingOpacity(_ amount: Double) -> NativeColor {
     withAlphaComponent(cgColor.alpha * amount)
   }

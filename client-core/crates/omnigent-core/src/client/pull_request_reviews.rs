@@ -158,6 +158,7 @@ pub struct ReviewAnchor {
 
 /// Why `body` cannot be posted as a review comment, or `None` when it can.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn review_comment_problem(body: &str) -> Option<String> {
     if body.trim().is_empty() {
         return Some("Write a comment before posting it.".to_owned());

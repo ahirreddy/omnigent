@@ -12,10 +12,6 @@ enum PullRequestAdapter {
   static let freshness: TimeInterval = 5 * 60
 
   /// The tab's state.
-  /// - Parameters:
-  ///   - panel: The session's panel store.
-  ///   - now: The current time, for stale states.
-  /// - Returns: Loading, the list, the failure, or unsupported on servers that store no PRs.
   static func state(_ panel: SessionPanelStore, now: Date = .now) -> PullRequestsPanelState {
     state(
       features: panel.features, featuresError: panel.featuresError,
@@ -23,13 +19,6 @@ enum PullRequestAdapter {
   }
 
   /// The tab's state from the store's values.
-  /// - Parameters:
-  ///   - features: The server's panel features, once read.
-  ///   - featuresError: Why they could not be read.
-  ///   - pullRequests: The stored pull requests.
-  ///   - live: Each PR's condition as its host last read it.
-  ///   - now: The current time.
-  /// - Returns: The state.
   static func state(
     features: PanelFeatures?, featuresError: CoreError?,
     pullRequests: CreationLoad<SessionPullRequests>,
@@ -37,21 +26,13 @@ enum PullRequestAdapter {
   ) -> PullRequestsPanelState {
     guard let features else { return featuresError.map { .failed($0.message) } ?? .loading }
     guard features.pullRequests else { return .unsupported }
-    switch pullRequests {
-    case .idle, .loading: return .loading
-    case .failed(let error): return .failed(error.message)
-    case .loaded(let list):
-      return .loaded(
+    return pullRequests.project(loading: .loading, failed: { .failed($0.message) }) { list in
+      .loaded(
         list.pullRequests.map { summary($0, live: live[$0.url], now: now) }, synced: list.synced)
     }
   }
 
   /// One row.
-  /// - Parameters:
-  ///   - pullRequest: The stored PR.
-  ///   - live: Its condition as the host last read it; a stored merge or close wins.
-  ///   - now: The current time.
-  /// - Returns: The row.
   static func summary(
     _ pullRequest: SessionPullRequest, live: PullRequestCondition? = nil, now: Date = .now
   ) -> PullRequestSummary {
@@ -124,10 +105,6 @@ enum PullRequestSandbox: Equatable {
 /// `storedPullRequestHint` have them.
 extension PullRequestAdapter {
   /// Each listed PR's failing and running checks, or the badge saying why it can't be read.
-  /// - Parameters:
-  ///   - panel: The session's panel store.
-  ///   - sandbox: The session's sandbox.
-  /// - Returns: The extras, by URL.
   static func rows(_ panel: SessionPanelStore, sandbox: PullRequestSandbox)
     -> [String: PullRequestRowExtras]
   {
@@ -270,37 +247,12 @@ enum PullRequestDetailAdapter {
   static func content(
     detail: CreationLoad<PullRequestInfo>, files: PullRequestFiles?, canEdit: Bool
   ) -> PullRequestDetailContent {
-    switch detail {
-    case .idle, .loading: return .loading
-    case .failed(let error): return .failed(error.message)
-    case .loaded(let info):
+    detail.project(loading: .loading, failed: { .failed($0.message) }) { info in
       guard let pullRequest = info.pullRequest else { return unavailable(info) }
       var state = PullRequestDetailViewState(detail: pullRequest, info: info, canEdit: canEdit)
       state.fileCount = files.map(\.files.count)
       return .ready(state)
     }
-  }
-
-  /// The status chip's word for a live condition.
-  static func status(_ condition: PullRequestCondition) -> PullRequestSummary.Status {
-    condition.summaryStatus
-  }
-
-  /// Builds detail view state from core pull request detail and info.
-  static func view(_ pullRequest: PullRequestDetail, info: PullRequestInfo, canEdit: Bool)
-    -> PullRequestDetailViewState
-  {
-    PullRequestDetailViewState(detail: pullRequest, info: info, canEdit: canEdit)
-  }
-
-  /// The merge area, as the web's merge button decides it.
-  static func merge(_ pullRequest: PullRequestDetail) -> PullRequestMergeState {
-    PullRequestDetailViewState.mergeState(pullRequest)
-  }
-
-  /// A reviewer chip; its id names the kind, so a team and a user never collide.
-  static func reviewer(_ reviewer: PullRequestReviewer) -> PullRequestChip {
-    PullRequestDetailViewState.reviewerChip(reviewer)
   }
 
   static func reviewerID(login: String, kind: ReviewerKind) -> String {
@@ -312,10 +264,6 @@ enum PullRequestDetailAdapter {
     let parts = id.split(separator: ":", maxSplits: 1).map(String.init)
     guard parts.count == 2 else { return nil }
     return ReviewerTarget(login: parts[1], kind: parts[0] == "team" ? .team : .user)
-  }
-
-  static func label(_ label: PullRequestLabel) -> PullRequestChip {
-    PullRequestDetailViewState.labelChip(label)
   }
 }
 
@@ -355,10 +303,6 @@ extension PullRequestDetailAdapter {
 /// does, reads it off the main actor, and sends it through the panel store.
 enum PullRequestAttachments {
   /// Uploads `file`.
-  /// - Parameters:
-  ///   - file: The picked image or video.
-  ///   - panel: The session's panel store.
-  /// - Returns: The Markdown that embeds it, or why it wasn't attached.
   static func upload(_ file: URL, to panel: SessionPanelStore) async
     -> PullRequestAttachmentOutcome
   {

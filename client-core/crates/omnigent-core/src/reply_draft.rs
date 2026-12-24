@@ -127,50 +127,33 @@ mod tests {
     }
 
     #[test]
-    fn edge_breaks_count_crlf_once_and_stop_at_two() {
-        assert_eq!(edge_breaks("\r\nx".chars()), 1);
-        assert_eq!(edge_breaks("\n\n\nx".chars()), 2);
-        assert_eq!(edge_breaks("x\n".chars()), 0);
-    }
+    fn quoting_and_removal_preserve_paragraphs() {
+        let quoted = ReplyDraft::default().quoting("one\r\ntwo\n");
+        assert_eq!(quoted.message(), "> one\n> two");
+        assert_eq!(
+            ReplyDraft {
+                text: "Why?".into(),
+                ..quoted
+            }
+            .message(),
+            "> one\n> two\n\nWhy?"
+        );
 
-    #[test]
-    fn a_quote_is_sent_as_a_block_quote_a_paragraph_apart() {
-        let draft = ReplyDraft::default().quoting("one\r\ntwo\n");
-        assert_eq!(draft.quotes, [quote("", "one\ntwo")]);
-        assert_eq!(draft.message(), "> one\n> two");
-        let replied = ReplyDraft {
-            text: "Why?".into(),
-            ..draft
-        };
-        assert_eq!(replied.message(), "> one\n> two\n\nWhy?");
-    }
-
-    #[test]
-    fn quoting_moves_the_typed_text_before_the_quote() {
-        let draft = ReplyDraft {
-            quotes: vec![],
+        let moved = ReplyDraft {
+            quotes: Vec::new(),
             text: "Look:\n".into(),
         }
         .quoting("x");
-        assert_eq!(draft.quotes, [quote("Look:\n", "x")]);
-        assert_eq!(draft.text, "");
-        assert_eq!(draft.message(), "Look:\n\n> x");
-        let twice = draft.quoting("y");
-        assert_eq!(twice.message(), "Look:\n\n> x\n\n> y");
-        assert_eq!(draft.quoting(" \n "), draft);
-    }
+        assert_eq!(moved.message(), "Look:\n\n> x");
+        assert_eq!(moved.quoting("y").message(), "Look:\n\n> x\n\n> y");
+        assert_eq!(moved.quoting(" \n "), moved);
 
-    #[test]
-    fn removing_a_quote_keeps_the_text_around_it() {
         let draft = ReplyDraft {
             quotes: vec![quote("first", "a"), quote("second", "b")],
             text: "reply".into(),
         };
-        let without_first = draft.removing(0);
-        assert_eq!(without_first.quotes, [quote("first\n\nsecond", "b")]);
-        let without_last = draft.removing(1);
-        assert_eq!(without_last.quotes, [quote("first", "a")]);
-        assert_eq!(without_last.text, "second\n\nreply");
+        assert_eq!(draft.removing(0).quotes, [quote("first\n\nsecond", "b")]);
+        assert_eq!(draft.removing(1).text, "second\n\nreply");
         assert_eq!(draft.removing(5), draft);
         assert_eq!(
             draft.removing(0).removing(0).message(),

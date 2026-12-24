@@ -83,18 +83,7 @@ public struct CreateAgentSheet {
   private let importBundle: (@MainActor () -> Void)?
   private let cancel: @MainActor () -> Void
 
-  /// Creates the sheet.
-  /// - Parameters:
-  ///   - harnesses: Harness choices, the default first.
-  ///   - title: The title.
-  ///   - saveLabel: The save button.
-  ///   - notice: A note above the form.
-  ///   - isSaving: A save is in flight.
-  ///   - errorMessage: Why the last save failed.
-  ///   - problem: Why the form cannot be saved yet (the core's rule), or `nil`.
-  ///   - save: Saves the form.
-  ///   - importBundle: Picks a `.tar.gz` bundle instead; `nil` hides it.
-  ///   - cancel: Closes the sheet.
+  /// Creates a custom-agent editor sheet with validation, save, and optional bundle import.
   public init(
     harnesses: [AgentHarnessOption], title: String = "Create Custom Agent",
     saveLabel: String = "Create", notice: String? = nil, isSaving: Bool = false,

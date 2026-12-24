@@ -9,27 +9,6 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-struct DiffCountsView {
-  let added: Int
-  let removed: Int
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let line = NativeStack(.horizontal, spacing: Theme.Spacing.extraSmall, alignment: .center)
-    let font = context.font(.caption1, weight: .medium)
-    if added > 0 {
-      line.append(
-        contentLabel(
-          "+\(added)", font: font, color: ThemeColor.diffAdded.resolve(in: context), lines: 1))
-    }
-    if removed > 0 {
-      line.append(
-        contentLabel(
-          "−\(removed)", font: font, color: ThemeColor.diffRemoved.resolve(in: context), lines: 1))
-    }
-    line.describeContent("\(added) lines added, \(removed) removed")
-    return line
-  }
-}
-
 /// A unified diff with tinted added and removed lines, its files named basename first.
 struct DiffView {
   let diff: DiffSummary

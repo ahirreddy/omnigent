@@ -112,10 +112,14 @@
     }
 
     private func presentCustomSize() {
-      let form = RemoteCustomSizeSheet(initial: store.customSizeInitial) { [store] in
-        store.viewportMode = .fixed($0)
+      guard let page else { return }
+      NativeViewContext(view: page).presentSheet(
+        "Custom Size", size: CGSize(width: 340, height: 260), showsDone: false
+      ) { [store] env in
+        RemoteCustomSizeSheet(initial: store.customSizeInitial, dismiss: env.dismiss) {
+          store.viewportMode = .fixed($0)
+        }
       }
-      presenter?.present(UINavigationController(rootViewController: form), animated: true)
     }
 
     private func presentVideoSettings() {
@@ -805,96 +809,6 @@
       ) { _ in perform() }
       action.accessibilityIdentifier = identifier
       return action
-    }
-  }
-
-  final class RemoteCustomSizeSheet: UITableViewController {
-    private let widthField = UITextField()
-    private let heightField = UITextField()
-    private let sharp = UISwitch()
-    private let apply: (RemoteViewportSize) -> Void
-
-    init(initial: RemoteViewportSize, apply: @escaping (RemoteViewportSize) -> Void) {
-      self.apply = apply
-      super.init(style: .insetGrouped)
-      title = "Custom Size"
-      navigationItem.leftBarButtonItem = UIBarButtonItem(
-        systemItem: .cancel,
-        primaryAction: UIAction { [weak self] _ in
-          self?.dismiss(animated: true)
-        })
-      let save = UIBarButtonItem(
-        title: "Apply", style: .prominent, target: self, action: #selector(save))
-      save.accessibilityIdentifier = "remote-browser.viewport.custom.apply"
-      navigationItem.rightBarButtonItem = save
-      configure(widthField, title: "Width", value: initial.width)
-      configure(heightField, title: "Height", value: initial.height)
-      sharp.accessibilityLabel = "Sharp Text (2× pixels)"
-      sharp.accessibilityIdentifier = "remote-browser.viewport.custom.sharp"
-      sharp.isOn = initial.dpr > 1
-      validateFields()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
-    private func configure(_ field: UITextField, title: String, value: Int) {
-      field.text = value.formatted()
-      field.textAlignment = .right
-      field.accessibilityLabel = title
-      field.accessibilityIdentifier = "remote-browser.viewport.custom.\(title.lowercased())"
-      field.keyboardType = .numberPad
-      field.clearsOnBeginEditing = false
-      field.placeholder = title
-      field.frame.size = CGSize(width: 125, height: 44)
-      field.addTarget(self, action: #selector(validateFields), for: .editingChanged)
-    }
-
-    private var size: RemoteViewportSize? {
-      RemoteSizeForm.parse(
-        width: widthField.text ?? "", height: heightField.text ?? "", sharp: sharp.isOn)
-    }
-
-    @objc private func validateFields() {
-      navigationItem.rightBarButtonItem?.isEnabled = size != nil
-    }
-
-    @objc private func save() {
-      guard let size else { return }
-      apply(size)
-      dismiss(animated: true)
-    }
-
-    override func numberOfSections(in tableView: UITableView) -> Int { 2 }
-
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-      section == 0 ? 2 : 1
-    }
-
-    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int)
-      -> String?
-    {
-      section == 0 ? "Remote size in CSS pixels" : nil
-    }
-
-    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int)
-      -> String?
-    {
-      section == 0 ? "200 to 3840 pixels on each side." : nil
-    }
-
-    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath)
-      -> UITableViewCell
-    {
-      let cell = UITableViewCell()
-      cell.selectionStyle = .none
-      let control: UIControl =
-        indexPath.section == 1 ? sharp : (indexPath.row == 0 ? widthField : heightField)
-      var content = cell.defaultContentConfiguration()
-      content.text = control.accessibilityLabel
-      cell.contentConfiguration = content
-      cell.accessoryView = control
-      return cell
     }
   }
 #endif

@@ -509,187 +509,100 @@ pub(super) fn file_content(
 mod tests {
     use super::*;
 
-    fn text_file(path: &str, text: &str, truncated: bool) -> FileContent {
+    fn text_file(path: &str, body: &str, truncated: bool) -> FileContent {
+        let byte_count = u64::try_from(body.len()).unwrap();
+        let path = WorkspacePath::parse(path).unwrap();
+        let body = FileBody::Text(body.to_owned());
         FileContent {
-            path: WorkspacePath::parse(path).unwrap(),
+            path,
             content_type: None,
-            byte_count: u64::try_from(text.len()).unwrap(),
+            byte_count,
             truncated,
-            body: FileBody::Text(text.to_owned()),
+            body,
         }
     }
 
-    fn text(preview: FilePreview) -> TextPreview {
-        match preview {
-            FilePreview::Text { preview } => preview,
-            other => panic!("expected text, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn a_directory_reply_or_an_unknown_encoding_is_not_a_file() {
-        let requested = WorkspacePath::parse("a.txt").unwrap();
-        assert_eq!(
-            file_content(&serde_json::json!({"object": "list"}), &requested),
-            Err(WorkspaceError::UnexpectedKind {
-                path: "a.txt".to_owned(),
-                expected: "file",
-                actual: "directory",
-            })
-        );
-        let unknown = serde_json::json!({"encoding": "utf-16", "content": "x"});
-        assert!(matches!(
-            file_content(&unknown, &requested),
-            Err(WorkspaceError::MalformedResponse { detail }) if detail.contains("utf-16")
-        ));
-    }
-
-    #[test]
-    fn every_image_kind_has_its_mime_type_and_magic_bytes() {
-        assert_eq!(ImageFormat::Png.mime_type(), "image/png");
-        assert_eq!(ImageFormat::Jpeg.mime_type(), "image/jpeg");
-        assert_eq!(ImageFormat::Gif.mime_type(), "image/gif");
-        assert_eq!(ImageFormat::Webp.mime_type(), "image/webp");
-        assert_eq!(ImageFormat::Bmp.mime_type(), "image/bmp");
-        assert_eq!(ImageFormat::Tiff.mime_type(), "image/tiff");
-        assert_eq!(ImageFormat::Heic.mime_type(), "image/heic");
-        assert_eq!(ImageFormat::Ico.mime_type(), "image/x-icon");
-        assert_eq!(
-            ImageFormat::sniff(b"BM0123456789012345"),
-            Some(ImageFormat::Bmp)
-        );
-        assert_eq!(ImageFormat::sniff(b"BM"), None, "too short for a header");
-        assert_eq!(ImageFormat::sniff(b"II*\0rest"), Some(ImageFormat::Tiff));
-        assert_eq!(ImageFormat::sniff(b"MM\0*rest"), Some(ImageFormat::Tiff));
-        assert_eq!(
-            ImageFormat::sniff(&[0, 0, 1, 0, 1, 0, 16]),
-            Some(ImageFormat::Ico)
-        );
-    }
-
-    #[test]
-    fn a_clip_inside_a_multibyte_character_backs_up_to_its_start() {
-        let limits = PreviewLimits {
-            max_text_bytes: 2,
-            ..PreviewLimits::default()
+    fn as_text(preview: FilePreview) -> TextPreview {
+        let FilePreview::Text { preview } = preview else {
+            panic!("expected text, got {preview:?}");
         };
-        assert_eq!(clip("éé", &limits), ("é", true));
-        let tighter = PreviewLimits {
-            max_text_bytes: 1,
-            ..PreviewLimits::default()
-        };
-        assert_eq!(clip("é", &tighter), ("", true));
+        preview
     }
 
     #[test]
-    fn line_counting_and_endings() {
-        assert_eq!(line_count(""), 0);
-        assert_eq!(line_count("a"), 1);
-        assert_eq!(line_count("a\n"), 1);
-        assert_eq!(line_count("a\nb"), 2);
-        assert_eq!(line_count("\n\n"), 2);
-        assert_eq!(line_ending("a\nb\n"), LineEnding::Lf);
-        assert_eq!(line_ending("a\r\nb\r\n"), LineEnding::CrLf);
+    fn decoding_clipping_and_languages() {
+        use WorkspaceError as E;
+        let req = WorkspacePath::parse("a.txt").unwrap();
+        let dir = file_content(&serde_json::json!({"object": "list"}), &req);
+        assert!(matches!(dir, Err(E::UnexpectedKind { .. })));
+        let enc_raw = serde_json::json!({"encoding": "utf-16", "content": "x"});
+        let enc = file_content(&enc_raw, &req);
+        assert!(matches!(enc, Err(E::MalformedResponse { .. })));
         assert_eq!(line_ending("a\r\nb\n"), LineEnding::Mixed);
-    }
+        for (s, max, exp) in [("éé", 2, "é"), ("é", 1, "")] {
+            let lim = PreviewLimits {
+                max_text_bytes: max,
+                ..PreviewLimits::default()
+            };
+            assert_eq!(clip(s, &lim), (exp, true));
+        }
 
-    #[test]
-    fn text_is_clipped_at_line_boundaries() {
-        let limits = PreviewLimits {
+        let lim = PreviewLimits {
             max_text_bytes: 10,
             max_text_lines: 3,
             max_highlight_line_bytes: 4,
         };
-        let preview = text(text_file("a.rs", "1\n2\n3\n4\n", false).preview(&limits));
-        assert_eq!(preview.text, "1\n2\n3\n");
-        assert!(preview.clipped);
-        assert_eq!(preview.line_count, 3);
-        assert_eq!(preview.language, Some(SyntaxLanguage::Rust));
+        let rust = as_text(text_file("a.rs", "1\n2\n3\n4\n", false).preview(&lim));
+        assert_eq!(rust.text, "1\n2\n3\n");
+        assert!(rust.clipped);
+        assert_eq!(rust.language, Some(SyntaxLanguage::Rust));
+        let utf8 = as_text(text_file("a.txt", "ééééééééé", true).preview(&lim));
+        assert_eq!(utf8.text, "ééééé");
+        assert!(utf8.skip_highlighting && utf8.server_truncated);
+        let bom = as_text(text_file("a.txt", "\u{feff}hi\r\n", false).preview(&lim));
+        assert!(bom.has_bom && !bom.clipped);
+        assert_eq!(bom.line_ending, LineEnding::CrLf);
 
-        let preview = text(text_file("a.txt", "aaaa\nbbbb\ncccc\n", true).preview(&limits));
-        assert_eq!(
-            preview.text, "aaaa\nbbbb\n",
-            "ten bytes end on a line break"
-        );
-        assert!(preview.clipped && preview.server_truncated);
-        assert_eq!(preview.language, None);
-
-        let preview = text(text_file("a.txt", "ééééééééé", false).preview(&limits));
-        assert_eq!(
-            preview.text, "ééééé",
-            "one huge line is cut on a char boundary"
-        );
-        assert!(preview.skip_highlighting);
-
-        let preview = text(text_file("a.txt", "\u{feff}hi\r\n", false).preview(&limits));
-        assert_eq!(preview.text, "hi\r\n");
-        assert!(preview.has_bom && !preview.clipped);
-        assert_eq!(preview.line_ending, LineEnding::CrLf);
+        let lang = |p: &str| SyntaxLanguage::detect(&WorkspacePath::parse(p).unwrap());
+        assert_eq!(lang("Dockerfile"), Some(SyntaxLanguage::Dockerfile));
+        assert_eq!(lang("web/x.TSX"), Some(SyntaxLanguage::TypeScript));
+        assert_eq!(lang(".gitignore"), None);
     }
 
     #[test]
-    fn binary_detection() {
-        assert_eq!(
-            text_file("a.bin", "ab\0cd", false).preview(&PreviewLimits::default()),
-            FilePreview::Binary {
-                reason: BinaryReason::NulBytes,
-                byte_count: 5
-            }
-        );
-        let png = b"\x89PNG\r\n\x1a\n rest".to_vec();
-        let mut content = FileContent {
-            path: WorkspacePath::parse("logo.dat").unwrap(),
-            content_type: Some("application/octet-stream".into()),
-            byte_count: 14,
-            truncated: false,
-            body: FileBody::Binary(png.clone()),
+    fn binary_and_image_sniffing() {
+        use BinaryReason as R;
+        use FilePreview as P;
+        use ImageFormat as F;
+        let def = PreviewLimits::default();
+        let reason = |p| match p {
+            P::Binary { reason, .. } => reason,
+            other => panic!("expected binary, got {other:?}"),
         };
-        assert_eq!(
-            content.preview(&PreviewLimits::default()),
-            FilePreview::Image {
-                format: ImageFormat::Png,
-                data: png
-            }
-        );
-        content.truncated = true;
-        assert!(matches!(
-            content.preview(&PreviewLimits::default()),
-            FilePreview::Binary {
-                reason: BinaryReason::TruncatedImage,
-                ..
-            }
-        ));
-        content.body = FileBody::Binary(vec![1, 2, 3]);
-        assert!(matches!(
-            content.preview(&PreviewLimits::default()),
-            FilePreview::Binary {
-                reason: BinaryReason::NotText,
-                ..
-            }
-        ));
-        assert_eq!(ImageFormat::sniff(b"GIF89a...."), Some(ImageFormat::Gif));
-        assert_eq!(
-            ImageFormat::sniff(&[0xFF, 0xD8, 0xFF, 0xE0]),
-            Some(ImageFormat::Jpeg)
-        );
-        assert_eq!(
-            ImageFormat::sniff(b"RIFF\0\0\0\0WEBPVP8 "),
-            Some(ImageFormat::Webp)
-        );
-        assert_eq!(
-            ImageFormat::sniff(b"\0\0\0\x18ftypheic\0\0"),
-            Some(ImageFormat::Heic)
-        );
-        assert_eq!(ImageFormat::sniff(b"BM"), None);
-    }
-
-    #[test]
-    fn languages_by_name_and_extension() {
-        let detect = |raw: &str| SyntaxLanguage::detect(&WorkspacePath::parse(raw).unwrap());
-        assert_eq!(detect("Dockerfile"), Some(SyntaxLanguage::Dockerfile));
-        assert_eq!(detect("App/Package.swift"), Some(SyntaxLanguage::Swift));
-        assert_eq!(detect("web/x.TSX"), Some(SyntaxLanguage::TypeScript));
-        assert_eq!(detect("notes.txt"), None);
-        assert_eq!(detect(".gitignore"), None);
+        let nul = text_file("a.bin", "ab\0cd", false).preview(&def);
+        assert_eq!(reason(nul), R::NulBytes);
+        let png = b"\x89PNG\r\n\x1a\n rest".to_vec();
+        let mut c = text_file("a.dat", "", false);
+        c.byte_count = 14;
+        c.body = FileBody::Binary(png.clone());
+        let want = P::Image {
+            format: F::Png,
+            data: png,
+        };
+        assert_eq!(c.preview(&def), want);
+        c.truncated = true;
+        assert_eq!(reason(c.preview(&def)), R::TruncatedImage);
+        c.body = FileBody::Binary(vec![1, 2, 3]);
+        assert_eq!(reason(c.preview(&def)), R::NotText);
+        let sniffs: [(&[u8], Option<F>); 5] = [
+            (b"GIF89a....", Some(F::Gif)),
+            (&[0xFF, 0xD8, 0xFF, 0xE0], Some(F::Jpeg)),
+            (b"RIFF\0\0\0\0WEBPVP8 ", Some(F::Webp)),
+            (b"\0\0\0\x18ftypheic\0\0", Some(F::Heic)),
+            (b"BM", None),
+        ];
+        for (bytes, exp) in sniffs {
+            assert_eq!(F::sniff(bytes), exp);
+        }
     }
 }

@@ -56,14 +56,3 @@ The gallery exporter takes its settle as `CatalogExportJob.settle`.
 
 Tests tagged `.slowLane` (the gallery's whole-catalog renders) are disabled where
 `OMNIGENT_SKIP_SLOW_TESTS=1`, as the edit loop sets; full and coverage runs keep them.
-
-## Finding slow waits
-
-- `OMNIGENT_WAIT_STATS=1` prints, at exit, each kind of wait's total time, calls and how many
-  took their whole limit.
-- `OMNIGENT_SETTLE_TRACE=1` prints, for each wait that took its whole limit, what its turns did
-  (sources, layout by view, drawing by window, pauses) and how long they took.
-- `OMNIGENT_FIXED_WAITS=1` makes every wait take its whole limit again, to tell a wait that
-  returns too early from a flaky test.
-- `OMNIGENT_WAIT_TURNS=sleep` makes turns sleep in the run loop instead of polling, for
-  comparing their cost.

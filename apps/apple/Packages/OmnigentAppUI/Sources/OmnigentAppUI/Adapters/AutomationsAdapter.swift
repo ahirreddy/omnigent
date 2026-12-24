@@ -137,23 +137,15 @@ struct AutomationsAdapter: PageAdapter {
   }
 
   private func shareSheet(_ pages: PagesStore, target: SharingTarget) -> AutomationShareSheet {
-    let grants = pages.automationGrants[target.id]
-    let state = AutomationShareState(
-      people: (grants?.value ?? []).map {
-        AutomationShareState.Person(id: $0.userId, name: $0.displayName)
-      },
-      continuesSession: target.continuesSession, isLoading: grants == .loading,
-      isSaving: pages.isSavingAutomationGrant,
-      errorMessage: pages.automationGrantError?.message ?? grants?.error?.message)
-    return AutomationShareSheet(
-      state: state,
-      add: { person in Task { await pages.grantAutomationAccess(target.id, to: person) } },
-      remove: { person in Task { await pages.revokeAutomationAccess(target.id, from: person) } },
+    .make(
+      grants: pages.automationGrants[target.id], continuesSession: target.continuesSession,
+      isSaving: pages.isSavingAutomationGrant, error: pages.automationGrantError,
+      add: { await pages.grantAutomationAccess(target.id, to: $0) },
+      remove: { await pages.revokeAutomationAccess(target.id, from: $0) },
       done: {
         pages.dismissAutomationGrantError()
         local.sharing = nil
-      }
-    )
+      })
   }
 
   /// Share for an automation the caller owns, on a server that shares them and hasn't turned
@@ -472,11 +464,6 @@ extension AutomationsAdapter {
 extension AutomationsAdapter {
   /// Opens a new automation from a session row, where the server starts runs from a copy of
   /// a session; `nil` hides the menu item.
-  /// - Parameters:
-  ///   - connection: The server.
-  ///   - matches: The window’s search rows outside the live list.
-  ///   - show: Shows the Automations page.
-  /// - Returns: The row action.
   @MainActor
   static func createFromSession(
     _ connection: ConnectionStore, matches: PaletteSessionMatches? = nil,

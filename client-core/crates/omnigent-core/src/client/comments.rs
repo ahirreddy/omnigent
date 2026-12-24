@@ -19,6 +19,7 @@ use crate::http::HttpTransport;
 
 /// One comment anchored to a range of a workspace file.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct FileComment {
     /// Id.
     pub id: String,
@@ -33,8 +34,10 @@ pub struct FileComment {
     /// The commented text when it was left.
     pub anchor: Option<String>,
     /// Where the commented range starts: a 0-based character (code point) offset in the file.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub start_index: Option<u64>,
     /// The exclusive end of the commented range, in code points.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub end_index: Option<u64>,
     /// Who left it; `None` in single-user mode and for legacy comments.
     pub author: Option<String>,
@@ -77,6 +80,7 @@ pub fn comment_inbox(
 /// The 1-based line of `text` holding the character (code point) at `offset`, as a comment's
 /// `start_index` counts; `None` past the end of `text`.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn line_at_character(text: &str, offset: u64) -> Option<u64> {
     let mut line = 1_u64;
     let mut characters = text.chars();
@@ -608,6 +612,7 @@ pub const LOCAL_REVIEW_COMMENT_LANGUAGE: &str = "local-review-comment";
 /// An instruction comes first unless the message has its own text, then each comment's snapshot
 /// in a fence, so an agent needs no tool to read them.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn format_local_review_comments(
     comments: &[LocalReviewComment],
     include_instruction: bool,

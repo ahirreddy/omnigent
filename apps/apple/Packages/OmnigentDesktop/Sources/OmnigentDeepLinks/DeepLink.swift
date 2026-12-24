@@ -133,8 +133,6 @@ nonisolated public struct OmnigentDeepLink: Hashable, Sendable {
 
   /// Parses a deep link. Queries other than `desktop_ack`, `message` and `invite`, and fragments,
   /// are ignored.
-  /// - Parameter raw: For example `omnigent://localhost:8000/c/conv_abc`.
-  /// - Throws: `DeepLinkError` describing the first problem found.
   public init(parsing raw: String) throws(DeepLinkError) {
     let trimmed = raw.trimmingASCIIWhitespace()
     guard trimmed.unicodeScalars.allSatisfy({ $0.value > 0x20 && $0.value != 0x7F }) else {
@@ -365,10 +363,6 @@ nonisolated public struct WindowRoutingSnapshot<WindowID: Hashable & Sendable>: 
   public var isReady: Bool
 
   /// Creates a snapshot.
-  /// - Parameters:
-  ///   - id: The window.
-  ///   - origin: The bound server, if any.
-  ///   - isReady: Whether the window can navigate immediately.
   public init(id: WindowID, origin: ServerOrigin?, isReady: Bool) {
     self.id = id
     self.origin = origin
@@ -394,12 +388,6 @@ nonisolated public enum DeepLinkRouting {
   /// otherwise the focused, then first, connecting window; otherwise a new window on a known
   /// server; otherwise consent. A connecting window is never preferred over a ready one, so a
   /// focused window's sign-in is not interrupted.
-  /// - Parameters:
-  ///   - target: The server the link names.
-  ///   - windows: Open windows in creation order.
-  ///   - knownOrigins: Servers the user connected to before (default and recents).
-  ///   - focused: The key window, if any.
-  /// - Returns: The strategy.
   public static func strategy<WindowID>(
     target: ServerOrigin,
     windows: [WindowRoutingSnapshot<WindowID>],
@@ -464,11 +452,6 @@ nonisolated public struct ServerOrigin: Hashable, Sendable, CustomStringConverti
   public let port: Int?
 
   /// Validates and normalizes an origin.
-  /// - Parameters:
-  ///   - scheme: The scheme.
-  ///   - host: A DNS name, dotted IPv4 address or bracketed IPv6 literal. Case is folded.
-  ///   - port: The port; the scheme's default port is dropped.
-  /// - Throws: `ServerOriginError` when the host or port is invalid.
   public init(scheme: Scheme, host: String, port: Int? = nil) throws(ServerOriginError) {
     self.scheme = scheme
     self.host = try OriginGrammar.normalizedHost(host)
@@ -481,8 +464,6 @@ nonisolated public struct ServerOrigin: Hashable, Sendable, CustomStringConverti
   }
 
   /// The origin of an absolute http(s) URL. Paths, queries and fragments are ignored.
-  /// - Parameter url: An `http` or `https` URL.
-  /// - Throws: `ServerOriginError` for other schemes, credentials or an invalid host.
   public init(url: URL) throws(ServerOriginError) {
     let rawScheme = url.scheme?.lowercased() ?? ""
     guard let scheme = Scheme(rawValue: rawScheme) else { throw .unsupportedScheme(rawScheme) }
@@ -495,8 +476,6 @@ nonisolated public struct ServerOrigin: Hashable, Sendable, CustomStringConverti
   }
 
   /// Parses a serialized origin such as `https://example.com:8443`.
-  /// - Parameter serialized: `scheme://host[:port]`, optionally with a trailing `/`.
-  /// - Throws: `ServerOriginError` when it is not a bare http(s) origin.
   public init(serialized: String) throws(ServerOriginError) {
     guard let separator = serialized.range(of: "://") else {
       throw .unsupportedScheme(serialized)
@@ -527,8 +506,6 @@ nonisolated public struct ServerOrigin: Hashable, Sendable, CustomStringConverti
   public var description: String { serialized }
 
   /// The scheme a schemeless `host[:port]` gets: `http` for loopback, otherwise `https`.
-  /// - Parameter normalizedHost: A host already folded by `ServerOrigin.init`.
-  /// - Returns: The inferred scheme.
   public static func inferredScheme(forHost normalizedHost: String) -> Scheme {
     loopbackHosts.contains(normalizedHost) ? .http : .https
   }
@@ -536,8 +513,6 @@ nonisolated public struct ServerOrigin: Hashable, Sendable, CustomStringConverti
 
 extension ServerOrigin: Codable {
   /// Decodes a serialized origin string.
-  /// - Parameter decoder: The decoder.
-  /// - Throws: `DecodingError.dataCorrupted` when the string is not a valid origin.
   nonisolated public init(from decoder: any Decoder) throws {
     let container = try decoder.singleValueContainer()
     let raw = try container.decode(String.self)
@@ -550,8 +525,6 @@ extension ServerOrigin: Codable {
   }
 
   /// Encodes the serialized origin string.
-  /// - Parameter encoder: The encoder.
-  /// - Throws: Any encoder error.
   nonisolated public func encode(to encoder: any Encoder) throws {
     var container = encoder.singleValueContainer()
     try container.encode(serialized)
@@ -657,9 +630,6 @@ nonisolated extension DeepLinkRoute {
   /// link to the connected server opens in the app instead of the browser. `nil` for another
   /// origin, a path outside the server's mount, invites, and paths the app does not route
   /// (`/v1/…`, `/docs`).
-  /// - Parameters:
-  ///   - webURL: The clicked link.
-  ///   - server: The connected server, including any mount such as `/omnigent`.
   public init?(webURL: URL, server: URL) {
     guard let target = Self.origin(webURL), target == Self.origin(server),
       var components = URLComponents(url: webURL, resolvingAgainstBaseURL: false)
@@ -689,10 +659,6 @@ nonisolated extension DeepLinkRoute {
 
   /// The mobile QR destination for a canonical web session URL. Mobile links discover the
   /// server mount and carry only the conversation route and optional workspace file.
-  /// - Parameters:
-  ///   - session: The mounted web URL of the session.
-  ///   - file: An optional workspace-relative file.
-  /// - Returns: The mobile link, or nil for an invalid target.
   public static func mobileShareURL(session: URL, file: String? = nil) -> URL? {
     let segments = session.path(percentEncoded: true).split(separator: "/").suffix(2)
     guard let origin = Self.origin(session), segments.count == 2, segments.first == "c",

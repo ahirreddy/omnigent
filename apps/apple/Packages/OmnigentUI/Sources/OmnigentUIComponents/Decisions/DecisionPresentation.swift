@@ -330,11 +330,7 @@ extension NativeViewContext {
 }
 
 extension NativeViewContext {
-  /// Lets the Approve button of the card with `cardID` answer Command-Return and show the hint.
-  /// - Parameters:
-  ///   - cardID: The card, or `nil` for none.
-  ///   - isLive: `false` keeps the card's emphasis without the shortcut.
-  /// - Returns: The view.
+  /// Lets the Approve button of `cardID` answer Command-Return and show the shortcut hint.
   public func decisionApproveShortcut(_ cardID: String?, isLive: Bool = true) -> NativeViewContext {
     setting(\.decisionShortcutCardID, cardID).setting(\.decisionShortcutIsLive, isLive)
   }
@@ -345,7 +341,7 @@ extension NativeViewContext {
 enum DecisionCode {
   static func font(_ width: LayoutWidth) -> NativeFont {
     #if os(iOS)
-      if width == .compact { return .monospacedSystemFont(ofSize: 13, weight: .regular) }
+      if width == .compact { return .monospaced(size: 13) }
     #endif
     return Theme.codeFont
   }
@@ -607,12 +603,7 @@ public struct ApprovalLinkView {
   let openSession: (@MainActor () -> Void)?
   let done: @MainActor () -> Void
 
-  /// Creates the view.
-  /// - Parameters:
-  ///   - state: Where the request stands.
-  ///   - respond: Answers the request.
-  ///   - openSession: Opens the request's session, where it shows in the chat.
-  ///   - done: Closes the sheet.
+  /// Creates a sheet view for an approval link request.
   public init(
     state: ApprovalLinkState, respond: @escaping @MainActor (DecisionResponse) -> Void,
     openSession: (@MainActor () -> Void)?, done: @escaping @MainActor () -> Void

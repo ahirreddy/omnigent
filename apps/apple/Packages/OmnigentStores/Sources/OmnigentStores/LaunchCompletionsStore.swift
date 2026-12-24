@@ -19,11 +19,6 @@ public final class LaunchCompletionsStore {
     public var folder: String
 
     /// Creates a target.
-    /// - Parameters:
-    ///   - hostID: The host.
-    ///   - harness: The harness.
-    ///   - agentID: The agent.
-    ///   - folder: The absolute folder.
     public init(hostID: String, harness: String?, agentID: String?, folder: String) {
       self.hostID = hostID
       self.harness = harness
@@ -59,9 +54,6 @@ public final class LaunchCompletionsStore {
 
   /// Reads the skills for `target`, or says why there are none (`unavailable`, in the web's
   /// words). Reading the same target again does nothing.
-  /// - Parameters:
-  ///   - target: Where to discover skills; `nil` with `unavailable` set.
-  ///   - unavailable: Why skills cannot be discovered yet.
   public func loadSkills(_ target: Target?, unavailable: String?) async {
     guard let target, unavailable == nil else {
       skillsTarget = nil
@@ -97,9 +89,6 @@ public final class LaunchCompletionsStore {
 
   /// Lists the target's folder for the `@` mention being typed at the end of `draft`, after a
   /// short pause; clears the list when none is typed or `target` is `nil`.
-  /// - Parameters:
-  ///   - draft: The composer text.
-  ///   - target: The host and folder; `nil` turns mentions off.
   public func draftChanged(_ draft: String, target: Target?) {
     let query = target == nil ? nil : ComposerStore.mentionQuery(in: draft)
     guard query != mentionQuery else { return }
@@ -150,16 +139,12 @@ public final class LaunchCompletionsStore {
   }
 
   /// Tags `path` (a file, or a folder ending in `/`) to go with the first message.
-  /// - Parameter path: The folder-relative path.
   public func addMention(_ path: String) {
     guard !path.isEmpty, !mentions.contains(path) else { return }
     mentions.append(path)
   }
 
   /// Untags `path`.
-  /// - Parameters:
-  ///   - path: The path to untag.
-  ///   - undoManager: The editing window's Undo manager, when removed by the user.
   public func removeMention(_ path: String, undoManager: UndoManager? = nil) {
     mentionHistory.remove(path, from: self, using: undoManager)
   }
@@ -171,10 +156,6 @@ public final class LaunchCompletionsStore {
   }
 
   /// `text` with the tagged paths' marker lines ahead of it, worded for `harness`.
-  /// - Parameters:
-  ///   - text: The first message.
-  ///   - harness: The session's harness.
-  /// - Returns: The message to send.
   public func message(_ text: String, harness: String?) -> String {
     guard !mentions.isEmpty else { return text }
     return OmnigentCoreFFI.mentionPreamble(harness: harness, paths: mentions) + text

@@ -1,20 +1,19 @@
 import AVFoundation
 import ImageIO
-import Observation
 import OmnigentCoreFFI
+public import OmnigentPlatform
 import QuartzCore
 import os
 
 #if os(macOS)
   public import AppKit
   public import OmnigentInput
-  /// The platform view type.
-  public typealias RemotePlatformView = NSView
 #else
   public import UIKit
-  /// The platform view type.
-  public typealias RemotePlatformView = UIView
 #endif
+
+/// The platform view type.
+public typealias RemotePlatformView = NativeView
 
 /// Shows a remote tab: hardware-decoded video in an `AVSampleBufferDisplayLayer`, letterboxed
 /// and scaled to fit (then zoomed and panned locally on iOS), a JPEG still until the first
@@ -26,6 +25,7 @@ public final class RemoteBrowserView: RemotePlatformView {
   let renderer = RemoteVideoRenderer()
   private let stillLayer = CALayer()
   private let indicatorLayer = CALayer()
+  private let observation = NativeObservation()
   private var showsVideo = false
   private var lastStill: StillImage?
   private var lastScroll: RemoteScrollMetrics?
@@ -52,24 +52,18 @@ public final class RemoteBrowserView: RemotePlatformView {
   #endif
 
   /// Creates the view and connects it to the store's video.
-  /// - Parameter store: The tab.
   public init(store: RemoteBrowserStore) {
     self.store = store
     super.init(frame: CGRect(x: 0, y: 0, width: 800, height: 500))
+    configureAccessibility(
+      id: "remote-browser.surface", label: "Remote page", role: .group, isElement: true)
     #if os(macOS)
       wantsLayer = true
       layer?.masksToBounds = true
       layer?.addSublayer(stillLayer)
       layer?.addSublayer(renderer.layer)
       textComposer.sink = self
-      setAccessibilityElement(true)
-      setAccessibilityRole(.group)
-      setAccessibilityLabel("Remote page")
-      setAccessibilityIdentifier("remote-browser.surface")
     #else
-      isAccessibilityElement = true
-      accessibilityLabel = "Remote page"
-      accessibilityIdentifier = "remote-browser.surface"
       clipsToBounds = true
       layer.addSublayer(stillLayer)
       layer.addSublayer(renderer.layer)
@@ -170,11 +164,7 @@ public final class RemoteBrowserView: RemotePlatformView {
     let percent = zoom.isZoomed ? Int((zoom.scale * 100).rounded()) : nil
     if let percent { value += ", zoomed \(percent)%" }
     if store.zoomPercent != percent { store.zoomPercent = percent }
-    #if os(macOS)
-      setAccessibilityValue(value)
-    #else
-      accessibilityValue = value
-    #endif
+    configureAccessibility(value: value)
   }
 
   /// Tells the store the view's size, for the viewport modes that follow it.
@@ -222,33 +212,28 @@ public final class RemoteBrowserView: RemotePlatformView {
   }
 
   private func observeStore() {
-    withObservationTracking {
-      _ = store.snapshot.viewport
-      _ = store.snapshot.nav
-      _ = store.snapshot.cursor
-      _ = store.snapshot.scroll
-      _ = store.snapshot.textInput
-      _ = store.viewportMode
-      _ = store.still
-      _ = store.zoomResets
-    } onChange: { [weak self] in
-      Task { @MainActor in
-        guard let self else { return }
-        if self.store.zoomResets != self.zoomResets {
-          self.zoomResets = self.store.zoomResets
-          self.zoom = RemoteZoomState()
-          self.relayout(animated: true)
-        }
-        let scrolled = self.store.snapshot.scroll != self.lastScroll
-        self.lastScroll = self.store.snapshot.scroll
-        self.updateStill()
-        self.relayout()
-        if scrolled { self.flashIndicator() }
-        #if os(iOS)
-          self.textInputChanged()
-        #endif
-        self.observeStore()
+    observation.observe { [weak self] in
+      guard let self else { return }
+      _ = self.store.snapshot.viewport
+      _ = self.store.snapshot.nav
+      _ = self.store.snapshot.cursor
+      _ = self.store.snapshot.scroll
+      _ = self.store.snapshot.textInput
+      _ = self.store.viewportMode
+      _ = self.store.still
+      let resetZoom = self.store.zoomResets != self.zoomResets
+      if resetZoom {
+        self.zoomResets = self.store.zoomResets
+        self.zoom = RemoteZoomState()
       }
+      let scrolled = self.store.snapshot.scroll != self.lastScroll
+      self.lastScroll = self.store.snapshot.scroll
+      self.updateStill()
+      self.relayout(animated: resetZoom)
+      if scrolled { self.flashIndicator() }
+      #if os(iOS)
+        self.textInputChanged()
+      #endif
     }
   }
 

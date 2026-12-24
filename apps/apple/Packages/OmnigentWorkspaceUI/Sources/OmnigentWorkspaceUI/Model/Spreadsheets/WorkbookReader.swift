@@ -26,13 +26,6 @@ nonisolated struct WorkbookReader {
   }
 
   /// The visible sheets of `bytes`, in workbook order.
-  /// - Parameters:
-  ///   - bytes: The `.xlsx` file.
-  ///   - maxBytes: The most its parts may inflate to together.
-  ///   - tableBudget: What its sheets' tables may hold together.
-  ///   - makeTable: Builds each sheet's table.
-  /// - Returns: The sheets.
-  /// - Throws: ``SpreadsheetFailure`` when the workbook can't be read.
   static func read(
     _ bytes: [UInt8], maxBytes: Int = WorkbookArchive.maxWorkbookBytes,
     tableBudget: WorkbookTableBudget = WorkbookTableBudget(),
@@ -223,10 +216,6 @@ nonisolated struct WorkbookArchive {
   private(set) var allowance: Int
 
   /// The zip's directory.
-  /// - Parameters:
-  ///   - bytes: The file.
-  ///   - allowance: The most bytes every part read may inflate to together.
-  /// - Throws: ``WorkbookFailure`` when it isn't a zip or its directory is damaged.
   init(bytes: [UInt8], allowance: Int = maxWorkbookBytes) throws(WorkbookFailure) {
     self.bytes = bytes
     self.allowance = allowance
@@ -827,11 +816,6 @@ nonisolated enum ExcelValues {
   }
 
   /// An Excel date serial as ISO text: a date, a time, or both (web `excelSerialToText`).
-  /// - Parameters:
-  ///   - serial: Days since the workbook's epoch, for example `46082.5`.
-  ///   - date1904: The workbook uses the 1904 date system.
-  ///   - timeOnly: The cell's format shows only a time of day.
-  /// - Returns: For example `"2026-03-01"`, `"12:00:00"` or `"2026-03-01 12:00:00"`.
   static func serialText(_ serial: Double, date1904: Bool, timeOnly: Bool = false) -> String {
     // Excel shows times to the nearest second, so the day is the rounded serial's.
     let seconds = SpreadsheetText.round(serial * Double(dayMillis) / 1000)

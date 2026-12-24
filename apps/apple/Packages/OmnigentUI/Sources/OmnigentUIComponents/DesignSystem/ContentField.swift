@@ -7,35 +7,45 @@ public import OmnigentPlatform
   public import UIKit
 #endif
 
-/// A form field whose editor stays mounted when validation, suggestions or nearby rows change.
+/// Form field whose editor stays mounted when validation, suggestions, or nearby rows change.
 @MainActor public final class ContentField: NativeLayoutView {
-  /// Navigation and editing keys that a form can handle before the editor does.
-  public enum Key { case moveUp, moveDown, accept, cancel }
+  /// Navigation and editing keys that a form can intercept before the editor handles them.
+  public enum Key {
+    case moveUp
+    case moveDown
+    case accept
+    case cancel
+  }
+
   /// Returns true when the form handles a key and the editor should skip it.
-  public var keyPressed: (@MainActor (Key) -> Bool)?
+  public var keyPressed: (@MainActor (Key) -> Bool)? {
+    didSet { syncSingleLineHooks() }
+  }
   /// Invoked when the user submits the field.
-  public var onSubmit: (@MainActor () -> Void)?
+  public var onSubmit: (@MainActor () -> Void)? {
+    didSet { syncSingleLineHooks() }
+  }
   /// Reports the selected text range, or nil when multiline editing ends.
   public var onSelection: (@MainActor (NSRange?) -> Void)?
-  /// Activates an associated choice when the user clicks into the multiline editor.
   var onActivate: (@MainActor () -> Void)?
   private var binding: NativeValue<String>
   private let observation = NativeObservation()
   private let lines: ClosedRange<Int>
-  private let placeholder: ContentLabel
+  private let input: NativeTextField
+  private let placeholder: ContentLabel?
   private var updating = false
   private var lineHeight: CGFloat
 
   #if os(macOS)
-    /// The AppKit text field used for single-line and secure input.
+    /// Underlying AppKit text field used for single-line and secure input.
     public let field: NSTextField
     private typealias NativeTextView = NSTextView
     private let editor: NativeTextView?
     private let scroll = NSScrollView()
     var multilineCommand: (@MainActor (NSTextView, Selector) -> Bool)?
   #else
-    /// The UIKit text field used for single-line and secure input.
-    public let field = UITextField()
+    /// Underlying UIKit text field used for single-line and secure input.
+    public let field: UITextField
     private typealias NativeTextView = UITextView
     private let editor: NativeTextView?
   #endif
@@ -48,35 +58,28 @@ public import OmnigentPlatform
     binding = text
     self.lines = secure ? 1...1 : lines
     let font = context.font(.body)
-    lineHeight = ceil(font.ascender - font.descender + font.leading)
-    placeholder = contentLabel(prompt, font: font, color: .secondaryText, lines: 1)
+    lineHeight = font.lineHeight
+    let single = NativeTextField(prompt, label: prompt, isSecure: secure, verbatim: false)
+    single.clearOnDetach = false
+    input = single
+    field = single.textField
+    let multiline = self.lines.upperBound > 1
+    placeholder =
+      multiline ? contentLabel(prompt, font: font, color: .secondaryText, lines: 1) : nil
     #if os(macOS)
-      field = secure ? NSSecureTextField() : NSTextField()
-      editor = self.lines.upperBound > 1 ? MultilineEditor(frame: .zero) : nil
+      editor = multiline ? MultilineEditor(frame: .zero) : nil
     #else
-      editor = self.lines.upperBound > 1 ? MultilineEditor(frame: .zero, textContainer: nil) : nil
+      editor = multiline ? MultilineEditor(frame: .zero, textContainer: nil) : nil
     #endif
     super.init(frame: .zero)
     if let editor {
       configureMultiline(editor, prompt: prompt, font: font, enabled: context.isEnabled)
-      addSubview(placeholder)
+      if let placeholder { addSubview(placeholder) }
     } else {
-      field.font = font
-      field.isEnabled = context.isEnabled
-      field.describeContent(prompt)
-      #if os(macOS)
-        field.placeholderString = prompt
-        field.bezelStyle = .roundedBezel
-        field.usesSingleLineMode = true
-        field.delegate = self
-      #else
-        field.placeholder = prompt
-        field.borderStyle = .roundedRect
-        field.isSecureTextEntry = secure
-        field.delegate = self
-        field.addTarget(self, action: #selector(changed), for: .editingChanged)
-      #endif
-      addSubview(field)
+      input.font = font
+      input.isEnabled = context.isEnabled
+      input.changed = { [weak self] _ in self?.changed() }
+      addSubview(input)
     }
     bind(text)
   }
@@ -87,11 +90,7 @@ public import OmnigentPlatform
   /// Switches the mounted editor to another text binding.
   public func bind(_ text: NativeValue<String>) {
     binding = text
-    observation.bind {
-      text.value
-    } update: { [weak self] value in
-      self?.display(value)
-    }
+    observation.bind({ text.value }, update: { [weak self] value in self?.display(value) })
   }
 
   /// Names the editable child even when a scroll view contains it.
@@ -99,21 +98,19 @@ public import OmnigentPlatform
     if let editor { editor.identify(identifier) } else { field.identify(identifier) }
   }
 
-  /// Keeps paths, branch names and syntax intact while typing.
+  /// Keeps paths, branch names, and syntax intact while typing.
   public func setVerbatim(uppercase: Bool = false) {
+    input.verbatim = true
     #if os(macOS)
+      field.allowsEditingTextAttributes = false
       editor?.isAutomaticSpellingCorrectionEnabled = false
       editor?.isAutomaticTextReplacementEnabled = false
       editor?.isContinuousSpellCheckingEnabled = false
-      field.allowsEditingTextAttributes = false
     #else
-      field.autocorrectionType = .no
-      field.autocapitalizationType = uppercase ? .allCharacters : .none
-      field.spellCheckingType = .no
-      field.smartDashesType = .no
-      field.smartQuotesType = .no
+      let caps: UITextAutocapitalizationType = uppercase ? .allCharacters : .none
+      field.autocapitalizationType = caps
       editor?.autocorrectionType = .no
-      editor?.autocapitalizationType = field.autocapitalizationType
+      editor?.autocapitalizationType = caps
       editor?.spellCheckingType = .no
       editor?.smartDashesType = .no
       editor?.smartQuotesType = .no
@@ -122,50 +119,64 @@ public import OmnigentPlatform
 
   /// Updates the editor's typeface and recomputes its line height.
   public func setFont(_ font: NativeFont) {
-    if let editor { editor.font = font } else { field.font = font }
-    placeholder.font = font
-    lineHeight = ceil(font.ascender - font.descender + font.leading)
+    if let editor { editor.font = font } else { input.font = font }
+    placeholder?.font = font
+    lineHeight = font.lineHeight
     invalidateMeasurement()
   }
 
   /// Enables or disables input in the active editor.
   public func setEditable(_ enabled: Bool) {
-    if let editor { editor.isEditable = enabled } else { field.isEnabled = enabled }
+    if let editor { editor.isEditable = enabled } else { input.isEnabled = enabled }
   }
 
-  private var current: String {
+  /// Focuses the editor and optionally selects a range in its text.
+  public func focus(selection: NSRange? = nil) {
+    display(binding.value)
+    guard let editor else {
+      input.focus()
+      return
+    }
     #if os(macOS)
-      editor?.string ?? field.stringValue
+      unsafe window?.makeFirstResponder(editor)
+      if let selection { editor.setSelectedRange(selection) }
     #else
-      editor?.text ?? field.text ?? ""
+      editor.becomeFirstResponder()
+      if let selection { editor.selectedRange = selection }
     #endif
   }
 
+  private func syncSingleLineHooks() {
+    guard editor == nil else { return }
+    input.submitted =
+      (keyPressed != nil || onSubmit != nil)
+      ? { [weak self] in
+        guard let self, self.keyPressed?(.accept) != true else { return }
+        self.onSubmit?()
+      } : nil
+    input.escaped = keyPressed == nil ? nil : { [weak self] in _ = self?.keyPressed?(.cancel) }
+  }
+
+  private var current: String { editor?.plainText ?? input.value }
+  private var hasMarkedText: Bool { editor?.isComposing ?? input.hasMarkedText }
+
   private func display(_ value: String) {
-    placeholder.isHidden = !value.isEmpty
+    placeholder?.isHidden = !value.isEmpty
     guard value != current, !hasMarkedText else { return }
     updating = true
     defer { updating = false }
-    #if os(macOS)
-      if let editor { editor.string = value } else { field.stringValue = value }
-    #else
-      if let editor { editor.text = value } else { field.text = value }
-    #endif
-    if editor != nil { invalidateMeasurement() }
+    if let editor {
+      editor.plainText = value
+      invalidateMeasurement()
+    } else {
+      input.value = value
+    }
   }
 
-  private var hasMarkedText: Bool {
-    #if os(macOS)
-      editor?.hasMarkedText() ?? (field.currentEditor() as? NSTextView)?.hasMarkedText() ?? false
-    #else
-      editor?.markedTextRange != nil || field.markedTextRange != nil
-    #endif
-  }
-
-  @objc private func changed() {
+  private func changed() {
     guard !updating else { return }
     let value = current
-    placeholder.isHidden = !value.isEmpty
+    placeholder?.isHidden = !value.isEmpty
     if editor != nil { invalidateMeasurement() }
     guard !hasMarkedText else { return }
     if binding.value != value {
@@ -173,41 +184,14 @@ public import OmnigentPlatform
       let accepted = binding.value
       if accepted != value { display(accepted) }
     }
-    if let editor {
-      #if os(macOS)
-        onSelection?(editor.selectedRange())
-      #else
-        onSelection?(editor.selectedRange)
-      #endif
-    }
-  }
-
-  /// Focuses the editor and optionally selects a range in its text.
-  public func focus(selection: NSRange? = nil) {
-    display(binding.value)
-    #if os(macOS)
-      let owner = unsafe window
-      if let editor {
-        owner?.makeFirstResponder(editor)
-        if let selection { editor.setSelectedRange(selection) }
-      } else {
-        owner?.makeFirstResponder(field)
-      }
-    #else
-      if let editor {
-        editor.becomeFirstResponder()
-        if let selection { editor.selectedRange = selection }
-      } else {
-        field.becomeFirstResponder()
-      }
-    #endif
+    if let editor { onSelection?(editor.activeSelection) }
   }
 
   #if os(macOS)
-    /// The placeholder covers the first line of the editor, including its empty space.
+    /// Routes clicks over the empty-state placeholder straight into the multiline editor.
     public override func hitTest(_ point: NSPoint) -> NSView? {
       let hit = super.hitTest(point)
-      if let editor, hit?.isDescendant(of: placeholder) == true { return editor }
+      if let editor, let placeholder, hit?.isDescendant(of: placeholder) == true { return editor }
       return hit
     }
 
@@ -228,8 +212,7 @@ public import OmnigentPlatform
     let maximum = CGFloat(lines.upperBound) * lineHeight + 15
     let minimum = CGFloat(lines.lowerBound) * lineHeight + 15
     #if os(macOS)
-      let text = editor.attributedString()
-      let measured = text.boundingRect(
+      let measured = editor.attributedString().boundingRect(
         with: CGSize(width: max(1, width - 20), height: maximum),
         options: [.usesLineFragmentOrigin, .usesFontLeading]
       ).height
@@ -243,7 +226,7 @@ public import OmnigentPlatform
 
   public override func arrange(in rect: CGRect) {
     guard let editor else {
-      field.place(in: rect)
+      input.place(in: rect)
       return
     }
     #if os(macOS)
@@ -256,13 +239,11 @@ public import OmnigentPlatform
     #else
       editor.place(in: rect)
     #endif
-    placeholder.place(
+    placeholder?.place(
       in: CGRect(
         x: rect.minX + 9, y: rect.minY + 6, width: max(0, rect.width - 18), height: lineHeight))
   }
-}
 
-extension ContentField {
   private func configureMultiline(
     _ editor: NativeTextView, prompt: String, font: NativeFont, enabled: Bool
   ) {
@@ -291,46 +272,44 @@ extension ContentField {
     #else
       (editor as? MultilineEditor)?.receiver = self
       editor.textContainerInset = UIEdgeInsets(top: 6, left: 4, bottom: 6, right: 4)
-      editor.layer.cornerRadius = 8
-      editor.layer.borderWidth = 0.5
-      editor.layer.borderColor = UIColor.separator.cgColor
-      editor.backgroundColor = .secondarySystemBackground
+      editor.setSurface(
+        background: .surfaceFill, border: .separator, borderWidth: 0.5, cornerRadius: 8)
       addSubview(editor)
-      placeholder.isUserInteractionEnabled = false
+      placeholder?.isUserInteractionEnabled = false
     #endif
   }
 }
 
 #if os(macOS)
-  extension ContentField: NSTextFieldDelegate, NSTextViewDelegate {
-    /// Publishes a change from the single-line field.
-    public func controlTextDidChange(_ notification: Notification) { changed() }
-    /// Publishes a change from the multiline editor.
+  extension NSTextView {
+    fileprivate var plainText: String {
+      get { string }
+      set { string = newValue }
+    }
+    fileprivate var isComposing: Bool { hasMarkedText() }
+    fileprivate var activeSelection: NSRange { selectedRange() }
+  }
+
+  extension ContentField: NSTextViewDelegate {
+    /// Publishes edits from the multiline editor.
     public func textDidChange(_ notification: Notification) { changed() }
-    /// Reports the selection when multiline editing starts.
+
+    /// Reports the selection when multiline editing begins.
     public func textDidBeginEditing(_ notification: Notification) {
       onSelection?(editor?.selectedRange())
     }
-    /// Forwards changes to the active text view's selection.
+
+    /// Forwards selection changes from the multiline editor.
     public func textViewDidChangeSelection(_ notification: Notification) {
-      guard !updating, !hasMarkedText else { return }
-      onSelection?(editor?.selectedRange())
+      if !updating && !hasMarkedText { onSelection?(editor?.selectedRange()) }
     }
+
     /// Clears the reported selection when editing ends.
     public func textDidEndEditing(_ notification: Notification) { onSelection?(nil) }
-    /// Routes commands from the field editor to the form's key handler.
-    public func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector)
-      -> Bool
-    {
-      handle(selector)
-    }
+
     /// Routes multiline editor commands to the form's key handler.
     public func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
       if !textView.hasMarkedText(), multilineCommand?(textView, selector) == true { return true }
-      return handle(selector)
-    }
-
-    private func handle(_ selector: Selector) -> Bool {
       switch selector {
       case #selector(NSResponder.moveUp(_:)): return keyPressed?(.moveUp) ?? false
       case #selector(NSResponder.moveDown(_:)): return keyPressed?(.moveDown) ?? false
@@ -345,25 +324,30 @@ extension ContentField {
     }
   }
 #else
-  extension ContentField: UITextFieldDelegate, UITextViewDelegate {
-    /// Handles Return in the single-line field.
-    public func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-      guard let onSubmit else { return true }
-      onSubmit()
-      return false
+  extension UITextView {
+    fileprivate var plainText: String {
+      get { text ?? "" }
+      set { text = newValue }
     }
+    fileprivate var isComposing: Bool { markedTextRange != nil }
+    fileprivate var activeSelection: NSRange { selectedRange }
+  }
 
-    /// Publishes a change from the multiline editor.
+  extension ContentField: UITextViewDelegate {
+    /// Publishes edits from the multiline editor.
     public func textViewDidChange(_ textView: UITextView) { changed() }
-    /// Reports the selection when multiline editing starts.
+
+    /// Reports the selection when multiline editing begins.
     public func textViewDidBeginEditing(_ textView: UITextView) {
       onActivate?()
       onSelection?(textView.selectedRange)
     }
-    /// Forwards changes to the active text view's selection.
+
+    /// Forwards selection changes from the multiline editor.
     public func textViewDidChangeSelection(_ textView: UITextView) {
       if !updating && !hasMarkedText { onSelection?(textView.selectedRange) }
     }
+
     /// Clears the reported selection when editing ends.
     public func textViewDidEndEditing(_ textView: UITextView) { onSelection?(nil) }
 
@@ -387,10 +371,6 @@ extension ContentField {
   }
 #endif
 
-/// The system's search field, for a search or filter inside a pane, a list or a sheet:
-/// `NSSearchField` on a Mac, `UISearchTextField` on iPhone and iPad. Return calls `submit`;
-/// Escape calls `escape`, which says whether it took the key (otherwise the field clears itself).
-/// `isFocused` follows the keyboard and, set to `true`, puts the keyboard in the field.
 struct SearchField {
   let prompt: String
   @NativeValue var text: String
@@ -398,7 +378,6 @@ struct SearchField {
   var isFocused: NativeValue<Bool>?
   var submit: (@MainActor () -> Void)?
   var escape: (@MainActor () -> Bool)?
-  /// Moves the result selection forward for Down or backward for Up.
   var moveSelection: (@MainActor (Bool) -> Void)?
 
   init(
@@ -416,13 +395,12 @@ struct SearchField {
 
   func makeCoordinator() -> Coordinator { Coordinator(self) }
 
-  /// Keeps the field's binding, focus and keys current.
   final class Coordinator: NSObject {
     var field: SearchField
-
-    init(_ field: SearchField) {
-      self.field = field
-    }
+    #if os(macOS)
+      var focusToken: Int?
+    #endif
+    init(_ field: SearchField) { self.field = field }
 
     func changed(_ text: String) {
       if field.text != text { field.text = text }
@@ -448,7 +426,7 @@ struct SearchField {
       view.placeholderString = prompt
       view.delegate = delegate
       view.setContentHuggingPriority(.defaultLow, for: .horizontal)
-      if let identifier { view.setAccessibilityIdentifier(identifier) }
+      view.identify(identifier)
       return view
     }
 
@@ -472,25 +450,19 @@ struct SearchField {
       guard isFocused?.wrappedValue == true, view.currentEditor() == nil else { return }
       view.requestFocus()
     }
-
   }
 
   extension SearchField.Coordinator: NSSearchFieldDelegate {
     func controlTextDidChange(_ notification: Notification) {
-      guard let view = notification.object as? NSSearchField else { return }
-      changed(view.stringValue)
+      if let view = notification.object as? NSSearchField { changed(view.stringValue) }
     }
 
     func controlTextDidBeginEditing(_ notification: Notification) { focusChanged(true) }
-
     func controlTextDidEndEditing(_ notification: Notification) { focusChanged(false) }
-
-    /// The clear button, which empties the field without a text change.
     func searchFieldDidEndSearching(_ sender: NSSearchField) { changed("") }
 
-    func control(
-      _ control: NSControl, textView: NSTextView, doCommandBy selector: Selector
-    ) -> Bool {
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool
+    {
       guard !textView.hasMarkedText() else { return false }
       switch selector {
       case #selector(NSResponder.moveUp(_:)), #selector(NSResponder.moveDown(_:)):
@@ -508,6 +480,76 @@ struct SearchField {
       }
     }
   }
+
+  struct MacSearchField: NativeControlConfiguration {
+    @NativeValue var text: String
+    let placeholder: String
+    let identifier: String
+    var focusOnInsertion = false
+    var dismiss: (@MainActor () -> Void)?
+    let focusToken: Int
+    let submit: @MainActor () -> Void
+
+    final class Field: NSSearchField {
+      private var needsKeyboard = false
+
+      func requestFocus() {
+        needsKeyboard = true
+        focusWhenMounted()
+      }
+
+      override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        focusWhenMounted()
+      }
+
+      private func focusWhenMounted() {
+        guard needsKeyboard, isAttachedToWindow else { return }
+        RunLoop.main.perform { [weak self] in
+          MainActor.assumeIsolated {
+            guard let self, self.needsKeyboard, let window = unsafe self.window else { return }
+            self.needsKeyboard = false
+            window.makeFirstResponder(self)
+          }
+        }
+      }
+    }
+
+    typealias Coordinator = SearchField.Coordinator
+    typealias Control = Field
+    func makeCoordinator() -> SearchField.Coordinator { searchField(for: nil).makeCoordinator() }
+
+    func makeControl(context: Context) -> Field {
+      let field = searchField(for: nil).makeTextField(delegate: context.coordinator)
+      field.sendsSearchStringImmediately = true
+      context.coordinator.focusToken = focusOnInsertion ? nil : focusToken
+      return field
+    }
+
+    func refresh(_ field: Field, context: Context) {
+      searchField(for: field).update(
+        field, coordinator: context.coordinator, enabled: context.environment.isEnabled,
+        size: context.environment.controlSize)
+      guard context.coordinator.focusToken != focusToken else { return }
+      context.coordinator.focusToken = focusToken
+      field.requestFocus()
+    }
+
+    private func searchField(for view: Field?) -> SearchField {
+      SearchField(
+        placeholder, text: $text, identifier: identifier, submit: submit,
+        escape: { [weak view] in
+          if let dismiss {
+            dismiss()
+            return true
+          }
+          guard !text.isEmpty else { return false }
+          view?.stringValue = ""
+          text = ""
+          return true
+        })
+    }
+  }
 #else
   extension SearchField: NativeControlConfiguration {
     typealias Control = UISearchTextField
@@ -521,16 +563,13 @@ struct SearchField {
       view.autocapitalizationType = .none
       view.returnKeyType = .search
       view.delegate = delegate
-      view.addTarget(
-        delegate, action: #selector(Coordinator.edited(_:)), for: .editingChanged)
+      view.addTarget(delegate, action: #selector(Coordinator.edited(_:)), for: .editingChanged)
       view.setContentHuggingPriority(.defaultLow, for: .horizontal)
       view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-      if let identifier { view.accessibilityIdentifier = identifier }
+      view.identify(identifier)
       return view
     }
 
-    /// The width offered and the field's own height: a text field otherwise stretches to the
-    /// height a stack offers it.
     func measure(
       _ proposal: ControlSizeLimit, control view: UISearchTextField, context: Context
     ) -> CGSize? {
@@ -548,7 +587,6 @@ struct SearchField {
       if view.placeholder != prompt { view.placeholder = prompt }
       if view.isEnabled != enabled { view.isEnabled = enabled }
       guard isFocused?.wrappedValue == true, !view.isFirstResponder else { return }
-      // The field may not be in its window yet on the update that asks for the keyboard.
       Task { @MainActor [weak view] in
         guard let view, !view.isFirstResponder else { return }
         view.becomeFirstResponder()
@@ -557,11 +595,8 @@ struct SearchField {
   }
 
   extension SearchField.Coordinator: UITextFieldDelegate {
-    /// Typing, pasting and the clear button.
     @objc func edited(_ sender: UISearchTextField) { changed(sender.text ?? "") }
-
     func textFieldDidBeginEditing(_ textField: UITextField) { focusChanged(true) }
-
     func textFieldDidEndEditing(_ textField: UITextField) { focusChanged(false) }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
@@ -569,114 +604,8 @@ struct SearchField {
         textField.unmarkText()
         return false
       }
-      if let submit = field.submit {
-        submit()
-      } else {
-        textField.resignFirstResponder()
-      }
+      if let submit = field.submit { submit() } else { textField.resignFirstResponder() }
       return true
-    }
-  }
-#endif
-
-#if os(macOS)
-  /// A native search field that takes the keyboard when its focus token changes.
-  struct MacSearchField: NativeControlConfiguration {
-    @NativeValue var text: String
-    let placeholder: String
-    let identifier: String
-    var focusOnInsertion = false
-    var dismiss: (@MainActor () -> Void)?
-    /// Takes the keyboard each time this changes.
-    let focusToken: Int
-    let submit: @MainActor () -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-
-    typealias Control = Field
-    func makeControl(context: Context) -> Field {
-      makeField(coordinator: context.coordinator)
-    }
-
-    func makeField(coordinator: Coordinator) -> Field {
-      let field = Field()
-      field.placeholderString = placeholder
-      field.sendsSearchStringImmediately = true
-      field.delegate = coordinator
-      field.setAccessibilityIdentifier(identifier)
-      coordinator.focusToken = focusOnInsertion ? nil : focusToken
-      return field
-    }
-
-    func refresh(_ field: Field, context: Context) {
-      update(field, coordinator: context.coordinator)
-    }
-
-    func update(_ field: Field, coordinator: Coordinator) {
-      coordinator.parent = self
-      if field.placeholderString != placeholder { field.placeholderString = placeholder }
-      if field.stringValue != text { field.stringValue = text }
-      guard coordinator.focusToken != focusToken else { return }
-      coordinator.focusToken = focusToken
-      field.requestFocus()
-    }
-
-    final class Field: NSSearchField {
-      private var needsKeyboard = false
-
-      func requestFocus() {
-        needsKeyboard = true
-        focusWhenMounted()
-      }
-
-      override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        focusWhenMounted()
-      }
-
-      private func focusWhenMounted() {
-        guard needsKeyboard, unsafe window != nil else { return }
-        RunLoop.main.perform { [weak self] in
-          MainActor.assumeIsolated {
-            guard let self, self.needsKeyboard, let window = unsafe self.window else { return }
-            self.needsKeyboard = false
-            window.makeFirstResponder(self)
-          }
-        }
-      }
-    }
-
-    final class Coordinator: NSObject, NSSearchFieldDelegate {
-      var parent: MacSearchField
-      /// The focus request already met.
-      var focusToken: Int?
-
-      init(_ parent: MacSearchField) { self.parent = parent }
-
-      func controlTextDidChange(_ notification: Notification) {
-        guard let field = notification.object as? NSSearchField else { return }
-        parent.text = field.stringValue
-      }
-
-      func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector)
-        -> Bool
-      {
-        switch selector {
-        case #selector(NSResponder.insertNewline(_:)):
-          parent.submit()
-          return true
-        case #selector(NSResponder.cancelOperation(_:)) where parent.dismiss != nil:
-          parent.dismiss?()
-          return true
-        case #selector(NSResponder.cancelOperation(_:)) where !parent.text.isEmpty:
-          // Escape clears the query; with none, it goes on to leave Settings.
-          (control as? NSSearchField)?.stringValue = ""
-          parent.text = ""
-          return true
-        default:
-          return false
-        }
-      }
     }
   }
 #endif

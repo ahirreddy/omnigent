@@ -335,17 +335,13 @@ nonisolated public enum BrowserAgentControlAction: Hashable, Sendable {
 }
 
 extension BrowserTabModel {
-  /// Records what the agent is doing, and keeps the page rendering, running timers and taking
-  /// input while an agent holds it, wherever its tab is (another tab, another session, a
-  /// background or minimized window).
-  /// - Parameter control: The agent's state; `nil` when no agent holds the page.
+  /// Records what the agent is doing, keeping the page active while held (`nil` releases it).
   public func setAgentControl(_ control: BrowserAgentControl?) {
     agentControl = control
     tab?.agentInput.holdForAgent(control != nil)
   }
 
   /// Runs one of the agent strip's buttons.
-  /// - Parameter action: The button.
   public func performAgentControl(_ action: BrowserAgentControlAction) {
     switch action {
     case .takeOver, .stop: setAgentControl(.user)

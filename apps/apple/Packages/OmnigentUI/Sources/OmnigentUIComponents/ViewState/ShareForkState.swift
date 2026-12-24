@@ -22,10 +22,6 @@ nonisolated public struct ShareGrant: Hashable, Sendable, Identifiable {
   public var role: Role
 
   /// Creates a grant.
-  /// - Parameters:
-  ///   - id: Id.
-  ///   - principal: Email or group.
-  ///   - role: Role.
   public init(id: String, principal: String, role: Role) {
     self.id = id
     self.principal = principal
@@ -62,14 +58,6 @@ nonisolated public struct ShareViewState: Hashable, Sendable {
   public var managedBy: String?
 
   /// Creates share state.
-  /// - Parameters:
-  ///   - generalAccessOptions: Choices.
-  ///   - generalAccess: Selected.
-  ///   - workspaceFiles: Files browsing.
-  ///   - grants: Grants.
-  ///   - link: Link.
-  ///   - isSaving: Saving.
-  ///   - errorMessage: Error.
   public init(
     generalAccessOptions: [String] = ["Restricted", "Anyone in the workspace can view"],
     generalAccess: String = "Restricted", workspaceFiles: Bool = false, grants: [ShareGrant] = [],
@@ -105,12 +93,6 @@ public struct ShareActions {
   public var openManagingAutomation: (@MainActor () -> Void)?
 
   /// Creates actions.
-  /// - Parameters:
-  ///   - setGeneralAccess: General access.
-  ///   - setWorkspaceFiles: Files toggle.
-  ///   - addGrant: Add a person.
-  ///   - setRole: Change role.
-  ///   - removeGrant: Remove.
   public init(
     setGeneralAccess: (@MainActor (String) -> Void)? = nil,
     setWorkspaceFiles: (@MainActor (Bool) -> Void)? = nil,
@@ -172,16 +154,6 @@ nonisolated public struct ForkViewState: Hashable, Sendable, Identifiable {
   public var options = ForkOptions()
 
   /// Creates fork state.
-  /// - Parameters:
-  ///   - id: Id.
-  ///   - kind: Kind.
-  ///   - agents: Agents.
-  ///   - agentID: Selected agent.
-  ///   - directory: Directory.
-  ///   - recentDirectories: Recents.
-  ///   - isForking: In flight.
-  ///   - errorMessage: Error.
-  ///   - startUnavailableReason: Why "Clone & start" is unavailable.
   public init(
     id: String, kind: Kind, agents: [CreationAgent], agentID: String, directory: String,
     recentDirectories: [String] = [], isForking: Bool = false, errorMessage: String? = nil,
@@ -277,10 +249,6 @@ public struct ForkActions {
   public var cancel: @MainActor () -> Void
 
   /// Creates actions that use every choice.
-  /// - Parameters:
-  ///   - forkWith: Fork.
-  ///   - selectionChanged: Load the models for an agent on a host.
-  ///   - cancel: Close.
   public init(
     forkWith: @escaping @MainActor (ForkChoices) -> Void,
     selectionChanged: (@MainActor (ForkSelection) -> Void)? = nil,
@@ -289,17 +257,6 @@ public struct ForkActions {
     self.forkWith = forkWith
     self.selectionChanged = selectionChanged
     self.cancel = cancel
-  }
-
-  /// Creates actions that take only the agent, directory and start.
-  /// - Parameters:
-  ///   - fork: Fork.
-  ///   - cancel: Close.
-  public init(
-    fork: @escaping @MainActor (_ agentID: String, _ directory: String, _ start: Bool) -> Void,
-    cancel: @escaping @MainActor () -> Void
-  ) {
-    self.init(forkWith: { fork($0.agentID, $0.directory, $0.start) }, cancel: cancel)
   }
 }
 
@@ -311,11 +268,6 @@ public typealias ForkHostOption = OmnigentCoreFFI.ForkHost
 nonisolated extension ForkHost: @retroactive Identifiable {
   /// Host id.
   public var id: String { hostId }
-
-  /// Creates a host option.
-  public init(id: String, name: String, unavailableReason: String? = nil) {
-    self.init(hostId: id, name: name, unavailableReason: unavailableReason)
-  }
 }
 
 /// A new-sandbox row of the fork dialog's Host picker (the core's `SandboxProviderOption`).

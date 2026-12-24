@@ -16,19 +16,13 @@ public struct OpenedEventStream: Sendable {
 public final class FakeEventStreamTransport: EventStreamTransport, Sendable {
   private let opens = Rendezvous<OpenedEventStream>()
   private let recorded = Mutex<[OpenedEventStream]>([])
-  private let openFailure = Mutex<TransportError?>(nil)
 
-  /// Creates a fake with no failures configured.
+  /// Creates a fake transport.
   public init() {}
 
   /// Every stream opened so far, in order.
   public var openedStreams: [OpenedEventStream] {
     recorded.withLock { $0 }
-  }
-
-  /// Makes every later `open` fail with `error`, the way a request that cannot start does.
-  public func failOpens(with error: TransportError?) {
-    openFailure.withLock { $0 = error }
   }
 
   /// Waits for the next stream the core opens, and returns its request and sink.
@@ -43,17 +37,9 @@ public final class FakeEventStreamTransport: EventStreamTransport, Sendable {
   }
 
   /// Records the stream and hands its sink to the test.
-  /// - Parameters:
-  ///   - request: The request the core asked to open.
-  ///   - sink: The stream's event sink.
-  /// - Returns: The fake handle for the stream.
-  /// - Throws: The configured open failure, if any.
   public func openStream(request: HttpRequest, sink: ByteSink) throws(TransportError)
     -> any StreamHandle
   {
-    if let failure = openFailure.withLock({ $0 }) {
-      throw failure
-    }
     let handle = FakeStreamHandle()
     let opened = OpenedEventStream(request: request, sink: sink, handle: handle)
     recorded.withLock { $0.append(opened) }

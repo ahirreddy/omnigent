@@ -627,7 +627,7 @@ impl Engine {
                 self.emit(CoreEvent::ChangedFiles {
                     session_id,
                     environment_id,
-                    update: update.into(),
+                    update,
                 });
             }
         }

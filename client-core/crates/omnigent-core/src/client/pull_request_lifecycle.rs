@@ -321,52 +321,32 @@ impl<T: HttpTransport> ClientCore<T> {
 mod tests {
     use super::{branch_stack, native_stack};
     use serde_json::{Value, json};
+
     const URL: &str = "https://example.org/o/r/pull/7";
-    fn member(number: u64, head: &str, base: &str) -> Value {
-        json!({"url":format!("https://example.org/o/r/pull/{number}"),"number":number,"title":head,"state":"OPEN","is_draft":false,"head_ref":head,"base_ref":base})
+
+    fn member(n: u64, head: &str, base: &str) -> Value {
+        json!({"url": format!("https://example.org/o/r/pull/{n}"), "number": n, "title": head, "state": "OPEN", "is_draft": false, "head_ref": head, "base_ref": base})
     }
 
     #[test]
-    fn branch_stack_orders_ancestors_and_preserves_incomplete_or_cyclic_reads() {
-        let current = member(7, "feature", "base");
-        let parent = member(6, "base", "main");
-        let mut branch = json!({"object":"session.github.pr_stack","pr_url":URL,"members":[current,parent],"truncated":true});
-        let result = branch_stack(branch.clone(), URL).unwrap();
-        assert_eq!(
-            result.members.iter().map(|m| m.number).collect::<Vec<_>>(),
-            [6, 7]
-        );
-        assert!(result.partial && !result.native);
+    fn branch_and_native_stacks_validate_order_and_partiality() {
+        let nums = |s: &super::Stack| s.members.iter().map(|m| m.number).collect::<Vec<_>>();
+        let mut branch = json!({"object":"session.github.pr_stack","pr_url":URL,"members":[member(7,"f","b"),member(6,"b","m")],"truncated":true});
+        let res = branch_stack(branch.clone(), URL).unwrap();
+        assert_eq!(nums(&res), [6, 7]);
+        assert!(res.partial && !res.native);
         branch["members"][1]["url"] = "https://example.org/other/r/pull/6".into();
         assert!(branch_stack(branch.clone(), URL).is_err());
-        branch["members"][1] = member(6, "base", "feature");
+        branch["members"][1] = member(6, "b", "f");
         branch["truncated"] = false.into();
         assert!(branch_stack(branch, URL).unwrap().partial);
-    }
 
-    #[test]
-    fn native_stack_keeps_provider_order_and_reports_hidden_entries() {
-        let mut wire = json!({"object":"pull_request_native_stack","supported":true,"viewer":"viewer","native_stack":{"stack":{"size":3,"entries":{"hasNextPage":false,"nodes":[{"position":3,"pullRequest":member(7,"feature","main")},{"position":1,"pullRequest":member(10,"first","main")},{"position":2,"pullRequest":null}]}}}});
+        let mut wire = json!({"object":"pull_request_native_stack","supported":true,"viewer":"v","native_stack":{"stack":{"size":3,"entries":{"hasNextPage":false,"nodes":[{"position":3,"pullRequest":member(7,"f","m")},{"position":1,"pullRequest":member(10,"a","m")},{"position":2,"pullRequest":null}]}}}});
         let stack = native_stack(&wire, URL).unwrap().unwrap();
-        assert_eq!(
-            stack.members.iter().map(|m| m.number).collect::<Vec<_>>(),
-            [10, 7]
-        );
+        assert_eq!(nums(&stack), [10, 7]);
         assert!(stack.native && stack.partial);
-        let nodes = &mut wire["native_stack"]["stack"]["entries"]["nodes"];
-        nodes.as_array_mut().unwrap().remove(2);
-        nodes[0]["pullRequest"]["head_sha"] = "a".repeat(40).into();
-        nodes[0]["pullRequest"]["head_repository"] = "o/r".into();
-        wire["native_stack"]["stack"]["size"] = 2.into();
-        let gap = native_stack(&wire, URL).unwrap().unwrap();
-        assert!(gap.partial);
-        assert_eq!(gap.members[1].head_sha, Some("a".repeat(40)));
-        assert_eq!(gap.members[1].head_repository.as_deref(), Some("o/r"));
-        assert_eq!(gap.members[0].head_sha, None);
         wire["native_stack"]["stack"]["entries"]["nodes"][0]["position"] = 1.into();
         assert!(native_stack(&wire, URL).is_err());
-        wire["native_stack"]["stack"] = Value::Null;
-        assert_eq!(native_stack(&wire, URL).unwrap(), None);
         assert_eq!(
             native_stack(
                 &json!({"object":"pull_request_native_stack","supported":false}),

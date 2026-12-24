@@ -86,16 +86,19 @@ pub struct MessageSent {
 }
 
 /// The changed-files section of a session.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum ChangedFilesUpdate {
     /// The environment's changes.
-    Loaded(Vec<ChangedFile>),
+    Loaded(#[cfg_attr(feature = "uniffi", uniffi(name = "files"))] Vec<ChangedFile>),
     /// The read failed; shown in place of the list.
-    Unavailable(String),
+    Unavailable(#[cfg_attr(feature = "uniffi", uniffi(name = "message"))] String),
 }
 
 /// One changed file.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "uniffi", uniffi(name = "ChangedFileSummary"))]
 pub struct ChangedFile {
     /// Workspace-relative path.
     pub path: String,

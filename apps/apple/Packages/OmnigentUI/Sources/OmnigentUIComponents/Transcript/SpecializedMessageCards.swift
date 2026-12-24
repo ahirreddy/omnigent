@@ -132,14 +132,6 @@ nonisolated struct OutboundSessionMessage {
   }
 }
 
-struct OutboundSessionMessageRow {
-  let entry: ToolEntry
-  let message: OutboundSessionMessage
-  func makeView(in context: NativeViewContext) -> NativeView {
-    TranscriptInlineStep(.tool(.outbound(entry, message)), in: context)
-  }
-}
-
 // MARK: - SmartRoutingCard
 
 /// A `sys_advise_models` call read as the web's `SmartRoutingCard` reads it: the dispatches the

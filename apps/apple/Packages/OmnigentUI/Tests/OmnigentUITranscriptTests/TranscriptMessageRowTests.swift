@@ -10,14 +10,13 @@ import Foundation
 import Testing
 
 @testable import OmnigentUIComponents
+@testable import OmnigentUITestSupport
 
 #if os(macOS)
   import AppKit
   import OmnigentPlatform
   import OmnigentViewTesting
   import OmnigentViewTextReading
-
-  @testable import OmnigentUITestSupport
 #endif
 
 @Suite("Message actions, find and design requests")

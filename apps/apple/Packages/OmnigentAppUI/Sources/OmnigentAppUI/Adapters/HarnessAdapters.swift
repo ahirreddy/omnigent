@@ -367,8 +367,7 @@ enum HarnessSetupAdapter {
   /// The setup sheet for `plan`, or a loading or failed sheet before it exists.
   static func sheet(_ plan: HarnessSetupPlan?, progress: Progress) -> HarnessSetupSheetState {
     guard let plan else {
-      var loadError: String?
-      if case .failed(let failure) = progress.catalog { loadError = failure.message }
+      let loadError = progress.catalog.errorMessage
       return HarnessSetupSheetState(
         name: "Harness", hostName: "Host", isLoading: loadError == nil,
         errorMessage: loadError ?? progress.error)

@@ -756,18 +756,6 @@ extension NativeViewContext {
   }
 }
 
-/// The dock's candidate for Command-Return (its ``DecisionDockModel/shortcutTarget``), inline or
-/// docked, reported up to the screen that arbitrates.
-enum ApproveShortcutCandidate {
-  static let defaultValue: DecisionShortcutTarget? = nil
-
-  static func reduce(
-    value: inout DecisionShortcutTarget?, nextValue: () -> DecisionShortcutTarget?
-  ) {
-    value = value ?? nextValue()
-  }
-}
-
 // MARK: - DraftPresence
 
 /// Whether the draft has text. Only what answers Command-Return reads it, so a draft's first

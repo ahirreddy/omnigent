@@ -72,8 +72,6 @@ extension ComposerStore {
 
   /// Efforts selectable with `model` (`nil`: the runner's default model). Empty when the
   /// session's wrapper does not forward effort changes.
-  /// - Parameter model: The model's value, or `nil`.
-  /// - Returns: The efforts, in the runner's order.
   public func efforts(for model: String?) -> [String] {
     if let cached = rules.effortsByModel[model] { return cached }
     guard let configuration = rules.effective else { return [] }
@@ -184,7 +182,6 @@ extension ComposerStore {
   /// Chooses `model` (`nil`: the harness default). The effort is kept when the new model
   /// supports it. The choice shows at once and goes back if it fails. Never retried; an
   /// uncertain outcome is in ``configurationError``.
-  /// - Parameter model: The model's value.
   public func selectModel(_ model: String?) async {
     guard await stopRoutingForChoice() else { return }
     guard let baseline = effectiveConfiguration else {
@@ -196,7 +193,6 @@ extension ComposerStore {
   }
 
   /// Chooses `effort` (`nil`: the harness default).
-  /// - Parameter effort: The effort value.
   public func selectEffort(_ effort: String?) async {
     guard await stopRoutingForChoice() else { return }
     guard let baseline = effectiveConfiguration else {
@@ -210,7 +206,6 @@ extension ComposerStore {
   }
 
   /// Switches the session in place to the built-in agent `agentID`, keeping its history.
-  /// - Parameter agentID: The target agent.
   public func switchHarness(to agentID: String) async {
     guard let baseline = configuration else {
       configurationError = .InvalidState(message: "Settings have not loaded yet.")
@@ -242,7 +237,6 @@ extension ComposerStore {
   /// Switches the live approval mode to `value`, also while a turn runs. The mode shows at once;
   /// when the switch fails or the harness lands on another mode, the session's mode is read back
   /// and ``configurationError`` says so.
-  /// - Parameter value: The mode's wire value.
   public func selectApprovalMode(_ value: String) async {
     let revision = configurationRevision
     let settled = configuration?.approvalMode
@@ -274,7 +268,6 @@ extension ComposerStore {
 
   /// Turns Smart Routing on or off. Never retried; an uncertain outcome is in
   /// ``configurationError``.
-  /// - Parameter enabled: Whether the router picks the model and effort.
   public func setSmartRouting(_ enabled: Bool) async {
     isApplyingConfiguration = true
     defer { isApplyingConfiguration = false }
@@ -334,7 +327,6 @@ extension ComposerStore {
 
   /// The harness reported its approval mode on the stream. A session that never switched has no
   /// label for its configuration to read, so this is the only word on its mode.
-  /// - Parameter mode: The mode's raw value; `nil` when none was reported.
   func harnessReported(mode: String?) {
     guard let mode, mode != lastApprovalSectionMode else { return }
     lastApprovalSectionMode = mode

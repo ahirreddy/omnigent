@@ -95,9 +95,6 @@ public struct HarnessesSettingsView: PageAdapter {
   private let connection: ConnectionStore
   private let navigator: SettingsNavigator?
   /// Creates the section.
-  /// - Parameters:
-  ///   - connection: The server whose hosts show.
-  ///   - navigator: Where links ask for a host and harness (the `/mcp` panel's Go to Settings).
   public init(connection: ConnectionStore, navigator: SettingsNavigator? = nil) {
     self.connection = connection
     self.navigator = navigator
@@ -228,11 +225,8 @@ private struct ConnectedHarnessesSettings: PageAdapter {
       },
       selectedHostID: host,
       rows: host.map { HarnessSetupAdapter.rows(store.inventory(hostID: $0)) } ?? [],
-      isLoading: store.catalog == .loading,
-      errorMessage: {
-        if case .failed(let error) = store.catalog { return error.message }
-        return nil
-      }())
+      isLoading: store.catalog.isLoading,
+      errorMessage: store.catalog.errorMessage)
   }
 
   private func actions(_ store: HarnessSetupStore) -> HarnessesSettingsActions {
@@ -282,11 +276,7 @@ private struct AccountNotice<Content: PageContent>: PageContent {
     } else {
       panel.notice.content = nil
     }
-    if let detail = panel.detail.content {
-      content.update(detail, in: context)
-    } else {
-      panel.detail.content = content.makeView(in: context)
-    }
+    panel.detail.mount(content, in: context)
   }
 
   private final class Panel: NativeSlot {
@@ -374,12 +364,7 @@ struct HarnessAuthenticationFlow: PageAdapter {
     return "Couldn’t check credentials on \(detail.hostName). \(error.message)"
   }
 
-  private var detectionSettled: Bool {
-    switch setup.detected[hostID] {
-    case .loaded, .failed: true
-    case nil, .idle, .loading: false
-    }
-  }
+  private var detectionSettled: Bool { !(setup.detected[hostID]?.isPending ?? true) }
 
   private var actions: HarnessFixActions {
     HarnessFixActions(
@@ -490,11 +475,7 @@ private struct ManualSignIn: PageContent {
 
   func update(_ view: NativeView, in context: NativeViewContext) {
     guard let panel = view as? Panel else { return }
-    if let field = panel.form.content {
-      form.update(field, in: context)
-    } else {
-      panel.form.content = form.makeView(in: context)
-    }
+    panel.form.mount(form, in: context)
     panel.detection.content = detectionError.map { context.formDetail($0) }
     panel.messages.content = NativeStack(
       spacing: 8, views: [notice, error].compactMap { $0 }.map { context.formDetail($0) })
@@ -835,10 +816,6 @@ public struct CustomAgentsSettingsView: PageAdapter {
   var identity: AnyHashable { ObjectIdentifier(connection) }
 
   /// Creates the section.
-  /// - Parameters:
-  ///   - connection: The server whose agents show.
-  ///   - isSupported: The server lists and reads agents (`agent_detail`).
-  ///   - canEdit: The server also changes an agent's configuration (`agent_config_edit`).
   public init(connection: ConnectionStore, isSupported: Bool = true, canEdit: Bool = true) {
     self.connection = connection
     self.isSupported = isSupported
@@ -903,20 +880,16 @@ public struct CustomAgentsSettingsView: PageAdapter {
   }
 
   private func state(_ store: CustomAgentsStore) -> CustomAgentsSettingsState {
-    var errors: [String] = []
-    for load in [store.serverAgents, store.myAgents] {
-      if case .failed(let error) = load { errors.append(error.message) }
-    }
-    if local.editingID != nil, case .failed(let error) = store.config {
-      errors.append(error.message)
-    }
-    if let error = store.error { errors.append(error.message) }
+    let errors = [
+      store.serverAgents.errorMessage, store.myAgents.errorMessage,
+      local.editingID != nil ? store.config.errorMessage : nil, store.error?.message,
+    ].compactMap(\.self)
     let editing = local.editingID == nil ? nil : store.config.value.map(CustomAgentsAdapter.form)
     return CustomAgentsSettingsState(
       serverAgents: CustomAgentsAdapter.rows(store.serverAgents.value ?? []),
       myAgents: CustomAgentsAdapter.rows(store.myAgents.value ?? []),
-      isLoading: store.serverAgents == .loading || store.myAgents == .loading,
-      editing: editing, isLoadingConfig: local.editingID != nil && store.config == .loading,
+      isLoading: store.serverAgents.isLoading || store.myAgents.isLoading,
+      editing: editing, isLoadingConfig: local.editingID != nil && store.config.isLoading,
       harnesses: CustomAgentsAdapter.harnesses, isSaving: store.isSaving,
       errorMessage: errors.isEmpty ? nil : errors.joined(separator: "\n"),
       inUseMessage: store.inUseMessage)

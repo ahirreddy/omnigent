@@ -19,6 +19,7 @@ pub const SANDBOX_HOST_CHOICE: &str = "__sandbox__";
 
 /// A project's new-session defaults; `None` is no default.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ProjectSettings {
     /// The host id, or [`SANDBOX_HOST_CHOICE`].
     pub host_id: Option<String>,
@@ -117,6 +118,7 @@ impl ProjectSettings {
 
 /// How the sidebar orders projects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(rename_all = "lowercase")]
 pub enum ProjectSortMode {
     /// By name.

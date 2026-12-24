@@ -323,7 +323,7 @@ impl ByteSink {
     pub fn response(&self, status: u16, headers: Vec<HttpHeader>) {
         (self.deliver)(SinkEvent::Response(core::realtime::StreamResponseHead {
             status,
-            headers: headers.into_iter().map(Into::into).collect(),
+            headers,
         }));
     }
 
@@ -472,16 +472,10 @@ impl fmt::Debug for ForeignHttp {
 impl core::http::HttpTransport for ForeignHttp {
     fn send(
         &self,
-        request: core::http::HttpRequest,
-    ) -> impl Future<Output = Result<core::http::HttpResponse, core::http::TransportError>> {
+        request: HttpRequest,
+    ) -> impl Future<Output = Result<HttpResponse, TransportError>> {
         let transport = Arc::clone(&self.0);
-        async move {
-            transport
-                .send(request.into())
-                .await
-                .map(Into::into)
-                .map_err(Into::into)
-        }
+        async move { transport.send(request).await }
     }
 }
 

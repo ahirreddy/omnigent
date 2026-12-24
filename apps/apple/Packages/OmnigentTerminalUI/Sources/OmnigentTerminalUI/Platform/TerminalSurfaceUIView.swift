@@ -136,14 +136,10 @@
     }
 
     private func send(_ key: UIKey, action: ghostty_input_action_e) {
-      guard let surface = unsafe controller?.surface,
+      guard let controller, unsafe controller.surface != nil,
         let macCode = HIDKeyCodes.macKeyCode[key.keyCode.rawValue]
       else { return }
-      if action == GHOSTTY_ACTION_RELEASE {
-        heldKeys[key.keyCode] = nil
-      } else {
-        heldKeys[key.keyCode] = macCode
-      }
+      heldKeys[key.keyCode] = action == GHOSTTY_ACTION_RELEASE ? nil : macCode
       var event = unsafe ghostty_input_key_s()
       unsafe event.action = action
       unsafe event.keycode = macCode
@@ -154,17 +150,10 @@
       unsafe event.composing = false
       let text = key.characters
       let first = text.unicodeScalars.first?.value ?? 0
-      if action != GHOSTTY_ACTION_RELEASE, !text.isEmpty, first >= 0x20, first != 0x7F,
-        !(0xF700...0xF8FF).contains(first)
-      {
-        text.withCString { pointer in
-          unsafe event.text = pointer
-          unsafe ghostty_surface_key(surface, event)
-        }
-      } else {
-        unsafe event.text = nil
-        unsafe ghostty_surface_key(surface, event)
-      }
+      let printable =
+        action != GHOSTTY_ACTION_RELEASE && !text.isEmpty && first >= 0x20 && first != 0x7F
+        && !(0xF700...0xF8FF).contains(first)
+      unsafe controller.sendKey(event, text: printable ? text : nil)
     }
 
     // MARK: Accessory row
@@ -350,14 +339,7 @@
     }
 
     func syncPreedit() {
-      guard let surface = unsafe controller?.surface else { return }
-      if markedText.isEmpty {
-        unsafe ghostty_surface_preedit(surface, nil, 0)
-      } else {
-        markedText.withCString { pointer in
-          unsafe ghostty_surface_preedit(surface, pointer, UInt(markedText.utf8.count))
-        }
-      }
+      controller?.setPreedit(markedText.isEmpty ? nil : markedText)
     }
 
     var beginningOfDocument: UITextPosition { TerminalTextPosition(0) }
@@ -438,14 +420,10 @@
     }
 
     func caretRect(for position: UITextPosition) -> CGRect {
-      guard let surface = unsafe controller?.surface else { return .zero }
-      var originX = 0.0
-      var originY = 0.0
-      var width = 0.0
-      var height = 0.0
-      unsafe ghostty_surface_ime_point(surface, &originX, &originY, &width, &height)
+      guard let rect = controller?.imePoint() else { return .zero }
       return CGRect(
-        x: originX, y: originY - height, width: max(width, 1), height: max(height, 1))
+        x: rect.minX, y: rect.minY - rect.height, width: max(rect.width, 1),
+        height: max(rect.height, 1))
     }
 
     func selectionRects(for range: UITextRange) -> [UITextSelectionRect] { [] }
@@ -626,32 +604,31 @@
         stack.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
         stack.heightAnchor.constraint(equalToConstant: 34),
       ])
-      stack.addArrangedSubview(button("esc", accessibility: "Escape", key: .special(.escape)))
-      configureToggle(controlButton, title: "ctrl", accessibility: "Control")
-      controlButton.addAction(
-        UIAction { [weak self] _ in self?.toggleControl() }, for: .touchUpInside)
-      stack.addArrangedSubview(controlButton)
-      configureToggle(optionButton, title: "alt", accessibility: "Option")
-      optionButton.addAction(
-        UIAction { [weak self] _ in self?.toggleOption() }, for: .touchUpInside)
-      stack.addArrangedSubview(optionButton)
-      stack.addArrangedSubview(button("tab", accessibility: "Tab", key: .special(.tab)))
-      stack.addArrangedSubview(
-        symbol("arrow.left", accessibility: "Left", key: .special(.arrowLeft)))
-      stack.addArrangedSubview(
-        symbol("arrow.down", accessibility: "Down", key: .special(.arrowDown)))
-      stack.addArrangedSubview(symbol("arrow.up", accessibility: "Up", key: .special(.arrowUp)))
-      stack.addArrangedSubview(
-        symbol("arrow.right", accessibility: "Right", key: .special(.arrowRight)))
-      for text in ["~", "|", "/", "-", "`"] {
-        stack.addArrangedSubview(button(text, accessibility: text, key: .text(text)))
+      for item in [
+        makeKey(title: "esc", accessibility: "Escape", key: .special(.escape)),
+        configureToggle(controlButton, title: "ctrl", accessibility: "Control") { [weak self] in
+          guard let self else { return }
+          self.toggle(&self.control, button: self.controlButton, title: "ctrl")
+        },
+        configureToggle(optionButton, title: "alt", accessibility: "Option") { [weak self] in
+          guard let self else { return }
+          self.toggle(&self.option, button: self.optionButton, title: "alt")
+        },
+        makeKey(title: "tab", accessibility: "Tab", key: .special(.tab)),
+        makeKey(symbol: "arrow.left", accessibility: "Left", key: .special(.arrowLeft)),
+        makeKey(symbol: "arrow.down", accessibility: "Down", key: .special(.arrowDown)),
+        makeKey(symbol: "arrow.up", accessibility: "Up", key: .special(.arrowUp)),
+        makeKey(symbol: "arrow.right", accessibility: "Right", key: .special(.arrowRight)),
+      ] + ["~", "|", "/", "-", "`"].map({
+        makeKey(title: $0, accessibility: $0, key: .text($0))
+      }) + [
+        makeKey(symbol: "doc.on.clipboard", accessibility: "Paste", key: .paste),
+        makeKey(
+          symbol: "keyboard.chevron.compact.down", accessibility: "Hide keyboard",
+          key: .dismissKeyboard),
+      ] {
+        stack.addArrangedSubview(item)
       }
-      stack.addArrangedSubview(
-        symbol("doc.on.clipboard", accessibility: "Paste", key: .paste))
-      stack.addArrangedSubview(
-        symbol(
-          "keyboard.chevron.compact.down", accessibility: "Hide keyboard", key: .dismissKeyboard)
-      )
     }
 
     @available(*, unavailable)
@@ -662,49 +639,42 @@
     /// The sticky modifiers for the next key, which then release.
     func takeModifiers() -> TerminalModifiers {
       var modifiers: TerminalModifiers = []
-      if control { modifiers.insert(.control) }
-      if option { modifiers.insert(.option) }
-      if control { toggleControl() }
-      if option { toggleOption() }
+      if control {
+        modifiers.insert(.control)
+        toggle(&control, button: controlButton, title: "ctrl")
+      }
+      if option {
+        modifiers.insert(.option)
+        toggle(&option, button: optionButton, title: "alt")
+      }
       return modifiers
     }
 
-    private func toggleControl() {
-      control.toggle()
-      controlButton.configuration = control ? .filled() : .gray()
-      controlButton.configuration?.title = "ctrl"
-      controlButton.accessibilityValue = control ? "On" : "Off"
+    private func toggle(_ flag: inout Bool, button: UIButton, title: String) {
+      flag.toggle()
+      button.configuration = flag ? .filled() : .gray()
+      button.configuration?.title = title
+      button.accessibilityValue = flag ? "On" : "Off"
     }
 
-    private func toggleOption() {
-      option.toggle()
-      optionButton.configuration = option ? .filled() : .gray()
-      optionButton.configuration?.title = "alt"
-      optionButton.accessibilityValue = option ? "On" : "Off"
-    }
-
-    private func configureToggle(_ button: UIButton, title: String, accessibility: String) {
+    private func configureToggle(
+      _ button: UIButton, title: String, accessibility: String,
+      action: @escaping @MainActor () -> Void
+    ) -> UIButton {
       button.configuration?.title = title
       button.accessibilityLabel = accessibility
       button.accessibilityValue = "Off"
       button.accessibilityTraits.insert(.button)
-    }
-
-    private func button(_ title: String, accessibility: String, key: Key) -> UIButton {
-      var configuration = UIButton.Configuration.gray()
-      configuration.title = title
-      configuration.contentInsets = NSDirectionalEdgeInsets(
-        top: 4, leading: 10, bottom: 4, trailing: 10)
-      let button = UIButton(
-        configuration: configuration, primaryAction: UIAction { [weak self] _ in self?.onKey?(key) }
-      )
-      button.accessibilityLabel = accessibility
+      button.addAction(UIAction { _ in action() }, for: .touchUpInside)
       return button
     }
 
-    private func symbol(_ name: String, accessibility: String, key: Key) -> UIButton {
+    private func makeKey(
+      title: String? = nil, symbol: String? = nil, accessibility: String, key: Key
+    ) -> UIButton {
       var configuration = UIButton.Configuration.gray()
-      configuration.image = UIImage(systemName: name)
+      configuration.title = title
+      configuration.image = symbol.flatMap { UIImage(systemName: $0) }
       configuration.contentInsets = NSDirectionalEdgeInsets(
         top: 4, leading: 10, bottom: 4, trailing: 10)
       let button = UIButton(

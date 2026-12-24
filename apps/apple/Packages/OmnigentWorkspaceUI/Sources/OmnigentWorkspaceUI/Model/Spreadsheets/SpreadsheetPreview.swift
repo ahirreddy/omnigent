@@ -12,7 +12,6 @@ nonisolated public enum SpreadsheetFormat: Hashable, Sendable {
 
   /// The format of `path`, by its extension; `nil` for other files.
   /// - Parameter path: The file.
-  /// - Returns: The format.
   public static func of(path: String) -> Self? {
     let name = WorkspacePaths.name(of: path).lowercased()
     guard let dot = name.lastIndex(of: "."), dot > name.startIndex else { return nil }
@@ -46,12 +45,6 @@ nonisolated public struct SpreadsheetRecords: Hashable, Sendable {
   public var textCut: Bool
 
   /// Records.
-  /// - Parameters:
-  ///   - records: The header, then the kept rows.
-  ///   - totalRows: Data rows, kept or not.
-  ///   - totalColumns: Columns in the widest row.
-  ///   - description: What the table came from.
-  ///   - textCut: The reader cut text.
   public init(
     records: [[String]], totalRows: Int, totalColumns: Int, description: String,
     textCut: Bool = false
@@ -79,11 +72,6 @@ nonisolated public struct SpreadsheetSheet: Hashable, Sendable, Identifiable {
   public var message: String?
 
   /// A sheet.
-  /// - Parameters:
-  ///   - id: Its place, from 0.
-  ///   - name: Its name.
-  ///   - table: Its table.
-  ///   - message: Why it has no table.
   public init(id: Int, name: String, table: DataTablePreview?, message: String? = nil) {
     self.id = id
     self.name = name
@@ -112,13 +100,6 @@ nonisolated struct SpreadsheetFailure: Error, Hashable {
 /// Reads Excel workbooks and Parquet files into tables, as the web's `SpreadsheetPreview` does.
 nonisolated public enum SpreadsheetReader {
   /// The tables of a workbook or Parquet file the server returned.
-  /// - Parameters:
-  ///   - data: The bytes the server returned.
-  ///   - format: The file's format.
-  ///   - truncated: The server returned only the start of the file.
-  ///   - decompressLZO: Reads LZO pages when the host supplies its decoder.
-  ///   - makeTable: Builds a table from records.
-  /// - Returns: The sheets, or why the file can't be read.
   public static func read(
     _ data: Data, format: SpreadsheetFormat, truncated: Bool,
     decompressLZO: ParquetLZODecoder? = nil, makeTable: SpreadsheetTableBuilder

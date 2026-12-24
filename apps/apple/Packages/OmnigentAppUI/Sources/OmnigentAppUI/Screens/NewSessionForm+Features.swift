@@ -145,7 +145,6 @@ extension NewSessionForm {
   /// Reopens the composer as it was left beside `sourceID`, if this form kept one: its row
   /// again, the server's current policy, and the choices for its host and agent, which another
   /// composer may have replaced in the store meanwhile.
-  /// - Returns: Whether the form kept a composer for `sourceID`.
   func resumeNested(_ sourceID: String, _ creation: CreationStore) async -> Bool {
     guard nested?.sourceID == sourceID, nested?.source != nil else { return false }
     showNestedDraft(creation)
@@ -197,7 +196,6 @@ extension NewSessionForm {
   }
 
   /// The folder on `hostID` in a nested composer: the source's on its own host, none elsewhere.
-  /// - Returns: Whether the composer is nested, so nothing else fills the folder.
   func seedNestedFolder(_ creation: CreationStore, hostID: String) -> Bool {
     guard let nested else { return false }
     if hostID == nested.sourceHostID, let source = nested.source,
@@ -301,7 +299,6 @@ extension NewSessionForm {
   }
 
   /// Takes the launch the Workflows page handed over; a planning chat's prompt becomes the draft.
-  /// - Returns: The draft to start from, if the launch has one.
   func takeWorkflowLaunch(_ creation: CreationStore) -> String? {
     guard let launch = creation.workflowLaunch else { return nil }
     creation.workflowLaunch = nil
@@ -344,10 +341,6 @@ extension NewSessionForm {
 /// The page's workflow controls and what follows a planning chat's start.
 extension NewSessionForm {
   /// The review choice and Cancel, while the page runs or plans a workflow.
-  /// - Parameters:
-  ///   - clearDraft: Empties the page's draft.
-  ///   - openWorkflow: Opens the Workflows page on a workflow.
-  /// - Returns: The controls; `nil` for an ordinary session.
   func workflowControls(
     clearDraft: @escaping @MainActor () -> Void, openWorkflow: (@MainActor (String) -> Void)?
   ) -> NewSessionWorkflowControls? {
@@ -369,7 +362,6 @@ extension NewSessionForm {
 
   /// A planning chat that started is kept as its workflow's, whose page then opens with it, its
   /// prompt waiting in the chat's composer when it wasn't sent.
-  /// - Returns: Whether `sessionID` is a planning chat.
   func planningStarted(
     _ sessionID: String, creation: CreationStore, workflows: WorkflowsStore?,
     openWorkflow: (@MainActor (String) -> Void)?
@@ -422,14 +414,9 @@ extension NewSessionForm {
   /// Why a start waits on the registry: services are chosen and it is loading or unreadable.
   func mcpProblem(_ creation: CreationStore) -> String? {
     guard creation.catalog.value?.mcpRegistry == true else { return nil }
-    let (loading, failed): (Bool, Bool) =
-      switch creation.mcpServices {
-      case .idle, .loading: (true, false)
-      case .failed: (false, true)
-      case .loaded: (false, false)
-      }
     return launchMcpProblem(
-      selected: mcpServices, registryLoading: loading, registryFailed: failed)
+      selected: mcpServices, registryLoading: creation.mcpServices.isPending,
+      registryFailed: creation.mcpServices.error != nil)
   }
 
   /// The MCPs chip, where the server has the registry and the session is not a nested agent
@@ -445,12 +432,8 @@ extension NewSessionForm {
           ? .connected : service.acceptsToken ? .needsToken : .needsSignIn,
         isSelected: selected.contains(service.id))
     }
-    let phase: McpLaunchServices.Phase
-    switch creation.mcpServices {
-    case .idle, .loading: phase = .loading
-    case .failed(let error): phase = .failed(error.message)
-    case .loaded: phase = .loaded
-    }
+    let phase: McpLaunchServices.Phase = creation.mcpServices.project(
+      loading: .loading, failed: { .failed($0.message) }, loaded: { _ in .loaded })
     // While the list is unknown the chip counts the remembered choice, as the web's does.
     let count = phase == .loaded ? services.filter(\.isSelected).count : mcpServices.count
     return McpLaunchServices(phase: phase, services: services, selectedCount: count)
@@ -507,7 +490,7 @@ extension NewSessionForm {
   /// The composer's `/` skills, `@` rows and tagged paths from `launch`.
   func applyCompletions(_ launch: LaunchCompletionsStore?, to state: inout ComposerViewState) {
     guard let launch else { return }
-    state.slashCommands = launch.skills.map(ComposerAdapter.slashCommand)
+    state.slashCommands = launch.skills
     state.slashCommandsNote = launch.skillsNote
     state.mentionCandidates = launch.mentionCandidates
     state.mentionsNote = launch.mentionProblem
@@ -652,11 +635,6 @@ final class NestPickerFlow: Identifiable {
   nonisolated var id: String { session.id }
 
   /// Creates the search.
-  /// - Parameters:
-  ///   - session: The session that moves.
-  ///   - debounce: How long typing rests before the server is asked.
-  ///   - search: Reads a page of title matches.
-  ///   - isOwned: Whether the viewer owns a match; only their own nests are offered.
   init(
     session: OmnigentUIComponents.SessionSummary, debounce: Duration = .milliseconds(300),
     search: @escaping Search, isOwned: @escaping @MainActor (OmnigentCoreFFI.SessionSummary) -> Bool

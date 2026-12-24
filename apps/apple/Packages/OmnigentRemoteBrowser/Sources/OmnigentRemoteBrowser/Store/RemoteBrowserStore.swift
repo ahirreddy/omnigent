@@ -83,11 +83,6 @@ public final class RemoteBrowserStore {
   @ObservationIgnored var edgeSample: Task<Void, Never>?
 
   /// Creates a store, not yet attached.
-  /// - Parameters:
-  ///   - sessionID: The session.
-  ///   - tabID: The tab.
-  ///   - lastURL: The URL saved with the tab, shown until the host reports one.
-  ///   - profile: The profile saved with the tab.
   public init(sessionID: String, tabID: String, lastURL: String = "", profile: String = "default") {
     self.sessionID = sessionID
     self.tabID = tabID
@@ -126,10 +121,6 @@ public final class RemoteBrowserStore {
   var loadAction: NavOp { navigation.loading && !isChrome ? .stop : .reload }
 
   /// Attaches through `connector` and starts streaming.
-  /// - Parameters:
-  ///   - connector: The server's remote browsers.
-  ///   - mode: View or control (`remoteBrowserMode(permissionLevel:)`).
-  ///   - hostID: The session's host, when it has one.
   public func attach(
     using connector: any RemoteBrowserConnecting, mode: RemoteBrowserMode, hostID: String?
   ) {
@@ -203,11 +194,7 @@ public final class RemoteBrowserStore {
   /// than the agent's.
   public var showsOwnViewport: Bool { snapshot.viewportScope == .control }
 
-  /// The remote view's size changed (layout, rotation, split view, the keyboard). Modes that
-  /// follow the view resize the remote after the size settles for 150 ms.
-  /// - Parameters:
-  ///   - size: The view's size, points.
-  ///   - scale: The screen's pixels per point.
+  /// Updates the remote view's size and debounces resizes for modes that follow the view.
   public func viewChanged(size: CGSize, scale: Double) {
     guard size != viewSize || scale != screenScale else { return }
     viewSize = size
@@ -240,9 +227,7 @@ public final class RemoteBrowserStore {
     report { try driver.setViewport(request: request) }
   }
 
-  /// Turns "Request Mobile Website" on or off in Mobile Size, reloading so the server sees the
-  /// new user agent.
-  /// - Parameter site: Request mobile websites.
+  /// Toggles "Request Mobile Website" in Mobile Size and reloads with the updated user agent.
   public func requestMobileWebsite(_ site: Bool) {
     guard case .mobile(let current) = viewportMode, current != site else { return }
     viewportMode = .mobile(site: site)
@@ -262,7 +247,6 @@ public final class RemoteBrowserStore {
   }
 
   /// Shows or hides the tab: hidden tabs get no video and keep navigation state.
-  /// - Parameter visible: Visible.
   public func setVisible(_ visible: Bool) {
     if isChrome && visible != (visibleSince != nil) {
       if visible {
@@ -282,8 +266,7 @@ public final class RemoteBrowserStore {
 
   func retryConnection() { driver?.start() }
 
-  /// Asks for a JPEG of the page.
-  /// - Parameter kind: Still or thumbnail.
+  /// Asks for a JPEG still or thumbnail of the page.
   public func requestStill(_ kind: StillKind) {
     driver?.requestStill(kind: kind)
   }
@@ -422,9 +405,6 @@ extension RemoteBrowserStore {
   public func selectAll() { edit(.selectAll) }
 
   /// Sends an edit command when this client holds control.
-  /// - Parameters:
-  ///   - command: The command.
-  ///   - text: The text, for paste.
   public func edit(_ command: RemoteEditOp, text: String? = nil) {
     guard canSendInput, let driver else { return }
     report { try driver.edit(op: command, text: text) }
@@ -439,21 +419,18 @@ extension RemoteBrowserStore {
   // MARK: Input
 
   /// Sends a pointer event when this client holds control.
-  /// - Parameter input: The event.
   public func send(_ input: MouseInput) {
     guard canSendInput, let driver else { return }
     report { try driver.mouse(input: input) }
   }
 
   /// Sends a key event when this client holds control.
-  /// - Parameter input: The event.
   public func send(_ input: KeyInput) {
     guard canSendInput, let driver else { return }
     report { try driver.key(input: input) }
   }
 
   /// Sends an input-method operation when this client holds control.
-  /// - Parameter input: The operation.
   public func send(_ input: ImeInput) {
     guard canSendInput, let driver else { return }
     if isChrome {
@@ -478,15 +455,12 @@ extension RemoteBrowserStore {
   }
 
   /// Sends a touch point when this client holds control.
-  /// - Parameter input: The touch.
   public func send(_ input: TouchInput) {
     guard canSendInput, let driver else { return }
     report { try driver.touch(input: input) }
   }
 
-  /// Loads what was typed in the address field: a URL, or a search.
-  /// - Parameter text: The field's text.
-  /// - Returns: Whether anything was loaded (empty text loads nothing).
+  /// Loads a URL or search query from the address field; returns whether anything was loaded.
   @discardableResult
   public func submitAddress(_ text: String) -> Bool {
     if isChrome && !canSendInput { return false }
@@ -497,7 +471,6 @@ extension RemoteBrowserStore {
   }
 
   /// Back, forward, reload or stop.
-  /// - Parameter command: The command.
   public func navigate(_ command: NavOp) {
     guard let driver else { return }
     report { try driver.nav(op: command, url: nil) }
@@ -649,25 +622,18 @@ nonisolated public struct RemoteBrowserTabRecord: Codable, Hashable, Sendable {
   /// The profile.
   public var profile: String
 
-  /// Creates a record.
-  /// - Parameters:
-  ///   - url: Last URL.
-  ///   - profile: Profile.
+  /// Creates a tab restore record.
   public init(url: String, profile: String) {
     self.url = url
     self.profile = profile
   }
 
-  /// Encodes the record for a tab's opaque restore state.
-  /// - Returns: JSON.
-  /// - Throws: An encoding error.
+  /// Encodes the record as JSON for a tab's opaque restore state.
   public func encoded() throws -> Data {
     try JSONEncoder().encode(self)
   }
 
-  /// Decodes a tab's restore state.
-  /// - Parameter data: JSON from ``encoded()``.
-  /// - Throws: A decoding error.
+  /// Decodes a tab's restore state from JSON produced by ``encoded()``.
   public init(decoding data: Data) throws {
     self = try JSONDecoder().decode(Self.self, from: data)
   }
@@ -704,20 +670,12 @@ public final class RemoteBrowserTabs {
   private var stores: [String: RemoteBrowserStore] = [:]
 
   /// Creates the registry.
-  /// - Parameters:
-  ///   - connector: The server's remote browsers.
-  ///   - offered: Whether the new-tab menus offer remote tabs until the server is asked.
   public init(connector: any RemoteBrowserConnecting, offered: Bool = true) {
     self.connector = connector
     backend = offered ? .hostedTab : nil
   }
 
   /// The live store for a tab, created on first use; attach it with ``attach(_:mode:hostID:)``.
-  /// - Parameters:
-  ///   - sessionID: The session.
-  ///   - tabID: The host's tab id.
-  ///   - record: The tab's saved state, shown until the host reports its own.
-  /// - Returns: The store.
   public func store(sessionID: String, tabID: String, record: RemoteBrowserTabRecord?)
     -> RemoteBrowserStore
   {
@@ -731,25 +689,16 @@ public final class RemoteBrowserTabs {
   }
 
   /// Attaches a store through this registry's connector (once).
-  /// - Parameters:
-  ///   - store: The store.
-  ///   - mode: View or control, from the session's permission level.
-  ///   - hostID: The session's host.
   public func attach(_ store: RemoteBrowserStore, mode: RemoteBrowserMode, hostID: String?) {
     store.attach(using: connector, mode: mode, hostID: hostID)
   }
 
   /// The live store for a tab, if it was attached.
-  /// - Parameters:
-  ///   - sessionID: The session.
-  ///   - tabID: The tab.
-  /// - Returns: The store.
   public func existingStore(sessionID: String, tabID: String) -> RemoteBrowserStore? {
     stores[Self.key(sessionID, tabID)]
   }
 
   /// Reads a session's profiles into ``profiles``.
-  /// - Parameter sessionID: The session.
   public func loadProfiles(sessionID: String) async {
     guard backend != .chrome else { return }
     do {
@@ -761,12 +710,7 @@ public final class RemoteBrowserTabs {
     }
   }
 
-  /// Creates a remote tab.
-  /// - Parameters:
-  ///   - sessionID: The session.
-  ///   - url: The first page.
-  ///   - profile: The profile.
-  /// - Returns: The tab and its record, or `nil` with ``lastError`` set.
+  /// Creates a remote tab, or returns `nil` with ``lastError`` set.
   public func open(sessionID: String, url: String?, profile: String?) async
     -> (tab: RemoteBrowserTab, record: RemoteBrowserTabRecord)?
   {
@@ -784,10 +728,6 @@ public final class RemoteBrowserTabs {
   }
 
   /// Detaches a tab's store and closes the remote tab, unless it already ended.
-  /// - Parameters:
-  ///   - sessionID: The session.
-  ///   - tabID: The tab.
-  /// - Throws: The connector's error; the local store is detached either way.
   public func close(sessionID: String, tabID: String) async throws {
     let store = stores.removeValue(forKey: Self.key(sessionID, tabID))
     store?.detach()
@@ -796,9 +736,6 @@ public final class RemoteBrowserTabs {
   }
 
   /// Detaches a tab's store but keeps the remote tab (the local tab moved to another window).
-  /// - Parameters:
-  ///   - sessionID: The session.
-  ///   - tabID: The tab.
   public func detach(sessionID: String, tabID: String) {
     stores.removeValue(forKey: Self.key(sessionID, tabID))?.detach()
   }
@@ -818,7 +755,6 @@ public final class RemoteBrowserTabs {
 /// clipboard is never used; design doc section 16.5).
 public protocol RemotePasteboard: AnyObject {
   /// Replaces the pasteboard's contents with text.
-  /// - Parameter text: The text.
   func write(_ text: String)
   /// The pasteboard's text, if it has any. Read only in response to a user's Paste.
   func read() -> String?

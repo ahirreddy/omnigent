@@ -71,6 +71,7 @@ fn row_of<'a>(
 /// Lays `steps` out: steps that can run at once share a row, rows keep the workflow's order and
 /// are centered, and an edge another path already implies is left out.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export(name = "layout_workflow_steps"))]
 pub fn layout_steps(steps: &[PlanStep]) -> StepsLayout {
     let by_id: BTreeMap<&str, &PlanStep> =
         steps.iter().map(|step| (step.id.as_str(), step)).collect();

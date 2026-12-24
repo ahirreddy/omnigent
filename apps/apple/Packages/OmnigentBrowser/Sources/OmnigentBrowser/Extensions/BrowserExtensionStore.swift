@@ -60,8 +60,6 @@ nonisolated public struct BrowserExtensionManifest: Sendable, Hashable {
   ]
 
   /// Reads `folder/manifest.json`.
-  /// - Parameter folder: An unpacked extension.
-  /// - Returns: The manifest.
   /// - Throws: `.extensionFailed` when there is no usable manifest, or it is a theme or an app.
   public static func load(from folder: URL) throws(BrowserError) -> Self {
     let file = folder.appending(path: "manifest.json")
@@ -333,8 +331,6 @@ nonisolated public enum BrowserExtensionPermissions {
   ]
 
   /// The warnings to show before installing, most far-reaching first.
-  /// - Parameter manifest: The extension's manifest.
-  /// - Returns: One sentence per thing it may do.
   public static func warnings(for manifest: BrowserExtensionManifest) -> [String] {
     var warnings: [String] = []
     if let hosts = hostWarning(manifest.hostPatterns) { warnings.append(hosts) }
@@ -472,9 +468,7 @@ public final class BrowserExtensionStore {
     var agentsMayUseExtensions: Bool
   }
 
-  /// Opens the store.
-  /// - Parameter directory: The browser's folder (`BrowserEnvironment.directory`); nil keeps
-  ///   everything in memory.
+  /// Opens the store (`nil` directory keeps everything in memory).
   public init(directory: URL?) {
     self.directory = directory
     file = directory.map { BrowserPersistentFile(url: Self.fileURL(in: $0), version: 1) }
@@ -494,10 +488,7 @@ public final class BrowserExtensionStore {
     directory.appending(path: "Extensions", directoryHint: .isDirectory)
   }
 
-  /// What the engine loads at start-up, read from `directory` without a store, so an engine
-  /// that starts late sees the latest choice.
-  /// - Parameter directory: The browser's folder.
-  /// - Returns: The enabled, loadable folders and whether agents may use extensions.
+  /// Enabled, loadable extension folders and agent access read directly from `directory`.
   public static func launchSettings(directory: URL) -> (folders: [URL], agentsMayUse: Bool) {
     let store = BrowserExtensionStore(directory: directory)
     return (store.enabledFolders, store.agentsMayUseExtensions)
@@ -514,10 +505,6 @@ public final class BrowserExtensionStore {
   }
 
   /// Checks an extension folder before the user confirms installing it.
-  /// - Parameters:
-  ///   - folder: The unpacked extension.
-  ///   - source: Where it comes from.
-  /// - Returns: The candidate, with its ID and permissions.
   /// - Throws: `.extensionFailed` when the folder holds no usable extension.
   public func inspect(folder: URL, source: BrowserExtensionSource) throws(BrowserError)
     -> BrowserExtensionCandidate
@@ -531,8 +518,6 @@ public final class BrowserExtensionStore {
   }
 
   /// Installs a confirmed candidate, enabled, replacing an earlier copy with the same ID.
-  /// Imported extensions are copied into the app's data first.
-  /// - Parameter candidate: What `inspect` returned.
   /// - Throws: `.storageFailed` when the copy fails.
   public func install(_ candidate: BrowserExtensionCandidate) throws(BrowserError) {
     var folder = candidate.folder
@@ -667,8 +652,7 @@ public final class BrowserExtensionStore {
         .appending(path: "Library/Application Support/Google/Chrome", directoryHint: .isDirectory)
     }
 
-    /// Creates an importer.
-    /// - Parameter chromeDirectory: Chrome's data folder.
+    /// Creates an importer for `chromeDirectory`.
     public init(chromeDirectory: URL = Self.standardDirectory) {
       self.chromeDirectory = chromeDirectory
     }

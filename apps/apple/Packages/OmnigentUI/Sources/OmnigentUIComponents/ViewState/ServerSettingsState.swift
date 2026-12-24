@@ -114,13 +114,6 @@ nonisolated extension DefaultPolicyRecord {
   public var detail: String { handler }
   /// Whether the policy applies to new sessions.
   public var isEnabled: Bool { enabled }
-
-  /// Convenience initializer for previews and unit tests.
-  public init(
-    id: String, name: String, detail: String = "", isEnabled: Bool = true, isReadOnly: Bool = false
-  ) {
-    self.init(id: id, name: name, handler: detail, enabled: isEnabled, fromConfig: isReadOnly)
-  }
 }
 
 /// An MCP registry service row backed directly by ``McpServiceRecord``.
@@ -133,17 +126,6 @@ nonisolated extension McpServiceRecord {
   public var detail: String { description ?? "" }
   /// Whether the caller's account is connected.
   public var isConnected: Bool { connected }
-
-  /// Convenience initializer for previews and unit tests.
-  public init(
-    id: String, name: String, detail: String = "", isConnected: Bool, tools: [String] = [],
-    acceptsToken: Bool = false, canDisconnect: Bool = false, connectsInBrowser: Bool = false
-  ) {
-    self.init(
-      id: id, title: name, description: detail.isEmpty ? nil : detail, connected: isConnected,
-      tools: tools, acceptsToken: acceptsToken, canDisconnect: canDisconnect,
-      connectsInBrowser: connectsInBrowser)
-  }
 }
 
 /// A sandbox provider connection backed directly by ``ProviderConnectionRecord``.
@@ -162,11 +144,6 @@ nonisolated extension ProviderConnectionRecord {
   }
   /// Whether the provider account is connected.
   public var isConnected: Bool { connected }
-
-  /// Convenience initializer for previews and unit tests.
-  public init(id: String, name: String = "", isConnected: Bool, account: String? = nil) {
-    self.init(provider: id, connected: isConnected, account: account)
-  }
 }
 
 /// A server member backed directly by ``ServerMemberRecord``.
@@ -192,15 +169,6 @@ nonisolated extension ServerMemberRecord {
   public func canRemove(accountsEnabled: Bool, currentUserID: String?) -> Bool {
     accountsEnabled && id != currentUserID
   }
-
-  /// Convenience initializer for previews and unit tests.
-  public init(
-    id: String, detail: String = "", isAdmin: Bool, canResetPassword: Bool = false,
-    canRemove: Bool = false
-  ) {
-    self.init(
-      id: id, isAdmin: isAdmin, createdAt: nil, lastLoginAt: nil, hasPassword: canResetPassword)
-  }
 }
 
 /// A built-in policy handler backed directly by ``PolicyRegistryEntry``.
@@ -209,8 +177,6 @@ public typealias PolicyTemplate = PolicyRegistryEntry
 nonisolated extension PolicyRegistryEntry {
   /// One parameter of a policy handler.
   public typealias Param = PolicyParam
-  /// How a policy parameter is edited.
-  public typealias ParamKind = PolicyParamKind
 
   /// The handler path identifying the template.
   public var id: String { handler }
@@ -239,16 +205,6 @@ nonisolated extension PolicyParam {
   public var id: String { key }
   /// What the parameter does.
   public var detail: String? { description }
-
-  /// Convenience initializer for unit tests.
-  public init(
-    id: String, kind: PolicyParamKind, detail: String? = nil, defaultValue: String = "",
-    options: [String] = []
-  ) {
-    self.init(
-      key: id, kind: kind, description: detail, defaultValue: defaultValue, options: options,
-      required: false)
-  }
 }
 
 /// A minted invite link backed directly by ``MemberInvite``.
@@ -258,12 +214,6 @@ nonisolated extension MemberInvite {
   /// When the invite expires, as a `Date`.
   public var expiresDate: Date? {
     expiresAt.map { Date(timeIntervalSince1970: TimeInterval($0)) }
-  }
-
-  /// Convenience initializer for unit tests.
-  public init(url: String, expiresAt: Date? = nil) {
-    self.init(
-      url: url, expiresAt: expiresAt.map { Int64($0.timeIntervalSince1970) }, isAdmin: false)
   }
 }
 
@@ -282,20 +232,13 @@ nonisolated public struct SettingChoice: Hashable, Sendable, Identifiable {
 }
 
 /// Server-wide sharing, backed directly by ``SharingSettingsRecord``.
+@dynamicMemberLookup
 nonisolated public struct SharingViewState: Hashable, Sendable {
   /// Underlying core sharing settings record.
   public var record: SharingSettingsRecord
 
-  /// Who can share sessions.
-  public var mode: String { record.mode }
   /// Mode menu choices.
   public var modeChoices: [SettingChoice] { Self.choices(record.modeOptions, current: record.mode) }
-  /// The mode can be changed.
-  public var modeEditable: Bool { record.modeEditable }
-  /// Public links may be granted.
-  public var publicSharing: Bool { record.publicSharing }
-  /// Public sharing can be changed.
-  public var publicSharingEditable: Bool { record.publicSharingEditable }
   /// What a public link grants; `nil` when the server does not say.
   public var publicLevel: String? { record.publicMaxLevel }
   /// Public level menu choices.
@@ -312,40 +255,19 @@ nonisolated public struct SharingViewState: Hashable, Sendable {
   }
   /// The default can be changed.
   public var defaultPublicEditable: Bool { record.defaultPublicSessionsEditable }
-  /// Where a nested agent may start; `nil` on a server that predates the setting.
-  public var nestedAgentDestinations: String? { record.nestedAgentDestinations }
   /// Destination menu choices.
   public var nestedAgentDestinationChoices: [SettingChoice] {
     Self.choices(record.nestedAgentDestinationsOptions, current: record.nestedAgentDestinations)
   }
-  /// The destinations can be changed.
-  public var nestedAgentDestinationsEditable: Bool { record.nestedAgentDestinationsEditable }
+
+  /// Forwards read-only core sharing settings properties.
+  public subscript<Value>(dynamicMember keyPath: KeyPath<SharingSettingsRecord, Value>) -> Value {
+    record[keyPath: keyPath]
+  }
 
   /// Wraps a server sharing settings record.
   public init(_ record: SharingSettingsRecord) {
     self.record = record
-  }
-
-  /// Convenience initializer for previews and unit tests.
-  public init(
-    mode: String, modeChoices: [SettingChoice], modeEditable: Bool, publicSharing: Bool,
-    publicSharingEditable: Bool, publicLevel: String? = nil,
-    publicLevelChoices: [SettingChoice] = [], publicLevelEditable: Bool = false,
-    defaultPublic: String? = nil, defaultPublicChoices: [SettingChoice] = [],
-    defaultPublicEditable: Bool = false, nestedAgentDestinations: String? = nil,
-    nestedAgentDestinationChoices: [SettingChoice] = [],
-    nestedAgentDestinationsEditable: Bool = false
-  ) {
-    self.record = SharingSettingsRecord(
-      mode: mode, modeEditable: modeEditable, modeOptions: modeChoices.map(\.id),
-      publicSharing: publicSharing, publicSharingEditable: publicSharingEditable,
-      publicMaxLevel: publicLevel, publicMaxLevelEditable: publicLevelEditable,
-      publicMaxLevelOptions: publicLevelChoices.map(\.id), defaultPublicSessions: defaultPublic,
-      defaultPublicSessionsEditable: defaultPublicEditable,
-      defaultPublicSessionsOptions: defaultPublicChoices.map(\.id),
-      nestedAgentDestinations: nestedAgentDestinations,
-      nestedAgentDestinationsEditable: nestedAgentDestinationsEditable,
-      nestedAgentDestinationsOptions: nestedAgentDestinationChoices.map(\.id))
   }
 
   /// Menu choices for `options`, keeping `current` listed when omitted by the server.
@@ -551,12 +473,6 @@ nonisolated public struct ServerAccountState: Hashable, Sendable {
   public var adminViewOn: Bool
 
   /// Creates the account.
-  /// - Parameters:
-  ///   - userID: The user id.
-  ///   - isAdmin: An administrator.
-  ///   - canChangePassword: Password accounts.
-  ///   - offersAdminView: Settings offers the Admin view switch.
-  ///   - adminViewOn: The admin view is on.
   public init(
     userID: String, isAdmin: Bool = false, canChangePassword: Bool = false,
     offersAdminView: Bool = false, adminViewOn: Bool = true
@@ -579,10 +495,6 @@ nonisolated public struct ArchivedSessionInfo: Hashable, Sendable {
   public var canDelete: Bool
 
   /// Creates the facts.
-  /// - Parameters:
-  ///   - projectID: Its project.
-  ///   - archivedAt: When it was archived.
-  ///   - canDelete: The caller owns it.
   public init(projectID: String? = nil, archivedAt: Int64, canDelete: Bool) {
     self.projectID = projectID
     self.archivedAt = archivedAt
@@ -592,35 +504,25 @@ nonisolated public struct ArchivedSessionInfo: Hashable, Sendable {
 
 /// How long archived sessions stay before the Archived pane marks them expired: the web's
 /// `omnigent:archived-retention-days` (whole days as text; absent for never).
-nonisolated public enum ArchivedRetention {
+nonisolated enum ArchivedRetention {
   /// The device-local key.
-  public static let key = "omnigent:archived-retention-days"
+  static let key = "omnigent:archived-retention-days"
   /// The choices, `nil` for never.
-  public static let choices: [Int?] = [nil, 7, 30, 60, 90]
+  static let choices: [Int?] = [nil, 7, 30, 60, 90]
 
   /// The stored days, or `nil` for never (also for a value the web would not write).
-  /// - Parameter stored: The stored text.
-  /// - Returns: Whole days, at least one.
-  public static func days(_ stored: String?) -> Int? {
+  static func days(_ stored: String?) -> Int? {
     guard let stored, let days = Int(stored), days > 0 else { return nil }
     return days
   }
 
   /// The choice's label.
-  /// - Parameter days: Days, or `nil` for never.
-  /// - Returns: The label.
-  public static func title(_ days: Int?) -> String {
+  static func title(_ days: Int?) -> String {
     days.map { "After \($0) days" } ?? "Never"
   }
 
   /// The sessions past `days` the caller may delete, in list order.
-  /// - Parameters:
-  ///   - sessions: Archived sessions.
-  ///   - info: Their facts; a session without any is never expired.
-  ///   - days: The retention, or `nil` for never.
-  ///   - now: The current time.
-  /// - Returns: Their ids.
-  public static func expired(
+  static func expired(
     _ sessions: [SessionSummary], info: [String: ArchivedSessionInfo], days: Int?, now: Date
   ) -> [String] {
     guard let days else { return [] }

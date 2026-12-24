@@ -588,9 +588,7 @@
         selectedRange: NSRange(location: lower.utf16Offset(in: composing), length: 0))
     }
 
-    /// Matches the keyboard to the remote field.
-    /// - Parameter mode: The page's text input mode.
-    /// - Returns: Whether the traits changed (the keyboard must reload).
+    /// Matches the keyboard to the remote field and returns whether traits changed.
     func configure(for mode: TextInputKind) -> Bool {
       let (type, returnKey): (UIKeyboardType, UIReturnKeyType) =
         switch mode {

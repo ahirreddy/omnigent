@@ -22,12 +22,6 @@ nonisolated struct ParquetReader {
   let metadata: ParquetMetadata
 
   /// The records of the Parquet file `bytes`, or `nil` for a file with no columns.
-  /// - Parameters:
-  ///   - bytes: The whole file.
-  ///   - maxValues: The most values the chunks read may hold.
-  ///   - decompressLZO: The host's decoder for LZO1X pages.
-  /// - Returns: The records.
-  /// - Throws: ``SpreadsheetFailure`` with the message to show.
   static func read(
     _ bytes: [UInt8], maxValues: Int = Self.maxValues, decompressLZO: ParquetLZODecoder? = nil
   ) throws(SpreadsheetFailure)
@@ -850,12 +844,6 @@ nonisolated enum ParquetEncodings {
   }
 
   /// The RLE and bit-packed hybrid (levels, dictionary indices and booleans).
-  /// - Parameters:
-  ///   - bytes: The encoded runs, without a length prefix.
-  ///   - bitWidth: Bits per value.
-  ///   - count: Values to read.
-  /// - Returns: The values.
-  /// - Throws: ``ParquetMalformed`` when the runs end early.
   static func hybrid(_ bytes: ArraySlice<UInt8>, bitWidth: Int, count: Int) throws(ParquetMalformed)
     -> [Int]
   {

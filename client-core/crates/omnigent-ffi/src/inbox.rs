@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use omnigent_core::comments as comments_core;
+pub use omnigent_core::comments::FileComment;
 use omnigent_core::html_comments;
 pub use omnigent_core::inbox::LatestOutput;
 use omnigent_core::usage as usage_core;
@@ -13,79 +14,6 @@ pub use omnigent_core::usage::{
 
 use crate::client::{ClientCore, MessageSent};
 use crate::errors::CoreError;
-
-/// A comment someone left on a range of a session's workspace file.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct FileComment {
-    /// Id.
-    pub id: String,
-    /// The session.
-    pub session_id: String,
-    /// File path relative to the workspace root.
-    pub path: String,
-    /// The comment.
-    pub body: String,
-    /// Open, not yet addressed.
-    pub is_open: bool,
-    /// The commented text when it was left.
-    pub anchor: Option<String>,
-    /// Where the commented range starts, a character offset in the file.
-    #[uniffi(default)]
-    pub start_index: Option<u64>,
-    /// The exclusive end of the character range, when available.
-    #[uniffi(default)]
-    pub end_index: Option<u64>,
-    /// Who left it; `None` in single-user mode.
-    pub author: Option<String>,
-    /// Created, Unix seconds.
-    pub created_at: i64,
-    /// Last change, Unix microseconds.
-    pub updated_at_micros: u64,
-}
-
-/// The 1-based line of `text` holding the character (code point) at `offset`, as a comment's
-/// `start_index` counts; `None` past the end of `text`.
-#[must_use]
-#[uniffi::export]
-pub fn line_at_character(text: String, offset: u64) -> Option<u64> {
-    comments_core::line_at_character(&text, offset)
-}
-
-impl From<comments_core::FileComment> for FileComment {
-    fn from(comment: comments_core::FileComment) -> Self {
-        Self {
-            id: comment.id,
-            session_id: comment.session_id,
-            path: comment.path,
-            body: comment.body,
-            is_open: comment.is_open,
-            anchor: comment.anchor,
-            start_index: comment.start_index,
-            end_index: comment.end_index,
-            author: comment.author,
-            created_at: comment.created_at,
-            updated_at_micros: comment.updated_at_micros,
-        }
-    }
-}
-
-impl From<FileComment> for comments_core::FileComment {
-    fn from(comment: FileComment) -> Self {
-        Self {
-            id: comment.id,
-            session_id: comment.session_id,
-            path: comment.path,
-            body: comment.body,
-            is_open: comment.is_open,
-            anchor: comment.anchor,
-            start_index: comment.start_index,
-            end_index: comment.end_index,
-            author: comment.author,
-            created_at: comment.created_at,
-            updated_at_micros: comment.updated_at_micros,
-        }
-    }
-}
 
 /// The 0-based character range (`[start, end]`) of `text`'s 1-based `line`, without its line
 /// break, as a comment's range counts; `None` past the last line.
@@ -117,13 +45,12 @@ pub fn file_comment_lines(
     path: String,
     text: String,
 ) -> Vec<FileCommentLine> {
-    let comments: Vec<comments_core::FileComment> = comments.into_iter().map(Into::into).collect();
     comments_core::file_comment_lines(&comments, &path, &text)
         .into_iter()
         .map(|(line, comment)| FileCommentLine {
             line,
             html_occurrence: html_comments::comment_html_occurrence(&comment, &text),
-            comment: comment.into(),
+            comment,
         })
         .collect()
 }
@@ -136,12 +63,8 @@ pub fn comment_inbox(
     seen_ids: Vec<String>,
     viewer_id: Option<String>,
 ) -> Vec<FileComment> {
-    let comments: Vec<comments_core::FileComment> = comments.into_iter().map(Into::into).collect();
     let seen: BTreeSet<String> = seen_ids.into_iter().collect();
     comments_core::comment_inbox(&comments, &seen, viewer_id.as_deref())
-        .into_iter()
-        .map(Into::into)
-        .collect()
 }
 
 /// `report` within the inclusive UTC days `since..=until`; `None` is open-ended.
@@ -204,7 +127,6 @@ impl ClientCore {
         self.sessions()
             .add_session_comment(&session_id, &comment)
             .await
-            .map(Into::into)
             .map_err(CoreError::from)
     }
 
@@ -225,7 +147,6 @@ impl ClientCore {
         self.sessions()
             .update_session_comment(&session_id, &comment_id, &update)
             .await
-            .map(Into::into)
             .map_err(CoreError::from)
     }
 
@@ -282,7 +203,6 @@ impl ClientCore {
         self.sessions()
             .session_comments(&session_id)
             .await
-            .map(|comments| comments.into_iter().map(Into::into).collect())
             .map_err(CoreError::from)
     }
 

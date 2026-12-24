@@ -11,13 +11,11 @@ public final class FakeHttpTransport: HttpTransport, Sendable {
   private let recorded = Mutex<[HttpRequest]>([])
 
   /// Creates a transport that answers every request with `handler`.
-  /// - Parameter handler: Called once per request, after the request is recorded.
   public init(handler: @escaping Handler) {
     self.handler = handler
   }
 
   /// Serves fixed responses keyed by URL path; any other path is answered with 404.
-  /// - Parameter routes: Responses keyed by URL path, for example `/.well-known/omnigent.json`.
   public convenience init(routes: [String: HttpResponse]) {
     self.init { request throws(TransportError) in
       guard let path = URLComponents(string: request.url)?.path else {
@@ -28,8 +26,7 @@ public final class FakeHttpTransport: HttpTransport, Sendable {
     }
   }
 
-  /// Fails every request.
-  /// - Parameter error: The error thrown for each request.
+  /// Fails every request with `error`.
   public convenience init(failingWith error: TransportError) {
     self.init { _ throws(TransportError) in throw error }
   }
@@ -40,9 +37,6 @@ public final class FakeHttpTransport: HttpTransport, Sendable {
   }
 
   /// Records `request` and answers it with the handler.
-  /// - Parameter request: The request built by the core.
-  /// - Returns: The handler's response.
-  /// - Throws: Whatever `TransportError` the handler throws.
   public func send(request: HttpRequest) async throws(TransportError) -> HttpResponse {
     recorded.withLock { $0.append(request) }
     return try await handler(request)
@@ -50,11 +44,7 @@ public final class FakeHttpTransport: HttpTransport, Sendable {
 }
 
 extension HttpResponse {
-  /// A JSON response.
-  /// - Parameters:
-  ///   - body: UTF-8 JSON text.
-  ///   - status: HTTP status code.
-  /// - Returns: A response with `Content-Type: application/json`.
+  /// A JSON response with `Content-Type: application/json`.
   public static func json(_ body: String, status: UInt16 = 200) -> HttpResponse {
     HttpResponse(
       status: status,

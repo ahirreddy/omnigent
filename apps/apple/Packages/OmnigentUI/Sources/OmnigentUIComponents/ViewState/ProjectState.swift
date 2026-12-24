@@ -257,14 +257,6 @@ nonisolated public struct ProjectBoardCard: Hashable, Sendable, Identifiable {
   public var nestedCount: Int { max(0, memberIDs.count - 1) }
 
   /// Creates a card.
-  /// - Parameters:
-  ///   - session: The head.
-  ///   - info: Its row facts.
-  ///   - memberIDs: Every member, head first; empty for the head alone.
-  ///   - lane: Its lane.
-  ///   - isUnread: A member is unread.
-  ///   - requests: Pending decisions.
-  ///   - preview: The last reply's opening sentences.
   public init(
     session: OmnigentUIComponents.SessionSummary, info: SessionRowInfo = SessionRowInfo(),
     memberIDs: [String] = [], lane: ProjectBoardLane, isUnread: Bool = false, requests: Int = 0,
@@ -291,9 +283,6 @@ nonisolated public struct ProjectBoardColumn: Hashable, Sendable, Identifiable {
   public var id: ProjectBoardLane { lane }
 
   /// Creates a lane.
-  /// - Parameters:
-  ///   - lane: The lane.
-  ///   - cards: Its cards.
   public init(lane: ProjectBoardLane, cards: [ProjectBoardCard] = []) {
     self.lane = lane
     self.cards = cards
@@ -341,10 +330,6 @@ nonisolated public struct ProjectBoardViewState: Hashable, Sendable {
   public var now: Date?
 
   /// Creates the state.
-  /// - Parameters:
-  ///   - project: The project.
-  ///   - columns: The lanes; empty ones for each lane by default.
-  ///   - phase: Where its sessions stand.
   public init(
     project: SessionProject,
     columns: [ProjectBoardColumn] = ProjectBoardLane.allCases.map { ProjectBoardColumn(lane: $0) },
@@ -361,8 +346,6 @@ nonisolated public struct ProjectBoardViewState: Hashable, Sendable {
   }
 
   /// The card with this id, in any lane.
-  /// - Parameter id: The head's id.
-  /// - Returns: The card.
   public func card(_ id: String) -> ProjectBoardCard? {
     columns.lazy.flatMap(\.cards).first { $0.id == id }
   }
@@ -399,7 +382,6 @@ public struct ProjectBoardActions {
   public var sessions = SessionListActions()
 
   /// Creates actions.
-  /// - Parameter open: Opens a card's session.
   public init(open: @escaping @MainActor (String) -> Void) {
     self.open = open
   }
@@ -480,22 +462,6 @@ nonisolated extension TaskHistoryEntry: @retroactive Identifiable {
     get { Date(timeIntervalSince1970: TimeInterval(createdAt)) }
     set { createdAt = Int64(newValue.timeIntervalSince1970) }
   }
-
-  /// Creates a history entry using UI state and date values.
-  public init(
-    id: String, label: String, state: TaskState, text: String?, date: Date, restarted: Bool
-  ) {
-    let status: StepStatus =
-      switch state {
-      case .done: .done
-      case .needsInput: .needsInput
-      case .failed: .failed
-      case .waiting, .ready, .running, .stopped: .started
-      }
-    self.init(
-      id: id, status: status, label: label, text: text,
-      createdAt: Int64(date.timeIntervalSince1970), restarted: restarted)
-  }
 }
 
 nonisolated extension TaskRow: @retroactive Identifiable {
@@ -543,24 +509,6 @@ nonisolated extension TaskRow: @retroactive Identifiable {
     get { dependsOnNames }
     set { dependsOnNames = newValue }
   }
-
-  /// Creates a task row from UI values.
-  public init(
-    id: String, number: Int, name: String, state: TaskState, stateLabel: String,
-    isNative: Bool = false, detail: TaskDetailLine? = nil, endedAt: Date? = nil,
-    runningSince: Date? = nil, action: TaskMenuItem? = nil,
-    markerRowID: String? = nil, dependsOn: [String] = [], goal: String? = nil,
-    history: [TaskHistoryLine] = []
-  ) {
-    self.init(
-      id: id, number: UInt32(max(0, number)), name: name, state: state, stateLabel: stateLabel,
-      native: isNative, detail: detail, goal: goal,
-      endedAt: endedAt.map { Int64($0.timeIntervalSince1970) },
-      startedAt: runningSince.map { Int64($0.timeIntervalSince1970) },
-      countsUp: runningSince != nil, action: action?.kind, actionTitle: action?.title,
-      markerId: markerRowID, failedNames: [], dependsOnNames: dependsOn, pendingNames: [],
-      history: history)
-  }
 }
 
 nonisolated extension TasksView {
@@ -574,22 +522,6 @@ nonisolated extension TasksView {
   public var isStopping: Bool {
     get { stopping }
     set { stopping = newValue }
-  }
-
-  /// Creates a task list from UI values.
-  public init(
-    planName: String? = nil, updatedAt: Date? = nil, summary: String,
-    counts: [TaskCountLine] = [], paused: String? = nil, canStop: Bool = false,
-    isStopping: Bool = false, canContinue: Bool = false, fromPlan: Bool = false,
-    rows: [TaskRowState]
-  ) {
-    self.init(
-      planName: planName, workflowId: nil, fromPlan: fromPlan,
-      native: rows.allSatisfy(\.native),
-      updatedAt: updatedAt.map { Int64($0.timeIntervalSince1970) },
-      summary: summary, finished: UInt32(rows.count { $0.state == .done }), preview: nil,
-      counts: counts, paused: paused, canStop: canStop, stopping: isStopping,
-      canContinue: canContinue, rows: rows)
   }
 }
 

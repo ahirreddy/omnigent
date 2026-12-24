@@ -48,16 +48,7 @@ public final class AgentBrowserController: AgentBrowserActing {
   private var tails: [String: Task<AgentBrowserActionResult, Never>] = [:]
   let logger = Logger(subsystem: "ai.omnigent.browser", category: "agent")
 
-  /// Creates a controller. Nothing starts until the first action.
-  /// - Parameters:
-  ///   - provider: Resolves `engine`.
-  ///   - engine: The engine for agent tabs.
-  ///   - urlPolicy: Where agents may navigate. The default allows http and https to public
-  ///     hosts only.
-  ///   - profile: The profile for a conversation's pages. The default is a fresh in-memory
-  ///     profile per conversation.
-  ///   - actionTimeout: The longest a load may take.
-  ///   - viewport: The page size.
+  /// Creates a controller with public-host URL policy and per-conversation ephemeral profiles; nothing starts until the first action.
   public init(
     provider: any BrowserEngineProvider, engine: BrowserEngineKind,
     urlPolicy: any BrowserURLPolicy = BrowserURLRules(),

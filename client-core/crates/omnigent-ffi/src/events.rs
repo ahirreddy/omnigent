@@ -1,6 +1,9 @@
 //! The listener callback and the granular events the core reports through it.
 
 use omnigent_core as core;
+pub use omnigent_core::auth::mode::AuthenticationMode;
+pub use omnigent_core::events::{ChangedFile as ChangedFileSummary, ChangedFilesUpdate};
+pub use omnigent_core::notifications::route::NotificationKind;
 
 use crate::decisions::DecisionCard;
 use crate::errors::CoreError;
@@ -95,66 +98,6 @@ pub struct DatabricksChallenge {
     pub callback_path: String,
 }
 
-/// One changed file of a session environment, as the changed-files section lists it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct ChangedFileSummary {
-    /// Workspace-relative path.
-    pub path: String,
-    /// `modified`, `added`, `deleted`, ...
-    pub status: String,
-}
-
-/// The changed files of a session environment, or why they are unavailable.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum ChangedFilesUpdate {
-    /// The environment's changes.
-    Loaded {
-        /// The files.
-        files: Vec<ChangedFileSummary>,
-    },
-    /// The read failed.
-    Unavailable {
-        /// Why, for display.
-        message: String,
-    },
-}
-
-impl From<core::events::ChangedFilesUpdate> for ChangedFilesUpdate {
-    fn from(update: core::events::ChangedFilesUpdate) -> Self {
-        match update {
-            core::events::ChangedFilesUpdate::Loaded(files) => Self::Loaded {
-                files: files
-                    .into_iter()
-                    .map(|file| ChangedFileSummary {
-                        path: file.path,
-                        status: file.status,
-                    })
-                    .collect(),
-            },
-            core::events::ChangedFilesUpdate::Unavailable(message) => Self::Unavailable { message },
-        }
-    }
-}
-
-/// What a server needs before it can be used.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum AuthenticationMode {
-    /// The single-user local runtime on a loopback root, as the server reports it: no sign-in.
-    /// A loopback server in accounts or OIDC mode reports that mode instead.
-    LocalSingleUser,
-    /// Built-in accounts.
-    Accounts,
-    /// OIDC.
-    Oidc,
-    /// Identity from a trusted proxy; not supported natively yet.
-    Proxy,
-    /// A mode this client does not know.
-    Unsupported {
-        /// The mode as sent.
-        mode: String,
-    },
-}
-
 /// A browser-ticket sign-in waiting for approval.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct BrowserLoginInfo {
@@ -246,17 +189,6 @@ pub enum ConnectionPhase {
         /// Why.
         error: CoreError,
     },
-}
-
-/// What happened, for a user notification.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum NotificationKind {
-    /// A decision was requested.
-    Approval,
-    /// A turn finished.
-    Completed,
-    /// A turn failed.
-    Failed,
 }
 
 /// A notification to show now.
@@ -557,36 +489,12 @@ impl From<core::realtime::ConnectionState> for LinkState {
     }
 }
 
-impl From<core::auth::mode::AuthenticationMode> for AuthenticationMode {
-    fn from(mode: core::auth::mode::AuthenticationMode) -> Self {
-        use core::auth::mode::AuthenticationMode as M;
-        match mode {
-            M::LocalSingleUser => Self::LocalSingleUser,
-            M::Accounts => Self::Accounts,
-            M::Oidc => Self::Oidc,
-            M::Proxy => Self::Proxy,
-            M::Unsupported { mode } => Self::Unsupported { mode },
-        }
-    }
-}
-
-impl From<core::notifications::route::NotificationKind> for NotificationKind {
-    fn from(kind: core::notifications::route::NotificationKind) -> Self {
-        use core::notifications::route::NotificationKind as K;
-        match kind {
-            K::Approval => Self::Approval,
-            K::Completed => Self::Completed,
-            K::Failed => Self::Failed,
-        }
-    }
-}
-
 impl From<core::notifications::attention::AttentionNotification> for AttentionNotification {
     fn from(notification: core::notifications::attention::AttentionNotification) -> Self {
         Self {
             body: notification.default_body().to_owned(),
             session_id: notification.session_id,
-            kind: notification.kind.into(),
+            kind: notification.kind,
             title: notification.title,
         }
     }

@@ -126,11 +126,6 @@ nonisolated public enum MarkdownFormatting {
   // swiftlint:enable large_tuple
 
   /// The replacement that applies `format` to `selection` of `text`.
-  /// - Parameters:
-  ///   - format: The format.
-  ///   - text: The source.
-  ///   - selection: The selected range (empty for the caret).
-  /// - Returns: The replacement.
   public static func apply(_ format: MarkdownFormat, to text: String, selection: NSRange)
     -> TextReplacement
   {

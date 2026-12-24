@@ -12,18 +12,15 @@ import OmnigentWorkspaceUI
 import Testing
 
 @testable import OmnigentUIComponents
+@testable import OmnigentUITestSupport
 
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-
-  @testable import OmnigentUITestSupport
 #elseif os(iOS)
   import OmnigentViewTesting
   import UIKit
-
-  @testable import OmnigentUITestSupport
 #endif
 
 @MainActor

@@ -99,19 +99,11 @@ private final class InboxChartPlot: NativeLayoutView {
       }
       return ([chart.series[index].name] + series).joined(separator: ", ")
     }.joined(separator: ". ")
-    #if os(macOS)
-      setAccessibilityElement(true)
-      setAccessibilityRole(.image)
-      setAccessibilityLabel(chart.title)
-      setAccessibilityValue(values)
-    #else
+    #if os(iOS)
       contentMode = .redraw
       isOpaque = false
-      isAccessibilityElement = true
-      accessibilityTraits = .image
-      accessibilityLabel = chart.title
-      accessibilityValue = values
     #endif
+    configureAccessibility(label: chart.title, value: values, role: .image, isElement: true)
   }
 
   @available(*, unavailable)
@@ -133,7 +125,7 @@ private final class InboxChartPlot: NativeLayoutView {
       return label(InboxChartView.format(value, unit: chart.unit))
     }
     let axis = min(bounds.width / 3, ticks.map { ceil($0.size().width) }.max() ?? 0)
-    let line = ceil(font.ascender - font.descender + font.leading) + 5
+    let line = font.lineHeight + 5
     let top = chart.markers.isEmpty ? line / 2 : line
     let bottom = chart.series.count > 1 ? 2 * line : line
     let plot = CGRect(

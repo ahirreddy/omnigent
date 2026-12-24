@@ -277,7 +277,6 @@ nonisolated public struct DiffContextState: Hashable, Sendable {
   /// The file's lines, split as a diff counts them: without breaks, and no empty line after a
   /// final break.
   /// - Parameter text: The file's text.
-  /// - Returns: Its lines.
   public static func lines(of text: String) -> [String] {
     var lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
     if lines.last?.isEmpty == true { lines.removeLast() }
@@ -285,10 +284,6 @@ nonisolated public struct DiffContextState: Hashable, Sendable {
   }
 
   /// `gap` after expanding it by `expansion`.
-  /// - Parameters:
-  ///   - gap: The gap.
-  ///   - expansion: Which way.
-  /// - Returns: The new state.
   public func expanding(_ gap: DiffGap, _ expansion: DiffExpansion) -> Self {
     guard let count = gap.count ?? text.map({ Self.trailingCount(gap, total: $0.lines.count) })
     else {
@@ -326,10 +321,6 @@ nonisolated public struct DiffContextText: Hashable, Sendable {
 /// The gaps of a file's diff and the unchanged lines expanding them shows.
 nonisolated public enum DiffContext {
   /// Every gap of `diff`: before each hunk and after the last. A gap of no lines is left out.
-  /// - Parameters:
-  ///   - diff: The diff.
-  ///   - lineCount: The file's line count at the head, once its text is read.
-  /// - Returns: The gaps, in order.
   public static func gaps(_ diff: FileDiff, lineCount: Int?) -> [DiffGap] {
     guard !diff.hunks.isEmpty, diff.change != .added, diff.change != .deleted else { return [] }
     var gaps: [DiffGap] = []
@@ -353,11 +344,6 @@ nonisolated public enum DiffContext {
 
   /// The unchanged lines `reveal` shows of `gap`, read from `lines`: from the top, then from
   /// the bottom. Lines past the text's end are left out.
-  /// - Parameters:
-  ///   - gap: The gap.
-  ///   - reveal: What it shows.
-  ///   - lines: The file's lines at the head.
-  /// - Returns: The top and bottom lines.
   public static func revealed(_ gap: DiffGap, _ reveal: DiffGapReveal, lines: [String])
     -> (top: [DiffLine], bottom: [DiffLine])
   {
@@ -378,10 +364,6 @@ nonisolated public enum DiffContext {
   }
 
   /// How many of `gap`'s lines stay hidden.
-  /// - Parameters:
-  ///   - gap: The gap.
-  ///   - reveal: What it shows.
-  /// - Returns: The hidden count; `nil` while the trailing gap's length is unknown.
   public static func hidden(_ gap: DiffGap, _ reveal: DiffGapReveal?) -> Int? {
     gap.count.map { max($0 - (reveal?.top ?? 0) - (reveal?.bottom ?? 0), 0) }
   }
@@ -472,7 +454,6 @@ nonisolated public enum DiffFind {
 
   /// Path targets for every file, then the lines of its hunks.
   /// - Parameter files: The files, in order.
-  /// - Returns: The corpus.
   public static func corpus(_ files: [StackedDiffFile]) -> [DiffFindTarget] {
     var corpus: [DiffFindTarget] = []
     for file in files {
@@ -495,13 +476,6 @@ nonisolated public enum DiffFind {
   }
 
   /// Every non-empty occurrence of `query` in `corpus`; a blank query finds nothing.
-  /// - Parameters:
-  ///   - corpus: What to search.
-  ///   - query: The query.
-  ///   - matchCase: Case-sensitive.
-  ///   - regex: `query` is a regular expression.
-  ///   - limit: The most matches kept.
-  /// - Returns: The result.
   public static func matches(
     in corpus: [DiffFindTarget], query: String, matchCase: Bool, regex: Bool,
     limit: Int = limit
@@ -534,11 +508,6 @@ nonisolated public enum DiffFind {
   }
 
   /// The first match in a file at or below `top` (in `paths` order), else the first.
-  /// - Parameters:
-  ///   - matches: The matches.
-  ///   - paths: The visible files' paths, in order.
-  ///   - top: The file at the top of the view.
-  /// - Returns: An index into `matches`.
   public static func firstAtOrBelow(_ matches: [DiffFindMatch], paths: [String], top: String?)
     -> Int
   {
@@ -550,10 +519,6 @@ nonisolated public enum DiffFind {
 
   /// Where `previous` is in a refreshed list: the same occurrence, else the nearest line on its
   /// side of its file, else its file's path match, else the first.
-  /// - Parameters:
-  ///   - matches: The refreshed matches.
-  ///   - previous: The match shown before.
-  /// - Returns: An index into `matches`.
   public static func refreshedIndex(_ matches: [DiffFindMatch], previous: DiffFindMatch) -> Int {
     let target = previous.target
     if let same = matches.firstIndex(where: {
@@ -578,11 +543,6 @@ nonisolated public enum DiffFind {
 
   /// The match a step lands on: the next or previous one, wrapping; with none active, the first
   /// or the last.
-  /// - Parameters:
-  ///   - active: The active index, or `nil`.
-  ///   - forward: Toward the end.
-  ///   - count: The match count.
-  /// - Returns: The index.
   public static func step(from active: Int?, forward: Bool, count: Int) -> Int {
     guard count > 0 else { return 0 }
     guard let active else { return forward ? 0 : count - 1 }
@@ -591,11 +551,6 @@ nonisolated public enum DiffFind {
 
   /// The bar's status: blank without a query, "Invalid", "No results", "12 matches" before one
   /// is chosen, else "3 of 12", with "+" when truncated.
-  /// - Parameters:
-  ///   - query: The query.
-  ///   - result: Its matches.
-  ///   - position: 1-based active match, 0 for none.
-  /// - Returns: The status.
   public static func status(query: String, result: DiffFindResult, position: Int) -> String {
     guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "" }
     if result.invalid { return "Invalid" }
@@ -628,10 +583,6 @@ nonisolated public struct DiffLineAnchor: Hashable, Sendable {
   public var line: UInt64
 
   /// Creates an anchor.
-  /// - Parameters:
-  ///   - path: File.
-  ///   - side: Side.
-  ///   - line: Line number.
   public init(path: String, side: Side, line: UInt64) {
     self.path = path
     self.side = side
@@ -673,12 +624,6 @@ nonisolated public struct DiffLineSelection: Hashable, Sendable {
   public var hunk: Int
 
   /// Creates a selection.
-  /// - Parameters:
-  ///   - path: File.
-  ///   - side: Side.
-  ///   - start: First line.
-  ///   - end: Last line.
-  ///   - hunk: Hunk index.
   public init(path: String, side: DiffLineAnchor.Side, start: UInt64, end: UInt64, hunk: Int) {
     self.path = path
     self.side = side
@@ -738,9 +683,6 @@ nonisolated public struct StackedDiffScroll: Hashable, Sendable {
   public var target: Target
 
   /// Creates a request.
-  /// - Parameters:
-  ///   - token: A value new for each request.
-  ///   - target: The place.
   public init(token: Int, target: Target) {
     self.token = token
     self.target = target
@@ -839,13 +781,6 @@ nonisolated public struct StackedDiffFile: Hashable, Sendable, Identifiable {
   public var id: String { path }
 
   /// Creates a file.
-  /// - Parameters:
-  ///   - path: Current path.
-  ///   - previousPath: Old path of a rename.
-  ///   - kind: How it changed.
-  ///   - added: Added lines.
-  ///   - removed: Removed lines.
-  ///   - diff: Its diff.
   public init(
     path: String, previousPath: String? = nil, kind: ChangedFileKind, added: UInt64? = nil,
     removed: UInt64? = nil, diff: FileDiff? = nil
@@ -889,19 +824,11 @@ nonisolated public struct StackedDiffFile: Hashable, Sendable, Identifiable {
 /// The path filter of a change list (the web's `filterChangedPaths`).
 nonisolated public enum ChangedPathFilter {
   /// Files whose path or old path contains `query`, ignoring case and slash direction.
-  /// - Parameters:
-  ///   - files: The list.
-  ///   - query: The filter text.
-  /// - Returns: The matching files, in order.
   public static func filter(_ files: [StackedDiffFile], query: String) -> [StackedDiffFile] {
     files.filter { matches($0, query: query) }
   }
 
   /// Whether `file`'s path or old path contains `query`.
-  /// - Parameters:
-  ///   - file: The file.
-  ///   - query: The filter text.
-  /// - Returns: Whether the filter keeps it.
   public static func matches(_ file: StackedDiffFile, query: String) -> Bool {
     let needle = normalized(query.trimmingCharacters(in: .whitespacesAndNewlines))
     return needle.isEmpty
@@ -911,11 +838,6 @@ nonisolated public enum ChangedPathFilter {
   }
 
   /// The files the filter matches, without `hidden` (the web's `selectVisibleFiles`).
-  /// - Parameters:
-  ///   - files: The list.
-  ///   - query: The filter text.
-  ///   - hidden: Current paths to leave out, such as viewed files.
-  /// - Returns: The visible files.
   public static func visible(
     _ files: [StackedDiffFile], query: String, hiding hidden: Set<String>
   ) -> [StackedDiffFile] {
@@ -933,7 +855,6 @@ nonisolated public enum ChangedPathFilter {
 nonisolated public enum DiffFingerprint {
   /// The fingerprint of `diff`'s hunks; `nil` without hunks (binary, a pure rename).
   /// - Parameter diff: The diff.
-  /// - Returns: The fingerprint.
   public static func of(_ diff: FileDiff) -> String? {
     guard !diff.hunks.isEmpty else { return nil }
     var lines: [String] = []
@@ -954,12 +875,10 @@ nonisolated public enum DiffFingerprint {
 
   /// The fingerprint a file gets when its hunks can't be compared; it matches only on `head`.
   /// - Parameter head: The head shown.
-  /// - Returns: The stand-in.
   public static func unverified(head: String) -> String { "unverified:\(head)" }
 
   /// Whether `fingerprint` came from a file's hunks rather than ``unverified(head:)``.
   /// - Parameter fingerprint: A fingerprint.
-  /// - Returns: Whether it can be compared across heads.
   public static func isVerified(_ fingerprint: String) -> Bool {
     !fingerprint.hasPrefix("unverified:")
   }

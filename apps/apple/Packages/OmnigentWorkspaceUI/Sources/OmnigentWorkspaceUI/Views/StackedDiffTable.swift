@@ -6,6 +6,213 @@ import OmnigentPlatform
   import UIKit
 #endif
 
+// MARK: - Shared Context & Expansion Row
+
+/// Cross-platform hunk heading or context-gap expansion controls shared by both stacked diffs.
+final class StackedContextView: WorkspaceSurface {
+  private let header = PatchHeaderView(frame: .zero)
+  private var buttons: [DiffExpansion: DiffExpansionButton] = [:]
+  private let spinner = NativeSpinner(size: .mini, spinning: false)
+  private let failure = WorkspaceLabel(style: .caption, lines: 1)
+  private var directions: [DiffExpansion] = []
+  private var running = false
+  private var viewport: CGFloat = 0
+  private var expand: ((DiffExpansion) -> Void)?
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    #if os(macOS)
+      failure.isSelectable = true
+    #endif
+    failure.textColor = .systemRed
+    failure.isHidden = true
+    addSubview(header)
+    addSubview(spinner)
+    addSubview(failure)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+  func show(_ row: StackedDiffRow, model: StackedDiffPage, context: NativeViewContext) {
+    use(context)
+    let label: String
+    let loading: Bool
+    let issue: String?
+    let next: [DiffExpansion]
+    var identity: DiffExpansionButton.Gap?
+    switch row {
+    case .hunk(_, _, let title):
+      label = title
+      loading = false
+      issue = nil
+      next = []
+      expand = nil
+    case .gap(let path, let gap, let title, let hidden):
+      let presentation = DiffGapPresentation(gap: gap, header: title, hidden: hidden)
+      label = presentation.label
+      let state = model.content.context[path]
+      loading = state?.isLoading == true
+      issue = state?.failure
+      next = loading || model.actions.expand == nil ? [] : presentation.expansions
+      identity = .init(path: path, index: gap.index)
+      expand = model.actions.expand.map { action in { direction in action(path, gap, direction) } }
+    default: return
+    }
+    header.show(label, current: false, scheme: context.colorScheme, rightToLeft: rtl)
+    viewport = model.width
+    updateButtons(next, gap: identity, enabled: context.isEnabled)
+    running = loading
+    spinner.isSpinning = loading
+    spinner.isHidden = !loading
+    let failureText = issue ?? ""
+    failure.value = failureText
+    failure.isHidden = issue == nil
+    failure.setToolTip(issue)
+    requestLayout()
+  }
+
+  private func updateButtons(
+    _ next: [DiffExpansion], gap: DiffExpansionButton.Gap?, enabled: Bool
+  ) {
+    if directions != next {
+      directions = next
+      for (direction, button) in buttons { button.isHidden = !next.contains(direction) }
+      for direction in next where buttons[direction] == nil {
+        let button = DiffExpansionButton(direction) { [weak self] in
+          guard let self, directions.contains(direction) else { return }
+          expand?(direction)
+        }
+        addSubview(button)
+        buttons[direction] = button
+      }
+      requestLayout()
+    }
+    for direction in next {
+      buttons[direction]?.gap = gap
+      buttons[direction]?.isEnabled = enabled
+    }
+  }
+
+  private var minimumRowHeight: CGFloat {
+    #if os(macOS)
+      22
+    #else
+      directions.isEmpty && !running ? 22 : 44
+    #endif
+  }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    CGSize(
+      width: limit.width ?? bounds.width, height: max(minimumRowHeight, WorkspaceTheme.lineHeight))
+  }
+
+  override func placeContents() {
+    let width = max(0, min(bounds.width, viewport > 0 ? viewport : bounds.width))
+    #if os(macOS)
+      let buttonSize: CGFloat = 18
+      let buttonStep: CGFloat = 24
+    #else
+      let buttonSize: CGFloat = min(44, bounds.height)
+      let buttonStep: CGFloat = 44
+    #endif
+    header.place(x: 0, y: 0, width: width, height: bounds.height)
+    var leading: CGFloat = 10
+    for direction in directions {
+      if let button = buttons[direction] {
+        position(
+          button, leading: leading, top: floor((bounds.height - buttonSize) / 2),
+          width: buttonSize, height: buttonSize)
+      }
+      leading += buttonStep
+    }
+    if running {
+      position(spinner, leading: leading, top: floor((bounds.height - 14) / 2), width: 14, height: 14)
+      leading += 20
+    }
+    header.leadingInset = leading
+    var trailing: CGFloat = 10
+    if !failure.isHidden {
+      let size = failure.intrinsicContentSize
+      let available = max(0, width - leading - trailing - 6)
+      let warningWidth = min(size.width, max(available - header.textWidth, available / 2))
+      let start = leading + min(header.textWidth, available - warningWidth) + 6
+      position(
+        failure, leading: start, top: floor((bounds.height - size.height) / 2),
+        width: warningWidth, height: size.height)
+      trailing = max(trailing, width - start + 6)
+    }
+    header.trailingInset = trailing
+  }
+}
+
+final class DiffExpansionButton: NativeButtonBase {
+  struct Gap: Equatable {
+    let path: String
+    let index: Int
+  }
+
+  let direction: DiffExpansion
+  var gap: Gap?
+  private let performAction: @MainActor () -> Void
+  #if os(macOS)
+    private var pressedGap: Gap?
+  #endif
+
+  init(_ direction: DiffExpansion, perform: @escaping @MainActor () -> Void) {
+    self.direction = direction
+    performAction = perform
+    super.init(frame: .zero)
+    configureAccessibility(label: direction.label, help: direction.help, role: .button, isElement: true)
+    #if os(macOS)
+      title = ""
+      isBordered = false
+      imagePosition = .imageOnly
+      image = NativeImage.symbol(direction.symbol, pointSize: 11)
+      toolTip = direction.help
+      target = self
+      action = #selector(trigger)
+    #else
+      var style = UIButton.Configuration.plain()
+      style.image = NativeImage.symbol(direction.symbol, pointSize: 12)
+      configuration = style
+      addTarget(self, action: #selector(trigger), for: .primaryActionTriggered)
+    #endif
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+  @objc private func trigger() {
+    guard isEnabled, !isHidden else { return }
+    performAction()
+  }
+
+  #if os(macOS)
+    override func mouseDown(with event: NSEvent) {
+      pressedGap = isEnabled ? gap : nil
+      highlight(pressedGap != nil)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+      defer {
+        pressedGap = nil
+        highlight(false)
+      }
+      guard let pressedGap, pressedGap == gap,
+        bounds.contains(convert(event.locationInWindow, from: nil))
+      else { return }
+      trigger()
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+      guard isEnabled, !isHidden else { return false }
+      trigger()
+      return true
+    }
+  #endif
+}
+
 #if os(macOS)
   // MARK: - macOS Table
 
@@ -63,7 +270,9 @@ import OmnigentPlatform
       let changed = previous?.layout !== next.layout
       if changed {
         if let previous, !switched {
-          updateRows(from: previous.layout, to: next.layout)
+          NativeTableRowDiff(
+            from: previous.layout.rows.map(\.id), to: next.layout.rows.map(\.id)
+          ).apply(to: table)
         } else {
           table.reloadData()
         }
@@ -91,30 +300,6 @@ import OmnigentPlatform
       }
     }
 
-    private func updateRows(from old: StackedDiffLayout, to new: StackedDiffLayout) {
-      let oldIDs = old.rows.map(\.id)
-      let newIDs = new.rows.map(\.id)
-      guard oldIDs != newIDs else { return }
-      let changes = newIDs.difference(from: oldIDs)
-      let removed = IndexSet(
-        changes.removals.compactMap { change in
-          if case .remove(let offset, _, _) = change { return offset }
-          return nil
-        })
-      let inserted = IndexSet(
-        changes.insertions.compactMap { change in
-          if case .insert(let offset, _, _) = change { return offset }
-          return nil
-        })
-      NSAnimationContext.runAnimationGroup { context in
-        context.duration = 0
-        table.beginUpdates()
-        table.removeRows(at: removed, withAnimation: [])
-        table.insertRows(at: inserted, withAnimation: [])
-        table.endUpdates()
-      }
-    }
-
     private func perform(_ request: StackedDiffScroll) {
       guard pendingJump == request, model?.content.scroll == request else { return }
       reveal(request.target)
@@ -126,7 +311,6 @@ import OmnigentPlatform
       guard let layout = model?.layout, let id = layout.id(of: target),
         let index = layout.paths[id]?.index
       else { return }
-      // Materializing the destination resolves the height of its header and review content.
       table.scrollRowToVisible(index)
       table.layoutSubtreeIfNeeded()
       let row = table.rect(ofRow: index)
@@ -180,10 +364,8 @@ import OmnigentPlatform
         if let width = code.sourceWidth, extent.includeVisible(width) {
           DispatchQueue.main.async { [weak self] in self?.sizeColumn() }
         }
-      } else if let context = cell as? MacStackedContextCell {
-        context.show(entry.row, model: model, environment: environment)
-      } else if let hosted = cell as? MacStackedReviewCell {
-        hosted.show(entry, model: model, environment: environment)
+      } else if let host = cell as? MacStackedSurfaceCell {
+        host.show(entry, model: model, environment: environment)
       }
     }
   }
@@ -196,8 +378,6 @@ import OmnigentPlatform
       return super.validateProposedFirstResponder(responder, for: event)
     }
   }
-
-  // MARK: - macOS Diff Cell
 
   enum MacStackedCellKind: String {
     case unified, split, context, review
@@ -213,10 +393,10 @@ import OmnigentPlatform
 
     func makeView() -> NSView {
       switch self {
-      case .unified: MacStackedCodeCell(face: MacPatchLineView())
-      case .split: MacStackedCodeCell(face: PatchPair())
-      case .context: MacStackedContextCell()
-      case .review: MacStackedReviewCell()
+      case .unified: MacStackedCodeCell(face: PatchLineView(frame: .zero))
+      case .split: MacStackedCodeCell(face: PatchPairView(frame: .zero))
+      case .context: MacStackedSurfaceCell(content: StackedContextView(frame: .zero))
+      case .review: MacStackedSurfaceCell(content: StackedReviewRow(frame: .zero))
       }
     }
   }
@@ -225,7 +405,7 @@ import OmnigentPlatform
     private let face: NSView
     private lazy var height = heightAnchor.constraint(equalToConstant: WorkspaceTheme.lineHeight)
 
-    var sourceWidth: CGFloat? { (face as? MacPatchLineView)?.measuredSourceWidth }
+    var sourceWidth: CGFloat? { (face as? PatchLineView)?.measuredSourceWidth }
 
     init(face: NSView) {
       self.face = face
@@ -240,17 +420,17 @@ import OmnigentPlatform
     }
 
     func show(_ row: StackedDiffRow, model: StackedDiffPage, environment: NativeViewContext) {
-      let rtl = environment.layoutDirection == .rightToLeft
+      let rtl = environment.isRightToLeft
       let scheme = environment.colorScheme
       switch row {
       case .line(let path, let hunk, let line, let highlight):
-        guard let face = face as? MacPatchLineView else { return }
-        let compact = DiffGutter.isCompact(model.width)
+        guard let face = face as? PatchLineView else { return }
         face.updateReview(model.review(line: line, path: path, hunk: hunk))
         face.show(
-          .unified(line, compact: compact), highlight: highlight, scheme: scheme, rightToLeft: rtl)
+          .unified(line, compact: DiffGutter.isCompact(model.width)), highlight: highlight,
+          scheme: scheme, rightToLeft: rtl)
       case .split(let path, let hunk, let left, let right, let highlight):
-        guard let pair = face as? PatchPair else { return }
+        guard let pair = face as? PatchPairView else { return }
         pair.left.updateReview(model.review(left, side: .old, path: path, hunk: hunk))
         pair.right.updateReview(model.review(right, side: .new, path: path, hunk: hunk))
         pair.show(left, right, scheme: scheme, rightToLeft: rtl, highlight: highlight)
@@ -263,16 +443,17 @@ import OmnigentPlatform
     }
   }
 
-  private final class MacStackedReviewCell: NSTableCellView {
-    private let review = StackedReviewRow(frame: .zero)
-    private lazy var height = heightAnchor.constraint(equalToConstant: 1)
+  private final class MacStackedSurfaceCell: NSTableCellView {
+    private let surface: WorkspaceSurface
+    private lazy var height = heightAnchor.constraint(equalToConstant: 22)
     private var viewport: CGFloat = 0
 
-    override init(frame: CGRect) {
-      super.init(frame: frame)
-      addSubview(review)
+    init(content: WorkspaceSurface) {
+      surface = content
+      super.init(frame: .zero)
+      addSubview(content)
       height.isActive = true
-      review.sizeDidChange = { [weak self] in self?.measure() }
+      content.sizeDidChange = { [weak self] in self?.measure() }
     }
 
     @available(*, unavailable)
@@ -280,12 +461,16 @@ import OmnigentPlatform
 
     func show(_ entry: StackedDiffEntry, model: StackedDiffPage, environment: NativeViewContext) {
       viewport = model.width
-      review.show(entry, model: model, context: environment)
+      if let context = surface as? StackedContextView {
+        context.show(entry.row, model: model, context: environment)
+      } else if let review = surface as? StackedReviewRow {
+        review.show(entry, model: model, context: environment)
+      }
       measure()
     }
 
     private func measure() {
-      let size = review.preferredSize(in: .init(width: viewport))
+      let size = surface.preferredSize(in: .init(width: viewport))
       if height.constant != size.height { height.constant = max(1, size.height) }
       needsLayout = true
     }
@@ -293,215 +478,8 @@ import OmnigentPlatform
     override func layout() {
       super.layout()
       let width = min(viewport, bounds.width)
-      review.place(
-        x: review.rtl ? bounds.width - width : 0, y: 0, width: width, height: bounds.height)
-    }
-  }
-
-  // MARK: - macOS Context Cell
-
-  /// A reusable hunk heading or the controls for the unchanged lines beside it.
-  private final class MacStackedContextCell: NSTableCellView {
-    private let header = PatchHeader()
-    private var buttons: [DiffExpansion: MacDiffExpansionButton] = [:]
-    private var spinner: NSProgressIndicator?
-    private var failure: NSTextField?
-    private var directions: [DiffExpansion] = []
-    private var running = false
-    private var rightToLeft = false
-    private var viewport: CGFloat = 0
-    private var expand: ((DiffExpansion) -> Void)?
-    private lazy var height = heightAnchor.constraint(equalToConstant: 22)
-
-    override init(frame: NSRect) {
-      super.init(frame: frame)
-      addSubview(header)
-      height.isActive = true
-    }
-
-    @available(*, unavailable) required init?(coder: NSCoder) {
-      fatalError("init(coder:) is unavailable")
-    }
-
-    func show(_ row: StackedDiffRow, model: StackedDiffPage, environment: NativeViewContext) {
-      let label: String
-      let loading: Bool
-      let issue: String?
-      let next: [DiffExpansion]
-      var identity: MacDiffExpansionButton.Gap?
-      switch row {
-      case .hunk(_, _, let title):
-        label = title
-        loading = false
-        issue = nil
-        next = []
-        expand = nil
-      case .gap(let path, let gap, let title, let hidden):
-        let presentation = DiffGapPresentation(gap: gap, header: title, hidden: hidden)
-        label = presentation.label
-        let state = model.content.context[path]
-        loading = state?.isLoading == true
-        issue = state?.failure
-        next = loading || model.actions.expand == nil ? [] : presentation.expansions
-        identity = .init(path: path, index: gap.index)
-        expand = model.actions.expand.map { action in { direction in action(path, gap, direction) }
-        }
-      default: return
-      }
-      let rtl = environment.layoutDirection == .rightToLeft
-      header.show(label, current: false, scheme: environment.colorScheme, rightToLeft: rtl)
-      let rowHeight = max(22, WorkspaceTheme.lineHeight)
-      if height.constant != rowHeight { height.constant = rowHeight }
-      if viewport != model.width || rightToLeft != rtl {
-        viewport = model.width
-        rightToLeft = rtl
-        needsLayout = true
-      }
-      updateButtons(next, gap: identity, enabled: environment.isEnabled)
-      report(issue, loading: loading)
-    }
-
-    private func updateButtons(
-      _ next: [DiffExpansion], gap: MacDiffExpansionButton.Gap?, enabled: Bool
-    ) {
-      if directions != next {
-        directions = next
-        for (direction, button) in buttons { button.isHidden = !next.contains(direction) }
-        for direction in next where buttons[direction] == nil {
-          let button = MacDiffExpansionButton(direction)
-          button.target = self
-          button.action = #selector(pressed(_:))
-          addSubview(button)
-          buttons[direction] = button
-        }
-        needsLayout = true
-      }
-      for direction in next {
-        buttons[direction]?.gap = gap
-        buttons[direction]?.isEnabled = enabled
-      }
-    }
-
-    @objc private func pressed(_ button: MacDiffExpansionButton) {
-      guard directions.contains(button.direction) else { return }
-      expand?(button.direction)
-    }
-
-    private func report(_ issue: String?, loading: Bool) {
-      if running != loading {
-        running = loading
-        if loading {
-          if spinner == nil {
-            let indicator = NSProgressIndicator()
-            indicator.style = .spinning
-            indicator.controlSize = .mini
-            indicator.isDisplayedWhenStopped = false
-            addSubview(indicator)
-            spinner = indicator
-          }
-          spinner?.startAnimation(nil)
-        } else {
-          spinner?.stopAnimation(nil)
-        }
-        needsLayout = true
-      }
-      if let issue, failure == nil {
-        let field = NSTextField(labelWithString: issue)
-        field.isSelectable = true
-        field.font = .preferredFont(forTextStyle: .caption1)
-        field.textColor = .systemRed
-        field.lineBreakMode = .byTruncatingTail
-        addSubview(field)
-        failure = field
-        needsLayout = true
-      }
-      let failureText = issue ?? ""
-      if let failure, failure.stringValue != failureText || failure.isHidden != (issue == nil) {
-        if failure.stringValue != failureText { failure.stringValue = failureText }
-        failure.isHidden = issue == nil
-        failure.toolTip = issue
-        needsLayout = true
-      }
-    }
-
-    override func layout() {
-      super.layout()
-      let width = max(0, min(bounds.width, viewport))
-      func frame(_ start: CGFloat, width itemWidth: CGFloat, height itemHeight: CGFloat) -> CGRect {
-        CGRect(
-          x: rightToLeft ? width - start - itemWidth : start,
-          y: floor(bounds.midY - itemHeight / 2),
-          width: itemWidth, height: itemHeight)
-      }
-      header.frame = CGRect(x: 0, y: 0, width: width, height: bounds.height)
-      var leading: CGFloat = 10
-      for direction in directions {
-        buttons[direction]?.frame = frame(leading, width: 18, height: 18)
-        leading += 24
-      }
-      if running {
-        spinner?.frame = frame(leading, width: 14, height: 14)
-        leading += 20
-      }
-      header.leadingInset = leading
-      var trailing: CGFloat = 10
-      if let failure, !failure.isHidden {
-        let size = failure.intrinsicContentSize
-        let available = max(0, width - leading - trailing - 6)
-        let warningWidth = min(size.width, max(available - header.textWidth, available / 2))
-        let start = leading + min(header.textWidth, available - warningWidth) + 6
-        failure.frame = frame(start, width: warningWidth, height: size.height)
-        trailing = max(trailing, width - start + 6)
-      }
-      header.trailingInset = trailing
-    }
-  }
-
-  final class MacDiffExpansionButton: NSButton {
-    struct Gap: Equatable {
-      let path: String
-      let index: Int
-    }
-    let direction: DiffExpansion
-    var gap: Gap?
-    private var pressedGap: Gap?
-
-    init(_ direction: DiffExpansion) {
-      self.direction = direction
-      super.init(frame: .zero)
-      title = ""
-      isBordered = false
-      imagePosition = .imageOnly
-      image = NSImage(systemSymbolName: direction.symbol, accessibilityDescription: nil)?
-        .withSymbolConfiguration(.init(pointSize: 11, weight: .regular))
-      toolTip = direction.help
-      setAccessibilityElement(true)
-      setAccessibilityRole(.button)
-      setAccessibilityLabel(direction.label)
-      cell?.setAccessibilityLabel(direction.label)
-    }
-    @available(*, unavailable) required init?(coder: NSCoder) {
-      fatalError("init(coder:) is unavailable")
-    }
-
-    override func mouseDown(with event: NSEvent) {
-      pressedGap = isEnabled ? gap : nil
-      highlight(pressedGap != nil)
-    }
-
-    override func mouseUp(with event: NSEvent) {
-      defer {
-        pressedGap = nil
-        highlight(false)
-      }
-      guard let pressedGap, pressedGap == gap,
-        bounds.contains(convert(event.locationInWindow, from: nil))
-      else { return }
-      _ = accessibilityPerformPress()
-    }
-
-    override func accessibilityPerformPress() -> Bool {
-      isEnabled && !isHidden && sendAction(action, to: target)
+      surface.place(
+        x: surface.rtl ? bounds.width - width : 0, y: 0, width: width, height: bounds.height)
     }
   }
 #endif
@@ -705,7 +683,8 @@ import OmnigentPlatform
           leftReview: model.review(left, side: .old, path: path, hunk: hunk),
           rightReview: model.review(right, side: .new, path: path, hunk: hunk))
       case .hunk(_, _, let title):
-        (cell as? MobileDiffHunkCell)?.show(title, current: false, scheme: scheme, rtl: rtl)
+        (cell as? MobileDiffHunkCell)?.header.show(
+          title, current: false, scheme: scheme, rightToLeft: rtl)
       default:
         guard let cell = cell as? MobileStackedAccessoryCell else { return }
         let identity = entry.id
@@ -715,8 +694,6 @@ import OmnigentPlatform
     }
   }
 
-  // MARK: - iOS Accessory Cell
-
   final class MobileStackedAccessoryCell: UICollectionViewCell {
     private var row: WorkspaceSurface?
     private var viewport: CGFloat = 0
@@ -724,10 +701,9 @@ import OmnigentPlatform
 
     func show(_ entry: StackedDiffEntry, model: StackedDiffPage, context: NativeViewContext) {
       viewport = model.width
-      if case .gap(let path, let gap, let title, let hidden) = entry.row {
-        let controls = row as? MobileStackedGap ?? MobileStackedGap(frame: .zero)
-        let info = DiffGapPresentation(gap: gap, header: title, hidden: hidden)
-        controls.show(path, gap: gap, info: info, model: model, context: context)
+      if case .gap = entry.row {
+        let controls = row as? StackedContextView ?? StackedContextView(frame: .zero)
+        controls.show(entry.row, model: model, context: context)
         install(controls)
       } else {
         let review = row as? StackedReviewRow ?? StackedReviewRow(frame: .zero)
@@ -761,83 +737,6 @@ import OmnigentPlatform
       guard let row else { return }
       let width = min(viewport, bounds.width)
       row.place(x: row.rtl ? bounds.width - width : 0, y: 0, width: width, height: bounds.height)
-    }
-  }
-
-  private final class MobileStackedGap: WorkspaceSurface {
-    private let label = WorkspaceLabel(secondary: true, lines: 1)
-    private let failure = WorkspaceLabel(style: .caption, lines: 1)
-    private let spinner = UIActivityIndicatorView(style: .medium)
-    private var buttons: [DiffExpansion: WorkspaceButton] = [:]
-    private var directions: [DiffExpansion] = []
-    private var expandAction: ((String, DiffGap, DiffExpansion) -> Void)?
-
-    override init(frame: CGRect) {
-      super.init(frame: frame)
-      failure.textColor = .systemRed
-      addSubview(label)
-      addSubview(failure)
-      addSubview(spinner)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
-    func show(
-      _ path: String, gap: DiffGap, info: DiffGapPresentation,
-      model: StackedDiffPage, context: NativeViewContext
-    ) {
-      use(context)
-      let state = model.content.context[path]
-      let loading = state?.isLoading == true
-      backgroundColor = WorkspaceTheme.hunkBackground(context.colorScheme)
-      label.value = info.label
-      label.font = CodeTypography.shared.nativeFont(size: 11)
-      failure.value = state?.failure ?? ""
-      if loading { spinner.startAnimating() } else { spinner.stopAnimating() }
-      let expand = model.actions.expand
-      expandAction = expand
-      directions = loading || expand == nil ? [] : info.expansions
-      for (direction, button) in buttons { button.isHidden = !directions.contains(direction) }
-      for direction in directions {
-        let button =
-          buttons[direction]
-          ?? WorkspaceButton(
-            direction.label, symbol: direction.symbol, iconOnly: true)
-        button.accessibilityHint = direction.help
-        button.invoke = { [weak self] in self?.expandAction?(path, gap, direction) }
-        button.isEnabled = context.isEnabled
-        if buttons[direction] == nil {
-          addSubview(button)
-          buttons[direction] = button
-        }
-      }
-    }
-
-    override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-      CGSize(width: limit.width ?? bounds.width, height: max(44, WorkspaceTheme.lineHeight))
-    }
-
-    override func placeContents() {
-      let height = bounds.height
-      var leading: CGFloat = 6
-      for direction in directions {
-        if let button = buttons[direction] {
-          position(button, leading: leading, top: 0, width: 44, height: height)
-          leading += 44
-        }
-      }
-      if spinner.isAnimating {
-        position(spinner, leading: leading, top: 0, width: 36, height: height)
-        leading += 36
-      }
-      let available = max(0, bounds.width - leading - 8)
-      let errorWidth =
-        failure.value.isEmpty ? 0 : min(available / 2, failure.intrinsicContentSize.width)
-      position(label, leading: leading, top: 0, width: available - errorWidth - 6, height: height)
-      position(
-        failure, leading: leading + available - errorWidth, top: 0, width: errorWidth,
-        height: height)
     }
   }
 #endif

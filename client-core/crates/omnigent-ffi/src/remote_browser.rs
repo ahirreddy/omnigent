@@ -24,55 +24,64 @@ pub use omnigent_protocol::remote_browser::{
 };
 
 use crate::client::ClientCore;
-use crate::errors::CoreError;
+use crate::errors::{CoreError, error_kind_map};
 
-/// [`core::RemoteBrowserError`]'s variants, plus `InvalidInput` for input rejected before
-/// sending.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-#[allow(
-    missing_docs,
-    reason = "each variant mirrors the RemoteBrowserError variant of the same name"
-)]
-pub enum RemoteBrowserErrorKind {
-    InvalidIdentifier,
-    InvalidProfile,
-    InvalidUrl,
-    InvalidRequest,
-    InvalidInput,
-    NotConnected,
-    Unauthorized,
-    Forbidden,
-    NotFound,
-    BrowserUnavailable,
-    RunnerUnavailable,
-    Rejected,
-    Redirected,
-    HttpStatus,
-    Transport,
-    MalformedResponse,
+/// Implements `From<$From> for $To` for unit enums with matching variant names.
+macro_rules! enum_map {
+    ($From:path => $To:path { $( $Variant:ident ),+ $(,)? }) => {
+        impl From<$From> for $To {
+            fn from(value: $From) -> Self {
+                use $From as Src;
+                match value {
+                    $( Src::$Variant => Self::$Variant, )+
+                }
+            }
+        }
+    };
+    ($From:path => $To:path { $( $Variant:ident ),+ $(,)? ; fallback: $Fallback:ident }) => {
+        impl From<$From> for $To {
+            fn from(value: $From) -> Self {
+                use $From as Src;
+                match value {
+                    $( Src::$Variant => Self::$Variant, )+
+                    Src::$Fallback | Src::Unknown { .. } => Self::$Fallback,
+                }
+            }
+        }
+    };
+}
+
+error_kind_map! {
+    /// [`core::RemoteBrowserError`]'s variants, plus `InvalidInput` for input rejected before
+    /// sending.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+    #[allow(
+        missing_docs,
+        reason = "each variant mirrors the RemoteBrowserError variant of the same name"
+    )]
+    pub enum RemoteBrowserErrorKind => remote_browser_kind(&core::RemoteBrowserError) {
+        InvalidIdentifier { .. },
+        InvalidProfile { .. },
+        InvalidUrl { .. },
+        InvalidRequest { .. },
+        InvalidInput = _,
+        NotConnected,
+        Unauthorized { .. },
+        Forbidden { .. },
+        NotFound { .. },
+        BrowserUnavailable { .. },
+        RunnerUnavailable { .. },
+        Rejected { .. },
+        Redirected { .. },
+        HttpStatus { .. },
+        Transport(_),
+        MalformedResponse { .. },
+    }
 }
 
 pub(crate) fn remote_browser_error(error: core::RemoteBrowserError) -> CoreError {
-    use core::RemoteBrowserError as E;
-    let kind = match &error {
-        E::InvalidIdentifier { .. } => RemoteBrowserErrorKind::InvalidIdentifier,
-        E::InvalidProfile { .. } => RemoteBrowserErrorKind::InvalidProfile,
-        E::InvalidUrl { .. } => RemoteBrowserErrorKind::InvalidUrl,
-        E::InvalidRequest { .. } => RemoteBrowserErrorKind::InvalidRequest,
-        E::NotConnected => RemoteBrowserErrorKind::NotConnected,
-        E::Unauthorized { .. } => RemoteBrowserErrorKind::Unauthorized,
-        E::Forbidden { .. } => RemoteBrowserErrorKind::Forbidden,
-        E::NotFound { .. } => RemoteBrowserErrorKind::NotFound,
-        E::BrowserUnavailable { .. } => RemoteBrowserErrorKind::BrowserUnavailable,
-        E::RunnerUnavailable { .. } => RemoteBrowserErrorKind::RunnerUnavailable,
-        E::Rejected { .. } => RemoteBrowserErrorKind::Rejected,
-        E::Redirected { .. } => RemoteBrowserErrorKind::Redirected,
-        E::HttpStatus { .. } => RemoteBrowserErrorKind::HttpStatus,
-        E::Transport(_) => RemoteBrowserErrorKind::Transport,
-        E::MalformedResponse { .. } => RemoteBrowserErrorKind::MalformedResponse,
-    };
     CoreError::RemoteBrowser {
-        kind,
+        kind: remote_browser_kind(&error),
         requires_sign_in: error.requires_sign_in(),
         message: error.to_string(),
     }
@@ -95,14 +104,7 @@ pub enum RemoteBrowserMode {
     Control,
 }
 
-impl From<RemoteBrowserMode> for wire::AttachMode {
-    fn from(mode: RemoteBrowserMode) -> Self {
-        match mode {
-            RemoteBrowserMode::View => Self::View,
-            RemoteBrowserMode::Control => Self::Control,
-        }
-    }
-}
+enum_map!(RemoteBrowserMode => wire::AttachMode { View, Control });
 
 fn mode_of(mode: &wire::AttachMode) -> RemoteBrowserMode {
     if *mode == wire::AttachMode::Control {
@@ -234,20 +236,12 @@ pub struct RemoteBrowserTextInput {
     pub caret: Option<RemoteRect>,
 }
 
+enum_map!(wire::TextInputMode => TextInputKind { None, Tel, Url, Email, Numeric, Decimal, Search; fallback: Text });
+
 impl From<wire::TextInputUpdate> for RemoteBrowserTextInput {
     fn from(input: wire::TextInputUpdate) -> Self {
-        use wire::TextInputMode as M;
         Self {
-            mode: match input.mode {
-                M::None => TextInputKind::None,
-                M::Text | M::Unknown { .. } => TextInputKind::Text,
-                M::Tel => TextInputKind::Tel,
-                M::Url => TextInputKind::Url,
-                M::Email => TextInputKind::Email,
-                M::Numeric => TextInputKind::Numeric,
-                M::Decimal => TextInputKind::Decimal,
-                M::Search => TextInputKind::Search,
-            },
+            mode: input.mode.into(),
             caret: input.caret_rect.map(|rect| RemoteRect {
                 x: rect.x,
                 y: rect.y,
@@ -309,25 +303,8 @@ pub enum RemoteMobileEmulation {
     Site,
 }
 
-impl From<RemoteMobileEmulation> for wire::MobileEmulation {
-    fn from(mobile: RemoteMobileEmulation) -> Self {
-        match mobile {
-            RemoteMobileEmulation::Off => Self::Off,
-            RemoteMobileEmulation::Layout => Self::Layout,
-            RemoteMobileEmulation::Site => Self::Site,
-        }
-    }
-}
-
-impl From<wire::MobileEmulation> for RemoteMobileEmulation {
-    fn from(mobile: wire::MobileEmulation) -> Self {
-        match mobile {
-            wire::MobileEmulation::Layout => Self::Layout,
-            wire::MobileEmulation::Site => Self::Site,
-            wire::MobileEmulation::Off | wire::MobileEmulation::Unknown { .. } => Self::Off,
-        }
-    }
-}
+enum_map!(RemoteMobileEmulation => wire::MobileEmulation { Off, Layout, Site });
+enum_map!(wire::MobileEmulation => RemoteMobileEmulation { Layout, Site; fallback: Off });
 
 /// The viewport this client wants while it holds control (protocol v1.1).
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
@@ -408,19 +385,7 @@ pub enum RemoteEditOp {
     Delete,
 }
 
-impl From<RemoteEditOp> for wire::EditOp {
-    fn from(op: RemoteEditOp) -> Self {
-        match op {
-            RemoteEditOp::Copy => Self::Copy,
-            RemoteEditOp::Cut => Self::Cut,
-            RemoteEditOp::Paste => Self::Paste,
-            RemoteEditOp::SelectAll => Self::SelectAll,
-            RemoteEditOp::Undo => Self::Undo,
-            RemoteEditOp::Redo => Self::Redo,
-            RemoteEditOp::Delete => Self::Delete,
-        }
-    }
-}
+enum_map!(RemoteEditOp => wire::EditOp { Copy, Cut, Paste, SelectAll, Undo, Redo, Delete });
 
 /// A touch point's phase (protocol v1.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
@@ -489,23 +454,18 @@ pub struct RemoteBrowserSettings {
     pub codec: StreamCodec,
 }
 
+enum_map!(StreamQuality => wire::Quality { Low, Medium, High });
+enum_map!(wire::Quality => StreamQuality { Low, High; fallback: Medium });
+enum_map!(StreamCodec => wire::CodecPreference { Auto, H264, Jpeg });
+enum_map!(wire::CodecPreference => StreamCodec { H264, Jpeg; fallback: Auto });
+
 impl From<wire::Settings> for RemoteBrowserSettings {
     fn from(settings: wire::Settings) -> Self {
         Self {
             max_fps: settings.max_fps,
-            quality: match settings.quality {
-                wire::Quality::Low => StreamQuality::Low,
-                wire::Quality::High => StreamQuality::High,
-                wire::Quality::Medium | wire::Quality::Unknown { .. } => StreamQuality::Medium,
-            },
+            quality: settings.quality.into(),
             scale: settings.scale,
-            codec: match settings.codec {
-                wire::CodecPreference::H264 => StreamCodec::H264,
-                wire::CodecPreference::Jpeg => StreamCodec::Jpeg,
-                wire::CodecPreference::Auto | wire::CodecPreference::Unknown { .. } => {
-                    StreamCodec::Auto
-                }
-            },
+            codec: settings.codec.into(),
         }
     }
 }
@@ -529,17 +489,9 @@ impl From<RemoteBrowserSettingsUpdate> for wire::SettingsUpdate {
     fn from(update: RemoteBrowserSettingsUpdate) -> Self {
         Self {
             max_fps: update.max_fps,
-            quality: update.quality.map(|quality| match quality {
-                StreamQuality::Low => wire::Quality::Low,
-                StreamQuality::Medium => wire::Quality::Medium,
-                StreamQuality::High => wire::Quality::High,
-            }),
+            quality: update.quality.map(Into::into),
             scale: update.scale,
-            codec: update.codec.map(|codec| match codec {
-                StreamCodec::Auto => wire::CodecPreference::Auto,
-                StreamCodec::H264 => wire::CodecPreference::H264,
-                StreamCodec::Jpeg => wire::CodecPreference::Jpeg,
-            }),
+            codec: update.codec.map(Into::into),
             stats: update.stats,
         }
     }
@@ -936,6 +888,15 @@ pub enum NavOp {
     /// Stop.
     Stop,
 }
+
+enum_map!(StillKind => wire::StillKind { Still, Thumbnail });
+enum_map!(KeyframeReason => wire::KeyframeReason { DecoderError, Flush, Gap, User });
+enum_map!(MouseKind => wire::MouseKind { Move, Down, Up, Wheel, Leave });
+enum_map!(MouseButton => wire::MouseButton { Left, Middle, Right });
+enum_map!(KeyKind => wire::KeyKind { RawKeyDown, KeyUp, Char });
+enum_map!(ImeOp => wire::ImeOp { SetComposition, Commit, Finish, Cancel });
+enum_map!(NavOp => wire::NavOp { Navigate, Back, Forward, Reload, Stop });
+enum_map!(TouchKind => wire::TouchKind { Start, Move, End, Cancel });
 
 /// Aspect-fits `viewport` into a view; `None` for an empty view.
 #[must_use]

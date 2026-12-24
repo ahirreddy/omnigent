@@ -119,11 +119,6 @@
     }
 
     /// Clicks a point with a real mouse down and up.
-    /// - Parameters:
-    ///   - point: The point, from the top left of the view.
-    ///   - clickCount: How many clicks the event reports.
-    ///   - modifiers: Keys held during the click.
-    /// - Throws: `OffscreenWindowError` when AppKit declines an event.
     public func click(
       _ point: CGPoint, clickCount: Int = 1, modifiers: NSEvent.ModifierFlags = []
     ) throws {
@@ -136,9 +131,7 @@
     /// How long a plain click's menu may track before the click closes it and fails.
     static var stuckMenuLimit: TimeInterval { 5 }
 
-    /// Clicks, closing a menu the click opens if it is still tracking `delay` after it opened,
-    /// or, for a `delay` of zero, as soon as its tracking loop runs.
-    /// - Returns: The menu the click opened, if any, and whether this closed it.
+    /// Clicks, closing any menu the click opens after `delay` (or immediately when zero).
     func clickClosingMenus(
       _ point: CGPoint, clickCount: Int, modifiers: NSEvent.ModifierFlags, after delay: TimeInterval
     ) throws -> (menu: NSMenu, wasClosed: Bool)? {
@@ -193,10 +186,7 @@
       return (menu, unsafe wasClosed)
     }
 
-    /// Double-clicks a point as a hand does: two presses a fraction of a second apart, with no
-    /// pause for layout between them. Not for an AppKit control that tracks the mouse itself.
-    /// - Parameter point: The point, from the top left of the view.
-    /// - Throws: `OffscreenWindowError` when AppKit declines an event.
+    /// Double-clicks a point with two presses; not for AppKit controls that track the mouse.
     public func doubleClick(_ point: CGPoint) throws {
       let target = activeWindow
       target.makeKey()
@@ -208,16 +198,12 @@
     }
 
     /// Clicks the middle of a view found in the window.
-    /// - Parameter view: A view in this window.
-    /// - Throws: `OffscreenWindowError` when AppKit declines an event.
     public func click(_ view: NSView) throws {
       let frame = view.convert(view.bounds, to: activeRoot)
       try click(CGPoint(x: frame.midX, y: frame.midY))
     }
 
     /// Sends text as key presses to whatever has focus.
-    /// - Parameter text: The characters to type.
-    /// - Throws: `OffscreenWindowError` when AppKit declines an event.
     public func type(_ text: String) throws {
       for character in text {
         let characters = String(character)
@@ -225,12 +211,7 @@
       }
     }
 
-    /// Presses one key.
-    /// - Parameters:
-    ///   - keyCode: The virtual key code, such as 36 for Return and 53 for Escape.
-    ///   - characters: The characters the key makes.
-    ///   - modifiers: Keys held with it.
-    /// - Throws: `OffscreenWindowError` when AppKit declines an event.
+    /// Presses one key with the given virtual `keyCode`, `characters`, and `modifiers`.
     public func press(
       keyCode: UInt16, characters: String = "", modifiers: NSEvent.ModifierFlags = []
     ) throws {
@@ -247,8 +228,6 @@
     }
 
     /// Moves the pointer over a point, as hover tracking reports it.
-    /// - Parameter point: The point, from the top left of the view.
-    /// - Throws: `OffscreenWindowError` when AppKit declines the event.
     public func hover(_ point: CGPoint) throws {
       let event = try mouseEvent(.mouseMoved, point, 0, [])
       let location = activeRoot.convert(event.locationInWindow, from: nil)
@@ -259,14 +238,6 @@
         try hit?.mouseEntered(with: mouseEvent(.mouseEntered, point, 0, []))
       }
       hit?.mouseMoved(with: event)
-      settle()
-    }
-
-    /// Ends a hover: the pointer left the window.
-    /// - Throws: `OffscreenWindowError` when AppKit declines the event.
-    public func endHover() throws {
-      try hovered?.mouseExited(with: mouseEvent(.mouseExited, .zero, 0, []))
-      hovered = nil
       settle()
     }
 
@@ -346,8 +317,6 @@
     }
 
     /// Clicks the middle of a control by its position in `controlFrames`.
-    /// - Parameter index: The control's position.
-    /// - Throws: `OffscreenWindowError` when no control has that position.
     public func clickControl(at index: Int) throws {
       let frames = controlFrames
       guard frames.indices.contains(index) else {
@@ -357,9 +326,6 @@
     }
 
     /// The menu a right click at a point would open, without opening it.
-    /// - Parameter point: The point, from the top left of the view.
-    /// - Returns: The context menu, or `nil` when the point has none.
-    /// - Throws: `OffscreenWindowError` when AppKit declines the event.
     public func contextMenu(at point: CGPoint) throws -> NSMenu? {
       let event = try mouseEvent(.rightMouseDown, point, 1, [])
       var view: NSView? = unsafe host.hitTest(host.convert(point, to: host.superview))
@@ -372,10 +338,6 @@
     }
 
     /// Runs a menu item's action, as choosing it does.
-    /// - Parameters:
-    ///   - title: The item's title, at any depth.
-    ///   - menu: The menu to search.
-    /// - Throws: `OffscreenWindowError` when no item has that title.
     public func choose(_ title: String, in menu: NSMenu) throws {
       guard let (owner, index) = Self.item(titled: title, in: menu) else {
         throw OffscreenWindowError.notFound(title)
@@ -392,6 +354,142 @@
         }
       }
       return nil
+    }
+  }
+
+  extension OffscreenWindow {
+    /// Clicks a point that opens a `Menu`, and returns the menu after closing it at once.
+    public func openMenu(_ point: CGPoint) throws -> NSMenu {
+      nonisolated(unsafe) var intercepted: NSMenu?
+      let center = NotificationCenter.default
+      let observer = center.addObserver(
+        forName: SystemSideEffects.menuIntercepted, object: activeWindow, queue: nil
+      ) { note in
+        unsafe intercepted = note.userInfo?["menu"] as? NSMenu
+      }
+      defer { center.removeObserver(observer) }
+      let tracking = try clickClosingMenus(point, clickCount: 1, modifiers: [], after: 0)
+      guard let menu = tracking?.menu ?? (unsafe intercepted) else {
+        throw OffscreenWindowError.notFound("a menu")
+      }
+      return menu
+    }
+
+    /// The menu offered by `view` on secondary click.
+    public func contextMenu(of view: NSView) throws -> NSMenu? {
+      let center = NSPoint(x: view.bounds.midX, y: view.bounds.midY)
+      guard
+        let event = NSEvent.mouseEvent(
+          with: .rightMouseDown, location: view.convert(center, to: nil), modifierFlags: [],
+          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: activeWindow.windowNumber,
+          context: nil, eventNumber: 1, clickCount: 1, pressure: 1)
+      else { throw OffscreenWindowError.eventUnavailable }
+      return view.menu(for: event)
+    }
+
+    /// The controls' frames once three reads in a row agree, or the last read after `timeout`.
+    public func restingControlFrames(timeout: TimeInterval = 2) -> [CGRect] {
+      let deadline = Date().addingTimeInterval(timeout)
+      var frames = controlFrames
+      var unchanged = 0
+      while unchanged < 2, Date() < deadline {
+        settle(0.03)
+        let latest = controlFrames
+        unchanged = latest == frames ? unchanged + 1 : 0
+        frames = latest
+      }
+      return frames
+    }
+
+    /// Runs the main run loop until the window is at rest, up to `seconds`.
+    public func settle(_ seconds: TimeInterval = 0.1) {
+      host.layoutSubtreeIfNeeded()
+      MainLoop.settle(limit: seconds, windows: [window])
+      host.layoutSubtreeIfNeeded()
+    }
+
+    /// Settles as ``settle(_:)`` does, suspending between turns so ready main actor tasks run.
+    public func settleTasks(limit: Duration = .milliseconds(100)) async {
+      host.layoutSubtreeIfNeeded()
+      await MainLoop.settleTasks(limit: limit, windows: [window])
+      host.layoutSubtreeIfNeeded()
+    }
+
+    /// Runs the loop and suspends until `condition` holds, then settles the window.
+    public func waitUntil(
+      timeout: Duration = .seconds(10), idleRecheck: Duration? = nil,
+      _ condition: () throws -> Bool
+    ) async rethrows -> Bool {
+      let held = try await MainLoop.waitUntil(
+        timeout: timeout, windows: [window], idleRecheck: idleRecheck, condition)
+      // What made the condition hold, such as a model's change, is drawn before the test reads it.
+      settle(0.1)
+      return held
+    }
+
+    /// Runs the main run loop for all of `seconds`, for what needs real time to pass.
+    public func run(for seconds: TimeInterval) {
+      host.layoutSubtreeIfNeeded()
+      MainLoop.run(for: seconds)
+      host.layoutSubtreeIfNeeded()
+    }
+
+    func mouseEvent(
+      _ type: NSEvent.EventType, _ point: CGPoint, _ clickCount: Int,
+      _ modifiers: NSEvent.ModifierFlags, delay: TimeInterval = 0
+    ) throws -> NSEvent {
+      let location = activeRoot.convert(point, to: nil)
+      let timestamp = ProcessInfo.processInfo.systemUptime + delay
+      let event: NSEvent?
+      if type == .mouseEntered || type == .mouseExited {
+        // AppKit text views read the tracking number, which a mouseMoved event cannot supply.
+        event = unsafe NSEvent.enterExitEvent(
+          with: type, location: location, modifierFlags: modifiers, timestamp: timestamp,
+          windowNumber: activeWindow.windowNumber, context: nil, eventNumber: 1,
+          trackingNumber: 0, userData: nil)
+      } else {
+        event = NSEvent.mouseEvent(
+          with: type, location: location, modifierFlags: modifiers, timestamp: timestamp,
+          windowNumber: activeWindow.windowNumber, context: nil, eventNumber: 1,
+          clickCount: clickCount, pressure: 1)
+      }
+      guard let event else { throw OffscreenWindowError.eventUnavailable }
+      return event
+    }
+
+    /// Sends an event from a run loop of its own so AppKit cannot stop the test runner's loop.
+    func deliver(_ event: NSEvent, to target: NSWindow) {
+      nonisolated(unsafe) let sent = event
+      CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue) {
+        MainActor.assumeIsolated { target.sendEvent(unsafe sent) }
+        CFRunLoopStop(CFRunLoopGetMain())
+      }
+      _ = CFRunLoopRunInMode(.defaultMode, .greatestFiniteMagnitude, false)
+    }
+
+    /// Delivers a mouse down and its release, posting the up during tracking when a control tracks.
+    public func press(
+      _ down: NSEvent, releasedBy mouseUp: NSEvent, in target: NSWindow,
+      isMenuOpen: () -> Bool
+    ) {
+      // Post only inside tracking, which takes the up from the queue; the timer waits out any
+      // turn in the default mode, where nothing tracks.
+      nonisolated(unsafe) let trackedUp = mouseUp
+      nonisolated(unsafe) var posted = false
+      let release = Timer(timeInterval: 0.01, repeats: true) { _ in
+        MainActor.assumeIsolated {
+          guard RunLoop.current.currentMode != .default, !(unsafe posted) else { return }
+          unsafe posted = true
+          NSApp.postEvent(unsafe trackedUp, atStart: false)
+        }
+      }
+      RunLoop.main.add(release, forMode: .common)
+      deliver(down, to: target)
+      release.invalidate()
+      // Tracking took the posted up; a menu that opened and closed within the down took it all.
+      guard !(unsafe posted), !isMenuOpen() else { return }
+      MainLoop.settle(limit: 0.03, windows: [target])
+      deliver(mouseUp, to: target)
     }
   }
 #endif

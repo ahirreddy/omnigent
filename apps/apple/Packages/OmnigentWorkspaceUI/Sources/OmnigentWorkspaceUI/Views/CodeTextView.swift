@@ -675,34 +675,29 @@ struct SourceCommentMark: Equatable {
       guard point.y >= rect.minY, point.y < rect.maxY else { return nil }
       let number = UInt64(index + 1)
       guard let commands = viewer.reviewCommands(for: number) else { return nil }
-      let menu = NSMenu()
+      var items: [NativeMenuItem] = []
       if let messages = comments[number], messages.count > 1 {
         let title = String(localized: "Show Comment", locale: locale)
-        let choices = NSMenu(title: title)
-        for message in messages {
-          choices.addItem(WorkspaceMenuItem(title: message.body) { viewer.showComment(message.id) })
-        }
-        let group = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-        group.submenu = choices
-        menu.addItem(group)
-        menu.addItem(.separator())
+        items.append(
+          NativeMenuItem(
+            title: title,
+            children: messages.map { message in
+              NativeMenuItem(title: message.body) { viewer.showComment(message.id) }
+            }))
       }
-      for command in commands.actions {
-        let item = WorkspaceMenuItem(
-          title: String(localized: command.title, locale: locale),
-          symbol: command.symbol, identifier: command.id, perform: command.perform)
-        let help = String(localized: command.help, locale: locale)
-        item.toolTip = help
-        item.setAccessibilityHelp(help)
-        menu.addItem(item)
+      for (index, command) in commands.actions.enumerated() {
+        items.append(
+          NativeMenuItem(
+            title: String(localized: command.title, locale: locale), symbol: command.symbol,
+            identifier: command.id, help: String(localized: command.help, locale: locale),
+            separatorBefore: index == 0 && !items.isEmpty, perform: command.perform))
       }
-      if !commands.actions.isEmpty { menu.addItem(.separator()) }
-      menu.addItem(
-        WorkspaceMenuItem(
-          title: String(localized: "Copy Line", locale: locale),
-          symbol: "doc.on.doc"
+      items.append(
+        NativeMenuItem(
+          title: String(localized: "Copy Line", locale: locale), symbol: "doc.on.doc",
+          separatorBefore: !commands.actions.isEmpty
         ) { Pasteboard.copy(commands.span.text) })
-      return menu
+      return NativeMenu.makeNSMenu(items)
     }
 
     func showComment(_ id: String) { viewer?.showComment(id) }

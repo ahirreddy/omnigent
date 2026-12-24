@@ -14,8 +14,6 @@ import OmnigentUIComponents
 
 // MARK: - Tab Pages
 
-// MARK: Tab pages
-
 extension ConnectedServerView {
   /// Actions here answer the same request as the transcript and only for its own tab.
   func browserHandoffBanner(
@@ -390,25 +388,16 @@ private final class SessionGridSurface: NativeSlot {
     context.sessionTitle?(page.title, "")
     let control = ContentAction(page.title, in: context) { page.rename(in: context) }
     control.identify("session-grid-name")
+    let renameItem = [NativeMenuItem(title: "Rename Grid") { page.rename(in: context) }]
     #if os(macOS)
       control.font = context.font(.headline)
       control.cell?.lineBreakMode = .byTruncatingTail
-      let menu = NSMenu()
-      let rename = menu.addItem(
-        withTitle: "Rename Grid", action: #selector(NSButton.performClick(_:)), keyEquivalent: "")
-      rename.target = control
-      control.menu = menu
+      control.attachContextMenu { renameItem }
     #else
-      control.menu = UIMenu(children: [
-        UIAction(title: "Rename Grid") { _ in page.rename(in: context) }
-      ])
+      control.menu = NativeMenu.makeUIMenu(renameItem)
     #endif
     title.content = control
-    if let view = arranger.content {
-      page.arranger.update(view, in: context)
-    } else {
-      arranger.content = page.arranger.makeView(in: context)
-    }
+    arranger.mount(page.arranger, in: context)
     let toggle = ContentAction("Workspace", symbol: "sidebar.right", iconOnly: true, in: context) {
       page.tabs.shownPanel.value.toggle()
     }
@@ -426,11 +415,7 @@ private final class SessionGridSurface: NativeSlot {
         page.show(cell, in: view, context: local, focus: requests[cell.id] ?? 0)
         return view
       })
-    if let view = panes.content {
-      layout.update(view, in: context)
-    } else {
-      panes.content = layout.makeView(in: context)
-    }
+    panes.mount(layout, in: context)
   }
 
   #if os(macOS)
@@ -475,21 +460,9 @@ extension SessionGridPage {
       }
       field.onSubmit = save.invoke
       let cancel = ContentAction("Cancel", in: sheet, action: sheet.dismiss)
-      #if os(macOS)
-        cancel.keyEquivalent = "\u{1b}"
-        save.keyEquivalent = "\r"
-        for button in [cancel, save] {
-          button.isBordered = true
-          button.bezelStyle = .push
-        }
-      #endif
-      let controls = NativeStack(.horizontal, spacing: 10, alignment: .center)
-      controls.appendSpace()
-      controls.append(cancel)
-      controls.append(save)
       form.append(field)
       form.appendSpace()
-      form.append(controls)
+      form.append(NativeStack.dialogButtonBar(cancel: cancel, save: save, spacing: 10))
       form.attachmentDidChange = { [weak field] attached in
         if attached { Task { @MainActor [weak field] in field?.focus() } }
       }
@@ -523,11 +496,7 @@ private struct GridCellPage: PageContent {
         tabs.focusGridCell(cell.id)
         tabs.setViewMode(mode, for: cell.id)
       }, expand: { tabs.showChat(cell.id) }, remove: { tabs.removeGridCell(cell.id) })
-    if let bar = column.bar.content {
-      header.update(bar, in: context)
-    } else {
-      column.bar.content = header.makeView(in: context)
-    }
+    column.bar.mount(header, in: context)
     if let view = column.main.content, column.conversation === chat.conversation {
       chat.update(view, in: context)
     } else {
@@ -705,10 +674,7 @@ extension ConnectedServerView {
         RepositoryProjectRequest(
           name: name, icon: icon, target: Self.runTarget(target), url: draft.url,
           branch: draft.branch, destination: draft.destination))
-      switch made {
-      case .success: return nil
-      case .failure(let error): return error.message
-      }
+      return if case .failure(let error) = made { error.message } else { nil }
     }
     addFolderActions(to: &actions)
     actions.problem = { url, branch in projectRepositoryProblem(url: url, branch: branch) }
@@ -737,10 +703,7 @@ extension ConnectedServerView {
         FolderProjectRequest(
           name: name, icon: icon, hostId: hostID,
           workspace: draft.workspace.isEmpty ? nil : draft.workspace))
-      switch made {
-      case .success: return nil
-      case .failure(let error): return error.message
-      }
+      return if case .failure(let error) = made { error.message } else { nil }
     }
     actions.createFolder = { hostID, name in
       await connection.sessionList.createProjectFolder(hostID: hostID, name: name)
@@ -757,7 +720,6 @@ extension ConnectedServerView {
       return .failure(FolderBrowseError(message: "Connect to a server first."))
     }
     return await creation.directory(hostID: hostID, path: path)
-      .map(NewSessionAdapter.listing)
       .mapError { FolderBrowseError(message: $0.message) }
   }
 

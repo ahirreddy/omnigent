@@ -14,8 +14,7 @@
     public let kind = BrowserEngineKind.chromium
     private let configuration: ChromiumConfiguration
 
-    /// Creates a factory.
-    /// - Parameter configuration: Chromium start-up settings.
+    /// Creates a factory with Chromium start-up settings.
     public init(configuration: ChromiumConfiguration = .standard()) {
       self.configuration = configuration
     }
@@ -33,8 +32,6 @@
 
   extension DefaultBrowserEngineProvider {
     /// A provider offering Chromium and the system engine.
-    /// - Parameter configuration: Chromium start-up settings.
-    /// - Returns: The provider.
     public static func withChromium(configuration: ChromiumConfiguration = .standard())
       -> DefaultBrowserEngineProvider
     {
@@ -68,10 +65,7 @@
       return copy
     }
 
-    /// The configuration that loads the extensions `BrowserExtensionStore` keeps in
-    /// `directory`, read when the engine starts.
-    /// - Parameter directory: The browser's folder (`BrowserEnvironment.directory`).
-    /// - Returns: The configuration.
+    /// Returns a configuration loading extensions from `directory` (`BrowserEnvironment.directory`).
     public func withExtensions(from directory: URL) -> Self {
       var copy = self
       copy.extensionsDirectory = directory

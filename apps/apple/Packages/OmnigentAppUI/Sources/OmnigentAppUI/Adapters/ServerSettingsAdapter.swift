@@ -39,11 +39,8 @@ enum ServerSettingsAdapter {
   static func titleInstructions(_ load: CreationLoad<SessionTitleInstructionsRecord>)
     -> TitleInstructionsState
   {
-    switch load {
-    case .loaded(let saved):
-      .ready(saved: saved.instructions ?? "", maxChars: Int(clamping: saved.maxChars))
-    case .failed: .failed
-    case .idle, .loading: .loading
+    load.project(loading: .loading, failed: { _ in .failed }) {
+      .ready(saved: $0.instructions ?? "", maxChars: Int(clamping: $0.maxChars))
     }
   }
 
@@ -76,8 +73,6 @@ enum ServerSettingsAdapter {
     state.policyTemplates = store.policyRegistry.value ?? []
     return state
   }
-
-  static func inviteLink(_ invite: MemberInvite) -> MemberInvite { invite }
 
   /// The panes `info` offers, in order.
   static func panes(_ info: ServerSettingsInfo?) -> [ServerSettingsPane] {
@@ -186,27 +181,10 @@ extension ServerSettingsStore {
   }
 }
 
-extension CreationLoad {
-  /// The load's failure.
-  var error: CoreError? {
-    if case .failed(let error) = self { return error }
-    return nil
-  }
-
-  /// In flight.
-  var isLoading: Bool {
-    if case .loading = self { return true }
-    return false
-  }
-}
-
 // MARK: - Auth Adapters
 
 nonisolated extension SignInPhase {
   /// The phase for `phase`.
-  /// - Parameters:
-  ///   - phase: The core's phase.
-  ///   - method: The sign-in this app started, so a password sign-in keeps its form on screen.
   init(_ phase: ConnectionPhase, method: SignInOption?) {
     switch phase {
     case .disconnected:
@@ -233,7 +211,6 @@ nonisolated extension SignInPhase {
 
 nonisolated extension SignInError {
   /// The UI's view of a core failure: the variant, the auth failure and the core's message.
-  /// - Parameter error: The core error.
   init(_ error: CoreError) {
     let category: Category
     var failure: SignInFailure?
@@ -275,12 +252,6 @@ enum ProjectBoardAdapter {
   }
 
   /// `project`'s board from the loaded sessions, with each card's preview from `previews`.
-  /// - Parameters:
-  ///   - project: The project.
-  ///   - list: The session list.
-  ///   - filter: The filter's text.
-  ///   - previews: Reply previews by session id.
-  /// - Returns: The board.
   static func board(
     project: ProjectSummary, list: SessionListStore, filter: String, previews: [String: String]
   ) -> Board {
@@ -340,8 +311,6 @@ enum ProjectBoardAdapter {
       id: projectFolderId(project: project), name: project.name, sessionIds: [],
       projectID: project.id, icon: project.icon, isMuted: project.muted)
   }
-
-  static func lane(_ lane: BoardLane) -> BoardLane { lane }
 }
 
 // MARK: - Project Settings
@@ -351,11 +320,6 @@ enum ProjectBoardAdapter {
 /// choice that is no longer offered kept as its own item so saving does not drop it, and Model
 /// and Effort only for an agent whose host lists models.
 enum ProjectSettingsAdapter {
-  /// The sheet's fields for `settings`; an unset worktree choice follows `alwaysUseWorktree`.
-  static func draft(_ settings: ProjectSettings, alwaysUseWorktree: Bool) -> ProjectSettingsDraft {
-    ProjectSettingsDraft(settings, alwaysUseWorktree: alwaysUseWorktree)
-  }
-
   /// What to save: Model and Effort only while the sheet offers them.
   static func settings(_ draft: ProjectSettingsDraft, state: ProjectSettingsViewState)
     -> ProjectSettings
@@ -382,12 +346,8 @@ enum ProjectSettingsAdapter {
     catalog: CreationLoad<OmnigentCoreFFI.CreationCatalog>, models: CreationLoad<[ModelChoice]>,
     draft: ProjectSettingsDraft
   ) -> ProjectSettingsViewState {
-    let phase: ProjectSettingsViewState.Phase =
-      switch settings {
-      case .idle, .loading: .loading
-      case .loaded: .loaded
-      case .failed(let error): .failed(error.message)
-      }
+    let phase: ProjectSettingsViewState.Phase = settings.project(
+      loading: .loading, failed: { .failed($0.message) }, loaded: { _ in .loaded })
     var state = ProjectSettingsViewState(projectName: projectName, phase: phase)
     let sandbox = projectSandboxHostChoice()
     var hosts = (catalog.value?.hosts ?? []).filter(\.isAvailable).map {

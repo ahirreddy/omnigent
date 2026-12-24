@@ -14,6 +14,7 @@ use super::ExtensionIdentity;
 /// `__OMNIGENT_EXTENSION__` to `identity` and adds the styles and script, base64-encoded so no
 /// bundle text can end the document's own script.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export(name = "extension_document"))]
 pub fn build_extension_document(
     script: &str,
     styles: &str,
@@ -68,6 +69,7 @@ script.textContent=d('{encoded_script}');document.body.append(script)}})();"
 /// message from the extension to the app as JSON text. The app takes messages from this page's
 /// main frame only.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export(name = "extension_host_page"))]
 pub fn build_host_page(document: &str, title: &str, nonce: &str) -> String {
     let frame_document = json!(document).to_string().replace('<', "\\u003c");
     let frame_title = escape_attribute(title);

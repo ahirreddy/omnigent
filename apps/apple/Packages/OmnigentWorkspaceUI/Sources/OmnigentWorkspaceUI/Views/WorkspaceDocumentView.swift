@@ -14,10 +14,6 @@ public struct WorkspaceDocumentView: WorkspaceScreen {
   private let defaults: UserDefaults
 
   /// A document view.
-  /// - Parameters:
-  ///   - model: The browser state.
-  ///   - actions: Host hooks.
-  ///   - defaults: Storage for the viewer's mode and comment visibility.
   public init(
     model: WorkspaceBrowserModel, actions: WorkspaceActions = .none,
     defaults: UserDefaults = .standard
@@ -216,11 +212,7 @@ final class WorkspaceDocumentBrowser: WorkspaceSurface {
     sidebar.rename(label)
     sidebar.isEnabled = context.isEnabled
     let help = ((wide && shouldDock) || showsPopover ? "Hide " : "Show ") + label.lowercased()
-    #if os(macOS)
-      sidebar.toolTip = help
-    #else
-      sidebar.accessibilityHint = help
-    #endif
+    sidebar.setHelp(help)
     back.isEnabled = context.isEnabled && browser.currentFileVisits?.canGoBack == true
     forward.isEnabled = context.isEnabled && browser.currentFileVisits?.canGoForward == true
     alternate.isEnabled = context.isEnabled
@@ -433,16 +425,7 @@ final class WorkspaceFileBreadcrumbs: WorkspaceSurface {
       items = []
       for segment in Self.segments(path) { add(segment) }
     }
-    for (segment, button) in items {
-      button.isEnabled = context.isEnabled
-      #if os(macOS)
-        let menu = NSMenu()
-        for command in commands(segment) {
-          menu.addItem(WorkspaceMenuItem(title: command.title, perform: command.perform))
-        }
-        button.menu = menu
-      #endif
-    }
+    for (_, button) in items { button.isEnabled = context.isEnabled }
     invalidateIntrinsicContentSize()
   }
 
@@ -459,14 +442,13 @@ final class WorkspaceFileBreadcrumbs: WorkspaceSurface {
       guard let button else { return }
       self?.open(segment, from: button)
     }
-    let help = "Show items beside " + name
+    button.setHelp("Show items beside " + name)
+    button.attachContextMenu { [weak self] in self?.commands(segment) ?? [] }
     #if os(macOS)
-      button.toolTip = help
       button.isBordered = false
       button.font = .preferredFont(forTextStyle: .caption1)
       button.contentTintColor = .secondaryLabelColor
     #else
-      button.accessibilityHint = help
       button.configuration?.contentInsets = .zero
       button.configuration?.titleTextAttributesTransformer =
         UIConfigurationTextAttributesTransformer { input in
@@ -474,7 +456,6 @@ final class WorkspaceFileBreadcrumbs: WorkspaceSurface {
           attributes.font = .preferredFont(forTextStyle: .caption1)
           return attributes
         }
-      button.addInteraction(UIContextMenuInteraction(delegate: self))
     #endif
     items.append((segment, button))
     components.append(button)
@@ -536,21 +517,3 @@ final class WorkspaceFileBreadcrumbs: WorkspaceSurface {
     }
   }
 }
-
-#if os(iOS)
-  extension WorkspaceFileBreadcrumbs: UIContextMenuInteractionDelegate {
-    func contextMenuInteraction(
-      _ interaction: UIContextMenuInteraction,
-      configurationForMenuAtLocation location: CGPoint
-    ) -> UIContextMenuConfiguration? {
-      guard let (segment, _) = items.first(where: { $0.1 === interaction.view }) else { return nil }
-      let actions = commands(segment)
-      return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
-        UIMenu(
-          children: actions.map { command in
-            UIAction(title: command.title) { _ in command.perform() }
-          })
-      }
-    }
-  }
-#endif

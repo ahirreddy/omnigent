@@ -6,8 +6,6 @@ import Observation
 /// host mode lets the server run agents that execute commands and change files as this user.
 public enum HostModeConfirmation {
   /// The alert's text, for tests and screenshots.
-  /// - Parameter serverURL: The server.
-  /// - Returns: Title and message.
   public static func text(serverURL: URL) -> (title: String, message: String) {
     let server = serverURL.host(percentEncoded: false) ?? serverURL.absoluteString
     return (
@@ -24,8 +22,6 @@ public enum HostModeConfirmation {
   }
 
   /// Asks the user.
-  /// - Parameter serverURL: The server to host for.
-  /// - Returns: Whether the user chose Start Hosting.
   public static func confirm(serverURL: URL) async -> Bool {
     let alert = NSAlert()
     alert.alertStyle = .warning
@@ -41,8 +37,6 @@ public enum HostModeConfirmation {
 /// Offers to open a window on a local server the user just started.
 public enum LocalServerReadyAlert {
   /// Asks the user.
-  /// - Parameter endpoint: The ready server.
-  /// - Returns: Whether the user chose Open Window.
   public static func confirm(_ endpoint: LocalServerEndpoint) async -> Bool {
     let alert = NSAlert()
     alert.messageText = "The local server is ready"
@@ -60,8 +54,7 @@ public enum LocalServerReadyAlert {
 /// so every other main-actor task (server streams, the transcript) waits for its answer. Started
 /// from the run loop instead, those tasks carry on underneath it.
 public enum ModalLoop {
-  /// - Parameter body: Runs the modal loop.
-  /// - Returns: What `body` returns.
+  /// Runs `body` from the main run loop so other main-actor tasks keep running underneath it.
   public static func run<Result: Sendable>(
     _ body: @escaping @MainActor @Sendable () -> Result
   ) async -> Result {

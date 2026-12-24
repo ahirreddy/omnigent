@@ -8,15 +8,9 @@ import Synchronization
   public import UIKit
 #endif
 
-/// The glass the components use, from the environment's theme and accessibility settings.
 nonisolated enum GlassStyle {
-  /// Tint for material fallbacks and Increase Contrast. Standard glass uses the system tint.
-  static func tintOpacity(increased: Bool) -> Double {
-    increased ? 0.85 : 0.4
-  }
+  static func tintOpacity(increased: Bool) -> Double { increased ? 0.85 : 0.4 }
 
-  /// What text on tinted glass sits on: the tint over the bare canvas, and over dense content
-  /// (glass blurs text beneath into about a quarter of its color over the canvas).
   static func contrastBackgrounds(
     canvas: SRGB, surface: SRGB, foreground: SRGB, increased: Bool
   ) -> [SRGB] {
@@ -26,25 +20,22 @@ nonisolated enum GlassStyle {
     }
   }
 
-  /// How much of the text color a blurred, densely written transcript averages to.
   static let denseContent = 0.25
 }
 
 extension NativeViewContext {
-  private enum FlatGlass: NativeContextKey {
-    static let defaultValue = false
-  }
+  private enum FlatGlass: NativeContextKey { static let defaultValue = false }
 
-  /// Draw a material when rendering without a window server.
+  /// Draws a flat material fallback when rendering without a window server.
   public var flattensGlass: Bool {
     get { self[FlatGlass.self] }
     set { self[FlatGlass.self] = newValue }
   }
 }
 
-/// A non-intercepting surface behind a native control or workspace.
+/// Non-intercepting themed surface behind a native control or workspace.
 public final class ThemeBackdrop: NativeView {
-  /// The surface's role determines its material and placement of the theme gradient.
+  /// Visual role determining the surface's material and theme gradient.
   public enum Style: Equatable {
     case canvas
     case bar
@@ -73,7 +64,7 @@ public final class ThemeBackdrop: NativeView {
     return layer
   }
 
-  /// Creates a backdrop ready to size with its parent.
+  /// Creates a backdrop ready to resize with its parent.
   public init(_ style: Style, in context: NativeViewContext, radius: CGFloat = 0) {
     super.init(frame: .zero)
     #if os(macOS)
@@ -110,10 +101,7 @@ public final class ThemeBackdrop: NativeView {
       let canvas = next.solid ? palette.canvas ?? ThemeColor.surface.resolve(in: context) : nil
       var tint = palette.sidebarTint ?? canvas
       #if os(macOS)
-        // NSSplitViewItem supplies the sidebar's material beneath the theme.
-        if !next.solid && !next.contrast && !next.flat {
-          tint = tint?.applyingOpacity(0.24)
-        }
+        if !next.solid && !next.contrast && !next.flat { tint = tint?.applyingOpacity(0.24) }
       #endif
       background.backgroundColor = tint?.cgColor
       if let wash = palette.sidebarWash {
@@ -145,7 +133,7 @@ public final class ThemeBackdrop: NativeView {
     }
   }
 
-  /// Updates only on changes to the visible appearance.
+  /// Updates the backdrop only when its resolved appearance changes.
   public func configure(_ style: Style, in context: NativeViewContext, radius: CGFloat = 0) {
     let next = Appearance(
       style: style, palette: context.omnigentTheme.palette(for: context.colorScheme),
@@ -170,14 +158,11 @@ public final class ThemeBackdrop: NativeView {
       configureBackground(next, in: context)
     case .card(let tint, let stroke):
       let color = ThemeColor.surface.resolve(in: context)
-      if let tint {
-        background.backgroundColor =
-          SRGB(color).mixed(
-            with: SRGB(tint.resolve(in: context)), by: next.solid ? 0.04 : 0.05
-          ).color.cgColor
-      } else {
-        background.backgroundColor = color.cgColor
-      }
+      background.backgroundColor =
+        tint.map {
+          SRGB(color).mixed(with: SRGB($0.resolve(in: context)), by: next.solid ? 0.04 : 0.05).color
+            .cgColor
+        } ?? color.cgColor
       background.borderColor = (stroke ?? .border).resolve(in: context).cgColor
       background.borderWidth = next.contrast ? 1.5 : 0.5
     case .glass(let interactive):
@@ -247,40 +232,6 @@ public final class ThemeBackdrop: NativeView {
   }
 }
 
-/// The child's layout stays at full height as the visible area expands from its upper edge.
-final class RevealLayout: NativeSlot {
-  var progress: CGFloat {
-    didSet {
-      fade(progress)
-      invalidateMeasurement()
-    }
-  }
-
-  init(progress: CGFloat) {
-    self.progress = progress
-    super.init(frame: .zero)
-    clipsToBounds = true
-    fade(progress)
-  }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    guard let content else { return .zero }
-    let size = content.contentSizeThatFits(width: limit.width)
-    return CGSize(width: size.width, height: size.height * progress)
-  }
-
-  override func arrange(in rect: CGRect) {
-    guard let content else { return }
-    let size = content.contentSizeThatFits(width: rect.width)
-    content.place(
-      in: CGRect(origin: rect.origin, size: CGSize(width: rect.width, height: size.height)))
-  }
-}
-
-/// Wraps short content at its natural height and routes vertical overflow to the surrounding list.
 func boundedScrollView(_ content: NativeView, maxHeight: CGFloat) -> NativeScrollPane {
   #if os(macOS)
     NativeScrollPane(
@@ -290,8 +241,6 @@ func boundedScrollView(_ content: NativeView, maxHeight: CGFloat) -> NativeScrol
   #endif
 }
 
-/// Keeps narrow documents inline. A wider document scrolls across without capturing vertical
-/// scrolls destined for the transcript.
 final class SidewaysScrollView: NativeLayoutView {
   private let document: NativeView
   private var pane: NativeScrollPane?
@@ -327,7 +276,7 @@ final class SidewaysScrollView: NativeLayoutView {
         addSubview(document)
       }
       let left = isLayoutRightToLeft ? rect.maxX - size.width : rect.minX
-      document.place(in: CGRect(x: left, y: rect.minY, width: size.width, height: size.height))
+      document.place(x: left, y: rect.minY, width: size.width, height: size.height)
       return
     }
     if pane == nil {
@@ -346,9 +295,7 @@ final class SidewaysScrollView: NativeLayoutView {
 }
 
 extension NativeView {
-  /// Counts a body evaluation under `name` for the Debug frame monitor; does nothing in Release.
-  /// - Parameter name: The scope's name in the render counts.
-  /// - Returns: The view, unchanged.
+  /// Counts a body evaluation under `name` for the Debug frame monitor; no-op in Release.
   public func countsRenders(_ name: String) -> Self {
     #if DEBUG
       FrameMonitor.count(name)
@@ -359,19 +306,15 @@ extension NativeView {
 }
 
 #if DEBUG
-  /// Counts body evaluations by name while a test records them, so a test can say what an update
-  /// re-rendered. Nothing is recorded otherwise.
   @MainActor
   enum RenderTally {
     private static var isRecording = false
     private static var counts: [String: Int] = [:]
 
-    /// Counts one render of `name` while recording.
     static func count(_ name: String) {
       if isRecording { counts[name, default: 0] += 1 }
     }
 
-    /// Includes native updates deferred to the next turn of the main actor.
     static func recordingAsync(_ update: @MainActor () async throws -> Void) async rethrows
       -> [String: Int]
     {
@@ -382,9 +325,6 @@ extension NativeView {
       return counts
     }
 
-    /// Runs `update` and says what rendered during it.
-    /// - Parameter update: The change to measure, with the layout pass that applies it.
-    /// - Returns: The renders, by name.
     static func recording(_ update: () -> Void) -> [String: Int] {
       counts = [:]
       isRecording = true
@@ -395,10 +335,7 @@ extension NativeView {
   }
 #endif
 
-/// Counts calls of the app's own layouts by name while a Debug test records them, so a test can
-/// say what a change measured and placed. Nothing is recorded otherwise, or in Release.
 nonisolated enum LayoutTally {
-  /// Counts one call of `name` while recording. A layout is not bound to the main actor.
   static func count(_ name: String) {
     #if DEBUG
       recorded.withLock { tally in
@@ -408,12 +345,8 @@ nonisolated enum LayoutTally {
   }
 
   #if DEBUG
-    /// The calls so far, while a test records.
     private static let recorded = Mutex<(isRecording: Bool, counts: [String: Int])>((false, [:]))
 
-    /// Runs `update` and says which layouts ran during it.
-    /// - Parameter update: The change to measure, with the layout pass that applies it.
-    /// - Returns: The calls, by name.
     static func recording(_ update: () throws -> Void) rethrows -> [String: Int] {
       recorded.withLock { $0 = (true, [:]) }
       defer { recorded.withLock { $0.isRecording = false } }

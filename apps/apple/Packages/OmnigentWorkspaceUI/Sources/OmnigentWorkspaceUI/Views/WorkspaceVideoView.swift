@@ -26,14 +26,7 @@ public struct WorkspaceVideoView: WorkspaceScreen {
   /// The chat card's stage: 16:10 at its 320-point width, as on the web.
   static let compactStageHeight: CGFloat = 200
 
-  /// A player card.
-  /// - Parameters:
-  ///   - path: The environment-relative video.
-  ///   - source: Reads it.
-  ///   - download: Saves a file where the person picks; `nil` hides Download.
-  ///   - compact: The small card the chat embeds.
-  ///   - title: The card's name, as a chat link labels it; `nil` names the file.
-  ///   - openFile: Opens the video in the file viewer, from its name; `nil` keeps the name plain.
+  /// Creates a workspace video player card.
   public init(
     path: String, source: any WorkspaceDataSource, download: ((String) -> Void)?,
     compact: Bool = false, title: String? = nil, openFile: (() -> Void)? = nil
@@ -81,10 +74,7 @@ public struct RemoteVideoView: WorkspaceScreen {
   /// What a remote video that would not play says.
   static let failureMessage = "This video couldn't be played here."
 
-  /// A player card.
-  /// - Parameters:
-  ///   - url: The video file.
-  ///   - title: The link's text.
+  /// Creates a remote video player card.
   public init(url: URL, title: String) {
     self.url = url
     self.title = title
@@ -160,16 +150,11 @@ final class VideoCard: WorkspaceSurface {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
+    setSurface(background: .surfaceFill, border: .separator, borderWidth: 1, cornerRadius: 12)
     #if os(macOS)
-      wantsLayer = true
-      layer?.cornerRadius = 12
-      layer?.borderWidth = 1
       layer?.masksToBounds = true
     #else
-      layer.cornerRadius = 12
-      layer.borderWidth = 1
       clipsToBounds = true
-      backgroundColor = .secondarySystemBackground
     #endif
     addSubview(header)
     addSubview(stage)
@@ -204,12 +189,7 @@ final class VideoCard: WorkspaceSurface {
     }
     recording = next
     identify(next.identifier)
-    #if os(macOS)
-      layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
-      layer?.borderColor = NSColor.separatorColor.cgColor
-    #else
-      layer.borderColor = UIColor.separator.cgColor
-    #endif
+    setSurface(background: .surfaceFill, border: .separator, borderWidth: 1, cornerRadius: 12)
     loadChapters()
     updateCard()
   }
@@ -346,9 +326,7 @@ private final class VideoHeader: WorkspaceSurface {
     use(context)
     controls.use(context)
     label.value = recording.title
-    #if os(macOS)
-      label.toolTip = recording.title
-    #endif
+    label.setToolTip(recording.title)
     var items: [NativeView] = []
     openFile = nil
     saveFile = nil
@@ -372,9 +350,7 @@ private final class VideoHeader: WorkspaceSurface {
         items.append(actions)
       }
     case .remote(let video):
-      #if os(macOS)
-        label.toolTip = video.url.absoluteString
-      #endif
+      label.setToolTip(video.url.absoluteString)
       open.invoke = { context.openURL(video.url) }
       open.isEnabled = context.isEnabled
       items.append(open)
@@ -460,14 +436,9 @@ private final class VideoStage: WorkspaceSurface {
     retryButton.invoke = { [weak self] in self?.retry?() }
     icon.show(symbol: "video.slash")
     message.align(.center)
+    loading.setSurface(background: .surfaceFill, cornerRadius: 15)
     #if os(macOS)
       start.controlSize = .large
-      wantsLayer = true
-      loading.wantsLayer = true
-      loading.layer?.cornerRadius = 15
-    #else
-      loading.layer.cornerRadius = 15
-      loading.backgroundColor = .secondarySystemBackground
     #endif
   }
 
@@ -486,12 +457,8 @@ private final class VideoStage: WorkspaceSurface {
     } else {
       clear()
     }
-    #if os(macOS)
-      layer?.backgroundColor = playing ? NSColor.black.cgColor : nil
-      loading.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
-    #else
-      backgroundColor = playing ? .black : .clear
-    #endif
+    setSurface(background: playing ? .black : nil)
+    loading.setSurface(background: .surfaceFill, cornerRadius: 15)
     display(loading, when: phase == .loading)
     loading.identify("\(recording.identifier).loading")
     display(start, when: phase == .idle)
@@ -664,16 +631,11 @@ private final class VideoChapterButton: WorkspaceSurface {
     time.value = WorkspaceVideoTime.clock(chapter.time)
     button.rename("\(chapter.title), \(time.value)")
     button.invoke = seek
+    setSurface(cornerRadius: 6)
+    title.configureAccessibility(isElement: false)
+    time.configureAccessibility(isElement: false)
     #if os(macOS)
-      wantsLayer = true
-      layer?.cornerRadius = 6
       button.isTransparent = true
-      title.setAccessibilityElement(false)
-      time.setAccessibilityElement(false)
-    #else
-      layer.cornerRadius = 6
-      title.isAccessibilityElement = false
-      time.isAccessibilityElement = false
     #endif
     for child in [icon, title, time, button] as [NativeView] { addSubview(child) }
   }
@@ -683,16 +645,11 @@ private final class VideoChapterButton: WorkspaceSurface {
 
   func show(current: Bool, enabled: Bool) {
     button.isEnabled = enabled
-    #if os(macOS)
-      layer?.backgroundColor =
-        current ? NSColor.controlAccentColor.withAlphaComponent(0.15).cgColor : nil
-      button.setAccessibilityValue(current ? "Current" : "")
-      alphaValue = enabled ? 1 : 0.5
-    #else
-      backgroundColor = current ? tintColor.withAlphaComponent(0.15) : .clear
-      button.accessibilityValue = current ? "Current" : ""
-      alpha = enabled ? 1 : 0.5
-    #endif
+    setSurface(
+      background: current ? NativeColor.controlAccent.withAlphaComponent(0.15) : nil,
+      cornerRadius: 6)
+    button.configureAccessibility(value: current ? "Current" : "")
+    setOpacity(enabled ? 1 : 0.5)
   }
 
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {

@@ -100,10 +100,6 @@ nonisolated public struct ApprovalModes: Hashable, Sendable {
   public var selectedID: String?
 
   /// Creates the chip state.
-  /// - Parameters:
-  ///   - title: Menu header.
-  ///   - options: Modes.
-  ///   - selectedID: Selected mode.
   public init(title: String = "Approvals", options: [ApprovalModeOption], selectedID: String?) {
     self.title = title
     self.options = options
@@ -144,11 +140,6 @@ nonisolated public struct ComposerTray: Hashable, Sendable {
   public var indicators = ComposerTaskIndicators()
 
   /// Creates a tray.
-  /// - Parameters:
-  ///   - directory: Directory.
-  ///   - branch: Branch.
-  ///   - pullRequest: PR label.
-  ///   - contextFraction: Context use.
   public init(
     directory: String? = nil, branch: String? = nil, pullRequest: String? = nil,
     contextFraction: Double? = nil
@@ -166,21 +157,6 @@ public typealias SlashCommand = OmnigentCoreFFI.SlashCommand
 nonisolated extension SlashCommand: @retroactive Identifiable {
   /// The typed form, for example `/compact`.
   public var id: String { prefix + name }
-
-  /// Creates a `/` command or skill.
-  public init(name: String, description: String = "", isSkill: Bool = false) {
-    self.init(name: name, prefix: "/", description: description, isSkill: isSkill)
-  }
-
-  /// Creates a command or skill with an explicit prefix and empty description.
-  public init(name: String, prefix: String, isSkill: Bool = false) {
-    self.init(name: name, prefix: prefix, description: "", isSkill: isSkill)
-  }
-
-  /// Creates a command with an explicit prefix and description.
-  public init(name: String, prefix: String, description: String) {
-    self.init(name: name, prefix: prefix, description: description, isSkill: false)
-  }
 }
 
 /// The session's live connection, shown under the composer when it is not live.
@@ -193,10 +169,6 @@ nonisolated public struct ComposerConnectionNotice: Hashable, Sendable {
   public var isOffline: Bool
 
   /// Creates a notice.
-  /// - Parameters:
-  ///   - message: The line.
-  ///   - isFailure: Failed rather than recovering.
-  ///   - isOffline: Offline, showing saved messages.
   public init(message: String, isFailure: Bool = false, isOffline: Bool = false) {
     self.message = message
     self.isFailure = isFailure
@@ -312,24 +284,6 @@ public struct ComposerExtraActions {
   public var keepDraftOverEdit: (@MainActor () -> Void)?
 
   /// Creates actions.
-  /// - Parameters:
-  ///   - selectHost: Choose a host.
-  ///   - connectHost: Connect a host.
-  ///   - selectApprovalMode: Choose a mode.
-  ///   - newSideChat: Side chat.
-  ///   - setGoal: Goal.
-  ///   - togglePlan: Plan mode.
-  ///   - isPlanOn: Plan mode on.
-  ///   - editQueued: Edit queued.
-  ///   - sendQueuedNow: Send now.
-  ///   - removeQueued: Remove.
-  ///   - moveQueued: Reorder.
-  ///   - recallPrevious: Up-arrow recall.
-  ///   - queueDraft: Queue the draft after this turn.
-  ///   - reconnect: Reconnect the stream.
-  ///   - dismissCommandNotice: Dismiss a command's output.
-  ///   - createAgent: Create a custom agent.
-  ///   - importAgentBundle: Import an agent bundle.
   public init(
     selectHost: (@MainActor (ComposerHost) -> Void)? = nil,
     connectHost: (@MainActor () -> Void)? = nil,
@@ -375,9 +329,6 @@ nonisolated public struct ContextTokens: Hashable, Sendable {
   public var window: Int
 
   /// Creates counts.
-  /// - Parameters:
-  ///   - used: Tokens in context.
-  ///   - window: Window size.
   public init(used: Int, window: Int) {
     self.used = used
     self.window = window
@@ -402,13 +353,6 @@ nonisolated public struct ComposerGoal: Hashable, Sendable {
   public var canResume: Bool
 
   /// Creates a goal.
-  /// - Parameters:
-  ///   - objective: Objective.
-  ///   - status: Status word.
-  ///   - usage: Usage line.
-  ///   - tokenBudget: Token cap.
-  ///   - canPause: Pausable.
-  ///   - canResume: Resumable.
   public init(
     objective: String, status: String, usage: String = "", tokenBudget: UInt64? = nil,
     canPause: Bool = false, canResume: Bool = false
@@ -444,11 +388,6 @@ nonisolated public struct ComposerGoal: Hashable, Sendable {
   public var detail: String { "Goal (\(statusLabel)): \(objective)" }
 
   /// "1,200 / 40,000 tokens · 3 min" (web `formatGoalUsage`).
-  /// - Parameters:
-  ///   - tokensUsed: Tokens spent.
-  ///   - tokenBudget: The cap.
-  ///   - seconds: Time spent.
-  /// - Returns: The line.
   public static func usage(tokensUsed: UInt64, tokenBudget: UInt64?, seconds: UInt64) -> String {
     let used = tokensUsed.formatted()
     let tokens =
@@ -468,10 +407,6 @@ nonisolated public struct ComposerBackgroundTask: Hashable, Sendable, Identifiab
   public var command: String?
 
   /// Creates a task.
-  /// - Parameters:
-  ///   - id: Id.
-  ///   - title: Description or command.
-  ///   - command: Command under a description.
   public init(id: String, title: String, command: String? = nil) {
     self.id = id
     self.title = title
@@ -497,12 +432,6 @@ nonisolated public struct ComposerTaskIndicators: Hashable, Sendable {
   public var agentWorking = false
 
   /// Creates indicators.
-  /// - Parameters:
-  ///   - backgroundTasks: Running background tasks.
-  ///   - backgroundTaskList: The named tasks.
-  ///   - backgroundTaskNote: What is said about unnamed ones.
-  ///   - subagents: Sub-agents in play.
-  ///   - goal: The goal.
   public init(
     backgroundTasks: Int = 0, backgroundTaskList: [ComposerBackgroundTask] = [],
     backgroundTaskNote: String? = nil, subagents: [SubagentChild] = [], goal: ComposerGoal? = nil
@@ -553,11 +482,6 @@ public struct ComposerIndicatorActions {
   public var openGoal: (@MainActor () -> Void)?
 
   /// Creates actions.
-  /// - Parameters:
-  ///   - openPullRequests: Show the pull requests.
-  ///   - openPullRequest: Show one pull request.
-  ///   - openSubagent: Open a sub-agent.
-  ///   - openGoal: Open the goal.
   public init(
     openPullRequests: (@MainActor () -> Void)? = nil,
     openPullRequest: (@MainActor (String) -> Void)? = nil,
@@ -595,9 +519,6 @@ nonisolated public struct QueuedMessage: Hashable, Sendable, Identifiable {
     public var isImage: Bool
 
     /// Creates a file.
-    /// - Parameters:
-    ///   - name: The file name.
-    ///   - isImage: An image.
     public init(name: String, isImage: Bool = false) {
       self.name = name
       self.isImage = isImage
@@ -616,12 +537,6 @@ nonisolated public struct QueuedMessage: Hashable, Sendable, Identifiable {
   public var mentions: [String] = []
 
   /// Creates a queued message.
-  /// - Parameters:
-  ///   - id: Id.
-  ///   - text: Text.
-  ///   - state: State.
-  ///   - files: Files sent with it.
-  ///   - mentions: Tagged workspace paths.
   public init(
     id: String, text: String, state: State = .queued, files: [File] = [], mentions: [String] = []
   ) {
@@ -637,13 +552,6 @@ nonisolated public struct QueuedMessage: Hashable, Sendable, Identifiable {
 /// `ReplyQuote`).
 public typealias ComposerQuote = OmnigentCoreFFI.ReplyQuote
 
-nonisolated extension ReplyQuote {
-  /// Creates a quote with no leading text.
-  public init(text: String) {
-    self.init(before: "", text: text)
-  }
-}
-
 /// What the draft's quote blocks can do. `nil` hides the control.
 public struct ComposerQuoteActions {
   /// Removes quote `index` ("Remove quote").
@@ -652,9 +560,6 @@ public struct ComposerQuoteActions {
   public var editLead: (@MainActor (Int, String) -> Void)?
 
   /// Creates actions.
-  /// - Parameters:
-  ///   - remove: Remove a quote.
-  ///   - editLead: Edit the text before a quote.
   public init(
     remove: (@MainActor (Int) -> Void)? = nil, editLead: (@MainActor (Int, String) -> Void)? = nil
   ) {
@@ -759,11 +664,6 @@ nonisolated public struct DesignRequestRow: Hashable, Sendable, Identifiable {
   public var state: State
 
   /// Creates a row.
-  /// - Parameters:
-  ///   - id: Identity.
-  ///   - tool: The tool.
-  ///   - label: Its name.
-  ///   - state: Where it stands.
   public init(id: UUID, tool: Tool, label: String, state: State) {
     self.id = id
     self.tool = tool
@@ -780,9 +680,6 @@ public struct DesignRequestActions {
   public var remove: @MainActor (UUID) -> Void
 
   /// Creates the actions.
-  /// - Parameters:
-  ///   - retry: Sends a failed request again.
-  ///   - remove: Drops a request.
   public init(
     retry: @escaping @MainActor (UUID) -> Void, remove: @escaping @MainActor (UUID) -> Void
   ) {

@@ -269,12 +269,12 @@ final class PullRequestChoiceTableView: NativeLayoutView {
 
   func update(_ input: PullRequestChoiceTable, context: NativeViewContext) {
     toggle = input.toggle
+    list.tableView.configureAccessibility(label: input.label)
     #if os(macOS)
-      list.tableView.setAccessibilityLabel(input.label)
       let nextStyle = MacChoiceStyle(
-        bodySize: NSFont.preferredFont(forTextStyle: .body).pointSize,
-        captionSize: NSFont.preferredFont(forTextStyle: .caption1).pointSize,
-        rtl: context.layoutDirection == .rightToLeft,
+        bodySize: context.font(.body).pointSize,
+        captionSize: context.font(.caption1).pointSize,
+        rtl: context.isRightToLeft,
         failure: Theme.failure.resolve(in: context))
       let previous = rows
       let styleChanged = style != nextStyle
@@ -315,7 +315,6 @@ final class PullRequestChoiceTableView: NativeLayoutView {
         }
       }
     #else
-      list.tableView.accessibilityLabel = input.label
       let changed =
         rows != input.rows || selected != input.selected || self.context.isEnabled != context.isEnabled
       rows = input.rows
@@ -414,7 +413,7 @@ final class PullRequestChoiceTableView: NativeLayoutView {
         let bounds = text.boundingRect(
           with: NSSize(width: max(1, available - 4), height: .greatestFiniteMagnitude),
           options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font])
-        return ceil(max(bounds.height, font.ascender - font.descender + font.leading)) + 1
+        return ceil(max(bounds.height, font.lineHeight)) + 1
       }
       let titleHeight = height(title, font: titleFont(for: row))
       let detailHeight =

@@ -86,7 +86,7 @@
     private var context: NativeViewContext
     private let canvas: ThemeBackdrop
     private let glass: ThemeBackdrop
-    private let title = NSTextField(labelWithString: "")
+    private let title = NativeLabel("", lines: 1)
     private var navigation: BoundControl<MacSettingsNavigation>?
     private var pane: NSView?
     private var categoryID: String?
@@ -106,7 +106,7 @@
       super.init(frame: .zero)
       identify("settings-page")
       title.font = context.font(.largeTitle, weight: .semibold)
-      title.setAccessibilityRole(.init(rawValue: "AXHeading"))
+      title.isHeading = true
       addSubview(canvas)
       addSubview(glass)
       addSubview(title)
@@ -151,7 +151,7 @@
         categoryID = destination?.id
       }
       title.isHidden = destination?.isWide != false
-      title.stringValue = destination?.title ?? ""
+      title.value = destination?.title ?? ""
       guard let destination else { return }
       var values = context
       reveal.update(&values)

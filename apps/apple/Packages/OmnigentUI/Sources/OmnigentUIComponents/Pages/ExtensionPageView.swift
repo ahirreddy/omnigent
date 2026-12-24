@@ -27,14 +27,11 @@ public final class ExtensionFrameChannel {
   public init() {}
 
   /// Hands the extension `message` (`init`) with the channel's other port.
-  /// - Parameter message: The `init` message as JSON text.
-  /// - Returns: Whether the frame took it.
   public func start(_ message: String) async -> Bool {
     await call("return window.__omnigentHost.init(text) === true", text: message)
   }
 
   /// Sends `message` to the extension; messages arrive in the order sent.
-  /// - Parameter message: The message as JSON text.
   public func send(_ message: String) {
     guard let webView, let literal = Self.literal(message) else { return }
     webView.evaluateJavaScript("window.__omnigentHost.post(\(literal))") { _, _ in
@@ -104,10 +101,8 @@ struct ExtensionFrameView {
     let view = WKWebView(frame: .zero, configuration: configuration)
     view.navigationDelegate = coordinator
     view.uiDelegate = coordinator
-    #if os(macOS)
-      view.setAccessibilityLabel(title)
-    #else
-      view.accessibilityLabel = title
+    view.configureAccessibility(label: title)
+    #if os(iOS)
       view.isOpaque = false
       view.backgroundColor = .clear
     #endif
@@ -124,25 +119,14 @@ struct ExtensionFrameView {
   }
 }
 
-#if os(macOS)
-  extension ExtensionFrameView: NativeControlConfiguration {
-    typealias Control = WKWebView
-    func makeControl(context: Context) -> WKWebView { makeWebView(context.coordinator) }
-    func refresh(_ view: WKWebView, context: Context) {}
-    static func releaseControl(_ view: WKWebView, coordinator: ExtensionFrameCoordinator) {
-      dismantle(view)
-    }
+extension ExtensionFrameView: NativeControlConfiguration {
+  typealias Control = WKWebView
+  func makeControl(context: Context) -> WKWebView { makeWebView(context.coordinator) }
+  func refresh(_ view: WKWebView, context: Context) {}
+  static func releaseControl(_ view: WKWebView, coordinator: ExtensionFrameCoordinator) {
+    dismantle(view)
   }
-#else
-  extension ExtensionFrameView: NativeControlConfiguration {
-    typealias Control = WKWebView
-    func makeControl(context: Context) -> WKWebView { makeWebView(context.coordinator) }
-    func refresh(_ view: WKWebView, context: Context) {}
-    static func releaseControl(_ view: WKWebView, coordinator: ExtensionFrameCoordinator) {
-      dismantle(view)
-    }
-  }
-#endif
+}
 
 /// Keeps the page on its host page and its frame, and hears the host page's main frame only.
 final class ExtensionFrameCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
@@ -202,11 +186,7 @@ public struct ExtensionPageView {
   let channel: ExtensionFrameChannel
   let actions: ExtensionPageActions
 
-  /// Creates the page.
-  /// - Parameters:
-  ///   - state: Where the page stands.
-  ///   - channel: The relay to its frame.
-  ///   - actions: Retry and the appearance.
+  /// Creates the extension page with its current phase, relay channel, and actions.
   public init(
     state: ExtensionPageState, channel: ExtensionFrameChannel, actions: ExtensionPageActions
   ) {
@@ -267,8 +247,8 @@ private final class ExtensionPageContent: NativeLayoutView {
     overlay.isHidden = state.phase == .ready
     switch state.phase {
     case .loading, .activating:
-      let spinner = inspectorSpinner()
-      spinner.describeContent("Loading extension")
+      let spinner = NativeSpinner(size: .small)
+      spinner.configureAccessibility(label: "Loading extension")
       let cover = NativeStack(.vertical, alignment: .center)
       cover.backdrop = ThemeBackdrop(.canvas, in: context)
       cover.appendSpace()

@@ -105,17 +105,12 @@ public struct HarnessesSettingsActions {
   }
 }
 
-/// Settings > Harnesses (the web's harness inventory): pick a host, see each coding harness's
-/// readiness on it, and set up one that is not ready. Search filters by name and description;
-/// Configured shows only ready harnesses.
+/// Searchable list of coding harnesses and their readiness on the selected host.
 public struct HarnessesSettingsSection: SettingsContent {
   private let state: HarnessesSettingsState
   private let actions: HarnessesSettingsActions
 
-  /// Creates the section.
-  /// - Parameters:
-  ///   - state: Hosts and harnesses.
-  ///   - actions: Host choice, Set Up and refresh.
+  /// Creates the harnesses settings section.
   public init(state: HarnessesSettingsState, actions: HarnessesSettingsActions) {
     self.state = state
     self.actions = actions
@@ -130,20 +125,16 @@ public struct HarnessesSettingsSection: SettingsContent {
       let hosts = ObservedContent(
         reading: { input.value.state.hosts },
         render: { hosts in
-          let picker = SettingsColumn(in: context)
           let selection = NativeValue(
             get: { input.value.state.selectedHostID ?? "" },
             set: { input.value.actions.selectHost($0) })
-          picker.stack.append(
-            picker.choice(
-              "Host", identifier: "harness-settings-host", selection: selection,
-              choices: hosts.isEmpty ? [""] : hosts.map(\.id)
-            ) { id in
-              guard let host = hosts.first(where: { $0.id == id }) else { return "No hosts" }
-              return host.isOnline ? host.name : "\(host.name) (offline)"
-            })
-          picker.apply(context)
-          return picker
+          return context.settingsChoice(
+            "Host", identifier: "harness-settings-host", selection: selection,
+            choices: hosts.isEmpty ? [""] : hosts.map(\.id)
+          ) { id in
+            guard let host = hosts.first(where: { $0.id == id }) else { return "No hosts" }
+            return host.isOnline ? host.name : "\(host.name) (offline)"
+          }
         })
       let filter = form.choice(
         "Show", identifier: "harness-settings-filter", selection: configured,
@@ -212,22 +203,19 @@ public struct HarnessesSettingsSection: SettingsContent {
     }
     line.append(title, share: 1)
     if row.needsSetup {
-      let setup = ContentAction("Set Up…", in: context) { actions.setUp(row) }
-      setup.identify("harness-settings-setup-\(row.id)")
-      line.append(setup)
+      line.append(
+        ContentAction("Set Up…", in: context) { actions.setUp(row) }
+          .named("harness-settings-setup-\(row.id)"))
     }
     if let open = actions.open, row.status != nil {
       let details = ContentAction("Details", symbol: "chevron.forward", iconOnly: true, in: context)
-      { open(row) }
-      details.identify("harness-settings-open-\(row.id)")
+      { open(row) }.named("harness-settings-open-\(row.id)")
       details.explain("Show \(row.name)’s account and startup settings")
       line.append(details)
     }
-    line.identify("harness-settings-row-\(row.id)")
-    return line
+    return line.named("harness-settings-row-\(row.id)")
   }
 
-  /// Why no row shows: spaces alone aren't a search, so they read as the Configured filter.
   static func emptyMessage(query: String) -> String {
     let typed = query.trimmingCharacters(in: .whitespaces)
     return typed.isEmpty
@@ -246,8 +234,7 @@ public struct HarnessesSettingsSection: SettingsContent {
 
 // MARK: - HarnessCatalogState
 
-/// A harness's MCP servers, skills and plugins on a host, as its Settings page's tabs list them
-/// (the web's `HarnessCatalog`).
+/// A harness's MCP servers, skills, and plugins on a host.
 public struct HarnessCatalogState: Equatable, Sendable {
   /// The page's tabs, in order.
   public enum Tab: String, CaseIterable, Identifiable, Sendable {
@@ -392,23 +379,17 @@ public struct HarnessMcpSwitch: Equatable, Sendable {
 
 // MARK: - HarnessCatalogViews
 
-/// Tab counts are updated as the host returns the catalog.
 struct HarnessCatalogTabs: SettingsContent {
   let catalog: HarnessCatalogState
   @NativeValue var tab: HarnessCatalogState.Tab
 
   func makeView(in context: NativeViewContext) -> NativeView {
-    let controls = SettingsColumn(in: context)
-    controls.stack.append(
-      controls.choice(
-        "View", identifier: "harness-catalog-tabs", selection: $tab,
-        segmented: true, choices: HarnessCatalogState.Tab.allCases, title: catalog.label))
-    controls.apply(context)
-    return controls
+    context.settingsChoice(
+      "View", identifier: "harness-catalog-tabs", selection: $tab,
+      segmented: true, choices: HarnessCatalogState.Tab.allCases, title: catalog.label)
   }
 }
 
-/// The server, skill and plugin lists share the catalog's navigation.
 struct HarnessCatalogList: SettingsContent {
   let catalog: HarnessCatalogState
   let tab: HarnessCatalogState.Tab
@@ -451,9 +432,7 @@ struct HarnessCatalogList: SettingsContent {
       }
     case .settings: rows = []
     }
-    let list = settingsGroup(in: context, rows: rows)
-    list.identify("harness-catalog-\(tab.rawValue)")
-    return list
+    return settingsGroup(in: context, rows: rows).named("harness-catalog-\(tab.rawValue)")
   }
 
   private func server(_ server: HarnessCatalogState.Server, in context: NativeViewContext)
@@ -474,9 +453,18 @@ struct HarnessCatalogList: SettingsContent {
       line.append(HarnessServerRow(server: server).makeView(in: context), share: 1)
     }
     if let current = catalog.omnigentSwitch(for: server) {
-      line.append(
-        HarnessMcpSwitchView(
-          server: server, current: current, toggle: setServerEnabled, in: context))
+      let control = NativeToggle(
+        isOn: current.isOn, label: "Enable \(server.title)", id: "harness-mcp-switch-\(server.id)")
+      control.explain(current.isLocked ? "Managed by your organization" : "Omnigent sessions only")
+      control.isEnabled =
+        context.isEnabled && !current.isLocked && !current.isSaving && setServerEnabled != nil
+      control.onChange = { [weak control] isOn in
+        if control?.isEnabled == true { setServerEnabled?(server.id, isOn) }
+      }
+      #if os(macOS)
+        control.controlSize = .small
+      #endif
+      line.append(control)
     }
     return line
   }
@@ -527,7 +515,6 @@ struct HarnessSkillRow: SettingsContent {
   }
 }
 
-/// A plugin's details, skills and MCP servers.
 struct HarnessPluginPage: SettingsContent {
   let plugin: HarnessCatalogState.Plugin
   let skillsOpen: Bool
@@ -537,26 +524,22 @@ struct HarnessPluginPage: SettingsContent {
 
   func makeView(in context: NativeViewContext) -> NativeView {
     let form = SettingsColumn(in: context)
-    let close = ContentAction("Plugins", symbol: "chevron.backward", in: context, action: back)
-    close.identify("harness-plugin-back")
-    form.stack.append(close)
+    form.stack.append(
+      ContentAction("Plugins", symbol: "chevron.backward", in: context, action: back)
+        .named("harness-plugin-back"))
     let info = NativeStack(
       spacing: 6, views: [context.formHeading(plugin.name), context.formDetail(plugin.detail)])
     if let description = plugin.description { info.append(context.settingsCaption(description)) }
     let tabs = form.choice(
       "Plugin view", identifier: "harness-plugin-tabs", selection: showsServers,
       segmented: true, choices: [false, true]
-    ) { serverList in
-      serverList ? "MCPs · \(plugin.mcpServers.count)" : "Skills · \(plugin.skills.count)"
-    }
+    ) { $0 ? "MCPs · \(plugin.mcpServers.count)" : "Skills · \(plugin.skills.count)" }
     form.stack.append(settingsGroup(in: context, rows: [info, tabs]))
     form.stack.append(
       ObservedContent(
         reading: { showsServers.value },
-        render: { servers in
-          let list = settingsGroup(in: context, rows: rows(servers, in: context))
-          list.identify("harness-plugin-page")
-          return list
+        render: {
+          settingsGroup(in: context, rows: rows($0, in: context)).named("harness-plugin-page")
         }))
     form.apply(context)
     return form
@@ -581,16 +564,15 @@ struct HarnessPluginPage: SettingsContent {
   }
 }
 
-/// Skill contents use the transcript's selectable Markdown renderer.
 struct HarnessSkillPage: SettingsContent {
   let page: HarnessSkillPageState
   let back: @MainActor () -> Void
 
   func makeView(in context: NativeViewContext) -> NativeView {
     let column = NativeStack(spacing: 14)
-    let close = ContentAction(page.backTitle, symbol: "chevron.backward", in: context, action: back)
-    close.identify("harness-skill-back")
-    column.append(close)
+    column.append(
+      ContentAction(page.backTitle, symbol: "chevron.backward", in: context, action: back)
+        .named("harness-skill-back"))
     var rows = [context.formHeading(page.name)]
     if let notice = page.notice {
       rows.append(context.formDetail(notice))
@@ -604,9 +586,8 @@ struct HarnessSkillPage: SettingsContent {
         content.append(context.formDetail("Contents truncated (256 KiB limit)."))
       }
       content.append(MarkdownView(page.content).makeView(in: context))
-      let section = settingsGroup("Contents", in: context, rows: content)
-      section.identify("harness-skill-page")
-      column.append(section)
+      column.append(
+        settingsGroup("Contents", in: context, rows: content).named("harness-skill-page"))
     }
     return column
   }
@@ -667,7 +648,6 @@ public struct HarnessMcpStatus: Equatable, Sendable {
 
 // MARK: - HarnessProbedServerRow
 
-/// Only opening a server starts a probe. A refreshed result keeps the disclosure open.
 struct HarnessProbedServerRow: SettingsContent {
   let server: HarnessCatalogState.Server
   let probe: HarnessMcpProbe?
@@ -709,11 +689,7 @@ struct HarnessProbedServerRow: SettingsContent {
     let body = ObservedContent(
       reading: { expanded.value },
       render: { [weak button = toggle.button] visible in
-        #if os(macOS)
-          button?.setAccessibilityValue(visible ? "Expanded" : "Collapsed")
-        #else
-          button?.accessibilityValue = visible ? "Expanded" : "Collapsed"
-        #endif
+        button?.configureAccessibility(value: visible ? "Expanded" : "Collapsed")
         return visible ? tools(in: context) : nil
       })
     return NativeStack(spacing: 6, views: [toggle, body])
@@ -727,8 +703,7 @@ struct HarnessProbedServerRow: SettingsContent {
       let list = NativeStack(spacing: 6, insets: ContentInsets(leading: 18))
       if tools.isEmpty { list.append(context.formDetail("No tools reported.")) }
       if truncated { list.append(context.formDetail("Showing the first 500 tools.")) }
-      let font = NativeFont.monospacedSystemFont(
-        ofSize: context.font(.caption1).pointSize, weight: .regular)
+      let font = NativeFont.monospaced(size: context.font(.caption1).pointSize)
       for tool in tools {
         if let description = tool.description {
           list.append(
@@ -742,42 +717,5 @@ struct HarnessProbedServerRow: SettingsContent {
       }
       return list
     }
-  }
-}
-
-/// A managed server's switch remains visible but cannot be changed.
-final class HarnessMcpSwitchView: NativeSlot {
-  private let control = SettingsToggle(frame: .zero)
-  private let change: @MainActor (Bool) -> Void
-
-  init(
-    server: HarnessCatalogState.Server, current: HarnessMcpSwitch,
-    toggle: (@MainActor (String, Bool) -> Void)?, in context: NativeViewContext
-  ) {
-    change = { toggle?(server.id, $0) }
-    super.init(frame: .zero)
-    content = control
-    control.identify("harness-mcp-switch-\(server.id)")
-    control.describeContent("Enable \(server.title)")
-    control.explain(current.isLocked ? "Managed by your organization" : "Omnigent sessions only")
-    control.isEnabled = context.isEnabled && !current.isLocked && !current.isSaving && toggle != nil
-    #if os(macOS)
-      control.controlSize = .small
-      control.state = current.isOn ? .on : .off
-      control.target = self
-      control.action = #selector(changed)
-    #else
-      control.isOn = current.isOn
-      control.addTarget(self, action: #selector(changed), for: .valueChanged)
-    #endif
-  }
-
-  @objc private func changed() {
-    guard control.isEnabled else { return }
-    #if os(macOS)
-      change(control.state == .on)
-    #else
-      change(control.isOn)
-    #endif
   }
 }

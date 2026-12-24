@@ -31,9 +31,6 @@ public final class McpPanelStore {
     public let message: String
 
     /// A failure.
-    /// - Parameters:
-    ///   - name: The server.
-    ///   - message: Why.
     public init(name: String, message: String) {
       self.name = name
       self.message = message
@@ -93,7 +90,6 @@ public final class McpPanelStore {
   }
 
   /// Reconnects the live server `name`, then reads the panel again.
-  /// - Parameter name: The harness's name for it.
   public func reconnect(_ name: String) async {
     guard reconnecting == nil else { return }
     let scope = scopeID
@@ -117,7 +113,6 @@ public final class McpPanelStore {
   }
 
   /// Reads the panel once.
-  /// - Returns: When to read it again, in milliseconds.
   @discardableResult
   func load() async -> UInt32? {
     let scope = scopeID

@@ -1,12 +1,4 @@
 import enum OmnigentCoreFFI.DecisionKind
-import enum OmnigentCoreFFI.DecisionResponse
-import enum OmnigentCoreFFI.EditKind
-import enum OmnigentCoreFFI.ElicitationValue
-import enum OmnigentCoreFFI.FieldKind
-import enum OmnigentCoreFFI.PermissionMode
-import enum OmnigentCoreFFI.PersistMode
-import struct OmnigentCoreFFI.EditedFile
-import struct OmnigentCoreFFI.FormField
 import struct OmnigentCoreFFI.PermissionOptions
 import Foundation
 import OmnigentPlatform
@@ -127,15 +119,6 @@ enum TabFixture {
 #endif
 
 #if os(macOS)
-  extension RenderSupport {
-    /// The view's pixels, for telling two states apart.
-    static func picture(_ view: NSView, width: CGFloat, height: CGFloat) throws -> Data {
-      let rendered = try render(
-        view, width: width, height: height, scheme: .light, layout: .regular)
-      return try #require(rendered.image.tiffRepresentation)
-    }
-  }
-
   extension NSView {
     func hoveredByPointer(_ inside: Bool, at point: CGPoint? = nil) throws {
       let area = try #require(trackingAreas.first { $0.options.contains(.mouseEnteredAndExited) })
@@ -202,46 +185,6 @@ enum TabFixture {
   }
 #endif
 
-/// No-op action bags and sample fixtures shared across OmnigentUI test targets.
-enum SampleActions {
-  static let conversation = ConversationActions(
-    loadOlder: {}, openSession: { _ in }, openAttachment: { _ in }, openURL: { _ in },
-    respond: { _, _ in }, validateForm: PreviewData.validate, dismissError: {}, retry: {})
-
-  static let composer = ComposerActions(
-    send: {}, interrupt: {}, addAttachments: { _ in }, removeAttachment: { _ in },
-    selectModel: { _ in }, selectEffort: { _ in }, selectAgent: { _ in },
-    acknowledgeUncertainDelivery: {}, dismissDeliveryError: {})
-
-  static func sidebar(setDisplay: @escaping @MainActor (SessionDisplayOptions) -> Void)
-    -> SidebarActions
-  {
-    SidebarActions(
-      sessions: sessionList(), setDisplay: setDisplay,
-      setQuickFilter: { _ in },
-      switchServer: { _ in }, addServer: {}, openServerSettings: {})
-  }
-
-  static func sessionList() -> SessionListActions {
-    SessionListActions(
-      setPinned: { _, _ in }, setArchived: { _, _ in },
-      rename: { _, _ in }, setUnread: { _, _ in }, openInNewWindow: { _ in },
-      webURL: { URL(string: "https://omnigent.example.com/c/\($0.id)") }, newSession: {})
-  }
-}
-
-struct SampleConversation {
-  let state: ConversationViewState
-  var composer = PreviewData.composerRunning
-
-  func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    ConversationScreen(
-      state: state, composer: composer, draft: .local(""), showsInspector: .local(false),
-      actions: SampleActions.conversation, composerActions: SampleActions.composer
-    ).makeView(in: context)
-  }
-}
-
 enum InboxTriageSamples {
   static var state: InboxViewState {
     var state = PreviewData.inbox
@@ -288,25 +231,6 @@ extension PreviewData {
       """,
     permissions: PermissionOptions(rememberLabel: "Bash"), acceptsFeedback: true)
 
-  static let singleEdit = card(
-    "elic_edit", detail: "Claude wants to edit one file.",
-    permissions: PermissionOptions(
-      allowAllEdits: true,
-      files: [
-        DecisionFileChange(
-          path: "apps/apple/Packages/OmnigentUI/README.md", added: 4, removed: 1, kind: .modify)
-      ]),
-    acceptsFeedback: true)
-
-  static let longEdit = card(
-    "elic_long_edit",
-    detail: #"""
-      Claude wants to call **Edit**
-
-      Edit({"file_path": "apps/apple/Packages/OmnigentUI/Sources/OmnigentUIComponents/SessionList/SessionRow.swift", "old_string": "      Text(session.title).font(.body).lineLimit(1)\n      ProgressView().controlSize(.mini)\n      Spacer()", "new_string": "      Text(session.title).font(Theme.Typography.label).lineLimit(1).truncationMode(.middle)\n      if session.status == .running { RunningDot(isAnimating: isWindowActive) }\n      Spacer(minLength: Theme.Spacing.small)\n      NeedsYouCapsule(count: session.pendingDecisions)"})
-      """#,
-    permissions: PermissionOptions(rememberLabel: "Edit"), acceptsFeedback: true)
-
   static let dockDecisions = [codexCommand, approval, claudeBash, choice, planReview, form]
 }
 
@@ -319,14 +243,4 @@ enum SidebarSamples {
     state.inboxCount = 0
     return state
   }
-}
-
-extension InterfaceTextSize {
-  #if os(iOS)
-    static let accessibility2 = Self(.accessibilityLarge)
-    static let accessibility3 = Self(.accessibilityExtraLarge)
-  #else
-    static let accessibility2 = Self(scale: 33.0 / 17.0)
-    static let accessibility3 = Self(scale: 40.0 / 17.0)
-  #endif
 }

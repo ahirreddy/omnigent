@@ -66,13 +66,7 @@ impl ClientCore {
                         sessions: Arc::clone(sessions),
                         attempt,
                     });
-                    async move {
-                        transport
-                            .send_upload(request.into(), progress)
-                            .await
-                            .map(Into::into)
-                            .map_err(Into::into)
-                    }
+                    async move { transport.send_upload(request, progress).await }
                 },
             )
             .await

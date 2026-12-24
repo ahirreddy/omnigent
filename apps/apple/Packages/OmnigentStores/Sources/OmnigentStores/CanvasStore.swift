@@ -44,7 +44,6 @@ public final class CanvasStore {
   }
 
   /// Loads the spots and board saved for `key` (one server and user).
-  /// - Parameter key: The defaults key prefix.
   public func bind(key: String) {
     guard self.key != key else { return }
     if self.key != nil {
@@ -66,9 +65,6 @@ public final class CanvasStore {
 
   /// Reads the sessions, keeping the list on screen until the read lands. The first read paints
   /// `preview` (the sidebar's rows) at once and says it is loading the rest, as the web's.
-  /// - Parameters:
-  ///   - viewerID: The signed-in user.
-  ///   - preview: Canvas sessions already listed elsewhere, newest first.
   public func load(viewerID: String?, preview: [SessionSummary] = []) async {
     let id = UUID()
     loadID = id
@@ -147,9 +143,6 @@ public final class CanvasStore {
   /// grid slots included, so nothing moves on a reload; spots of sessions no longer listed
   /// (deleted, or gone from the canvas) go, as the web's. Cards on screen keep their spots as
   /// more of the list arrives. Run after the sessions, projects or viewer change.
-  /// - Parameters:
-  ///   - projects: The caller's projects.
-  ///   - viewerID: The signed-in user.
   public func relayout(projects: [ProjectSummary], viewerID: String?) {
     self.projects = projects
     self.viewerID = viewerID

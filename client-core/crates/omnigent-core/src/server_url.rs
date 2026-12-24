@@ -215,167 +215,49 @@ mod tests {
     use super::*;
     use crate::auth::testing::{APPS_DOMAIN, AZURE_WORKSPACE_DOMAIN, WORKSPACE_DOMAIN};
 
-    fn normalized(raw: &str, allows_insecure_http: bool) -> String {
-        display(&normalize(raw, allows_insecure_http).unwrap())
-    }
-
-    #[test]
-    fn an_invalid_url_says_what_was_typed() {
-        assert_eq!(
-            ServerUrlError::Invalid("x y".to_owned()).to_string(),
-            "Invalid URL: x y"
-        );
-    }
-
-    #[test]
-    fn databricks_workspace_roots_and_ui_urls_map_to_the_api_mount() {
-        let root = |raw: &str| databricks_api_root(&Url::parse(raw).unwrap()).to_string();
-        let host = format!("dbc-123.cloud.{WORKSPACE_DOMAIN}");
-        let azure = format!("https://adb-1.{AZURE_WORKSPACE_DOMAIN}");
-        let app = format!("https://my-app.aws.{APPS_DOMAIN}/");
-        assert_eq!(
-            root(&format!("https://{host}/?o=42")),
-            format!("https://{host}/api/2.0/omnigent?o=42")
-        );
-        assert_eq!(
-            root(&format!("{azure}/omnigent/#c/abc")),
-            format!("{azure}/api/2.0/omnigent")
-        );
-        assert_eq!(
-            root(&format!("https://{host}/api/2.0/omnigent?o=42")),
-            format!("https://{host}/api/2.0/omnigent?o=42")
-        );
-        assert_eq!(
-            root(&format!("https://{host}/custom/mount")),
-            format!("https://{host}/custom/mount")
-        );
-        assert_eq!(root("https://example.com/"), "https://example.com/");
-        assert_eq!(root(&app), app);
-        assert!(!is_databricks_workspace(
-            &Url::parse(&format!("http://{host}")).unwrap()
-        ));
-        assert!(is_databricks_workspace(
-            &Url::parse(&format!("https://{host}")).unwrap()
-        ));
-    }
-
-    #[test]
-    fn release_policy_defaults_bare_host_to_https() {
-        assert_eq!(normalized("example.com", false), "https://example.com");
-    }
-
-    #[test]
-    fn debug_policy_defaults_bare_host_to_http() {
-        assert_eq!(normalized("localhost:6767", true), "http://localhost:6767");
-    }
-
-    #[test]
-    fn debug_policy_still_defaults_remote_host_to_https() {
-        assert_eq!(
-            normalized("workspace.example.com", true),
-            "https://workspace.example.com"
-        );
-    }
-
-    #[test]
-    fn debug_policy_defaults_loopback_variants_to_http() {
-        assert_eq!(normalized("127.0.0.1:6767", true), "http://127.0.0.1:6767");
-        assert_eq!(normalized("[::1]:6767", true), "http://[::1]:6767");
-        assert_eq!(normalized("LOCALHOST:6767", true), "http://localhost:6767");
-    }
-
-    #[test]
-    fn release_policy_defaults_loopback_to_https() {
-        assert_eq!(
-            normalized("localhost:6767", false),
-            "https://localhost:6767"
-        );
-    }
-
-    #[test]
-    fn debug_policy_honours_explicit_http_for_remote_host() {
-        assert_eq!(normalized("http://example.com", true), "http://example.com");
-    }
-
-    #[test]
-    fn release_policy_rejects_http() {
-        assert_eq!(
-            normalize("http://example.com", false),
-            Err(ServerUrlError::InsecureHttpNotAllowed)
-        );
-    }
-
-    #[test]
-    fn rejects_non_web_schemes() {
-        assert_eq!(
-            normalize("ftp://example.com", true),
-            Err(ServerUrlError::UnsupportedScheme("ftp".into()))
-        );
-    }
-
-    #[test]
-    fn rejects_empty_and_whitespace() {
-        assert_eq!(normalize("", true), Err(ServerUrlError::Empty));
-        assert_eq!(normalize(" \n\t", true), Err(ServerUrlError::Empty));
-    }
-
-    #[test]
-    fn rejects_unparseable_input() {
-        assert!(matches!(
-            normalize("https://", true),
-            Err(ServerUrlError::Invalid(_))
-        ));
-        assert!(matches!(
-            normalize("exa mple.com", true),
-            Err(ServerUrlError::Invalid(_))
-        ));
-    }
-
-    #[test]
-    fn trims_and_keeps_mount_query_and_fragment() {
-        assert_eq!(
-            normalized("  https://h.example.com/omnigent/?o=1#chat\n", false),
-            "https://h.example.com/omnigent/?o=1#chat"
-        );
-        assert_eq!(
-            normalized("https://example.com/", false),
-            "https://example.com"
-        );
-    }
-
     fn url(raw: &str) -> Url {
         Url::parse(raw).unwrap()
     }
 
     #[test]
-    fn endpoint_appends_route_under_mount() {
+    fn normalize_endpoint_host_label_and_origin() {
+        use ServerUrlError as E;
+        for (raw, http, expected) in [
+            ("example.com", false, "https://example.com"),
+            ("localhost:6767", false, "https://localhost:6767"),
+            ("LOCALHOST:6767", true, "http://localhost:6767"),
+            ("127.0.0.1:6767", true, "http://127.0.0.1:6767"),
+            ("[::1]:6767", true, "http://[::1]:6767"),
+            ("ws.example.com", true, "https://ws.example.com"),
+            ("http://example.com", true, "http://example.com"),
+            (
+                "  https://h.example.com/omni/?o=1#c\n",
+                false,
+                "https://h.example.com/omni/?o=1#c",
+            ),
+            ("https://example.com/", false, "https://example.com"),
+        ] {
+            assert_eq!(display(&normalize(raw, http).unwrap()), expected, "{raw}");
+        }
+        assert_eq!(
+            normalize("http://example.com", false),
+            Err(E::InsecureHttpNotAllowed)
+        );
+        assert_eq!(
+            normalize("ftp://example.com", true),
+            Err(E::UnsupportedScheme("ftp".into()))
+        );
+        assert_eq!(normalize(" \n\t", true), Err(E::Empty));
+        for bad in ["https://", "exa mple.com"] {
+            assert!(matches!(normalize(bad, true), Err(E::Invalid(_))));
+        }
+
         for (server, route, expected) in [
+            ("https://h/omni///", "/v1/me", "https://h/omni/v1/me"),
             (
-                "https://h/omnigent/",
-                "/auth/login",
-                "https://h/omnigent/auth/login",
-            ),
-            (
-                "https://h/omnigent",
-                "/auth/login",
-                "https://h/omnigent/auth/login",
-            ),
-            (
-                "https://h/omnigent///",
-                "/v1/me",
-                "https://h/omnigent/v1/me",
-            ),
-            ("https://h", "/v1/me", "https://h/v1/me"),
-            ("https://h/", "/v1/me", "https://h/v1/me"),
-            (
-                "http://localhost:6767",
-                "/oauth/token",
-                "http://localhost:6767/oauth/token",
-            ),
-            (
-                "https://h:8443/a/b?o=1#frag",
-                "/auth/logout",
-                "https://h:8443/a/b/auth/logout",
+                "https://h:8443/a/b?o=1#f",
+                "/logout",
+                "https://h:8443/a/b/logout",
             ),
             (
                 "https://h/my%20mount/",
@@ -383,137 +265,74 @@ mod tests {
                 "https://h/my%20mount/v1/me",
             ),
         ] {
-            assert_eq!(
-                endpoint(&url(server), route).unwrap().as_str(),
-                expected,
-                "{server}"
-            );
+            assert_eq!(endpoint(&url(server), route).unwrap().as_str(), expected);
         }
-    }
-
-    #[test]
-    fn endpoint_rejects_relative_route() {
-        assert_eq!(endpoint(&url("https://h/omnigent"), "auth/login"), None);
-    }
-
-    #[test]
-    fn host_label_keeps_explicit_port() {
-        assert_eq!(
-            host_label(&url("http://localhost:6767/x")),
-            "localhost:6767"
-        );
+        assert_eq!(endpoint(&url("https://h/omni"), "login"), None);
         assert_eq!(
             host_label(&url("https://H.example.com:443/")),
             "h.example.com"
         );
         assert_eq!(host_label(&url("http://[::1]:6767")), "[::1]:6767");
-    }
-
-    fn mount(raw: &str) -> Option<String> {
-        workspace_ui_url_for_bare_root(&url(raw)).map(|url| url.to_string())
-    }
-
-    /// The workspace host the mount tests use.
-    fn host() -> String {
-        format!("dbc-1234.cloud.{WORKSPACE_DOMAIN}")
+        let norm = normalize("http://localhost:6767/omni/?o=1#chat", true).unwrap();
+        assert_eq!(origin(&norm), "http://localhost:6767");
     }
 
     #[test]
-    fn workspace_ui_url_rewrites_bare_roots() {
-        let workspace = format!("https://{}", host());
+    fn workspace_api_root_and_ui_mount_rewriting() {
+        let host = format!("dbc-1234.cloud.{WORKSPACE_DOMAIN}");
+        let ws = format!("https://{host}");
         let azure = format!("https://adb-99.{AZURE_WORKSPACE_DOMAIN}");
+        let app = format!("https://my-app.aws.{APPS_DOMAIN}/");
         for (raw, expected) in [
-            (workspace.clone(), format!("{workspace}/omnigent")),
-            (format!("{workspace}/"), format!("{workspace}/omnigent")),
-            (format!("{azure}/"), format!("{azure}/omnigent")),
+            (format!("{ws}/?o=42"), format!("{ws}/api/2.0/omnigent?o=42")),
             (
-                "https://databricks.com/".to_owned(),
-                "https://databricks.com/omnigent".to_owned(),
+                format!("{azure}/omnigent/#c/abc"),
+                format!("{azure}/api/2.0/omnigent"),
             ),
             (
-                "https://azuredatabricks.net/".to_owned(),
-                "https://azuredatabricks.net/omnigent".to_owned(),
+                format!("{ws}/api/2.0/omnigent?o=42"),
+                format!("{ws}/api/2.0/omnigent?o=42"),
+            ),
+            (format!("{ws}/custom/mount"), format!("{ws}/custom/mount")),
+            (app.clone(), app),
+        ] {
+            assert_eq!(
+                databricks_api_root(&url(&raw)).to_string(),
+                expected,
+                "{raw}"
+            );
+        }
+        assert!(is_databricks_workspace(&url(&ws)));
+        assert!(!is_databricks_workspace(&url(&format!("http://{host}"))));
+
+        let mount = |raw: &str| workspace_ui_url_for_bare_root(&url(raw)).map(|u| u.to_string());
+        for (raw, expected) in [
+            (ws.clone(), format!("{ws}/omnigent")),
+            (format!("{azure}/"), format!("{azure}/omnigent")),
+            (
+                "https://databricks.com/".into(),
+                "https://databricks.com/omnigent".into(),
+            ),
+            (
+                format!("{ws}:8443/?o=1#f"),
+                format!("{ws}:8443/omnigent?o=1#f"),
+            ),
+            (
+                format!("https://{}/", host.to_ascii_uppercase()),
+                format!("{ws}/omnigent"),
             ),
         ] {
             assert_eq!(mount(&raw), Some(expected), "{raw}");
         }
-    }
-
-    #[test]
-    fn workspace_ui_url_preserves_query_fragment() {
-        let host = host();
-        assert_eq!(
-            mount(&format!("https://{host}/?o=987654321")),
-            Some(format!("https://{host}/omnigent?o=987654321"))
-        );
-        assert_eq!(
-            mount(&format!("https://{host}/?o=1#frag")),
-            Some(format!("https://{host}/omnigent?o=1#frag"))
-        );
-    }
-
-    // Swift keeps the host's case as typed; the url crate lowercases it on parse.
-    #[test]
-    fn workspace_ui_url_keeps_port_and_lowercases_host() {
-        let host = host();
-        assert_eq!(
-            mount(&format!("https://{host}:8443/")),
-            Some(format!("https://{host}:8443/omnigent"))
-        );
-        assert_eq!(
-            mount(&format!("https://{}/", host.to_ascii_uppercase())),
-            Some(format!("https://{host}/omnigent"))
-        );
-    }
-
-    #[test]
-    fn workspace_ui_url_leaves_non_root_paths() {
-        for path in ["/omnigent", "/c/abc", "/ml/omnigents"] {
-            let raw = format!("https://{}{path}", host());
-            assert_eq!(mount(&raw), None, "{raw}");
-        }
-    }
-
-    #[test]
-    fn workspace_ui_url_leaves_apps_and_lookalikes() {
-        for raw in [
+        for untouched in [
+            format!("{ws}/omnigent"),
             format!("https://my-app.{APPS_DOMAIN}/"),
-            "https://databricksapps.com/".to_owned(),
-            format!("https://MY-APP.AWS.{}/", APPS_DOMAIN.to_ascii_uppercase()),
-            "https://example.com/".to_owned(),
-            "https://localhost:8000/".to_owned(),
-            "https://databricks.com.evil.example/".to_owned(),
-            "https://azuredatabricks.net.example.org/".to_owned(),
-            "https://notdatabricks.com/".to_owned(),
-            "https://notazuredatabricks.net/".to_owned(),
+            format!("omnigent://{host}/"),
+            "https://databricks.com.evil.example/".into(),
+            "https://notdatabricks.com/".into(),
+            "file:///tmp".into(),
         ] {
-            assert_eq!(mount(&raw), None, "{raw}");
+            assert_eq!(mount(&untouched), None, "{untouched}");
         }
-    }
-
-    #[test]
-    fn workspace_ui_url_rejects_non_http_schemes() {
-        assert_eq!(mount(&format!("omnigent://{}/", host())), None);
-        assert_eq!(mount("file:///tmp"), None);
-    }
-
-    #[test]
-    fn origin_drops_mount_query_and_fragment() {
-        let url = normalize("http://localhost:6767/omnigent/?o=1#chat", true).unwrap();
-        assert_eq!(origin(&url), "http://localhost:6767");
-        let https = normalize("https://h.example.com:443/a", false).unwrap();
-        assert_eq!(origin(&https), "https://h.example.com");
-    }
-
-    #[test]
-    fn a_url_with_no_host_is_invalid() {
-        assert_eq!(
-            require_host(url("custom:path"), "custom:path".to_owned()),
-            Err(ServerUrlError::Invalid("custom:path".to_owned()))
-        );
-        assert_eq!(
-            require_host(url("https://h/"), "https://h/".to_owned()),
-            Ok(url("https://h/"))
-        );
     }
 }

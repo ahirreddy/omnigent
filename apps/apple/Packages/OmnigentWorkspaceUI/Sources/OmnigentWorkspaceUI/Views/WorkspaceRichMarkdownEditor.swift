@@ -440,7 +440,7 @@ final class MarkdownBlockView: WorkspaceSurface, PreviewSectionViewport {
 
 /// Typesets editable Markdown while preserving its source offsets for undo, comments and copy.
 enum MarkdownBlockStyle {
-  static func apply(to storage: NSTextStorage, range: NSRange, font: PlatformFont) {
+  static func apply(to storage: NSTextStorage, range: NSRange, font: NativeFont) {
     let text = storage.mutableString
     unsafe text.enumerateSubstrings(in: range, options: .byLines) { line, lineRange, _, _ in
       guard let line, !line.isEmpty else { return }
@@ -448,7 +448,7 @@ enum MarkdownBlockStyle {
       let heading = (1...6).contains(hashes) && line.dropFirst(hashes).first == " " ? hashes : 0
       let pointSize =
         font.pointSize * (heading == 0 ? 1 : max(1, 1.75 - CGFloat(heading - 1) * 0.15))
-      let base = PlatformFont.systemFont(ofSize: pointSize, weight: heading == 0 ? .regular : .bold)
+      let base = NativeFont.systemFont(ofSize: pointSize, weight: heading == 0 ? .regular : .bold)
       storage.addAttribute(.font, value: base, range: lineRange)
       guard
         let parsed = try? AttributedString(
@@ -464,10 +464,9 @@ enum MarkdownBlockStyle {
         let location = NSRange(location: lineRange.location + local.location, length: local.length)
         let intent = run.inlinePresentationIntent ?? []
         var face =
-          intent.contains(.stronglyEmphasized)
-          ? PlatformFont.boldSystemFont(ofSize: pointSize) : base
+          intent.contains(.stronglyEmphasized) ? NativeFont.boldSystemFont(ofSize: pointSize) : base
         if intent.contains(.code) {
-          face = .monospacedSystemFont(ofSize: pointSize, weight: .regular)
+          face = .monospaced(size: pointSize)
         }
         if intent.contains(.emphasized) {
           #if os(macOS)
@@ -534,10 +533,10 @@ final class MarkdownToolbar: WorkspaceSurface {
     super.init(frame: frame)
     identify("workspace.editor.markdownToolbar")
     addSubview(strip)
+    copyButton.setHelp("Copy the selection, or the whole Markdown file")
     #if os(macOS)
       strip.scrollView.hasHorizontalScroller = false
       copyButton.isBordered = false
-      copyButton.toolTip = "Copy the selection, or the whole Markdown file"
       search.keyEquivalent = "f"
       search.keyEquivalentModifierMask = .command
     #else
@@ -556,19 +555,12 @@ final class MarkdownToolbar: WorkspaceSurface {
             if format == .bold || format == .italic {
               button.keyEquivalent = format == .bold ? "b" : "i"
               button.keyEquivalentModifierMask = .command
-              button.toolTip = format == .bold ? "Bold (Command-B)" : "Italic (Command-I)"
+              button.setHelp(format == .bold ? "Bold (Command-B)" : "Italic (Command-I)")
             }
           #endif
           return button
         })
-      let rule = NativeView(frame: .zero)
-      #if os(macOS)
-        rule.wantsLayer = true
-        rule.layer?.backgroundColor = NSColor.separatorColor.cgColor
-      #else
-        rule.backgroundColor = .separator
-      #endif
-      rules.append(rule)
+      rules.append(NativeRule(.vertical))
     }
     strip.content.addSubview(table)
     strip.content.addSubview(copyButton)

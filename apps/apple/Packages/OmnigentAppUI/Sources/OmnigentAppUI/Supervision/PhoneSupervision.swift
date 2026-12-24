@@ -50,9 +50,6 @@
       subsystem: "ai.omnigent.ios", category: "supervision")
 
     /// Creates the coordinator.
-    /// - Parameters:
-    ///   - defaults: Where the preferences and the notified-request ledger are kept.
-    ///   - connections: The scenes' connections.
     public init(defaults: UserDefaults = .standard, connections: SupervisionConnections = .shared) {
       self.defaults = defaults
       self.connections = connections
@@ -90,7 +87,6 @@
 
     /// A scene signed in: actions may use its connection, the core may notify, and permission
     /// is asked for the first time.
-    /// - Parameter connection: The scene's signed-in connection.
     public func didSignIn(_ connection: ConnectionStore) async {
       connections.register(connection)
       logger.notice("Supervising a signed-in connection")
@@ -127,7 +123,6 @@
 
     /// Posts what the core decided to notify for `connection`: each request a session now
     /// waits on (re-read through the core), and turn ends.
-    /// - Parameter connection: A signed-in connection.
     public func deliverPending(from connection: ConnectionStore) async {
       guard let notifications = connection.notifications, isAllowed,
         let server = connection.supervisedServerURL
@@ -151,7 +146,6 @@
 
     /// Notifies every request the connection's sessions wait on and that was not notified yet:
     /// the poll, run on backgrounding and from the refresh task.
-    /// - Parameter connection: A signed-in connection.
     public func sweep(_ connection: ConnectionStore) async {
       guard isAllowed else { return }
       let list = connection.sessionList
@@ -208,7 +202,6 @@
     }
 
     /// Mirrors the attention badge on the app icon.
-    /// - Parameter count: Sessions that need the user.
     public func setBadge(_ count: Int) async {
       do {
         try await UNUserNotificationCenter.current().setBadgeCount(count)
@@ -221,7 +214,6 @@
 
     /// The scene went to the background: notify what is pending now, keep the streams for a
     /// short grace period so new requests still notify from live events, and schedule the poll.
-    /// - Parameter connection: The scene's signed-in connection.
     public func didEnterBackground(_ connection: ConnectionStore) {
       scheduleRefresh()
       let application = UIApplication.shared
@@ -270,7 +262,6 @@
     }
 
     /// One background poll: refresh the session list through the core, then sweep it.
-    /// - Returns: Whether the poll reached the server.
     func poll() async -> Bool {
       guard let server = lastServerURL(), let connection = await connection(for: server) else {
         return false

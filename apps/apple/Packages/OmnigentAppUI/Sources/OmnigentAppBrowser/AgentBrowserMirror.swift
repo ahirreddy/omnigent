@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import OmnigentBrowser
 import OmnigentPlatform
@@ -5,10 +6,8 @@ import OmnigentUIComponents
 
 #if os(macOS)
   import AppKit
-  private typealias SnapshotImage = NSImageView
 #else
   import UIKit
-  private typealias SnapshotImage = UIImageView
 #endif
 
 /// Mirrors the agent's offscreen page without forwarding input or moving its engine view.
@@ -16,7 +15,7 @@ final class AgentBrowserMirror: NativeLayoutView {
   private let tab: any BrowserTab
   private let refreshInterval: Duration
   private let status = NativeObservation()
-  private let snapshot = SnapshotImage(frame: .zero)
+  private let snapshot = NativeIcon()
   private let body = NativeSlot(frame: .zero)
   private var context = NativeViewContext()
   private var refresh: Task<Void, Never>?
@@ -42,14 +41,7 @@ final class AgentBrowserMirror: NativeLayoutView {
     stack.append(body, share: 1)
     addSubview(stack)
     body.content = LoadingCaptionView(title: "Loading page")
-    #if os(macOS)
-      snapshot.imageScaling = .scaleProportionallyUpOrDown
-      snapshot.setAccessibilityLabel("The page the agent is on")
-    #else
-      snapshot.contentMode = .scaleAspectFit
-      snapshot.isAccessibilityElement = true
-      snapshot.accessibilityLabel = "The page the agent is on"
-    #endif
+    snapshot.configureAccessibility(label: "The page the agent is on", isElement: true)
     attachmentDidChange = { [weak self] attached in
       self?.attached = attached
       self?.syncCapture()

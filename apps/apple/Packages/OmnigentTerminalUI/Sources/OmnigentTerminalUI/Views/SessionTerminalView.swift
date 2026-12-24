@@ -2,22 +2,15 @@ public import OmnigentPlatform
 
 #if os(macOS)
   public import AppKit
-  private typealias TerminalPage = MacTerminalPage
 #else
   public import UIKit
-  private typealias TerminalPage = MobileTerminalPage
 #endif
 
 extension TerminalThemeMode {
   /// Settings can show the current palette before any terminal has been opened.
   @MainActor static func current(in view: NativeView) -> TerminalColorScheme {
-    #if os(macOS)
-      let dark = view.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-    #else
-      let dark = view.traitCollection.userInterfaceStyle == .dark
-    #endif
-    return Self(stored: UserDefaults.standard.string(forKey: key))
-      .resolved(app: dark ? .dark : .light)
+    Self(stored: UserDefaults.standard.string(forKey: key))
+      .resolved(app: NativeViewContext(view: view).isDark ? .dark : .light)
   }
 }
 
@@ -146,15 +139,16 @@ final class TerminalControllerHolder {
 /// A controller owned by the session store retains its grid and scrollback across tab changes.
 /// When given a connection directly, the view creates its own controller on first attachment.
 public final class SessionTerminalView: NativeView {
-  private let page = TerminalPage(frame: .zero)
+  private let page = AttachedTerminalView(frame: .zero)
   private let holder = TerminalControllerHolder()
+  private let observation = NativeObservation()
+  private var defaultsObservation: NativeDefaultsObservation?
   private var connection: (any TerminalConnection)?
   private var current: TerminalSurfaceController?
   private var unavailable: TerminalUnavailableView?
   private var mounted = false
   private var appliedAppearance: TerminalAppearance?
   #if os(macOS)
-    private let observation = NativeObservation()
     private var keyboard: PageFocusView?
     private var shown = false
     private var active = false
@@ -235,16 +229,14 @@ public final class SessionTerminalView: NativeView {
     guard mounted != visible else { return }
     mounted = visible
     if visible {
-      NotificationCenter.default.addObserver(
-        self, selector: #selector(defaultsChanged),
-        name: UserDefaults.didChangeNotification, object: UserDefaults.standard)
+      defaultsObservation = NativeDefaultsObservation(.standard) { [weak self] in
+        self?.applyAppearance()
+      }
       attach()
     } else {
-      NotificationCenter.default.removeObserver(
-        self,
-        name: UserDefaults.didChangeNotification, object: UserDefaults.standard)
+      defaultsObservation = nil
+      observation.cancel()
       #if os(macOS)
-        observation.cancel()
         keyboard?.update(target: nil, isShown: false, isActive: false)
       #endif
       page.unmount()
@@ -270,32 +262,18 @@ public final class SessionTerminalView: NativeView {
     }
     guard let current else { return }
     page.frame = bounds
+    observation.observe { [weak self] in self?.updatePage() }
     #if os(macOS)
-      observation.observe { [weak self] in self?.updatePage() }
       keyboard?.update(target: current.view, isShown: shown, isActive: active)
-    #else
-      page.mount(current)
-      updatePage()
     #endif
     applyAppearance()
   }
 
   private func updatePage() {
     guard mounted, let current else { return }
-    #if os(macOS)
-      var context = NativeViewContext(view: self)
-      context.isEnabled = isEnabled
-      page.show(current, opener: openTerminalURL, environment: context)
-    #else
-      guard current.view.superview === page else { return }
-      page.isUserInteractionEnabled = isEnabled
-      page.links.bind(to: current, opener: openTerminalURL)
-      page.setNeedsUpdateProperties()
-    #endif
-  }
-
-  @objc private nonisolated func defaultsChanged() {
-    Task { @MainActor [weak self] in self?.applyAppearance() }
+    var context = NativeViewContext(view: self)
+    context.isEnabled = isEnabled
+    page.show(current, opener: openTerminalURL, context: context)
   }
 
   private func applyAppearance() {
@@ -350,48 +328,28 @@ public final class SessionTerminalView: NativeView {
 }
 
 /// Renderer failure remains visible even if no surface could be attached.
-final class TerminalUnavailableView: NativeView {
+final class TerminalUnavailableView: NativeLayoutView {
+  private let stack: NativeStack
+
   init(message: String) {
+    let icon = NativeIcon(symbol: "exclamationmark.triangle", pointSize: 28)
+    let title = NativeLabel("Terminal unavailable", font: .preferredFont(forTextStyle: .headline))
+    title.align(.center)
+    let detail = NativeLabel(message, secondary: true)
+    detail.align(.center)
+    stack = NativeStack(.vertical, spacing: 8, alignment: .center, views: [icon, title, detail])
     super.init(frame: .zero)
-    #if os(macOS)
-      let icon = NSImageView()
-      icon.image = NSImage(
-        systemSymbolName: "exclamationmark.triangle", accessibilityDescription: nil)
-      icon.symbolConfiguration = .init(pointSize: 28, weight: .regular)
-      icon.contentTintColor = .secondaryLabelColor
-      let title = NSTextField(wrappingLabelWithString: "Terminal unavailable")
-      title.font = .preferredFont(forTextStyle: .headline)
-      let detail = NSTextField(wrappingLabelWithString: message)
-      detail.textColor = .secondaryLabelColor
-      title.alignment = .center
-      detail.alignment = .center
-      let stack = NSStackView(views: [icon, title, detail])
-      stack.alignment = .centerX
-      stack.orientation = .vertical
-    #else
-      let icon = UIImageView(image: UIImage(systemName: "exclamationmark.triangle"))
-      icon.preferredSymbolConfiguration = .init(pointSize: 28)
-      let title = MobileTerminalControls.label("Terminal unavailable", style: .headline)
-      let detail = MobileTerminalControls.label(message)
-      title.textAlignment = .center
-      detail.textAlignment = .center
-      let stack = UIStackView(arrangedSubviews: [icon, title, detail])
-      stack.alignment = .center
-      stack.axis = .vertical
-    #endif
-    stack.spacing = 8
-    stack.translatesAutoresizingMaskIntoConstraints = false
     addSubview(stack)
-    NSLayoutConstraint.activate([
-      stack.centerXAnchor.constraint(equalTo: centerXAnchor),
-      stack.centerYAnchor.constraint(equalTo: centerYAnchor),
-      stack.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, multiplier: 0.92),
-      stack.widthAnchor.constraint(lessThanOrEqualToConstant: 520),
-    ])
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
+  override func arrange(in rect: CGRect) {
+    let maxWidth = min(520, rect.width * 0.92)
+    let size = stack.contentSizeThatFits(width: maxWidth)
+    stack.place(
+      x: floor(rect.minX + (rect.width - size.width) / 2),
+      y: floor(rect.minY + (rect.height - size.height) / 2),
+      width: size.width, height: size.height)
+  }
 }
 
 // MARK: - Keyboard focus (macOS)
@@ -438,7 +396,6 @@ final class TerminalUnavailableView: NativeView {
     }
 
     /// Gives `view` the keyboard if the request still holds.
-    /// - Returns: Whether `view` has the keyboard.
     @discardableResult
     func complete(_ view: NSView) -> Bool {
       guard isPending, let window, unsafe view.window === window else { return false }

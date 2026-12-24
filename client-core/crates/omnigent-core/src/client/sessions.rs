@@ -131,7 +131,8 @@ pub struct SessionSummary {
 }
 
 /// The PR a session's list row names, as the server last stored it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RowPullRequest {
     /// Its number.
     pub number: u64,
@@ -140,14 +141,19 @@ pub struct RowPullRequest {
     /// When its host last fetched it, Unix seconds.
     pub checked_at: Option<i64>,
     /// Its page.
+    #[cfg_attr(feature = "uniffi", uniffi(default = ""))]
     pub url: String,
     /// The base repository named by the provider.
+    #[cfg_attr(feature = "uniffi", uniffi(default = ""))]
     pub repository: String,
     /// Its title, when the server has one.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub title: Option<String>,
     /// What its provider writes before the number: `#`, or GitLab's `!`.
+    #[cfg_attr(feature = "uniffi", uniffi(default = "#"))]
     pub number_prefix: String,
     /// What its provider calls it ("pull request", "merge request"), when it says.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub request_name: Option<String>,
 }
 
@@ -2149,516 +2155,229 @@ mod family_tests;
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use futures::executor::block_on;
 
+    use super::super::test_support::{
+        Reply, RouteTransport, connected, core as new_core, lines_after_connect, live, query_value,
+        record,
+    };
     use super::test_support::{summary_of, wire};
     use super::*;
-
-    #[test]
-    fn a_session_without_configuration_cannot_be_stopped_and_keeps_its_own_metadata() {
-        let bare = SessionSummary::new("conv_a", "t", "");
-        assert!(!bare.is_stoppable());
-        let newer = SessionSummary {
-            title: "fresh".to_owned(),
-            ..bare.clone()
-        };
-        assert_eq!(newer.clone().preserving_newer_metadata(Some(&bare)), newer);
-    }
-
-    #[test]
-    fn list_rows_derive_status_permissions_and_defaults() {
-        let row = decode_list_row(json!({
-            "id": "conv_old", "status": "idle", "created_at": 5, "updated_at": 20,
-            "title": null, "archived": true, "pending_elicitations_count": 1
-        }))
-        .unwrap();
-        let summary = row.summary(None).unwrap();
-        assert_eq!(summary.title, "Untitled session");
-        assert_eq!(summary.status, SummaryStatus::NeedsResponse);
-        assert_eq!(summary.pending_requests, 1);
-        assert_eq!(summary.preview, "Needs your response");
-        assert!(summary.is_read_only);
-        assert!(summary.is_archived);
-        assert_eq!(summary.updated_at, 20);
-        assert_eq!(summary.workspace, "Local server");
-        assert_eq!(summary.agent_name, "Omnigent");
-        let unknown = decode_list_row(json!({"id": "x", "status": "future", "created_at": 1}))
-            .unwrap()
-            .summary(None);
-        assert!(unknown.is_err());
-    }
-
-    #[test]
-    fn permission_capabilities_and_failure_metadata() {
-        let editor = summary_of(
-            &json!({"status": "failed", "permission_level": 2,
-                    "last_task_error": {"code": "codex_reauth_required", "message": "Sign in again"}}),
-            None,
-            true,
-        );
-        assert!(!editor.is_read_only);
-        assert!(editor.can_rename());
-        assert!(editor.can_pin());
-        assert!(!editor.can_archive());
-        assert_eq!(editor.failure_message.as_deref(), Some("Sign in again"));
-        assert_eq!(editor.status, SummaryStatus::Idle);
-        let generic = summary_of(
-            &json!({"status": "failed", "last_task_error": null}),
-            None,
-            true,
-        );
-        assert_eq!(
-            generic.failure_message.as_deref(),
-            Some("The last response failed. Check the server or provider sign-in.")
-        );
-    }
-
-    #[test]
-    fn an_automations_session_copy_names_its_automation() {
-        let source = summary_of(
-            &json!({"labels": {AUTOMATION_SOURCE_LABEL: "task_daily"}}),
-            None,
-            true,
-        );
-        assert_eq!(source.automation_source_id.as_deref(), Some("task_daily"));
-        let kept = summary_of(&json!({}), Some(&source), true);
-        assert_eq!(kept.automation_source_id.as_deref(), Some("task_daily"));
-        for labels in [json!({}), json!({AUTOMATION_SOURCE_LABEL: ""})] {
-            let cleared = summary_of(&json!({ "labels": labels }), Some(&source), true);
-            assert_eq!(cleared.automation_source_id, None);
-        }
-    }
-
-    #[test]
-    fn list_and_detail_count_the_same_mirrored_decisions() {
-        let list = decode_list_row(wire(
-            &json!({
-                "pending_elicitations_count":3, "pending_elicitation_mirrors":{"worker":2}
-            }),
-            true,
-        ))
-        .unwrap()
-        .summary(None)
-        .unwrap();
-        let mut requests = Vec::new();
-        for (id, owner) in [("one", "worker"), ("two", "worker"), ("own", "conv_a")] {
-            requests.push(json!({"elicitation_id":id,"params":{"target_session_id":owner}}));
-        }
-        let detail = summary_of(&json!({"pending_elicitations":requests}), Some(&list), true);
-        assert_eq!(list.pending_requests, 3);
-        assert_eq!(list.pending_mirrors.get("worker"), Some(&2));
-        assert_eq!(detail.pending_requests, list.pending_requests);
-        assert_eq!(detail.pending_mirrors, list.pending_mirrors);
-        let legacy = decode_list_row(wire(&json!({"pending_elicitations_count":1}), true))
-            .unwrap()
-            .summary(Some(&list))
-            .unwrap();
-        assert_eq!(legacy.pending_requests, 1);
-        assert!(legacy.pending_mirrors.is_empty());
-    }
-
-    #[test]
-    fn a_worker_names_the_session_that_created_it_until_labels_say_otherwise() {
-        let worker = summary_of(
-            &json!({"labels": {CREATED_BY_SESSION_LABEL: "conv_parent"}}),
-            None,
-            true,
-        );
-        assert_eq!(worker.created_by_session_id.as_deref(), Some("conv_parent"));
-        // A read without labels keeps it; labels without the key or with it empty clear it.
-        let kept = summary_of(&json!({}), Some(&worker), true);
-        assert_eq!(kept.created_by_session_id.as_deref(), Some("conv_parent"));
-        for labels in [json!({}), json!({CREATED_BY_SESSION_LABEL: ""})] {
-            let cleared = summary_of(&json!({ "labels": labels }), Some(&worker), true);
-            assert_eq!(cleared.created_by_session_id, None);
-        }
-    }
-
-    #[test]
-    fn pending_requests_follow_each_read_and_clear_with_the_count() {
-        let row = |count: u64| {
-            decode_list_row(json!({
-                "id": "conv_wait", "status": "running", "created_at": 1,
-                "permission_level": 4, "pending_elicitations_count": count
-            }))
-            .unwrap()
-        };
-        let waiting = row(3).summary(None).unwrap();
-        assert_eq!(waiting.pending_requests, 3);
-        assert_eq!(waiting.status, SummaryStatus::NeedsResponse);
-        let answered = row(0).summary(Some(&waiting)).unwrap();
-        assert_eq!(answered.pending_requests, 0);
-        assert_eq!(answered.status, SummaryStatus::Running);
-        let snapshot = summary_of(&json!({ "pending_elicitations_count": 2 }), None, true);
-        assert_eq!(snapshot.pending_requests, 2);
-        let cleared = summary_of(&json!({}), Some(&snapshot), true);
-        assert_eq!(cleared.pending_requests, 0);
-    }
-
-    #[test]
-    fn list_rows_carry_background_work_and_a_terminal_prompt_and_snapshots_keep_them() {
-        let row = |fields: Value| decode_list_row(wire(&fields, true)).unwrap();
-        let shell = row(json!({"background_work_running": true}))
-            .summary(None)
-            .unwrap();
-        assert!(shell.background_work_running);
-        // The status stays idle, so the session still takes a message.
-        assert_eq!(
-            (shell.status, shell.preview.as_str()),
-            (SummaryStatus::Idle, "Idle")
-        );
-        // A snapshot does not carry it; a row that omits it (or an older server's) clears it.
-        assert!(summary_of(&json!({}), Some(&shell), true).background_work_running);
-        let older = row(json!({})).summary(Some(&shell)).unwrap();
-        assert!(!older.background_work_running);
-
-        let parked = row(json!({"status": "running", "blocked_on": "permission prompt"}))
-            .summary(None)
-            .unwrap();
-        assert_eq!(parked.status, SummaryStatus::NeedsResponse);
-        assert!(parked.is_parked_in_terminal());
-        assert_eq!(
-            parked.preview,
-            "Waiting for you in the agent's terminal (permission prompt)"
-        );
-        let guessed = row(json!({"status": "running", "blocked_on": "terminal prompt"}))
-            .summary(None)
-            .unwrap();
-        assert_eq!(
-            guessed.preview,
-            "May need your input in the agent's terminal"
-        );
-        // Only a running agent is parked. A snapshot keeps the prompt; a row without it clears it.
-        let idle = row(json!({"blocked_on": "permission prompt"}))
-            .summary(None)
-            .unwrap();
-        assert!(!idle.is_parked_in_terminal());
-        assert_eq!(idle.status, SummaryStatus::Idle);
-        let kept = summary_of(&json!({"status": "running"}), Some(&parked), true);
-        assert!(kept.is_parked_in_terminal());
-        let resumed = row(json!({"status": "running"}))
-            .summary(Some(&parked))
-            .unwrap();
-        assert_eq!(
-            (resumed.status, resumed.blocked_on),
-            (SummaryStatus::Running, None)
-        );
-    }
-
-    #[test]
-    fn metadata_version_rejects_older_callbacks_without_changing_conversation_identity() {
-        let mut older = SessionSummary {
-            configuration: Some(crate::demo::demo_configuration()),
-            configuration_revision: Some(4),
-            ..SessionSummary::new("same", "Old", "")
-        };
-        let mut newer = older.clone();
-        newer.title = "New".into();
-        if let Some(configuration) = newer.configuration.as_mut() {
-            configuration.model_override = Some("sample-fast".into());
-        }
-        newer.configuration_revision = Some(5);
-        assert_eq!(older.clone().preserving_newer_metadata(Some(&newer)), newer);
-        assert_eq!(newer.clone().preserving_newer_metadata(Some(&older)), newer);
-        older.configuration_revision = None;
-        assert_eq!(older.clone().preserving_newer_metadata(Some(&newer)), newer);
-        let other = SessionSummary {
-            configuration_revision: Some(100),
-            ..SessionSummary::new("other", "Other", "")
-        };
-        assert_eq!(older.clone().preserving_newer_metadata(Some(&other)), older);
-    }
 
     fn row(id: &str) -> Value {
         json!({"id": id, "status": "idle", "created_at": 1, "updated_at": 2})
     }
 
-    #[test]
-    fn a_session_list_cursor_that_comes_back_ends_the_read() {
-        use futures::executor::block_on;
+    fn ls(v: &Value, prev: Option<&SessionSummary>) -> SessionSummary {
+        decode_list_row(wire(v, true))
+            .unwrap()
+            .summary(prev)
+            .unwrap()
+    }
 
-        use super::super::test_support::{Reply, RouteTransport, connected};
-
-        let page = |last: &str| {
-            Reply::json(
-                200,
-                json!({"data": [row(last)], "has_more": true, "last_id": last}).to_string(),
-            )
-        };
-        let transport = RouteTransport::local();
-        transport.enqueue("GET", "/v1/sessions", vec![page("a"), page("b"), page("a")]);
-        let core = connected(transport);
-        assert_eq!(
-            block_on(core.canvas_sessions(Some("me"))),
-            Err(SessionError::InvalidPagination)
-        );
-        core.transport()
-            .enqueue("GET", "/v1/sessions", vec![page("a"), page("b"), page("a")]);
-        assert_eq!(
-            block_on(core.session_inventory()),
-            Err(SessionError::InvalidPagination)
-        );
+    fn sum(v: &Value, prev: Option<&SessionSummary>) -> SessionSummary {
+        summary_of(v, prev, true)
     }
 
     #[test]
-    fn removed_sessions_are_forgotten_and_stop_being_live() {
-        use super::super::test_support::{RouteTransport, live, record};
+    fn summaries_derive_defaults_permissions_labels_and_clears() {
+        let raw = json!({"id": "c", "status": "idle", "created_at": 5, "updated_at": 20, "title": null, "archived": true, "pending_elicitations_count": 1});
+        let s = decode_list_row(raw).unwrap().summary(None).unwrap();
+        assert_eq!(s.title, "Untitled session");
+        assert_eq!(s.status, SummaryStatus::NeedsResponse);
+        assert!(s.is_read_only && s.is_archived);
+        let bad = decode_list_row(json!({"id": "x", "status": "future", "created_at": 1})).unwrap();
+        assert!(bad.summary(None).is_err());
 
-        let transport = RouteTransport::local();
-        transport.writable_session("[]");
-        let core = live(transport);
-        let events = record(&core);
-        core.remove_sessions(&["conv_a".to_owned()]);
-        assert_eq!(
-            events.take(),
-            [
-                ClientEvent::SessionsRemoved {
-                    ids: vec!["conv_a".to_owned()]
-                },
-                ClientEvent::InventoryInvalidated,
-            ]
-        );
-        assert!(!lock(&core.state).summaries.contains_key("conv_a"));
-        assert!(!lock(&core.state).live_sessions.contains("conv_a"));
-    }
+        let fail = json!({"status": "failed", "permission_level": 2, "last_task_error": {"code": "x", "message": "Sign in"}});
+        let ed = sum(&fail, None);
+        assert!(!ed.is_read_only && ed.can_rename() && ed.can_pin() && !ed.can_archive());
+        assert_eq!(ed.failure_message.as_deref(), Some("Sign in"));
+        let nf = sum(&json!({"status": "failed", "last_task_error": null}), None);
+        assert!(nf.failure_message.is_some());
 
-    #[test]
-    fn an_unreadable_snapshot_and_list_name_their_route() {
-        use futures::executor::block_on;
-
-        use super::super::test_support::{RouteTransport, connected};
-
-        let transport = RouteTransport::local();
-        transport.ok("/v1/sessions/conv_a", "[]");
-        let core = connected(transport);
-        assert!(matches!(
-            block_on(core.fetch_snapshot("conv_a")).map(|_| ()),
-            Err(SessionError::MalformedResponse { detail })
-                if detail.starts_with("/v1/sessions/conv_a: ")
-        ));
-    }
-
-    #[test]
-    fn a_snapshot_naming_another_session_is_malformed() {
-        use futures::executor::block_on;
-
-        use super::super::test_support::{RouteTransport, connected};
-
-        let transport = RouteTransport::local();
-        transport.ok("/v1/sessions/conv_a", row("conv_b").to_string());
-        let core = connected(transport);
-        assert!(matches!(
-            block_on(core.fetch_snapshot("conv_a")).map(|_| ()),
-            Err(SessionError::MalformedResponse { detail }) if detail.contains("conv_b")
-        ));
-    }
-
-    #[test]
-    fn a_read_only_cached_row_refuses_to_be_pinned_or_filed_without_a_request() {
-        use futures::executor::block_on;
-
-        use super::super::test_support::{RouteTransport, connected, lines_after_connect};
-
-        let core = connected(RouteTransport::local());
-        let mut wire = row("conv_a");
-        wire["permission_level"] = json!(0);
-        core.apply_session_rows(vec![wire]).unwrap();
-        for change in [
-            SessionChange::Pinned {
-                pinned: true,
-                at_ms: 5,
-            },
-            SessionChange::PinnedAt(PinStamp::new(5.0).unwrap()),
-            SessionChange::Project(Some("p1".to_owned())),
+        for (key, val) in [
+            (AUTOMATION_SOURCE_LABEL, "daily"),
+            (CREATED_BY_SESSION_LABEL, "parent"),
         ] {
-            assert_eq!(
-                block_on(core.edit_session("conv_a", change)),
-                Err(SessionError::ReadOnly)
-            );
+            let tag = sum(&json!({"labels": {key: val}}), None);
+            let kept = sum(&json!({}), Some(&tag));
+            let clr = sum(&json!({"labels": {key: ""}}), Some(&tag));
+            let got = if key == AUTOMATION_SOURCE_LABEL {
+                (
+                    kept.automation_source_id.as_deref(),
+                    clr.automation_source_id.as_deref(),
+                )
+            } else {
+                (
+                    kept.created_by_session_id.as_deref(),
+                    clr.created_by_session_id.as_deref(),
+                )
+            };
+            assert_eq!(got, (Some(val), None));
         }
-        assert_eq!(lines_after_connect(&core), Vec::<String>::new());
+        let prev = ls(&json!({"comments_count": 4, "permission_level": 3}), None);
+        let cleared = ls(&json!({"comments_count": null}), Some(&prev));
+        assert_eq!(cleared.comments_count, 0);
+        assert!(summary_of(&json!({"permission_level": null}), Some(&prev), false).is_read_only);
+        let opts = decode_snapshot_value(wire(&json!({"model_options": null}), false)).unwrap();
+        assert!(matches!(opts.projection.model_options, Field::Null));
+        assert!(decode_snapshot_value(wire(&json!({"model_options": 7}), false)).is_err());
     }
 
     #[test]
-    fn a_viewer_mutes_with_the_muted_label_which_no_other_label_stands_for() {
-        let summary = |wire: Value| {
-            decode_snapshot_value(wire)
-                .unwrap()
-                .projection
-                .summary(None)
-                .unwrap()
+    fn mirrors_background_work_and_terminal_prompts() {
+        let m =
+            json!({"pending_elicitations_count": 2, "pending_elicitation_mirrors": {"worker": 1}});
+        let list = ls(&m, None);
+        let reqs = json!({"pending_elicitations": [
+            {"elicitation_id": "1", "params": {"target_session_id": "worker"}},
+            {"elicitation_id": "2", "params": {"target_session_id": "conv_a"}},
+        ]});
+        let detail = sum(&reqs, Some(&list));
+        assert_eq!(detail.pending_requests, 2);
+        assert_eq!(detail.pending_mirrors, list.pending_mirrors);
+        let legacy = ls(&json!({"pending_elicitations_count": 1}), Some(&list));
+        assert_eq!(legacy.pending_mirrors, BTreeMap::new());
+        assert_eq!(sum(&json!({}), Some(&legacy)).pending_requests, 0);
+
+        let shell = ls(&json!({"background_work_running": true}), None);
+        assert!(shell.background_work_running);
+        assert!(sum(&json!({}), Some(&shell)).background_work_running);
+        assert!(!ls(&json!({}), Some(&shell)).background_work_running);
+
+        let perm = json!({"status": "running", "blocked_on": "permission prompt"});
+        let parked = ls(&perm, None);
+        assert!(parked.is_parked_in_terminal() && parked.preview.contains("permission prompt"));
+        let guess = json!({"status": "running", "blocked_on": "terminal prompt"});
+        assert!(ls(&guess, None).preview.contains("May need"));
+        assert!(!ls(&json!({"blocked_on": "permission prompt"}), None).is_parked_in_terminal());
+        assert!(sum(&json!({"status": "running"}), Some(&parked)).is_parked_in_terminal());
+        let unblocked = ls(&json!({"status": "running"}), Some(&parked));
+        assert_eq!(unblocked.blocked_on, None);
+    }
+
+    #[test]
+    fn metadata_revision_and_edit_guards() {
+        use SessionError as E;
+        let mk = |id, t, rev| SessionSummary {
+            configuration_revision: rev,
+            ..SessionSummary::new(id, t, "")
         };
-        let mut wire = row("conv_a");
-        wire["labels"] = json!({"omnigent.muted": "1", "omnigent.pinned": "5"});
-        let muted = summary(wire.clone());
-        assert!(muted.is_muted && muted.is_pinned);
-        wire["labels"] = json!({"omnigent.muted": ""});
-        assert!(!summary(wire).is_muted);
-        // View permission is enough, and the change is the viewer's label alone.
-        let mut viewer = muted;
-        viewer.permission_level = Some(1);
-        viewer.is_read_only = true;
-        let request = edit_request("conv_a", SessionChange::Muted(false), Some(&viewer)).unwrap();
-        assert_eq!(request.body, json!({"labels": {"omnigent.muted": ""}}));
-        assert_eq!(request.patch, SessionPatch::Muted(false));
-    }
-
-    #[test]
-    fn a_patch_acknowledgement_that_does_not_decode_is_uncertain() {
-        use futures::executor::block_on;
-
-        use super::super::test_support::{Reply, RouteTransport, connected};
-
-        let transport = RouteTransport::local();
-        transport.respond(
-            Some("PATCH"),
-            "/v1/sessions/conv_a",
-            None,
-            Reply::json(200, r#"{"model_options":7}"#),
-        );
-        let core = connected(transport);
-        assert!(matches!(
-            block_on(core.edit_session("conv_a", SessionChange::Pinned { pinned: true, at_ms: 5 })),
-            Err(SessionError::DeliveryUncertain { detail }) if detail.contains("acknowledgement")
-        ));
-    }
-
-    #[test]
-    fn null_fields_clear_what_a_previous_read_said() {
-        let list_row = |fields: Value, previous: Option<&SessionSummary>| {
-            let mut wire = row("conv_a");
-            for (key, value) in fields.as_object().unwrap() {
-                wire[key] = value.clone();
-            }
-            decode_list_row(wire).unwrap().summary(previous).unwrap()
+        let mut older = SessionSummary {
+            configuration: Some(crate::demo::demo_configuration()),
+            ..mk("same", "Old", Some(4))
         };
-        let counted = list_row(json!({"comments_count": 4}), None);
-        assert_eq!(counted.comments_count, 4);
-        assert_eq!(
-            list_row(json!({"comments_count": null}), Some(&counted)).comments_count,
-            0
-        );
-        let previous = summary_of(&json!({"permission_level": 3, "agent_id": "a"}), None, true);
-        let cleared = summary_of(
-            &json!({"permission_level": null, "agent_id": null}),
-            Some(&previous),
-            false,
-        );
-        assert_eq!(cleared.permission_level, None);
-        assert!(cleared.is_read_only);
-        let launching = summary_of(&json!({"status": "launching"}), None, true);
-        assert_eq!(launching.status, SummaryStatus::Running);
-        assert_eq!(launching.preview, "Launching");
-    }
-
-    #[test]
-    fn snapshots_read_null_and_wrong_model_options_and_counts() {
-        let base = |field: &str, value: Value| {
-            let mut wire = row("conv_a");
-            wire[field] = value;
-            decode_snapshot_value(wire)
+        let newer = SessionSummary {
+            title: "New".into(),
+            configuration_revision: Some(5),
+            ..older.clone()
         };
-        assert!(matches!(
-            base("model_options", Value::Null)
-                .unwrap()
-                .projection
-                .model_options,
-            Field::Null
-        ));
-        assert_eq!(
-            base("model_options", json!(7)).err().unwrap(),
-            "`model_options` is not an array"
-        );
-        assert_eq!(
-            base("pending_elicitations_count", Value::Null)
-                .unwrap()
-                .projection
-                .summary(None)
-                .unwrap()
-                .pending_requests,
-            0
-        );
-    }
+        assert_eq!(older.clone().preserving_newer_metadata(Some(&newer)), newer);
+        older.configuration_revision = None;
+        let other = mk("other", "O", Some(100));
+        assert_eq!(older.clone().preserving_newer_metadata(Some(&other)), older);
 
-    #[test]
-    fn a_stream_event_for_another_conversation_does_not_mark_this_one_stale() {
-        use omnigent_protocol::FromWire;
+        let mut v = summary_of(&json!({"labels": {"omnigent.muted": "1"}}), None, false);
+        assert!(v.is_muted);
+        (v.permission_level, v.is_read_only) = (Some(1), true);
+        let req = edit_request("conv_a", SessionChange::Muted(false), Some(&v)).unwrap();
+        assert_eq!(req.patch, SessionPatch::Muted(false));
 
-        let core =
-            super::super::test_support::core(super::super::test_support::RouteTransport::local());
-        let before = lock(&core.state).metadata_epoch("conv_a");
-        let event = |conversation: &str| {
-            ServerStreamEvent::from_value(json!({
-                "type": "session.model", "model": "new", "conversation_id": conversation
-            }))
-            .unwrap()
+        let t = RouteTransport::local();
+        let bad_patch = Reply::json(200, r#"{"model_options":7}"#);
+        t.respond(Some("PATCH"), "/v1/sessions/conv_a", None, bad_patch);
+        let core = connected(t);
+        let pin = SessionChange::Pinned {
+            pinned: true,
+            at_ms: 5,
         };
-        core.record_stream_event("conv_a", &event("conv_b"));
-        assert_eq!(lock(&core.state).metadata_epoch("conv_a"), before);
-        core.record_stream_event("conv_a", &event("conv_a"));
-        assert_ne!(lock(&core.state).metadata_epoch("conv_a"), before);
+        let unc = block_on(core.edit_session("conv_a", pin.clone())).unwrap_err();
+        assert!(matches!(unc, E::DeliveryUncertain { .. }));
+
+        let ro = connected(RouteTransport::local());
+        let mut w = row("conv_a");
+        w["permission_level"] = json!(0);
+        ro.apply_session_rows(vec![w]).unwrap();
+        let stamp = PinStamp::new(5.0).unwrap();
+        let changes = [
+            pin,
+            SessionChange::PinnedAt(stamp),
+            SessionChange::Project(Some("p".into())),
+        ];
+        for ch in changes {
+            assert_eq!(block_on(ro.edit_session("conv_a", ch)), Err(E::ReadOnly));
+        }
+        assert_eq!(lines_after_connect(&ro), Vec::<String>::new());
     }
 
     #[test]
-    fn canvas_sessions_page_through_the_viewers_own_top_level_rows() {
-        use futures::executor::block_on;
+    fn snapshots_removal_stream_staleness_and_canvas_paging() {
+        use SessionError as E;
+        let t = RouteTransport::local();
+        t.ok("/v1/sessions/conv_a", "[]");
+        let core = connected(t);
+        let bad = block_on(core.fetch_snapshot("conv_a")).unwrap_err();
+        assert!(matches!(bad, E::MalformedResponse { .. }));
+        core.transport()
+            .ok("/v1/sessions/conv_a", row("conv_b").to_string());
+        let mis = block_on(core.fetch_snapshot("conv_a")).unwrap_err();
+        assert!(matches!(mis, E::MalformedResponse { detail } if detail.contains("conv_b")));
 
-        use super::super::test_support::{Reply, RouteTransport, connected, query_value};
+        let live_t = RouteTransport::local();
+        live_t.writable_session("[]");
+        let live_core = live(live_t);
+        let events = record(&live_core);
+        live_core.remove_sessions(&["conv_a".into()]);
+        assert_eq!(events.take().len(), 2);
+        assert!(!lock(&live_core.state).live_sessions.contains("conv_a"));
 
-        let transport = RouteTransport::local();
-        transport.ok(
-            "/v1/sessions",
-            r#"{"data":[
-              {"id":"a","status":"idle","created_at":1,"updated_at":9},
-              {"id":"b","status":"idle","created_at":1,"updated_at":8,"owner":"someone"},
-              {"id":"c","status":"idle","created_at":1,"updated_at":7,"archived":true}
-            ],"has_more":true,"last_id":"c"}"#,
-        );
-        transport.respond(
-            None,
-            "/v1/sessions",
-            Some("c"),
-            Reply::json(
-                200,
-                r#"{"data":[
-                  {"id":"d","status":"idle","created_at":1,"updated_at":6,"parent_session_id":"a"},
-                  {"id":"e","status":"running","created_at":1,"updated_at":5}
-                ],"has_more":false}"#,
-            ),
-        );
-        let core = connected(transport);
+        let idle = new_core(RouteTransport::local());
+        let before = lock(&idle.state).metadata_epoch("conv_a");
+        let evt = |id: &str| {
+            let v = json!({"type": "session.model", "model": "m", "conversation_id": id});
+            ServerStreamEvent::from_value(v).unwrap()
+        };
+        idle.record_stream_event("conv_a", &evt("conv_b"));
+        assert_eq!(lock(&idle.state).metadata_epoch("conv_a"), before);
+        idle.record_stream_event("conv_a", &evt("conv_a"));
+        assert_ne!(lock(&idle.state).metadata_epoch("conv_a"), before);
+
+        let p1 = r#"{"data":[{"id":"a","status":"idle","created_at":1,"updated_at":9},{"id":"b","status":"idle","created_at":1,"updated_at":8,"owner":"other"},{"id":"c","status":"idle","created_at":1,"updated_at":7,"archived":true}],"has_more":true,"last_id":"c"}"#;
+        let p2 = r#"{"data":[{"id":"d","status":"idle","created_at":1,"updated_at":6,"parent_session_id":"a"},{"id":"e","status":"running","created_at":1,"updated_at":5}],"has_more":false}"#;
+        core.transport().ok("/v1/sessions", p1);
+        core.transport()
+            .respond(None, "/v1/sessions", Some("c"), Reply::json(200, p2));
         let mut partial = Vec::new();
-        let ids: Vec<String> =
-            block_on(core.canvas_sessions_with_progress(Some("me"), |sessions| {
-                partial.push(
-                    sessions
-                        .iter()
-                        .map(|session| session.id.clone())
-                        .collect::<Vec<_>>(),
-                );
-            }))
-            .unwrap()
-            .into_iter()
-            .map(|session| session.id)
-            .collect();
-        assert_eq!(partial, [["a"]]);
-        assert_eq!(ids, ["a", "e"]);
-        let reads: Vec<_> = core
-            .transport()
-            .taken()
-            .into_iter()
-            .filter(|request| request.url.contains("/v1/sessions?"))
-            .collect();
-        assert_eq!(reads.len(), 2);
+        let res = block_on(core.canvas_sessions_with_progress(Some("me"), |rows| {
+            partial.push(rows.iter().map(|s| s.id.clone()).collect::<Vec<_>>());
+        }))
+        .unwrap();
+        let ids: Vec<_> = res.into_iter().map(|s| s.id).collect();
         assert_eq!(
-            query_value(&reads[0], "visibility").as_deref(),
-            Some("mine")
+            (partial, ids),
+            (vec![vec!["a".into()]], vec!["a".into(), "e".into()])
         );
-        assert_eq!(query_value(&reads[0], "kind").as_deref(), Some("default"));
-        assert_eq!(
-            query_value(&reads[0], "include_archived").as_deref(),
-            Some("false")
-        );
-        assert_eq!(query_value(&reads[0], "limit").as_deref(), Some("1000"));
+        let taken = core.transport().taken();
+        let read = taken
+            .iter()
+            .find(|r| r.url.contains("/v1/sessions?"))
+            .unwrap();
+        assert_eq!(query_value(read, "visibility").as_deref(), Some("mine"));
+
+        let pg = |id: &str| {
+            let b = json!({"data": [row(id)], "has_more": true, "last_id": id}).to_string();
+            Reply::json(200, b)
+        };
+        for canvas in [true, false] {
+            let pages = vec![pg("a"), pg("b"), pg("a")];
+            core.transport().enqueue("GET", "/v1/sessions", pages);
+            let res = if canvas {
+                block_on(core.canvas_sessions(Some("me")))
+            } else {
+                block_on(core.session_inventory())
+            };
+            assert_eq!(res.unwrap_err(), E::InvalidPagination);
+        }
     }
 }

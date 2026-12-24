@@ -8,7 +8,6 @@ public import OmnigentPlatform
   public import UIKit
 #endif
 
-/// Pull a host's local harness sessions into the server.
 struct ImportSessionsPane: SettingsPane {
   let hosts: [SettingChoice]
   let sources: [SettingChoice]
@@ -102,8 +101,7 @@ struct ImportSessionsPane: SettingsPane {
       let field = ContentField(
         "Enter a session ID", text: NativeValue.constant(draft).sessionID, in: context)
       field.onSubmit = submit.submit
-      field.field.identify("settings.import.session-id")
-      field.field.describeContent("Session ID")
+      field.field.configureAccessibility(id: "settings.import.session-id", label: "Session ID")
       return ContentPair(context.settingsCaption("Session ID"), field)
     } else {
       return form.choice(
@@ -136,25 +134,19 @@ struct ImportSessionsPane: SettingsPane {
     ]
   }
 
-  /// The chosen machine while it stays online, else the first one, so Import never targets a
-  /// machine the picker no longer lists.
   static func liveHost(_ host: String?, in hosts: [SettingChoice]) -> String? {
     hosts.contains { $0.id == host } ? host : hosts.first?.id
   }
 
-  /// One session comes from one harness: "All" becomes Claude when offered, else the first.
   static func singleSource(_ source: String, in sources: [SettingChoice]) -> String {
     guard source == "all" else { return source }
     let named = sources.filter { $0.id != "all" }
     return (named.first { $0.id == "claude" } ?? named.first)?.id ?? source
   }
-
 }
-/// Import the most recent sessions, or one by its harness id.
+
 enum ImportMode: String, CaseIterable, Identifiable {
-  /// The most recent sessions.
   case recent
-  /// One session by id.
   case session
 
   var id: Self { self }
@@ -213,18 +205,13 @@ nonisolated public enum ImportReviewPhase: Hashable, Sendable {
   case failed(String)
 }
 
-/// What a newly connected host carries over (the web's `ImportContextModal`): per harness, the
-/// credential it found and its MCP servers, skills and plugins. Review only: nothing to choose.
+/// Read-only review of credentials, MCP servers, skills, and plugins carried over from a host.
 public struct ImportReviewView: SettingsContent {
   private let phase: ImportReviewPhase
   private let seeMore: (() -> Void)?
   private let confirm: () -> Void
 
-  /// Creates the review.
-  /// - Parameters:
-  ///   - phase: Where it stands.
-  ///   - seeMore: Opens Settings › Harnesses; `nil` hides See More.
-  ///   - confirm: Closes the review.
+  /// Creates the host import review view.
   public init(phase: ImportReviewPhase, seeMore: (() -> Void)?, confirm: @escaping () -> Void) {
     self.phase = phase
     self.seeMore = seeMore

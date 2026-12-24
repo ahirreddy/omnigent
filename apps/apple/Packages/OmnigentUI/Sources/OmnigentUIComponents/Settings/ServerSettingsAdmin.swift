@@ -9,7 +9,6 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-/// Accounts, with password reset and removal on password-account servers.
 struct MembersPane: SettingsPane {
   let members: [ServerMember]
   var accountsEnabled = true
@@ -69,7 +68,9 @@ struct MembersPane: SettingsPane {
   private func commands(_ id: String, in context: NativeViewContext) -> [TabMenuEntry] {
     guard let member = members.first(where: { $0.id == id }) else { return [] }
     var commands: [TabMenuEntry] = []
-    if member.canResetPassword(accountsEnabled: accountsEnabled), let reset = actions.resetPassword {
+    if member.canResetPassword(accountsEnabled: accountsEnabled),
+      let reset = actions.resetPassword
+    {
       commands.append(
         .action(
           .init(title: "Reset Password…") {
@@ -100,7 +101,6 @@ struct MembersPane: SettingsPane {
   }
 }
 
-/// A confirmation keeps its label while the table checks the latest permissions on approval.
 struct PolicyRemoval {
   let name: String
   let confirm: @MainActor () -> Void
@@ -114,7 +114,6 @@ struct PolicyRemoval {
   }
 }
 
-/// Policies shared by every new session.
 struct PoliciesPane: SettingsPane {
   let policies: [ServerSettingRow]
   var templates: [PolicyTemplate] = []
@@ -214,7 +213,6 @@ extension ServerSettingRow {
 
 // MARK: - ServerSettingsAdminSheets
 
-/// An invite is a single-use register link shown only in this sheet.
 struct InviteMemberSheet: SettingsPane {
   let invite: @MainActor (Bool) async -> MemberInviteLink?
   let errorMessage: String?
@@ -229,8 +227,7 @@ struct InviteMemberSheet: SettingsPane {
       if let invite = link.value {
         column.append(context.formHeading("Invite Link"))
         column.append(context.formDetail(expiry(invite)))
-        let font = NativeFont.monospacedSystemFont(
-          ofSize: context.font(.callout).pointSize, weight: .regular)
+        let font = NativeFont.monospaced(size: context.font(.callout).pointSize)
         let url = contentLabel(invite.url, font: font, selectable: true)
         url.identify("settings.invite-link")
         column.append(settingsGroup(in: context, rows: [url]))
@@ -280,7 +277,6 @@ struct InviteMemberSheet: SettingsPane {
   }
 }
 
-/// A registry template and the values submitted for its global policy.
 struct AddPolicySheet: SettingsPane {
   let templates: [PolicyTemplate]
   let add: @MainActor (PolicyTemplate, String, [String: String]) async -> Bool
@@ -396,8 +392,7 @@ struct AddPolicySheet: SettingsPane {
       let prompt =
         param.kind == .list ? "Comma-separated" : param.kind == .object ? "JSON object" : param.id
       let field = ContentField(prompt, text: value, in: context)
-      field.field.identify(identifier)
-      field.field.describeContent(param.id)
+      field.field.configureAccessibility(id: identifier, label: param.id)
       rows.append(ContentPair(context.settingsCaption(param.id), field))
     }
     if let detail = param.detail { rows.append(context.formDetail(detail)) }
@@ -487,7 +482,7 @@ struct AddPolicySheet: SettingsPane {
         list.highlightStyle = .none
         list.preserveScrollAnchor = true
         list.allowsInnerControlFocus = true
-        list.tableView.setAccessibilityLabel("Default policies")
+        list.tableView.configureAccessibility(label: "Default policies")
         list.reuseID = { _ in "policy-row" }
         list.makeRow = { _ in MacPolicyCell() }
         list.rowHeight = .measured(estimated: 44) { [weak self] id, width in
@@ -528,11 +523,10 @@ struct AddPolicySheet: SettingsPane {
             list.invalidateRowHeights()
           } else if let previous, rowsChanged {
             let resized = Set(
-              zip(previous.rows, next.rows).compactMap { old, new -> String? in
-                let changed =
-                  old.name != new.name || old.policyDetail != new.policyDetail
-                  || (next.remove != nil && old.isReadOnly != new.isReadOnly)
-                return changed ? new.stableID : nil
+              zip(previous.rows, next.rows).compactMap { old, new in
+                (old.name != new.name || old.policyDetail != new.policyDetail
+                  || (next.remove != nil && old.isReadOnly != new.isReadOnly))
+                  ? new.stableID : nil
               })
             if !resized.isEmpty { list.invalidateRowHeights(resized) }
           }
@@ -567,37 +561,31 @@ struct AddPolicySheet: SettingsPane {
       }
     }
   }
-#endif
 
-// MARK: - MacPolicyCell
-
-#if os(macOS)
+  // MARK: - MacPolicyCell
 
   final class MacPolicyCell: NSTableCellView {
     private static let margin: CGFloat = 12
     private static let gap: CGFloat = 8
     private static let switchWidth: CGFloat = 42
     private static let deleteWidth: CGFloat = 24
-    private let name = NSTextField(wrappingLabelWithString: "")
-    private let detail = NSTextField(wrappingLabelWithString: "")
-    private let toggle = NSSwitch()
-    private let trash = NSButton()
+    private let name = NativeLabel("", font: .systemFont(ofSize: NSFont.systemFontSize))
+    private let detail = NativeLabel(
+      "", font: .systemFont(ofSize: NSFont.smallSystemFontSize), secondary: true)
+    private let toggle = NativeToggle()
+    private let trash = NativeButton("Delete", symbol: "trash", role: .destructive, iconOnly: true)
     private var isOn = false
     var setEnabled: ((Bool) -> Void)?
     var remove: (() -> Void)?
 
     override init(frame: NSRect) {
       super.init(frame: frame)
-      name.font = .systemFont(ofSize: NSFont.systemFontSize)
-      detail.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-      detail.textColor = .secondaryLabelColor
-      toggle.target = self
-      toggle.action = #selector(toggleValue)
-      trash.isBordered = false
-      trash.imagePosition = .imageOnly
-      trash.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
-      trash.target = self
-      trash.action = #selector(requestDelete)
+      toggle.onChange = { [weak self] requested in
+        guard let self else { return }
+        toggle.isOn = isOn
+        setEnabled?(requested)
+      }
+      trash.onPress = { [weak self] in self?.remove?() }
       for view in [name, detail, toggle, trash] { addSubview(view) }
     }
 
@@ -630,24 +618,23 @@ struct AddPolicySheet: SettingsPane {
     ) {
       let direction: NSUserInterfaceLayoutDirection = rightToLeft ? .rightToLeft : .leftToRight
       let hidesDelete = !showsDelete
-      if name.stringValue != row.name || detail.stringValue != row.policyDetail
+      if name.value != row.name || detail.value != row.policyDetail
         || trash.isHidden != hidesDelete || userInterfaceLayoutDirection != direction
       {
-        name.stringValue = row.name
-        detail.stringValue = row.policyDetail
+        name.value = row.name
+        detail.value = row.policyDetail
         userInterfaceLayoutDirection = direction
-        name.alignment = rightToLeft ? .right : .left
-        detail.alignment = name.alignment
+        let align: NSTextAlignment = rightToLeft ? .right : .left
+        name.align(align)
+        detail.align(align)
         toggle.userInterfaceLayoutDirection = direction
         trash.isHidden = hidesDelete
-        toggle.setAccessibilityLabel(row.name)
-        toggle.setAccessibilityHelp(row.policyDetail)
-        trash.setAccessibilityLabel("Delete \(row.name)")
-        needsLayout = true
+        toggle.configureAccessibility(label: row.name, help: row.policyDetail)
+        trash.configureAccessibility(label: "Delete \(row.name)")
+        requestLayout()
       }
       isOn = row.isEnabled
-      let state: NSControl.StateValue = isOn ? .on : .off
-      if toggle.state != state { toggle.state = state }
+      toggle.isOn = isOn
       let editable = allowsToggle && !row.isReadOnly
       if toggle.isEnabled != editable { toggle.isEnabled = editable }
       if trash.isEnabled != enabled { trash.isEnabled = enabled }
@@ -656,10 +643,9 @@ struct AddPolicySheet: SettingsPane {
     override func layout() {
       super.layout()
       let width = Self.textWidth(bounds.width, showsDelete: !trash.isHidden)
-      let nameHeight = Self.labelHeight(
-        name.stringValue, width: width, fontSize: NSFont.systemFontSize)
+      let nameHeight = Self.labelHeight(name.value, width: width, fontSize: NSFont.systemFontSize)
       let detailHeight = Self.labelHeight(
-        detail.stringValue, width: width, fontSize: NSFont.smallSystemFontSize)
+        detail.value, width: width, fontSize: NSFont.smallSystemFontSize)
       let bottom = floor((bounds.height - nameHeight - detailHeight) / 2)
       func frame(_ leading: CGFloat, _ bottom: CGFloat, _ width: CGFloat, _ height: CGFloat)
         -> CGRect
@@ -668,19 +654,13 @@ struct AddPolicySheet: SettingsPane {
           userInterfaceLayoutDirection == .rightToLeft ? bounds.width - leading - width : leading
         return CGRect(x: left, y: bottom, width: width, height: height)
       }
-      name.frame = frame(Self.margin, bottom + detailHeight, width, nameHeight)
-      detail.frame = frame(Self.margin, bottom, width, detailHeight)
+      name.place(in: frame(Self.margin, bottom + detailHeight, width, nameHeight))
+      detail.place(in: frame(Self.margin, bottom, width, detailHeight))
       let control = Self.margin + width + Self.gap
-      toggle.frame = frame(control, floor(bounds.midY - 12), Self.switchWidth, 24)
-      trash.frame = frame(
-        control + Self.switchWidth + Self.gap, floor(bounds.midY - 12), Self.deleteWidth, 24)
+      toggle.place(in: frame(control, floor(bounds.midY - 12), Self.switchWidth, 24))
+      trash.place(
+        in: frame(
+          control + Self.switchWidth + Self.gap, floor(bounds.midY - 12), Self.deleteWidth, 24))
     }
-
-    @objc private func toggleValue() {
-      let requested = toggle.state == .on
-      toggle.state = isOn ? .on : .off
-      setEnabled?(requested)
-    }
-    @objc private func requestDelete() { remove?() }
   }
 #endif

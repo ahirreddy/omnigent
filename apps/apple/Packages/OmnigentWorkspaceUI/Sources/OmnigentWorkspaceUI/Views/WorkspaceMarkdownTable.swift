@@ -480,16 +480,10 @@ final class MarkdownTableCell: WorkspaceSurface {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
+    setSurface(border: .separator, borderWidth: 0.5)
+    label.configureAccessibility(isElement: false)
     #if os(macOS)
-      wantsLayer = true
-      layer?.borderWidth = 0.5
-      layer?.borderColor = NSColor.separatorColor.cgColor
       button.isTransparent = true
-      label.setAccessibilityElement(false)
-    #else
-      layer.borderWidth = 0.5
-      layer.borderColor = UIColor.separator.cgColor
-      label.isAccessibilityElement = false
     #endif
     addSubview(label)
     addSubview(button)
@@ -515,13 +509,8 @@ final class MarkdownTableCell: WorkspaceSurface {
       self.query = query
       let inline = FilePreviewView.inlineMarkdown(value)
       let text = query.map { WorkspaceMarkdownFind.highlighting(inline, query: $0) } ?? inline
-      #if os(macOS)
-        label.font = cell.row == 0 ? WorkspaceTextStyle.heading.font : WorkspaceTextStyle.body.font
-        label.attributedStringValue = NSAttributedString(text)
-      #else
-        label.font = cell.row == 0 ? WorkspaceTextStyle.heading.font : WorkspaceTextStyle.body.font
-        label.attributedText = NSAttributedString(text)
-      #endif
+      label.font = cell.row == 0 ? WorkspaceTextStyle.heading.font : WorkspaceTextStyle.body.font
+      label.attributedText = NSAttributedString(text)
     }
     switch table.alignment(of: cell.column) {
     case .center: label.align(.center)
@@ -644,15 +633,13 @@ final class ColumnWidthHandle: WorkspaceSurface {
   override init(frame: CGRect) {
     super.init(frame: frame)
     identify(nil, label: "Column width")
+    rule.setSurface(background: .tertiaryLabel)
     #if os(macOS)
       setAccessibilityElement(true)
       setAccessibilityRole(.slider)
-      rule.wantsLayer = true
-      rule.layer?.backgroundColor = NSColor.tertiaryLabelColor.cgColor
     #else
       isAccessibilityElement = true
       accessibilityTraits = .adjustable
-      rule.backgroundColor = .tertiaryLabel
     #endif
     addSubview(rule)
     addGestureRecognizer(TablePan(target: self, action: #selector(dragged(_:))))
@@ -743,16 +730,7 @@ final class MarkdownTablePicker: WorkspaceSurface {
         ) { [weak self] in
           self?.insert?(rows, columns)
         }
-        #if os(macOS)
-          button.wantsLayer = true
-          button.layer?.borderWidth = 1
-          button.layer?.cornerRadius = 3
-          button.layer?.borderColor = NSColor.secondaryLabelColor.cgColor
-        #else
-          button.layer.borderWidth = 1
-          button.layer.cornerRadius = 3
-          button.layer.borderColor = UIColor.secondaryLabel.cgColor
-        #endif
+        button.setSurface(border: .secondaryLabel, borderWidth: 1, cornerRadius: 3)
         buttons.append(button)
         addSubview(button)
       }
@@ -797,13 +775,10 @@ final class MarkdownTablePicker: WorkspaceSurface {
     label.value = rows == 0 ? "Insert Table" : "\(rows) × \(columns) table"
     for (offset, button) in buttons.enumerated() {
       let active = offset / count < rows && offset % count < columns
-      #if os(macOS)
-        let color = active ? NSColor.controlAccentColor : .secondaryLabelColor
-        button.layer?.backgroundColor = color.withAlphaComponent(active ? 0.3 : 0.12).cgColor
-      #else
-        let color = active ? tintColor ?? .systemBlue : .secondaryLabel
-        button.backgroundColor = color.withAlphaComponent(active ? 0.3 : 0.12)
-      #endif
+      let color = active ? NativeColor.controlAccent : .secondaryLabel
+      button.setSurface(
+        background: color.withAlphaComponent(active ? 0.3 : 0.12), border: .secondaryLabel,
+        borderWidth: 1, cornerRadius: 3)
     }
   }
 

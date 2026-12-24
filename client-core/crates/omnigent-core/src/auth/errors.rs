@@ -16,7 +16,8 @@ use super::{EntropyError, SecureStoreError};
 use crate::http::TransportError;
 
 /// What a UI needs to know about an auth failure.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum AuthFailure {
     /// The credential or grant outlived its lifetime; signing in again fixes it.
     Expired,

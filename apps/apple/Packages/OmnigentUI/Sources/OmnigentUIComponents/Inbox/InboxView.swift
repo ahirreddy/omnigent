@@ -59,15 +59,29 @@ enum InboxItemAction {
     case .markRead: String(localized: "Mark read")
     }
   }
+  func isAvailable(for item: InboxItem, enabled: Bool) -> Bool {
+    enabled && (self != .open || item.reply != .sending)
+  }
+
+  static func menuItems(
+    for item: InboxItem, actions: InboxActions, enabled: Bool,
+    perform: @escaping @MainActor (Self) -> Void
+  ) -> [NativeMenuItem] {
+    options(for: item, actions: actions)
+      .filter { $0 != .approve }
+      .map { option in
+        NativeMenuItem(
+          title: option.title(for: item), symbol: option.symbol,
+          isEnabled: option.isAvailable(for: item, enabled: enabled)
+        ) { perform(option) }
+      }
+  }
+
   func title(for item: InboxItem) -> String {
     switch self {
     case .approve: swipeTitle
     case .open:
-      if item.comment == nil {
-        String(localized: "Open session")
-      } else {
-        String(localized: "Open file")
-      }
+      item.comment == nil ? String(localized: "Open session") : String(localized: "Open file")
     case .markRead: String(localized: "Mark as read")
     }
   }
@@ -291,11 +305,10 @@ final class InboxPane: NativeLayoutView {
     let second = NativeStack(.horizontal, spacing: Theme.Spacing.small)
     #if os(macOS)
       second.append(filter)
-      title.setAccessibilityRole(.init(rawValue: "AXHeading"))
     #else
       second.append(filter, share: 1)
-      title.accessibilityTraits.insert(.header)
     #endif
+    title.configureAccessibility(role: .header)
     second.append(needs)
     heading.append(second)
     heading.append(search)
@@ -372,16 +385,8 @@ final class InboxPane: NativeLayoutView {
       state.items, unreadSuggestions: state.unreadSuggestionCount,
       unreadSuggestionsCapped: state.unreadSuggestionsCapped)
     count.explain(summary)
-    #if os(macOS)
-      count.setAccessibilityLabel(summary)
-      total.wantsLayer = true
-      total.layer?.backgroundColor = NSColor.quaternaryLabelColor.cgColor
-      total.layer?.cornerRadius = 9
-    #else
-      count.accessibilityLabel = summary
-      total.backgroundColor = .quaternarySystemFill
-      total.layer.cornerRadius = 9
-    #endif
+    count.configureAccessibility(label: summary)
+    total.setSurface(background: .quaternaryFill, cornerRadius: 9)
     needs.isHidden = state.needsYouCount == nil
     needs.font = context.font(.caption1)
     needs.textColor = Theme.brandAccent.resolve(in: context)
@@ -435,11 +440,10 @@ final class InboxPane: NativeLayoutView {
     let label = controller.markAllTitle
     #if os(macOS)
       mark.title = label
-      mark.setAccessibilityLabel(label)
     #else
       mark.configuration?.title = label
-      mark.accessibilityLabel = label
     #endif
+    mark.configureAccessibility(label: label)
   }
 
   private func emptyState() -> NativeView? {

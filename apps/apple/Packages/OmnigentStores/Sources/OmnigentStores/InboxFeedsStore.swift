@@ -197,14 +197,12 @@ public final class InboxFeedsStore {
   }
 
   /// Records the action at `index` as taken, which takes the item out of the Inbox.
-  /// - Returns: Whether the server took it.
   @discardableResult
   public func takeAction(_ itemID: String, index: UInt32) async -> Bool {
     await resolve(itemID) { try await $0.takeAgentInboxAction(itemId: itemID, index: index) }
   }
 
   /// Dismisses an item for `reason`, which takes it out of the Inbox.
-  /// - Returns: Whether the server took it.
   @discardableResult
   public func dismiss(_ itemID: String, reason: InboxDismissReason) async -> Bool {
     await resolve(itemID) { try await $0.dismissAgentInboxItem(itemId: itemID, reason: reason) }
@@ -299,7 +297,6 @@ public final class InboxFeedsStore {
   }
 
   /// Keeps failed runs marked read under `key`: one server and account on this device.
-  /// - Parameter key: Where the marks live.
   public func bindReadFailures(key: String) {
     guard readRunsKey != key else { return }
     readRunsKey = key
@@ -308,7 +305,6 @@ public final class InboxFeedsStore {
   }
 
   /// Marks a failed run read on this device; a later failed run shows again.
-  /// - Parameter runID: The run.
   public func markFailureRead(_ runID: String) {
     guard readRunIDs.insert(runID).inserted else { return }
     readRunOrder.append(runID)

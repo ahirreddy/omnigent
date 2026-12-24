@@ -8,7 +8,6 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-/// MCP services and the caller's connections.
 struct MCPPane: SettingsPane {
   let services: [MCPServiceRow]
   let actions: ServerSettingsActions
@@ -89,9 +88,8 @@ struct MCPPane: SettingsPane {
       secure: true, in: sheet)
     let error = ObservedContent {
       guard failed.value else { return nil }
-      let message = sheet.settingsError(input.value.errorMessage ?? "The token was not accepted.")
-      message.identify("mcp-token-error")
-      return message
+      return sheet.settingsError(input.value.errorMessage ?? "The token was not accepted.")
+        .named("mcp-token-error")
     }
     let connect = SettingsSubmit("Connect", primary: true, in: sheet) {
       !cleanedToken(token.value).isEmpty && !connecting.value
@@ -114,12 +112,10 @@ struct MCPPane: SettingsPane {
       ])
   }
 
-  /// The token to send: copying one often brings a stray space or newline along.
   static func cleanedToken(_ typed: String) -> String {
     typed.trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
-  /// The row's second line: the last test's result while connected, else what it is.
   static func detail(_ service: MCPServiceRow, testResult: String?) -> String {
     if service.isConnected, let testResult { return testResult }
     let status = service.isConnected ? "Connected" : "Not connected"
@@ -127,10 +123,8 @@ struct MCPPane: SettingsPane {
     let tools = count == 0 ? "" : " \u{00B7} \(count) \(count == 1 ? "tool" : "tools")"
     return service.detail.isEmpty ? status + tools : "\(service.detail) \u{00B7} \(status)\(tools)"
   }
-
 }
 
-/// Provider accounts the server's sandboxes use for the caller.
 struct IntegrationsPane: SettingsPane {
   let connections: [ProviderConnectionRow]
   let actions: ServerSettingsActions
@@ -156,7 +150,7 @@ struct IntegrationsPane: SettingsPane {
         in: context, rows: rows)
     }
   }
-  /// Who is connected. A connected provider may not name its account.
+
   static func status(_ connection: ProviderConnectionRow) -> String {
     guard connection.isConnected else { return "Not connected" }
     return connection.account.map { "Connected as \($0)" } ?? "Connected"
@@ -172,7 +166,6 @@ public enum GitPreferences {
   public static let deleteWorktreesOnArchiveKey = "omnigent:delete-worktrees-on-archive"
 }
 
-/// Worktree defaults for new sessions on this device.
 struct GitSettingsPane: SettingsPane {
   let archiveWorktreeCleanup: Bool
 
@@ -190,7 +183,7 @@ struct GitSettingsPane: SettingsPane {
       set: { store.set($0, forKey: GitPreferences.defaultBaseBranchKey) })
     let field = ContentField("e.g. main", text: defaultBranch, in: context)
     form.onUpdate { _ in field.bind(defaultBranch) }
-    field.field.describeContent("Default base branch")
+    field.field.configureAccessibility(label: "Default base branch")
     let branch = ContentPair(
       context.settingsCaption(
         "Default base branch",
@@ -225,7 +218,6 @@ struct GitSettingsPane: SettingsPane {
 
 // MARK: - SharingSettingsPane
 
-/// Server-owned choices share an action and opt out of editing independently.
 private struct SharingChoice {
   let title: String
   let detail: String?
@@ -240,19 +232,14 @@ private struct SharingChoice {
   ) -> NativeView {
     let values = context.setting(
       \.isEnabled, context.isEnabled && editable && actions.changeSharing != nil)
-    let form = SettingsColumn(in: values)
     let selection = NativeValue(get: { value }, set: { actions.changeSharing?(change($0)) })
-    form.stack.append(
-      form.choice(
-        title, detail: detail, identifier: identifier, selection: selection,
-        choices: choices.map(\.id)
-      ) { id in choices.first { $0.id == id }?.title ?? id })
-    form.apply(values)
-    return form
+    return values.settingsChoice(
+      title, detail: detail, identifier: identifier, selection: selection,
+      choices: choices.map(\.id)
+    ) { id in choices.first { $0.id == id }?.title ?? id }
   }
 }
 
-/// Public links and their maximum and default grants depend on the current sharing tier.
 struct SharingPane: SettingsPane {
   let sharing: SharingViewState?
   let actions: ServerSettingsActions
@@ -328,7 +315,6 @@ struct SharingPane: SettingsPane {
     return settingsGroup("Public sharing", in: context, rows: rows)
   }
 
-  /// The web's explanation of each sharing tier.
   static func tierDescription(_ mode: String) -> String? {
     switch mode {
     case "on":
@@ -348,10 +334,8 @@ struct SharingPane: SettingsPane {
   private func managedNote(_ editable: Bool) -> String {
     editable ? "" : " Managed by this deployment and can't be changed here."
   }
-
 }
 
-/// Nested agent destinations and workspace-level Advisor controls.
 struct AdminGeneralPane: SettingsPane {
   let sharing: SharingViewState?
   var advisor: AdvisorViewState?
@@ -388,7 +372,6 @@ struct AdminGeneralPane: SettingsPane {
     return NativeStack(spacing: 16, views: [nested, advisor])
   }
 
-  /// The web's explanation of each destination.
   static func description(_ destinations: String) -> String? {
     switch destinations {
     case "current_host":

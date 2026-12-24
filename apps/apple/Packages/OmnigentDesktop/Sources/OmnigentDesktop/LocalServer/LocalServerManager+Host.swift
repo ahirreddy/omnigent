@@ -7,7 +7,6 @@ extension LocalServerManager {
 
   /// Connects this Mac as a host. Its own local server needs no permission; another server's
   /// sessions could run anything here, so that asks first.
-  /// - Parameter serverURL: The server to host for; defaults to the running local server.
   public func startHost(serverURL: URL? = nil) async {
     guard capability.isAvailable, host.canStart else { return }
     guard let target = serverURL ?? server.endpoint?.url else {
@@ -29,7 +28,6 @@ extension LocalServerManager {
 
   /// Hosts for this Mac's own local server, unless the user stopped hosting. Other servers wait
   /// for the user to ask.
-  /// - Parameter serverURL: The server just signed in to.
   public func resumeHost(serverURL: URL) async {
     guard capability.isAvailable, host.canStart, isOwnServer(serverURL),
       !preferences.localHostingStopped
@@ -75,9 +73,7 @@ extension LocalServerManager {
       host = .stopping
       hostLog.appendEvent("Stopping the host.")
       let result = await terminate(run, log: hostLog)
-      run.cancelTasks()
-      hostRun = nil
-      removeRecord(.host, log: hostLog)
+      clearRun(run)
       finishHostStop(result)
     } else if case .connected(let url, .adopted) = host {
       host = .stopping
@@ -101,12 +97,8 @@ extension LocalServerManager {
       return
     }
     host = .connecting(serverURL: target)
-    let launch = LocalProcessLaunch(
-      executable: resolution.command.executable,
-      arguments: resolution.command.arguments([
-        "host", "--server", target.absoluteString, "--non-interactive",
-      ]),
-      environment: childEnvironment(resolution), workingDirectory: dependencies.homeDirectory)
+    let launch = cliLaunch(
+      resolution, ["host", "--server", target.absoluteString, "--non-interactive"])
     let run: ProcessRun
     do {
       run = try spawn(
@@ -131,12 +123,7 @@ extension LocalServerManager {
       host = .connected(serverURL: target, .owned)
       return
     }
-    if run.exit == nil, case .failure(let error) = await terminate(run, log: hostLog) {
-      note(error, in: hostLog)
-    }
-    run.cancelTasks()
-    if hostRun === run { hostRun = nil }
-    removeRecord(.host, log: hostLog)
+    await terminateAndClear(run)
     switch outcome {
     case .success:
       hostLog.appendEvent("A host was already connected to \(target.absoluteString); using it.")
@@ -171,11 +158,7 @@ extension LocalServerManager {
         return .failure(
           .readinessTimedOut(seconds: seconds, lastProblem: "the host never reported connected"))
       }
-      do {
-        try await clock.sleep(for: dependencies.timing.pollInterval)
-      } catch {
-        break
-      }
+      guard await sleepStep(dependencies.timing.pollInterval) else { break }
     }
     return run.stopRequested
       ? .failure(.commandFailed(command: run.commandLine, exit: nil, output: "stopped"))
@@ -203,39 +186,24 @@ extension LocalServerManager {
     guard hostRun === run, !run.stopRequested, let readyAt = run.readyAt,
       let target = run.serverURL
     else { return }
-    run.cancelTasks()
-    hostRun = nil
-    removeRecord(.host, log: hostLog)
+    clearRun(run)
     hostCrashed(target, exit, uptime: dependencies.clock.now - readyAt)
   }
 
   private func hostCrashed(_ target: URL, _ exit: LocalProcessExit, uptime: Duration?) {
-    let policy = dependencies.restartPolicy
-    guard preferences.restartOnCrash else {
-      host = .crashed(serverURL: target, exit, restartAt: nil)
-      reportIssue(.exitedBeforeReady(exit, lastLines: hostLog.lastProcessLines(10)))
-      return
-    }
-    hostCrashes = policy.attempt(after: hostCrashes, uptime: uptime)
-    guard let delay = policy.delay(forAttempt: hostCrashes) else {
-      failHost(.restartLimitReached(attempts: hostCrashes - 1, lastExit: exit))
-      return
-    }
-    let attempt = hostCrashes
-    host = .crashed(
-      serverURL: target, exit, restartAt: Date().addingTimeInterval(delay.timeInterval))
-    hostLog.appendEvent("Reconnecting in \(delay.components.seconds) s (attempt \(attempt)).")
-    let clock = dependencies.clock
-    hostRestart = Task { [weak self] in
-      do {
-        try await clock.sleep(for: delay)
-      } catch {
-        return  // Cancelled by Stop Host or quit.
-      }
-      guard let self, case .crashed = host else { return }
-      // Consent was given for this session; a restart does not ask again.
-      await launchHost(target, restartAttempt: attempt)
-    }
+    handleCrash(
+      kind: .host, exit: exit, uptime: uptime,
+      hooks: CrashHooks(
+        setCrashed: { self.host = .crashed(serverURL: target, exit, restartAt: $0) },
+        onLimitReached: { self.failHost($0) },
+        restartMessage: { delay, attempt, _ in
+          "Reconnecting in \(delay) s (attempt \(attempt))."
+        },
+        restart: { [weak self] attempt in
+          guard let self, case .crashed = host else { return }
+          // Consent was given for this session; a restart does not ask again.
+          await launchHost(target, restartAttempt: attempt)
+        }))
   }
 
   // MARK: Adoption
@@ -279,15 +247,8 @@ extension LocalServerManager {
   }
 
   private func recoveredServer() async -> FoundServer? {
-    let record: LocalServerRecord?
-    do {
-      record = try dependencies.records.read(.server)
-    } catch {
-      note(error, in: serverLog)
-      return nil
-    }
-    guard let record else { return nil }
-    let alive = dependencies.runner.identity(of: record.process.pid) == record.process
+    guard let record = readRecord(.server) else { return nil }
+    let alive = isAlive(record.process)
     if alive, let port = record.port,
       let endpoint = LocalServerEndpoint(port: port, pid: record.process.pid, manifest: nil),
       case .ready(let manifest) = await dependencies.probe.probe(endpoint.url)
@@ -299,17 +260,9 @@ extension LocalServerManager {
         commandLine: record.commandLine)
     }
     if alive {
-      // An earlier launch started it and it is not answering (or never reported a port), so
-      // nothing can use it.
       serverLog.appendEvent(
         "Stopping an unresponsive server an earlier launch started (PID \(record.process.pid)).")
-      let run = watch(
-        kind: .server, ownership: .recovered, identity: record.process,
-        commandLine: record.commandLine, onExit: { _, _ in })
-      if case .failure(let error) = await terminate(run, log: serverLog) {
-        note(error, in: serverLog)
-      }
-      run.cancelTasks()
+      await terminateRecovered(record)
     } else {
       serverLog.appendEvent("Removed the record of a server that is no longer running.")
     }
@@ -335,25 +288,12 @@ extension LocalServerManager {
 
   /// Stops a host an earlier launch started: consent to host lasts one app session.
   func stopLeftoverHost() async {
-    let record: LocalServerRecord?
-    do {
-      record = try dependencies.records.read(.host)
-    } catch {
-      note(error, in: hostLog)
-      return
-    }
-    guard let record else { return }
-    if dependencies.runner.identity(of: record.process.pid) == record.process {
+    guard let record = readRecord(.host) else { return }
+    if isAlive(record.process) {
       hostLog.appendEvent(
         "Stopping the host an earlier launch left running (PID \(record.process.pid)). "
           + "Start it again from the Server menu to keep hosting.")
-      let run = watch(
-        kind: .host, ownership: .recovered, identity: record.process,
-        commandLine: record.commandLine, onExit: { _, _ in })
-      if case .failure(let error) = await terminate(run, log: hostLog) {
-        note(error, in: hostLog)
-      }
-      run.cancelTasks()
+      await terminateRecovered(record)
     }
     removeRecord(.host, log: hostLog)
   }
@@ -408,25 +348,18 @@ extension LocalServerManager {
     await refreshCLI()
   }
 
-  /// The app's environment with the login shell's `PATH` and the directories uv installs to,
-  /// so a just-installed uv is found by the next step.
   private func installEnvironment() async -> [String: String] {
     var environment = dependencies.environment
-    var directories: [String] = []
+    var shellDirectories: [String]
     do {
       let path = try await dependencies.cliSystem.loginShellPath()
-      directories = path.split(separator: ":").map(String.init)
+      shellDirectories = path.split(separator: ":").map(String.init)
     } catch {
       serverLog.appendEvent("Could not read your login shell's PATH: \(error.message)")
-      directories = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+      shellDirectories = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
     }
-    let known = LocalCLIDiscovery(
-      configuredPath: nil, developmentCheckout: nil, system: dependencies.cliSystem
-    ).knownDirectories
-    for directory in known.reversed() where !directories.contains(directory) {
-      directories.insert(directory, at: 0)
-    }
-    environment["PATH"] = directories.joined(separator: ":")
+    environment["PATH"] = mergedPath(
+      leading: [], shellDirectories: shellDirectories, knownFirst: true)
     environment["HOME"] = environment["HOME"] ?? dependencies.homeDirectory.path
     environment["NO_COLOR"] = "1"
     return environment
@@ -444,16 +377,12 @@ extension LocalServerManager {
       executable: URL(filePath: "/bin/sh"), arguments: ["-c", command],
       environment: environment, workingDirectory: dependencies.homeDirectory)
     serverLog.appendEvent("$ \(command)")
-    do {
-      let result = try await LocalCommand.run(
-        launch, runner: dependencies.runner, clock: dependencies.clock,
-        timeout: Self.installTimeout)
-      for line in result.combinedOutput.split(whereSeparator: \.isNewline) {
-        serverLog.appendEvent(String(line))
-      }
-      if !result.exit.isSuccess { serverLog.appendEvent("The installer \(result.exit.summary).") }
-      return result.exit.isSuccess
-    } catch {
+    switch await runLoggedCommand(launch, timeout: Self.installTimeout, log: serverLog) {
+    case .success: return true
+    case .failure(.commandFailed(_, let exit?, _)):
+      serverLog.appendEvent("The installer \(exit.summary).")
+      return false
+    case .failure(let error):
       serverLog.appendEvent(error.message)
       return false
     }
@@ -478,13 +407,7 @@ nonisolated public enum CLISignInProbe: Equatable, Sendable {
 /// The CLI's stored session tokens (`~/.omnigent/auth_tokens.json`, always under the home
 /// directory), keyed by server URL. A Databricks pointer record has no token to send.
 nonisolated enum CLIAuthTokens {
-  /// The unexpired token for `serverURL`.
-  /// - Parameters:
-  ///   - serverURL: The server.
-  ///   - home: The home directory.
-  ///   - now: The current time.
-  /// - Returns: The token, or `nil` when there is none, it expired, or the file is unreadable
-  ///   (the probe then asks the server, which answers sign-in needed).
+  /// The unexpired token for `serverURL`, or `nil` when absent, expired, or unreadable.
   static func bearer(for serverURL: URL, home: URL, now: Date = Date()) -> String? {
     let file = home.appending(path: ".omnigent/auth_tokens.json")
     guard let data = try? Data(contentsOf: file),  // Missing or unreadable: no token to offer.
@@ -509,10 +432,7 @@ extension LocalServerManager {
   /// ticket deadline is 300 seconds.
   private static let loginTimeout: Duration = .seconds(305)
 
-  /// Signs the CLI in to `target` when it is remote and not signed in. A loopback server needs
-  /// no sign-in, and an unreachable one is left to the host's connect to report.
-  /// - Parameter target: The server to host for.
-  /// - Returns: Success, or `.hostAuthenticationRequired` when the sign-in did not complete.
+  /// Signs the CLI in to `target` when it is remote and not signed in.
   private func signInCLI(to target: URL) async -> Result<Void, LocalServerError> {
     guard !Self.isLoopback(target) else { return .success(()) }
     let bearer = CLIAuthTokens.bearer(for: target, home: dependencies.homeDirectory)
@@ -523,10 +443,7 @@ extension LocalServerManager {
     guard let resolution = await resolveCLI() else { return .failure(cliError) }
     hostLog.appendEvent(
       "Signing in to \(target.absoluteString). If a browser window opens, finish signing in there.")
-    let launch = LocalProcessLaunch(
-      executable: resolution.command.executable,
-      arguments: resolution.command.arguments(["login", target.absoluteString]),
-      environment: childEnvironment(resolution), workingDirectory: dependencies.homeDirectory)
+    let launch = cliLaunch(resolution, ["login", target.absoluteString])
     // The output is not logged: on OIDC servers it carries the login ticket URL.
     let failed = LocalServerError.hostAuthenticationRequired(
       serverURL: target, detail: "omnigent login did not complete")
@@ -584,10 +501,7 @@ extension LocalServerManager {
     return directory.appending(path: "config.yaml")
   }
 
-  /// The CLI config's text, which names this Mac's host id once the CLI generated one.
-  /// - Returns: The text, or `nil` when this edition cannot run the CLI or the file does not
-  ///   exist yet.
-  /// - Throws: A read error other than the file not existing.
+  /// The CLI config's text naming this Mac's host id, or `nil` when unavailable or absent.
   public func cliConfigText() throws -> String? {
     guard capability.isAvailable else { return nil }
     do {

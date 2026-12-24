@@ -136,8 +136,7 @@ public struct CustomAgentsSettingsState: Equatable, Sendable {
 public struct CustomAgentsSettingsActions {
   /// Opens the create sheet.
   public var create: @MainActor () -> Void
-  /// Opens one of the caller's agents for editing; `nil` where the server cannot read an
-  /// agent's configuration (`agent_detail`).
+  /// Opens one of the caller's agents for editing, or `nil` when unsupported.
   public var edit: (@MainActor (CustomAgentRow) -> Void)?
   /// Saves the editor.
   public var save: @MainActor (CustomAgentConfigForm) -> Void
@@ -229,7 +228,7 @@ public struct CustomAgentsSettingsSection: SettingsContent {
 
     private func agentLists() -> NativeView {
       let create = ContentAction("Create", symbol: "plus", in: context) { actions.create() }
-      create.identify("custom-agent-create")
+        .named("custom-agent-create")
       var rows: [NativeView] = [
         context.settingsActions([create], leading: context.formHeading("Yours"))
       ]
@@ -240,9 +239,9 @@ public struct CustomAgentsSettingsSection: SettingsContent {
         let row = NativeStack(.horizontal, spacing: 10)
         row.append(label(agent), share: 1)
         if let edit = actions.edit {
-          let button = ContentAction("Edit…", in: context) { edit(agent) }
-          button.identify("custom-agent-edit-\(agent.name)")
-          row.append(button)
+          row.append(
+            ContentAction("Edit…", in: context) { edit(agent) }
+              .named("custom-agent-edit-\(agent.name)"))
         }
         rows.append(
           ContentMenuHost(row) { _ in
@@ -270,16 +269,16 @@ public struct CustomAgentsSettingsSection: SettingsContent {
     }
 
     private func label(_ agent: CustomAgentRow) -> NativeView {
-      let stack = NativeStack(spacing: 2)
-      stack.append(context.settingsCaption(agent.name))
+      let stack = NativeStack(spacing: 2, views: [context.settingsCaption(agent.name)])
       if let description = agent.description, !description.isEmpty {
         stack.append(
           contentLabel(description, font: context.font(.caption1), color: .secondaryText, lines: 2))
       }
       stack.append(context.formDetail(detail(agent)))
-      stack.identify("custom-agent-\(agent.name)")
-      stack.describeContent(
-        [agent.name, agent.description, detail(agent)].compactMap { $0 }.joined(separator: ", "))
+      stack.configureAccessibility(
+        id: "custom-agent-\(agent.name)",
+        label: [agent.name, agent.description, detail(agent)].compactMap { $0 }.joined(
+          separator: ", "))
       return stack
     }
 
@@ -316,15 +315,12 @@ public struct CustomAgentsSettingsSection: SettingsContent {
       ObservedContent {
         let stack = NativeStack(spacing: 8)
         if let error = state.errorMessage {
-          let label = context.settingsError(error)
-          label.identify("custom-agent-error")
-          stack.append(label)
+          stack.append(context.settingsError(error).named("custom-agent-error"))
         }
         if let inUse = state.inUseMessage, let id = pendingRemoval.value {
           stack.append(
             contentCaption(
-              inUse, symbol: "exclamationmark.triangle.fill", in: context,
-              color: .systemOrange))
+              inUse, symbol: "exclamationmark.triangle.fill", in: context, color: .systemOrange))
           stack.append(ContentAction("Remove Anyway", in: context) { actions.remove(id, true) })
         }
         return stack
@@ -345,16 +341,12 @@ public struct CustomAgentsSettingsSection: SettingsContent {
       let harness = ObservedContent(
         reading: { state.harnesses },
         render: { options in
-          let controls = SettingsColumn(in: context)
           var choices = options.map(\.id)
           if !choices.contains(form.value.harness) { choices.append(form.value.harness) }
-          let picker = controls.choice(
+          return context.settingsChoice(
             "Harness", identifier: "custom-agent-harness",
             selection: form.harness, choices: choices
           ) { id in options.first { $0.id == id }?.label ?? id }
-          controls.stack.append(picker)
-          controls.apply(context)
-          return controls
         })
       column.append(
         settingsGroup(
@@ -385,7 +377,6 @@ public struct CustomAgentsSettingsSection: SettingsContent {
 
 // MARK: - AgentMCPSection
 
-/// MCP changes remain local to the draft until the agent is saved.
 struct AgentMCPSection {
   let form: NativeValue<CustomAgentConfigForm>
   let context: NativeViewContext
@@ -408,10 +399,8 @@ struct AgentMCPSection {
       render: { servers in
         let add = ContentAction("Add", symbol: "plus", in: context) {
           open(MCPServerEdit(isNew: true))
-        }
-        add.identify("custom-agent-add-mcp")
-        let title = context.settingsActions([add], leading: context.formHeading("MCP Servers"))
-        var rows = [title]
+        }.named("custom-agent-add-mcp")
+        var rows = [context.settingsActions([add], leading: context.formHeading("MCP Servers"))]
         if servers.stored.isEmpty, servers.added.isEmpty { rows.append(context.formDetail("None")) }
         for item in servers.stored {
           rows.append(stored(item, removed: servers.removed.contains(item.id)))
@@ -427,16 +416,10 @@ struct AgentMCPSection {
   }
 
   private func stored(_ item: CustomAgentMCPServer, removed: Bool) -> NativeView {
-    let name = contentLabel(item.id, font: context.font(.body))
+    let name = NativeLabel(item.id, font: context.font(.body))
     if removed {
-      let text = NSAttributedString(
-        string: item.id,
-        attributes: [.strikethroughStyle: NSUnderlineStyle.single.rawValue])
-      #if os(macOS)
-        name.attributedStringValue = text
-      #else
-        name.attributedText = text
-      #endif
+      name.attributedText = NSAttributedString(
+        string: item.id, attributes: [.strikethroughStyle: NSUnderlineStyle.single.rawValue])
       name.describeContent("\(item.id), removed")
     }
     let label = NativeStack(spacing: 2, views: [name, context.formDetail(item.summary)])
@@ -478,8 +461,7 @@ struct AgentMCPSection {
 
 // MARK: - MCPServerEditorSheet
 
-/// A stored header or environment variable in the MCP server editor. Values are never read
-/// back: an existing one is kept, replaced or removed.
+/// A stored header or environment variable in the MCP server editor.
 nonisolated public struct MCPCredentialEdit: Identifiable, Hashable, Sendable {
   /// What to do with it.
   public enum Action: Hashable, Sendable {
@@ -553,11 +535,8 @@ nonisolated public struct MCPServerEdit: Identifiable, Hashable, Sendable {
   }
 }
 
-/// Adds or changes one MCP server: its transport (new servers only), URL or command and
-/// arguments, description, and its headers or environment variables.
 struct MCPServerEditorSheet: SettingsContent {
   let server: MCPServerEdit
-  /// Names other servers use.
   let taken: Set<String>
   let save: @MainActor (MCPServerEdit) -> Void
   let cancel: @MainActor () -> Void
@@ -575,10 +554,7 @@ struct MCPServerEditorSheet: SettingsContent {
         serverSection(edit, in: context), credentials(edit, in: context), error,
       ])
     sheet.append(NativeScrollPane(content: content), share: 1)
-    let close = ContentAction("Cancel", in: context, action: cancel)
-    #if os(macOS)
-      close.keyEquivalent = "\u{1B}"
-    #endif
+    let close = context.settingsCancel(action: cancel)
     let done = SettingsSubmit("Done", identifier: "mcp-server-done", primary: true, in: context) {
       Self.problem(in: edit.value, taken: taken) == nil
     } action: {
@@ -633,8 +609,7 @@ struct MCPServerEditorSheet: SettingsContent {
       })
     let add = ContentAction("Add", symbol: "plus", in: context) {
       edit.value.credentials.append(MCPCredentialEdit(name: "", action: .replace, existing: false))
-    }
-    add.identify("mcp-credential-add")
+    }.named("mcp-credential-add")
     let fields = ObservedContent(
       reading: { edit.value.credentials.map(\.id) },
       render: { ids in
@@ -686,22 +661,20 @@ struct MCPServerEditorSheet: SettingsContent {
     row.append(field, share: 1)
     row.append(
       context.settingsMenu("Change") {
-        var options: [TabMenuEntry] = []
+        var options: [NativeMenuItem] = []
         if existing {
-          options.append(.action(.init(title: "Keep") { credential.value.action = .keep }))
+          options.append(NativeMenuItem(title: "Keep") { credential.value.action = .keep })
         }
-        options.append(.action(.init(title: "Replace") { credential.value.action = .replace }))
+        options.append(NativeMenuItem(title: "Replace") { credential.value.action = .replace })
         options.append(
-          .action(
-            .init(title: "Remove") {
-              if existing { credential.value.action = .remove } else { remove() }
-            }))
+          NativeMenuItem(title: "Remove") {
+            if existing { credential.value.action = .remove } else { remove() }
+          })
         return options
       })
     return row
   }
 
-  /// The edit as saved: the spaces a paste brings along removed, and a new server named.
   static func finished(_ edit: MCPServerEdit) -> MCPServerEdit {
     var saved = edit
     saved.name = saved.name.trimmingCharacters(in: .whitespaces)
@@ -711,7 +684,6 @@ struct MCPServerEditorSheet: SettingsContent {
     return saved
   }
 
-  /// Why the server cannot be saved yet.
   static func problem(in edit: MCPServerEdit, taken: Set<String>) -> String? {
     let name = edit.name.trimmingCharacters(in: .whitespaces)
     if name.isEmpty { return "Name the server." }

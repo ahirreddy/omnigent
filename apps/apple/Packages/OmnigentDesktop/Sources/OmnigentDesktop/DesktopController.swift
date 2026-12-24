@@ -39,14 +39,6 @@ public final class DesktopController {
   }
 
   /// Creates and wires the services.
-  /// - Parameters:
-  ///   - defaults: Store for `DesktopPreferences` and `LocalServerPreferences`.
-  ///   - managedDomains: Managed-preference domains in precedence order.
-  ///   - acknowledger: CLI handshake for `desktop_ack` links.
-  ///   - localServerCapability: Whether this edition may spawn the CLI. Pass the edition's
-  ///     value; the default detects App Sandbox.
-  ///   - localServerDependencies: The local server's system access; tests and the example app
-  ///     pass isolated ones.
   public init(
     defaults: UserDefaults = .standard,
     managedDomains: [String] = ManagedPreferences.domains(for: .main),
@@ -90,7 +82,6 @@ public final class DesktopController {
   }
 
   /// After the user starts a local server, offers to open a window on it unless one is open.
-  /// - Parameter endpoint: The ready server.
   func offerWindow(on endpoint: LocalServerEndpoint) async {
     let origin: ServerOrigin
     do {
@@ -106,7 +97,6 @@ public final class DesktopController {
 
   /// Starts a monitor whose `triggers` stream yields on wake, unlock and session switch. Keep it
   /// alive while consuming; it stops when released.
-  /// - Returns: The monitor.
   public func makeReconnectMonitor() -> SystemWakeMonitor {
     SystemWakeMonitor()
   }
@@ -122,10 +112,6 @@ extension ManagedPreferences {
 
   /// The app's own domain first (so Debug `.lab` builds can be tested locally), then
   /// `defaultDomains`, without duplicates.
-  /// - Parameters:
-  ///   - bundleIdentifier: `Bundle.main.bundleIdentifier`.
-  ///   - ownDomainOnly: Read only `bundleIdentifier`'s domain.
-  /// - Returns: Domains in precedence order.
   nonisolated public static func domains(
     forBundleIdentifier bundleIdentifier: String?, ownDomainOnly: Bool = false
   ) -> [String] {
@@ -139,8 +125,6 @@ extension ManagedPreferences {
   }
 
   /// Domains for an app bundle, honoring `ownDomainOnlyInfoKey`.
-  /// - Parameter bundle: Normally `.main`.
-  /// - Returns: Domains in precedence order.
   nonisolated public static func domains(for bundle: Bundle) -> [String] {
     domains(
       forBundleIdentifier: bundle.bundleIdentifier,
@@ -189,7 +173,6 @@ public typealias DesktopIssueReporter = @MainActor (DesktopIssue) -> Void
 /// Writes issues to standard error. The default until the app installs its own reporter.
 public enum StandardErrorIssueReporter {
   /// Writes one line describing `issue` to standard error.
-  /// - Parameter issue: The issue.
   public static func report(_ issue: DesktopIssue) {
     FileHandle.standardError.write(Data("[OmnigentDesktop] \(issue)\n".utf8))
   }
@@ -218,7 +201,6 @@ open class OmnigentDesktopAppDelegate: NSObject, NSApplicationDelegate {
   public let desktop: DesktopController
 
   /// Creates the delegate with `desktop`.
-  /// - Parameter desktop: The shell services.
   public init(desktop: DesktopController) {
     self.desktop = desktop
     super.init()
@@ -230,7 +212,6 @@ open class OmnigentDesktopAppDelegate: NSObject, NSApplicationDelegate {
   }
 
   /// Installs the notification delegate so a notification that launched the app is delivered.
-  /// - Parameter notification: The launch notification.
   open func applicationWillFinishLaunching(_ notification: Notification) {
     do {
       try desktop.notifications.installAsDelegate()
@@ -241,17 +222,12 @@ open class OmnigentDesktopAppDelegate: NSObject, NSApplicationDelegate {
 
   /// Lets the local server manager reuse a running server or start one (Settings > Local
   /// Server > Start when Omnigent opens).
-  /// - Parameter notification: The launch notification.
   open func applicationDidFinishLaunching(_ notification: Notification) {
     let localServer = desktop.localServer
     Task { await localServer.launch() }
   }
 
   /// Restores an existing workspace on Dock reopen once every window has been minimized.
-  /// - Parameters:
-  ///   - sender: The running app.
-  ///   - flag: Whether the app already has a visible window.
-  /// - Returns: Whether AppKit should continue its normal reopen handling.
   open func applicationShouldHandleReopen(
     _ sender: NSApplication, hasVisibleWindows flag: Bool
   ) -> Bool {
@@ -266,8 +242,6 @@ open class OmnigentDesktopAppDelegate: NSObject, NSApplicationDelegate {
 
   /// Delays quitting until the server and host the app started have stopped. Adopted processes
   /// keep running.
-  /// - Parameter sender: The app.
-  /// - Returns: `.terminateLater` while processes stop, else `.terminateNow`.
   open func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     let localServer = desktop.localServer
     guard localServer.hasProcessesToStopOnQuit else { return .terminateNow }
@@ -279,9 +253,6 @@ open class OmnigentDesktopAppDelegate: NSObject, NSApplicationDelegate {
   }
 
   /// Routes opened `omnigent://` URLs.
-  /// - Parameters:
-  ///   - application: The app.
-  ///   - urls: The URLs.
   open func application(_ application: NSApplication, open urls: [URL]) {
     desktop.router.open(urls)
   }
@@ -312,10 +283,6 @@ public final class SystemWakeMonitor {
     public var trigger: ReconnectTrigger
 
     /// Creates a source.
-    /// - Parameters:
-    ///   - center: The posting center.
-    ///   - name: The notification name.
-    ///   - trigger: The trigger to emit.
     public init(center: NotificationCenter, name: Notification.Name, trigger: ReconnectTrigger) {
       self.center = center
       self.name = name
@@ -344,7 +311,6 @@ public final class SystemWakeMonitor {
   private var observers: [(center: NotificationCenter, token: any NSObjectProtocol)] = []
 
   /// Starts observing immediately.
-  /// - Parameter sources: What to observe; tests pass their own center.
   public init(sources: [Source] = Source.system) {
     let (stream, continuation) = AsyncStream.makeStream(
       of: ReconnectTrigger.self, bufferingPolicy: .bufferingNewest(8))

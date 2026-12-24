@@ -88,9 +88,9 @@ enum AutomationEditorMapping {
     var context = AutomationEditorContext(
       agents: AutomationsMapping.agents(catalog, selectedID: draft.agentID),
       supportsSessionModes: offered?.automationSessionModes == true,
-      describe: { AutomationsMapping.describe($0) }, isEditing: inputs.saved != nil,
+      describe: \.summary, isEditing: inputs.saved != nil,
       isSaving: inputs.isSaving,
-      error: inputs.saveError ?? pages.automationCatalog.error?.message)
+      error: inputs.saveError ?? pages.automationCatalog.errorMessage)
     placement(&context, pages: pages, inputs: inputs)
     context.overrides = overrides(
       pages: pages, agentID: draft.agentID, hostID: draft.hostID,
@@ -179,7 +179,7 @@ enum AutomationEditorMapping {
     context.mcpServices = services
     let chosen = services.filter { draft.mcpServices.contains($0.id) }
     guard !draft.mcpServices.isEmpty else { return }
-    if catalog == .loading || catalog == .idle {
+    if catalog.isPending {
       context.mcpProblem = "Loading MCP services\u{2026}"
     } else if catalog.error != nil {
       context.mcpProblem = "Could not load MCP services. Retry, or turn them off."

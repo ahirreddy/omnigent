@@ -27,20 +27,7 @@ public struct NewSessionPage {
   fileprivate let isFloating: Bool
   fileprivate let workflow: NewSessionWorkflowControls?
 
-  /// Creates the page.
-  /// - Parameters:
-  ///   - draft: The first message.
-  ///   - composer: The composer (purpose `.start`), with its tray, hosts and modes.
-  ///   - actions: Composer actions; `send` starts the session.
-  ///   - heading: A server or project's heading. An empty string hides the text.
-  ///   - subtitle: A line under the heading, such as the session a nested agent joins.
-  ///   - importSessions: "Import your recent sessions", shown when the list is empty.
-  ///   - showsContextDetails: Open the execution-context details (playground captures).
-  ///   - options: The folder, worktree and repository choices.
-  ///   - optionActions: Their actions.
-  ///   - isFloating: Only the composer and its chips, floated over another page (a project's
-  ///     board), without the heading.
-  ///   - workflow: A saved workflow's run or planning chat: its review choice and Cancel.
+  /// Creates the new-session start page with composer, workspace options, and optional workflow controls.
   public init(
     draft: NativeValue<String>, composer: ComposerViewState, actions: ComposerActions,
     heading: String? = nil, subtitle: String? = nil,
@@ -266,7 +253,7 @@ private final class StarterHeading: NativeSlot {
         ? NativeFont.systemFont(ofSize: next.pointSize * (next.compact ? 1.65 : 2))
         : context.font(next.compact ? .title2 : .largeTitle, weight: .medium)
       let heading = contentLabel(next.heading, font: font)
-      center(heading)
+      (heading as? NativeLabel)?.align(.center)
       #if os(macOS)
         if startCard {
           let text = NSMutableAttributedString(attributedString: heading.attributedStringValue)
@@ -274,15 +261,13 @@ private final class StarterHeading: NativeSlot {
             .kern, value: -0.03 * font.pointSize, range: NSRange(location: 0, length: text.length))
           heading.attributedStringValue = text
         }
-        heading.setAccessibilityRole(.init(rawValue: "AXHeading"))
-      #else
-        heading.accessibilityTraits.insert(.header)
       #endif
+      heading.configureAccessibility(role: .header)
       view.append(heading)
     }
     if let subtitle = model.subtitle {
       let label = contentLabel(subtitle, font: context.font(.body), color: .secondaryText)
-      center(label)
+      (label as? NativeLabel)?.align(.center)
       view.append(label.named("new-session-subtitle"))
     }
     if let workflow = model.workflow { view.append(workflow.makeView(in: context)) }
@@ -291,29 +276,15 @@ private final class StarterHeading: NativeSlot {
 
   private func logo(_ branding: AppBranding?) -> NativeView {
     if let branding, let image = branding.logoImage {
-      #if os(macOS)
-        let logo = NSImageView()
-        logo.imageScaling = .scaleProportionallyUpOrDown
-      #else
-        let logo = UIImageView()
-        logo.contentMode = .scaleAspectFit
-      #endif
+      let logo = NativeIcon()
       logo.image = image
-      logo.describeContent(branding.name)
+      logo.configureAccessibility(id: "new-session-logo", label: branding.name, isElement: true)
       mascot = nil
-      return logo.named("new-session-logo")
+      return logo
     }
     let mascot = OttoView().makeView(in: context)
     self.mascot = mascot
     return mascot
-  }
-
-  private func center(_ label: ContentLabel) {
-    #if os(macOS)
-      label.alignment = .center
-    #else
-      label.textAlignment = .center
-    #endif
   }
 
   #if os(macOS)
@@ -367,15 +338,7 @@ public struct NewSessionOptionActions {
   /// The MCPs menu's toggles and retry.
   public var mcpServices: McpLaunchActions?
 
-  /// Creates actions.
-  /// - Parameters:
-  ///   - selectFolder: Choose a folder.
-  ///   - browse: Read a host folder.
-  ///   - selectWorktree: Choose a worktree.
-  ///   - isValidBranch: Branch validation.
-  ///   - repositories: Sandbox repositories.
-  ///   - profiles: Sandbox profile.
-  ///   - setUpHarness: Open the harness setup sheet.
+  /// Creates the start-option callbacks; omit any callback to hide its control.
   public init(
     selectFolder: (@MainActor (String) -> Void)? = nil,
     browse: (@MainActor (String?) async -> Result<FolderListing, FolderBrowseError>)? = nil,
@@ -398,33 +361,18 @@ public struct NewSessionOptionActions {
 /// The new-session sheet: pick a host, harness and agent, a workspace on that host and an
 /// optional model, then create. Availability comes from the core and is shown as the reason the
 /// Create button is disabled. An uncertain creation blocks another until the user has checked.
-public struct NewSessionView {
-  fileprivate let state: NewSessionViewState
-  fileprivate let actions: NewSessionActions
-
-  fileprivate let initialSelection: CreationSelection
-
-  /// Creates the sheet.
-  /// - Parameters:
-  ///   - state: Catalog, folders, models and request state.
-  ///   - actions: Host actions.
-  ///   - initialSelection: A preselected host, agent or workspace.
-  public init(
-    state: NewSessionViewState, actions: NewSessionActions,
-    initialSelection: CreationSelection = CreationSelection()
-  ) {
-    self.state = state
-    self.actions = actions
-    self.initialSelection = initialSelection
-  }
+struct NewSessionView {
+  let state: NewSessionViewState
+  let actions: NewSessionActions
+  var initialSelection = CreationSelection()
 
   /// Mounts a new form with its own editable draft.
-  public func makeView(in context: NativeViewContext) -> NativeView {
+  func makeView(in context: NativeViewContext) -> NativeView {
     ContentFormHost(self) { SessionCreationDraft(input: $0).page(in: context) }
   }
 
   /// Refreshes the catalog and submission status without replacing the user's draft.
-  public func update(_ view: NativeView, in context: NativeViewContext) {
+  func update(_ view: NativeView, in context: NativeViewContext) {
     (view as? ContentFormHost<Self>)?.input.value = self
   }
 }
@@ -698,12 +646,7 @@ public struct NewSessionNotice {
   private let isWaiting: Bool
   private let action: (title: String, run: @MainActor () -> Void)?
 
-  /// Creates the notice.
-  /// - Parameters:
-  ///   - title: The navigation title.
-  ///   - message: The line to show.
-  ///   - isWaiting: Shows a spinner above it.
-  ///   - action: A button under it, such as "Continue in a new session".
+  /// Creates a centered notice with optional loading indicator and action button.
   public init(
     title: String, message: String, isWaiting: Bool = false,
     action: (title: String, run: @MainActor () -> Void)? = nil
@@ -726,7 +669,7 @@ public struct NewSessionNotice {
       stack.append(LoadingCaptionView(title: message).named("new-session-notice"))
     } else {
       let label = contentLabel(message, font: context.font(.body), color: .secondaryText)
-      label.alignmentForNotice()
+      (label as? NativeLabel)?.align(.center)
       stack.append(label.named("new-session-notice"))
     }
     if let action {
@@ -739,26 +682,13 @@ public struct NewSessionNotice {
   }
 }
 
-extension ContentLabel {
-  fileprivate func alignmentForNotice() {
-    #if os(macOS)
-      alignment = .center
-    #else
-      textAlignment = .center
-    #endif
-  }
-}
-
 /// Under the new-session heading while it runs or plans a saved workflow: whether the run starts
 /// with the user reviewing the plan, and Cancel, which leaves the workflow.
 public struct NewSessionWorkflowControls {
   private let reviewPlanFirst: NativeValue<Bool>?
   private let cancel: @MainActor () -> Void
 
-  /// Creates the controls.
-  /// - Parameters:
-  ///   - reviewPlanFirst: A run's review choice; `nil` for a planning chat.
-  ///   - cancel: Leaves the workflow for an ordinary new session.
+  /// Creates the workflow plan-review toggle and cancel controls.
   public init(reviewPlanFirst: NativeValue<Bool>?, cancel: @escaping @MainActor () -> Void) {
     self.reviewPlanFirst = reviewPlanFirst
     self.cancel = cancel

@@ -99,7 +99,6 @@ impl ClientCore {
     ) -> Result<HttpRequest, CoreError> {
         self.sessions()
             .browser_devtools_tunnel_request(&session_id, &ticket)
-            .map(HttpRequest::from)
             .map_err(remote_browser_error)
     }
 }

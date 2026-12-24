@@ -108,7 +108,6 @@ public final class WorkflowsStore {
 
   /// Reads the first page of the caller's workflows and, where workflows are shared, of those
   /// shared with them. A reload keeps the lists on screen until it lands.
-  /// - Parameter sharing: The server shares workflows.
   public func loadLists(sharing: Bool) async {
     await loadOwned()
     if sharing { await loadShared() }
@@ -116,51 +115,59 @@ public final class WorkflowsStore {
 
   /// Reads the first page of the caller's workflows.
   public func loadOwned() async {
-    if owned.value == nil { owned = .loading }
-    do {
-      let page = try await core.workflows(after: nil)
-      owned = .loaded(page.workflows)
-      ownedCursor = page.nextCursor
-    } catch {
-      owned = .failed(coreError(error))
-    }
+    await loadWorkflowPage(\.owned, cursor: \.ownedCursor) { try await core.workflows(after: nil) }
   }
 
   /// Reads the next page of the caller's workflows; a failure keeps the rows read.
   public func loadMoreOwned() async {
-    guard let cursor = ownedCursor, !isLoadingMoreOwned else { return }
-    isLoadingMoreOwned = true
-    defer { isLoadingMoreOwned = false }
-    do {
-      let page = try await core.workflows(after: cursor)
-      owned = .loaded(Self.appending(page.workflows, to: owned.value ?? []))
-      ownedCursor = page.nextCursor == cursor ? nil : page.nextCursor
-    } catch {
-      actionError = coreError(error)
+    await loadMoreWorkflowPage(\.owned, cursor: \.ownedCursor, loading: \.isLoadingMoreOwned) {
+      try await core.workflows(after: $0)
     }
   }
 
   /// Reads the first page of the workflows shared with the caller.
   public func loadShared() async {
-    if shared.value == nil { shared = .loading }
-    do {
-      let page = try await core.sharedWorkflows(after: nil)
-      shared = .loaded(page.workflows)
-      sharedCursor = page.nextCursor
-    } catch {
-      shared = .failed(coreError(error))
+    await loadWorkflowPage(\.shared, cursor: \.sharedCursor) {
+      try await core.sharedWorkflows(after: nil)
     }
   }
 
   /// Reads the next page of shared workflows; a failure keeps the rows read.
   public func loadMoreShared() async {
-    guard let cursor = sharedCursor, !isLoadingMoreShared else { return }
-    isLoadingMoreShared = true
-    defer { isLoadingMoreShared = false }
+    await loadMoreWorkflowPage(\.shared, cursor: \.sharedCursor, loading: \.isLoadingMoreShared) {
+      try await core.sharedWorkflows(after: $0)
+    }
+  }
+
+  private func loadWorkflowPage(
+    _ list: ReferenceWritableKeyPath<WorkflowsStore, CreationLoad<[SavedWorkflow]>>,
+    cursor: ReferenceWritableKeyPath<WorkflowsStore, String?>,
+    _ fetch: () async throws -> WorkflowPage
+  ) async {
+    if self[keyPath: list].value == nil { self[keyPath: list] = .loading }
     do {
-      let page = try await core.sharedWorkflows(after: cursor)
-      shared = .loaded(Self.appending(page.workflows, to: shared.value ?? []))
-      sharedCursor = page.nextCursor == cursor ? nil : page.nextCursor
+      let page = try await fetch()
+      self[keyPath: list] = .loaded(page.workflows)
+      self[keyPath: cursor] = page.nextCursor
+    } catch {
+      self[keyPath: list] = .failed(coreError(error))
+    }
+  }
+
+  private func loadMoreWorkflowPage(
+    _ list: ReferenceWritableKeyPath<WorkflowsStore, CreationLoad<[SavedWorkflow]>>,
+    cursor: ReferenceWritableKeyPath<WorkflowsStore, String?>,
+    loading: ReferenceWritableKeyPath<WorkflowsStore, Bool>,
+    _ fetch: (String) async throws -> WorkflowPage
+  ) async {
+    guard let token = self[keyPath: cursor], !self[keyPath: loading] else { return }
+    self[keyPath: loading] = true
+    defer { self[keyPath: loading] = false }
+    do {
+      let page = try await fetch(token)
+      let merged = Self.appending(page.workflows, to: self[keyPath: list].value ?? [])
+      self[keyPath: list] = .loaded(merged)
+      self[keyPath: cursor] = page.nextCursor == token ? nil : page.nextCursor
     } catch {
       actionError = coreError(error)
     }
@@ -176,26 +183,20 @@ public final class WorkflowsStore {
 
   /// Reads a workflow with its steps; a reload keeps it on screen until it lands.
   public func loadDetail(_ id: String) async {
-    if details[id]?.value == nil { details[id] = .loading }
-    do {
-      details[id] = .loaded(try await core.workflow(id: id))
-    } catch {
-      details[id] = .failed(coreError(error))
+    await loadEntry(on: self, \.details, for: id, options: .keepExisting) {
+      try await core.workflow(id: id)
     }
   }
 
   /// Saves a draft and asks the page to open it.
-  /// - Returns: The draft, or why it was not saved.
   public func createDraft(name: String, description: String) async -> Result<
     WorkflowDetail, CoreError
   > {
-    do {
+    await coreResult {
       let draft = try await core.createWorkflowDraft(name: name, description: description)
       saved(draft)
       requestedWorkflowID = draft.workflow.id
-      return .success(draft)
-    } catch {
-      return .failure(coreError(error))
+      return draft
     }
   }
 
@@ -247,7 +248,6 @@ public final class WorkflowsStore {
   }
 
   /// Replaces the description with the user's wording.
-  /// - Returns: Why it was not saved; `nil` once saved.
   public func saveDescription(_ id: String, _ description: String) async -> CoreError? {
     busyIDs.insert(id)
     defer { busyIDs.remove(id) }
@@ -454,11 +454,8 @@ extension WorkflowsStore {
 
   /// Reads who a workflow is shared with.
   public func loadGrants(_ id: String) async {
-    if grants[id]?.value == nil { grants[id] = .loading }
-    do {
-      grants[id] = .loaded(try await core.workflowGrants(id: id))
-    } catch {
-      grants[id] = .failed(coreError(error))
+    await loadEntry(on: self, \.grants, for: id, options: .keepExisting) {
+      try await core.workflowGrants(id: id)
     }
   }
 

@@ -20,7 +20,7 @@ struct PendingReviewMenu {
   let canEdit: Bool
   private let discarding = NativeValue.local(false)
 
-  var busy: Bool { panel.pendingEdit != nil || panel.hasUnconfirmedPullRequestWrite }
+  var busy: Bool { panel.isPullRequestBusy }
   private var title: String {
     if discarding.value { return "Discarding review…" }
     if panel.hasUnconfirmedPullRequestWrite { return "Review unconfirmed" }
@@ -409,7 +409,7 @@ struct PublishedCommentControl {
     ("HEART", "❤️", "Heart"), ("ROCKET", "🚀", "Rocket"), ("EYES", "👀", "Eyes"),
   ]
 
-  private var busy: Bool { panel.pendingEdit != nil || panel.hasUnconfirmedPullRequestWrite }
+  private var busy: Bool { panel.isPullRequestBusy }
 
   func makeView(in context: NativeViewContext) -> NativeView {
     let line = NativeStack(.horizontal, spacing: 6)
@@ -630,19 +630,15 @@ public final class ImportReviewRequests {
   private var servers: Set<String> = []
 
   /// Asks `serverURL`'s window for the review.
-  public func request(_ serverURL: String) { servers.insert(Self.key(serverURL)) }
+  public func request(_ serverURL: String) { servers.insert(ServerChoice.normalizedID(serverURL)) }
 
   /// Whether `serverURL`'s window owes a review.
-  public func isRequested(_ serverURL: String) -> Bool { servers.contains(Self.key(serverURL)) }
+  public func isRequested(_ serverURL: String) -> Bool {
+    servers.contains(ServerChoice.normalizedID(serverURL))
+  }
 
   /// The review was shown.
-  public func done(_ serverURL: String) { servers.remove(Self.key(serverURL)) }
-
-  private static func key(_ url: String) -> String {
-    var key = url.lowercased()
-    while key.hasSuffix("/") { key.removeLast() }
-    return key
-  }
+  public func done(_ serverURL: String) { servers.remove(ServerChoice.normalizedID(serverURL)) }
 }
 
 /// The review's per-device memory, as the web's `omnigent:imports-reviewed:<host>`: Confirm and
@@ -737,11 +733,7 @@ final class ImportReviewPresenter {
                 open(.server(url: server, pane: .harnesses))
               }
             }, confirm: values.dismiss)
-          if let view = slot.content {
-            form.update(view, in: values)
-          } else {
-            slot.content = form.makeView(in: values)
-          }
+          slot.mount(form, in: values)
         }
         return slot
       })

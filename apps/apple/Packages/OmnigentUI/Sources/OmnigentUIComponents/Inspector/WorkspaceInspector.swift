@@ -10,12 +10,6 @@ import OmnigentWorkspaceUI
   public import UIKit
 #endif
 
-#if os(macOS)
-  private typealias PanelHeader = MacWorkspaceInspectorHeader
-#else
-  private typealias PanelHeader = MobileWorkspaceInspectorHeader
-#endif
-
 #if os(iOS)
   extension NativeViewContext {
     var showsInspectorSheetClose: Bool {
@@ -36,13 +30,7 @@ public struct WorkspaceInspector {
   fileprivate let slots: WorkspaceSlots
   fileprivate let tab: NativeValue<InspectorTab>
   fileprivate let maximized: NativeValue<Bool>?
-  /// Creates the panel.
-  /// - Parameters:
-  ///   - state: The conversation.
-  ///   - actions: Host actions.
-  ///   - slots: Tab content, open files and the "Open new" menu.
-  ///   - tab: The selected fixed tab.
-  ///   - maximized: Whether the panel fills the conversation; `nil` hides Full Screen.
+  /// Creates the workspace inspector panel.
   public init(
     state: ConversationViewState, actions: ConversationActions, slots: WorkspaceSlots,
     tab: NativeValue<InspectorTab>, maximized: NativeValue<Bool>? = nil
@@ -101,7 +89,7 @@ extension PullRequestsPanel: InspectorDestination {}
 extension PullRequestList: InspectorDestination {}
 
 final class InspectorPanelView: NativeLayoutView {
-  private let header = PanelHeader(frame: .zero)
+  private let header = WorkspaceInspectorHeader(frame: .zero)
   private let surface = ThemeBackdrop(.card(tint: .surface), in: .init())
   private let observation = NativeObservation()
   private var session: String?
@@ -494,7 +482,6 @@ final class InspectorColumnRelay {
   @ObservationIgnored private var restore: Task<Void, Never>?
 
   /// Notes what the column is handed in this update.
-  /// - Parameter binding: The column's binding in this update.
   func hand(_ binding: NativeValue<Bool>) {
     let value = binding.wrappedValue
     if handed != nil, value != handedValue { isSettled = false }
@@ -514,11 +501,7 @@ final class InspectorColumnRelay {
     set { report(newValue) }
   }
 
-  /// The column reports whether it shows. Showing what it was handed chooses nothing; anything
-  /// else before that is the end of an earlier collapse or expand: it is dropped, and the column
-  /// moved to what it was handed. Once settled, a change (the column dragged shut) goes to the
-  /// binding it was handed last.
-  /// - Parameter isShown: Whether the column shows.
+  /// Records the column's reported visibility, ignoring stale reports until settled.
   func report(_ isShown: Bool) {
     if isShown == handedValue {
       isSettled = true
@@ -572,17 +555,8 @@ struct InspectorTabLabels {
 // MARK: - InspectorPresentation
 
 func inspectorSpinner(compact: Bool = false) -> NativeView {
-  #if os(macOS)
-    let spinner = NSProgressIndicator()
-    spinner.style = .spinning
-    spinner.controlSize = compact ? .mini : .small
-    spinner.startAnimation(nil)
-  #else
-    let spinner = UIActivityIndicatorView(style: .medium)
-    spinner.startAnimating()
-  #endif
   let edge: CGFloat = compact ? 14 : 20
-  return SizedContent(spinner, width: edge, height: edge)
+  return SizedContent(NativeSpinner(size: compact ? .mini : .small), width: edge, height: edge)
 }
 
 func inspectorCentered(_ views: NativeView...) -> NativeView {
@@ -616,3 +590,75 @@ func inspectorBadge(
   row.explain(title)
   return row
 }
+
+#if os(iOS)
+  // MARK: - MobileInspectorSheet
+
+  extension InspectorChrome {
+    /// Reparent the panel only. The conversation, editor and transcript stay in the same viewport.
+    func updatePresentation(presented: Bool, compact: Bool) {
+      guard presented, window != nil else {
+        closeSheet()
+        return
+      }
+      guard compact else {
+        closeSheet()
+        let view = updatePanel(in: context)
+        if view.superview !== self { addSubview(view) }
+        return
+      }
+      var environment = context
+      environment.showsInspectorSheetClose = context.hasDeviceHinge
+      environment.dismiss = { [weak self] in self?.model.isPresented.value = false }
+      let view = updatePanel(in: environment)
+      if let sheet {
+        sheet.panel.content = view
+        return
+      }
+      guard let presenter = containingController ?? window?.rootViewController,
+        presenter.presentedViewController == nil, !presenter.isBeingDismissed
+      else { return }
+      let sheet = InspectorSheet()
+      self.sheet = sheet
+      sheet.modalPresentationStyle = .pageSheet
+      sheet.sheetPresentationController?.detents = [.medium(), .large()]
+      sheet.sheetPresentationController?.prefersGrabberVisible = true
+      sheet.presentationController?.delegate = sheet
+      sheet.panel.content = view
+      sheet.didDismiss = { [weak self, weak sheet] in
+        guard let self, self.sheet === sheet else { return }
+        self.sheet = nil
+        self.model.isPresented.value = false
+      }
+      presenter.present(sheet, animated: !context.accessibilityReduceMotion)
+    }
+
+    private func closeSheet() {
+      guard let sheet else { return }
+      self.sheet = nil
+      sheet.didDismiss = nil
+      sheet.panel.content = nil
+      sheet.dismiss(animated: false)
+    }
+  }
+
+  final class InspectorSheet: UIViewController, UIAdaptivePresentationControllerDelegate {
+    let panel = NativeSlot(frame: .zero)
+    var didDismiss: (() -> Void)?
+
+    override func viewDidLoad() {
+      super.viewDidLoad()
+      view.backgroundColor = .systemBackground
+      view.addSubview(panel)
+    }
+
+    override func viewDidLayoutSubviews() {
+      super.viewDidLayoutSubviews()
+      panel.place(in: view.safeAreaLayoutGuide.layoutFrame)
+    }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+      didDismiss?()
+    }
+  }
+#endif

@@ -41,19 +41,14 @@ final class ForkFlow {
   /// The sheet's state, while one shows.
   var viewState: ForkViewState? {
     guard let context, let store, owner == requests.owner() else { return nil }
-    let catalogError: String? =
-      if case .failed(let error) = store.catalog { error.message } else { nil }
     // An unacknowledged uncertain fork blocks another until the sheet is dismissed.
-    let modelsError: String? =
-      if case .failed(let error) = store.models { "Models unavailable: \(error.message)" } else {
-        nil
-      }
+    let modelsError = store.models.errorMessage.map { "Models unavailable: \($0)" }
     var state = ForkAdapter.state(
       context: context, plan: store.plan(for: context.source),
       models: store.models.value?.models ?? [],
       isForking: directoryCheck != nil || !store.canFork,
-      errorMessage: directoryProblem ?? store.errorMessage ?? catalogError)
-    state.isLoadingCatalog = store.catalog == .loading
+      errorMessage: directoryProblem ?? store.errorMessage ?? store.catalog.errorMessage)
+    state.isLoadingCatalog = store.catalog.isLoading
     state.isCreating = store.phase == .forking
     state.isCheckingDirectory = directoryCheck != nil
     state.rejectedDirectory = rejectedDirectory
@@ -98,11 +93,6 @@ final class ForkFlow {
   }
 
   /// Opens the sheet for `context` and loads the agents and hosts it offers.
-  /// - Parameters:
-  ///   - context: What to copy.
-  ///   - requests: The owning window’s submitted forks.
-  ///   - route: Where a reattached form opens its result or reports a failed start.
-  ///   - makeStore: Creates the store for a new form.
   func begin(
     _ context: ForkContext, requests: ForkRequests? = nil,
     route: ForkResultRoute? = nil, makeStore: () -> ForkStore?
@@ -131,12 +121,6 @@ final class ForkFlow {
 
   /// Forks with the sheet's choices. Once the fork exists the sheet closes and `open` shows it;
   /// a start that failed is passed to `report`. Other failures stay in the sheet.
-  /// - Parameters:
-  ///   - agentID: The chosen agent.
-  ///   - directory: The chosen directory.
-  ///   - start: Whether to start the fork on the source's host.
-  ///   - open: Opens a session.
-  ///   - report: Shows a failure outside the sheet.
   func fork(
     agentID: String, directory: String, start: Bool, open: @escaping @MainActor (String) -> Void,
     report: @escaping @MainActor (String) -> Void
@@ -333,7 +317,7 @@ extension ForkFlow {
       if sandbox.profile == nil, let profile = value.profile,
         profile.provider == sandbox.profileProvider(store.catalog.value)
       {
-        sandbox.profile = SandboxChoices.profileOption(profile)
+        sandbox.profile = profile
       }
       isSandboxSeeded = true
     case .failed:
@@ -371,8 +355,7 @@ extension ForkFlow {
     let readOriginal = store.sandboxes.forkDefaults[context?.source.id ?? ""]?.value != nil
     return ForkSandbox(
       provider: choices.sandboxProvider,
-      workspaces: readOriginal
-        ? composeSandboxWorkspaces(repos: sandbox.repos.map(SandboxChoices.repo)) : nil,
+      workspaces: readOriginal ? composeSandboxWorkspaces(repos: sandbox.repos) : nil,
       profile: sandbox.chosenProfile(catalog))
   }
 
@@ -403,7 +386,6 @@ extension ForkFlow {
         return .failure(FolderBrowseError(message: "Choose a host first."))
       }
       return await store.directory(hostID: hostID, path: path)
-        .map(NewSessionAdapter.listing)
         .mapError { FolderBrowseError(message: $0.message) }
     }
   }

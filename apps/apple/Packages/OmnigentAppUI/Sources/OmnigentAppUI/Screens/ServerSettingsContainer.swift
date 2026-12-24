@@ -34,12 +34,6 @@ public struct ServerSettingsContainer {
   private var fields = Fields()
 
   /// Creates the settings.
-  /// - Parameters:
-  ///   - connections: The signed-in connections, read when the settings appear.
-  ///   - opener: Opens the server's web settings for browser-only sign-ins.
-  ///   - navigator: Where links and menus ask for a server and pane.
-  ///   - openSession: Opens a session of a server in a window (after Unarchive).
-  ///   - leadingSections: The app's own rows above the server panes (iPhone and iPad).
   public init(
     connections: @escaping @MainActor () -> [ConnectionStore] = {
       SupervisionConnections.shared.connections
@@ -389,9 +383,7 @@ struct ServerSettingsWiring {
     actions.resetPassword = { await store.resetPassword($0.id) }
     actions.removeMember = { member in Task { await store.removeMember(member.id) } }
     if store.info.value?.accountsEnabled == true {
-      actions.invite = { isAdmin in
-        await store.invite(isAdmin: isAdmin).map(ServerSettingsAdapter.inviteLink)
-      }
+      actions.invite = { isAdmin in await store.invite(isAdmin: isAdmin) }
     }
     actions.addPolicy = { template, name, values in
       guard let entry = store.policyRegistry.value?.first(where: { $0.handler == template.id })
@@ -460,9 +452,6 @@ public struct HarnessSettingsFocus: Hashable, Sendable {
   let id: UUID
 
   /// Creates a focus.
-  /// - Parameters:
-  ///   - harness: The harness to open.
-  ///   - hostID: The host to show.
   public init(harness: String?, hostID: String?) {
     self.harness = harness
     self.hostID = hostID
@@ -524,7 +513,6 @@ public final class SettingsNavigator {
   var indexedSettingsAccount: SettingsSearchAccount?
 
   /// Records the panes the shown server's settings offer, for Settings search.
-  /// - Parameter panes: The panes.
   public func recordServerPanes(_ panes: [ServerSettingsPane]) {
     if serverPanes != panes { serverPanes = panes }
     if !hasServerPanes { hasServerPanes = true }
@@ -534,7 +522,6 @@ public final class SettingsNavigator {
   public init() {}
 
   /// Moves Settings to `destination`; the caller shows it.
-  /// - Parameter destination: The tab or server pane.
   public func show(_ destination: SettingsDestination) {
     switch destination {
     case .tab(let id):
@@ -552,13 +539,11 @@ public final class SettingsNavigator {
   }
 
   /// Asks the Harnesses pane for a host and harness, without moving Settings.
-  /// - Parameter focus: The host and harness.
   func focusHarness(_ focus: HarnessSettingsFocus) {
     harnessFocus = focus
   }
 
   /// Takes the pending host and harness, clearing them.
-  /// - Returns: The focus, if one is pending.
   public func takeHarnessFocus() -> HarnessSettingsFocus? {
     guard let focus = harnessFocus else { return nil }
     harnessFocus = nil
@@ -566,7 +551,6 @@ public final class SettingsNavigator {
   }
 
   /// Takes the pending server request, clearing it.
-  /// - Returns: The request, if one is pending.
   public func takeServerRequest() -> ServerSettingsRequest? {
     guard let request = serverRequest else { return nil }
     serverRequest = nil
@@ -581,7 +565,6 @@ public final class SettingsNavigator {
 #if os(macOS)
   extension SettingsNavigator {
     /// Shows the window's Settings page, at `destination` or where it last was.
-    /// - Parameter destination: The tab or server pane to show, if any.
     public func open(_ destination: SettingsDestination? = nil) {
       if let destination { show(destination) }
       if !isPresented { isPresented = true }
@@ -599,7 +582,6 @@ public struct OpenSettingsDestinationAction {
   private let open: @MainActor (SettingsDestination) -> Void
 
   /// Creates the action.
-  /// - Parameter open: Moves to the destination and shows the window.
   public init(_ open: @escaping @MainActor (SettingsDestination) -> Void) {
     self.open = open
   }
@@ -625,8 +607,6 @@ extension NativeViewContext {
 #if os(macOS)
   extension OpenSettingsDestinationAction {
     /// Shows a window's Settings page at the destination.
-    /// - Parameter navigator: The window's navigator.
-    /// - Returns: The action.
     @MainActor public static func settingsPage(_ navigator: SettingsNavigator) -> Self {
       Self { destination in navigator.open(destination) }
     }

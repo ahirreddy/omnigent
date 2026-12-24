@@ -26,7 +26,7 @@ use crate::client::json::{as_object, opt_array, opt_bool, opt_str, req_str};
 pub const WAITING_FOR_YOU: &str = "Waiting for you";
 
 /// The kind of a journal entry.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum JournalEntryKind {
     /// A step's status.
     Status,
@@ -58,7 +58,27 @@ impl JournalEntryKind {
             other => Self::Unknown(other.to_owned()),
         }
     }
+
+    /// The wire name of this kind.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Status => "status",
+            Self::Note => "note",
+            Self::Dispatch => "dispatch",
+            Self::DispatchResult => "dispatch_result",
+            Self::Plan => "plan",
+            Self::PlanStatus => "plan_status",
+            Self::Unknown(other) => other,
+        }
+    }
 }
+
+#[cfg(feature = "uniffi")]
+uniffi::custom_type!(JournalEntryKind, String, {
+    lower: |kind| kind.as_str().to_owned(),
+    try_lift: |value| Ok(JournalEntryKind::of(value.as_str())),
+});
 
 /// A step status the agent writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -125,12 +145,13 @@ pub struct PlanStep {
 }
 
 /// The revision of a plan's graph: the server's id, or (from older servers) a position.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum GraphRevision {
     /// `content.graph_revision` as a string.
-    Text(String),
+    Text(#[cfg_attr(feature = "uniffi", uniffi(name = "value"))] String),
     /// A number: `content.graph_revision`, or the position of the plan that set the graph.
-    Number(i64),
+    Number(#[cfg_attr(feature = "uniffi", uniffi(name = "value"))] i64),
 }
 
 impl GraphRevision {
@@ -144,7 +165,8 @@ impl GraphRevision {
 }
 
 /// One entry of a session's journal, with the content fields the Tasks tab reads.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct JournalEntry {
     /// Entry id.
     pub id: String,
@@ -173,6 +195,7 @@ pub struct JournalEntry {
     /// `content.graph_revision`.
     pub graph_revision: Option<GraphRevision>,
     /// `content.description`: the workflow description a planning chat proposed with its plan.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub description: Option<String>,
 }
 

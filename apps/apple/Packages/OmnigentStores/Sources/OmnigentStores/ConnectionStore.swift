@@ -134,9 +134,6 @@ public final class ConnectionStore {
   private var signedInUserID: String?
 
   /// Creates a store over an existing core and starts applying its events.
-  /// - Parameters:
-  ///   - core: The Rust client core.
-  ///   - uploadTransport: The same host transport, for cancellable uploads.
   public init(core: ClientCore, uploadTransport: (any HttpTransport)? = nil) {
     self.core = core
     uploadHTTP = uploadTransport
@@ -167,15 +164,11 @@ public final class ConnectionStore {
   }
 
   /// A store over the host's services.
-  /// - Parameters:
-  ///   - services: The host implementations.
-  ///   - config: The build's URL and sign-in policy.
   public convenience init(services: HostServices = .live(), config: HostConfig = .app) {
     self.init(http: services.http, services: services, config: config)
   }
 
   /// A store whose REST requests go through `transport`; everything else is live.
-  /// - Parameter transport: The host HTTP transport.
   public convenience init(transport: any HttpTransport) {
     self.init(http: transport, services: .live(), config: .app)
   }
@@ -204,7 +197,6 @@ public final class ConnectionStore {
   ///
   /// A newer call supersedes an in-flight one: the older outcome is dropped because the user has
   /// already asked for a different server.
-  /// - Parameter serverURL: The server URL as typed by the user.
   public func discover(serverURL: String) async {
     let trimmed = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
     attempt += 1
@@ -228,72 +220,58 @@ public final class ConnectionStore {
   ///
   /// The returned server is the outcome: ``phase`` follows through the core's events, which can
   /// arrive after this returns, so it may still read `signingIn` here.
-  /// - Parameters:
-  ///   - username: The account name.
-  ///   - password: The password; it is not kept.
-  /// - Returns: The server signed in to, or `nil` after recording the failure.
   public func signIn(username: String, password: String) async -> ConnectedServer? {
-    guard let core else { return nil }
-    do {
-      return try await core.signInWithPassword(username: username, password: password)
-    } catch {
-      record(scope: .connection, coreError(error))
-      return nil
-    }
+    await connectionCall { try await $0.signInWithPassword(username: username, password: password) }
   }
 
   /// Starts a native OIDC sign-in redirecting to `redirectURI`.
-  /// - Parameter redirectURI: The registered scheme URI, or the loopback listener's URI.
-  /// - Returns: What to present, or `nil` after recording the failure.
   public func beginBrowserSignIn(redirectURI: String) -> OidcChallenge? {
-    guard let core else { return nil }
-    do {
-      return try core.beginOidcSignIn(redirectUri: redirectURI)
-    } catch {
-      record(scope: .connection, coreError(error))
-      return nil
-    }
+    syncConnectionCall { try $0.beginOidcSignIn(redirectUri: redirectURI) }
   }
 
   /// Finishes a native OIDC sign-in with the callback the sheet or listener received.
-  /// - Parameters:
-  ///   - challenge: The challenge from ``beginBrowserSignIn(redirectURI:)``.
-  ///   - callbackURL: The full callback URL.
-  /// - Returns: The server signed in to, or `nil` after recording the failure. Like
-  ///   ``signIn(username:password:)``, it can return before ``phase`` reads `connected`.
   public func completeBrowserSignIn(_ challenge: OidcChallenge, callbackURL: URL) async
     -> ConnectedServer?
   {
-    guard let core else { return nil }
-    do {
-      return try await core.completeOidcSignIn(
+    await connectionCall {
+      try await $0.completeOidcSignIn(
         attemptId: challenge.attemptId, callbackUrl: callbackURL.absoluteString)
-    } catch {
-      record(scope: .connection, coreError(error))
-      return nil
     }
   }
 
   /// Abandons a native OIDC sign-in (the user closed the sheet).
-  /// - Parameter challenge: The challenge.
   public func cancelBrowserSignIn(_ challenge: OidcChallenge) {
     core?.cancelOidcSignIn(attemptId: challenge.attemptId)
   }
 
   /// Starts the browser-ticket sign-in; ``browserLogin`` holds the page to open.
   public func beginBrowserTicketSignIn() async {
-    guard let core else { return }
+    if let login = await connectionCall({ try await $0.beginBrowserLogin() }) {
+      browserLogin = login
+    }
+  }
+
+  private func connectionCall<Value>(_ body: (ClientCore) async throws -> Value) async -> Value? {
+    guard let core else { return nil }
     do {
-      browserLogin = try await core.beginBrowserLogin()
+      return try await body(core)
     } catch {
       record(scope: .connection, coreError(error))
+      return nil
+    }
+  }
+
+  private func syncConnectionCall<Value>(_ body: (ClientCore) throws -> Value) -> Value? {
+    guard let core else { return nil }
+    do {
+      return try body(core)
+    } catch {
+      record(scope: .connection, coreError(error))
+      return nil
     }
   }
 
   /// Signs out and forgets the saved credential.
-  /// - Returns: Why signing out failed, also recorded in ``issues``; `nil` once signed out. A
-  ///   sign-in the server could not revoke still signs out here, and is reported only in
-  ///   ``issues``.
   @discardableResult
   public func signOut() async -> CoreError? {
     guard let core else { return nil }
@@ -343,8 +321,6 @@ public final class ConnectionStore {
   }
 
   /// One session's open conversation: another session opening or closing leaves its reader alone.
-  /// - Parameter sessionID: The session.
-  /// - Returns: Its store while the session is open.
   public func openConversation(_ sessionID: String) -> ConversationStore? {
     access(keyPath: \.[open: sessionID])
     return self[open: sessionID]
@@ -353,7 +329,6 @@ public final class ConnectionStore {
   private subscript(open sessionID: String) -> ConversationStore? { _conversations[sessionID] }
 
   /// Closes the stream while preserving the identity of any send still being resolved.
-  /// - Parameter sessionID: The session.
   public func closeConversation(_ sessionID: String) {
     if sharedConversationIDs.contains(sessionID) {
       sharedOnlyIDs.insert(sessionID)
@@ -381,7 +356,6 @@ extension ConnectionStore {
   }
 
   /// Records a failure in ``issues``.
-  /// - Returns: The issue's id.
   @discardableResult
   func record(scope: ErrorScope, _ error: CoreError) -> Int {
     nextIssueID += 1
@@ -395,9 +369,6 @@ extension ConnectionStore {
   // MARK: - Stores
 
   /// The session the user is looking at, for notifications and the badge.
-  /// - Parameters:
-  ///   - sessionID: The visible session.
-  ///   - focused: Whether its window is focused.
   public func setView(sessionID: String?, focused: Bool) {
     core?.setView(activeSessionId: sessionID, windowFocused: focused)
   }
@@ -405,8 +376,6 @@ extension ConnectionStore {
   /// Marks `sessionID` seen, as opening it does, for a session read somewhere other than its
   /// open view (for example from a notification). ``setView(sessionID:focused:)`` already marks
   /// the viewed session. A failure is recorded in ``issues``; the mark stays on this device.
-  /// - Parameter sessionID: The session.
-  /// - Returns: Whether the server accepted the mark (or nothing needed writing).
   @discardableResult
   public func markSeen(_ sessionID: String) async -> Bool {
     guard let core else { return false }
@@ -420,8 +389,6 @@ extension ConnectionStore {
   }
 
   /// The store of `sessionID`, opening the conversation (stream and history) on first use.
-  /// - Parameter sessionID: The session.
-  /// - Returns: Its store, or `nil` when the core did not start.
   public func conversation(_ sessionID: String) -> ConversationStore? {
     sharedOnlyIDs.remove(sessionID)
     return ensureConversation(sessionID)
@@ -444,27 +411,16 @@ extension ConnectionStore {
   /// listener bound and open ``databricksChallenge``'s `authorizeUrl` in the system browser;
   /// otherwise present it in the sign-in sheet, intercepting the HTTPS callback at its callback
   /// host and path.
-  /// - Parameter loopbackPort: The listener's port for a loopback client, else `nil`.
-  /// - Returns: The challenge, or `nil` after recording the failure.
   @discardableResult
   public func beginDatabricksSignIn(loopbackPort: UInt16? = nil) -> DatabricksChallenge? {
-    guard let core else { return nil }
-    do {
+    syncConnectionCall { core in
       let challenge = try core.beginDatabricksSignIn(loopbackPort: loopbackPort)
       databricksChallenge = challenge
       return challenge
-    } catch {
-      record(scope: .connection, coreError(error))
-      return nil
     }
   }
 
   /// Finishes a Databricks sign-in with the callback the sheet intercepted.
-  /// - Parameters:
-  ///   - challenge: The challenge from ``beginDatabricksSignIn(loopbackPort:)``.
-  ///   - callbackURL: The full callback URL.
-  /// - Returns: The server signed in to, or `nil` after recording the failure or when the
-  ///   sign-in was cancelled. It can return before ``phase`` reads `connected`.
   public func completeDatabricksSignIn(_ challenge: DatabricksChallenge, callbackURL: URL) async
     -> ConnectedServer?
   {
@@ -481,14 +437,12 @@ extension ConnectionStore {
   }
 
   /// Abandons a Databricks sign-in (the sheet closed or could not be presented).
-  /// - Parameter challenge: The challenge.
   public func cancelDatabricksSignIn(_ challenge: DatabricksChallenge) {
     if databricksChallenge?.attemptId == challenge.attemptId { databricksChallenge = nil }
     core?.cancelDatabricksSignIn(attemptId: challenge.attemptId)
   }
 
   /// The new-session form's store, created on first use.
-  /// - Returns: The store, or `nil` when the core did not start.
   public func creation() -> CreationStore? {
     if let creationStore { return creationStore }
     guard let core else { return nil }
@@ -499,8 +453,6 @@ extension ConnectionStore {
   }
 
   /// The sharing of `sessionID`: a new store each time the Share sheet opens.
-  /// - Parameter sessionID: The session.
-  /// - Returns: The store, or `nil` without a core.
   public func share(sessionID: String) -> ShareStore? {
     guard let core else { return nil }
     let store = ShareStore(core: core, sessionID: sessionID)
@@ -510,16 +462,11 @@ extension ConnectionStore {
   }
 
   /// A store for this server's settings in the Settings window.
-  /// - Returns: The store, or `nil` when the core did not start.
   public func serverSettings() -> ServerSettingsStore? {
     core.map { ServerSettingsStore(core: $0) }
   }
 
   /// The workspace (files, search, changes, diffs) of `sessionID`, created on first use.
-  /// - Parameters:
-  ///   - sessionID: The session.
-  ///   - environmentID: The environment, `default` unless the session has others.
-  /// - Returns: The store, or `nil` when the core did not start.
   public func workspace(_ sessionID: String, environmentID: String = "default") -> WorkspaceStore? {
     if let existing = workspaceStores[sessionID], existing.environmentID == environmentID {
       return existing
@@ -545,8 +492,6 @@ extension ConnectionStore {
 
   /// The terminal list of `sessionID`, created on first use. It is kept current while the
   /// session is open (see ``conversation(_:)``).
-  /// - Parameter sessionID: The session.
-  /// - Returns: The store, or `nil` when the core did not start.
   public func terminals(_ sessionID: String) -> SessionTerminalsStore? {
     if let existing = terminalStores[sessionID] { return existing }
     guard let core else { return nil }
@@ -571,24 +516,15 @@ extension ConnectionStore {
 
   /// Creates an accounts-mode account and signs in with it: the server's first administrator
   /// when `invite` is `nil`, otherwise an invited user.
-  /// - Parameters:
-  ///   - invite: The invite token, or `nil` for the first administrator.
-  ///   - username: The account name.
-  ///   - password: The password; it is not kept.
-  /// - Returns: The server signed in to, or `nil` after recording the failure.
   public func createAccount(invite: String?, username: String, password: String) async
     -> ConnectedServer?
   {
-    guard let core else { return nil }
-    do {
+    await connectionCall { core in
       if let invite {
         return try await core.registerAccount(
           invite: invite, username: username, password: password)
       }
       return try await core.createFirstAdmin(username: username, password: password)
-    } catch {
-      record(scope: .connection, coreError(error))
-      return nil
     }
   }
 
@@ -627,8 +563,6 @@ public enum SessionPreferences {
   public static let backgroundTitlesKey = "omnigent:background-session-titles"
 
   /// The stored value of ``backgroundTitlesKey``.
-  /// - Parameter defaults: Where the Settings window writes it.
-  /// - Returns: Whether automatic titles are on.
   public static func backgroundTitles(in defaults: UserDefaults = .standard) -> Bool {
     defaults.object(forKey: backgroundTitlesKey) as? Bool ?? true
   }
@@ -693,10 +627,6 @@ extension ConnectionStore {
   }
 
   /// Hands `apply` the automatic-titles preference in `defaults` now and whenever it changes.
-  /// - Parameters:
-  ///   - defaults: Where the preference is stored.
-  ///   - apply: Receives each new value.
-  /// - Returns: The task watching for changes.
   static func watchBackgroundTitles(
     in defaults: UserDefaults, apply: @escaping @MainActor (Bool) -> Void
   ) -> Task<Void, Never> {
@@ -788,7 +718,6 @@ public enum AdminViewPreference {
 extension ConnectionStore {
   /// Turns the admin view on or off for this server and connects again with it, as the web
   /// reloads after setting its cookie: every request, stream and socket then carries it.
-  /// - Parameter enabled: Use the admin view.
   public func setAdminView(_ enabled: Bool) async {
     guard let server = connectedServer else { return }
     AdminViewPreference.set(enabled, for: server.baseUrl)
@@ -805,15 +734,11 @@ public enum PreviewData {
   public static let demoServerURL = "http://127.0.0.1:6767"
 
   /// A store over the offline sample server, not yet connected.
-  /// - Returns: The store.
-  /// - Throws: `CoreError` when the bundled sample does not load.
   public static func demoStore() throws -> ConnectionStore {
     ConnectionStore(core: try ClientCore.newDemo(clock: SystemClock(), scheduler: TaskScheduler()))
   }
 
   /// A store connected to the offline sample server, with its session list loaded.
-  /// - Returns: The store.
-  /// - Throws: `CoreError` when the bundled sample does not load or connect.
   public static func connectedDemoStore() async throws -> ConnectionStore {
     let store = try demoStore()
     await store.connect(serverURL: demoServerURL)
@@ -825,7 +750,6 @@ public enum PreviewData {
 // MARK: - SleepUnlessCancelled
 
 /// Waits for `duration`, or returns early when the task is cancelled, the only way the sleep fails.
-/// - Parameter duration: How long to wait.
 func sleepUnlessCancelled(for duration: Duration) async {
   do {
     try await Task.sleep(for: duration)

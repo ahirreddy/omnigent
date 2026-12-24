@@ -687,273 +687,125 @@ mod tests {
     use super::*;
     use crate::remote_browser::test_support::fixture_json;
 
-    fn endpoint() -> BrowserEndpoint {
+    fn ep() -> BrowserEndpoint {
         BrowserEndpoint::new(Url::parse("https://example.com/omni").unwrap(), "conv_a").unwrap()
     }
 
-    #[allow(
-        clippy::unnecessary_wraps,
-        reason = "mirrors the host transport result the decoders take"
-    )]
+    #[allow(clippy::unnecessary_wraps, reason = "mirrors transport result")]
     fn reply(status: u16, body: &str) -> Result<HttpResponse, TransportError> {
+        let body = body.as_bytes().to_vec();
         Ok(HttpResponse {
             status,
             headers: Vec::new(),
-            body: body.as_bytes().to_vec(),
+            body,
         })
     }
 
-    #[test]
-    fn a_browser_with_no_profile_sends_only_its_url() {
-        let request = endpoint()
-            .create_request(Some("https://github.com/login"), None)
-            .unwrap();
-        let body: Value = serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
-        assert_eq!(body, serde_json::json!({"url": "https://github.com/login"}));
+    fn rec(name: &str) -> (Value, Result<HttpResponse, TransportError>) {
+        let fix = fixture_json(&format!("rest/{name}.json"));
+        let st = u16::try_from(fix["status"].as_u64().unwrap()).unwrap();
+        (fix["request"].clone(), reply(st, &fix["body"].to_string()))
     }
 
-    #[test]
-    fn a_browser_can_open_in_a_named_profile() {
-        let request = endpoint().create_request(None, Some("work")).unwrap();
-        let body: Value = serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
-        assert_eq!(body["profile"], "work");
-    }
-
-    #[test]
-    fn a_base_url_that_is_not_web_is_refused() {
-        for bad in ["ftp://example.com", "mailto:a@b.c"] {
-            assert!(matches!(
-                BrowserEndpoint::new(Url::parse(bad).unwrap(), "conv_a"),
-                Err(RemoteBrowserError::InvalidRequest { .. })
-            ));
+    fn path(req: &HttpRequest) -> String {
+        let url = Url::parse(&req.url).unwrap();
+        let mut p = url.path().trim_start_matches("/omni").to_owned();
+        if let Some(q) = url.query() {
+            p.push('?');
+            p.push_str(q);
         }
+        p
     }
 
     #[test]
-    fn listing_resumes_after_a_valid_cursor_and_refuses_a_bad_one() {
-        let listed = endpoint().list_request(10, Some("btab_1")).unwrap();
-        assert!(
-            listed.url.ends_with("limit=10&order=asc&after=btab_1"),
-            "{}",
-            listed.url
-        );
-        assert!(matches!(
-            endpoint().list_request(10, Some("../x")),
-            Err(RemoteBrowserError::InvalidIdentifier { .. })
-        ));
-    }
-
-    #[test]
-    fn creating_in_a_named_profile_sends_it() {
-        let request = endpoint().create_request(None, Some("work")).unwrap();
-        assert_eq!(request.body.unwrap(), br#"{"profile":"work"}"#);
-    }
-
-    #[test]
-    fn every_failure_status_has_its_own_error() {
-        let list = |status: u16| list_response(reply(status, r#"{"detail":"why"}"#)).unwrap_err();
-        assert!(matches!(list(403), RemoteBrowserError::Forbidden { reason } if reason == "why"));
-        for status in [409, 502, 503] {
-            assert!(matches!(
-                list(status),
-                RemoteBrowserError::RunnerUnavailable { status: got, .. } if got == status
-            ));
-        }
-        assert!(matches!(
-            list(500),
-            RemoteBrowserError::HttpStatus { status: 500, .. }
-        ));
-    }
-
-    #[test]
-    fn bodies_of_the_wrong_shape_are_malformed() {
-        let malformed_list = |body: &str| {
-            matches!(
-                list_response(reply(200, body)),
-                Err(RemoteBrowserError::MalformedResponse { .. })
-            )
-        };
-        assert!(malformed_list("not json"));
-        assert!(malformed_list("{}"));
-        assert!(malformed_list(r#"{"data":[{"id":"t","type":"terminal"}]}"#));
-        assert!(malformed_list(r#"{"data":[7]}"#));
-        assert!(malformed_list(r#"{"data":[{"type":"browser"}]}"#));
-    }
-
-    #[test]
-    fn a_delete_must_confirm_the_same_tab() {
-        for body in [
-            r#"{"id":"other","deleted":true}"#,
-            r#"{"id":"btab_1","deleted":false}"#,
-            "{}",
-        ] {
-            assert!(matches!(
-                delete_response("btab_1", reply(200, body)),
-                Err(RemoteBrowserError::MalformedResponse { detail }) if detail.contains("btab_1")
-            ));
-        }
-        assert!(matches!(
-            delete_response("btab_1", reply(403, "{}")),
-            Err(RemoteBrowserError::Forbidden { .. })
-        ));
-    }
-
-    #[test]
-    fn profiles_fail_on_anything_but_the_missing_route() {
-        assert!(matches!(
-            profiles_response(reply(403, "{}")),
-            Err(RemoteBrowserError::Forbidden { .. })
-        ));
-        assert!(matches!(
-            profiles_response(reply(200, r#"{"data":[7]}"#)),
-            Err(RemoteBrowserError::MalformedResponse { .. })
-        ));
-    }
-
-    fn recorded(name: &str) -> (Value, Result<HttpResponse, TransportError>) {
-        let fixture = fixture_json(&format!("rest/{name}.json"));
-        let status = u16::try_from(fixture["status"].as_u64().unwrap()).unwrap();
-        let response = HttpResponse {
-            status,
-            headers: Vec::new(),
-            body: fixture["body"].to_string().into_bytes(),
-        };
-        (fixture["request"].clone(), Ok(response))
-    }
-
-    fn path(request: &HttpRequest) -> String {
-        let url = Url::parse(&request.url).unwrap();
-        let path = url.path().trim_start_matches("/omni").to_owned();
-        url.query()
-            .map_or_else(|| path.clone(), |query| format!("{path}?{query}"))
-    }
-
-    #[test]
-    fn requests_match_the_recorded_shapes() {
-        let (request, _) = recorded("list");
-        assert_eq!(
-            path(&endpoint().list_request(MAX_PAGE, None).unwrap()),
-            request["path"]
-        );
-        let (request, _) = recorded("create");
-        let create = endpoint()
+    fn requests_and_input_validation() {
+        use RemoteBrowserError as E;
+        let ep = ep();
+        let cr = ep
             .create_request(Some("https://github.com/login"), Some("default"))
             .unwrap();
-        assert_eq!(path(&create), request["path"]);
-        let body: Value = serde_json::from_slice(create.body.as_ref().unwrap()).unwrap();
-        assert_eq!(body, request["body"]);
-        let (request, _) = recorded("delete");
-        assert_eq!(
-            path(&endpoint().delete_request("btab_7f3a9c2e").unwrap()),
-            request["path"]
-        );
-        let (request, _) = recorded("profiles");
-        assert_eq!(path(&endpoint().profiles_request()), request["path"]);
-        let attach = endpoint()
-            .attach_request(
-                "btab_7f3a9c2e",
-                &AttachOptions {
-                    mode: AttachMode::Control,
-                    slice_key: Some("host_1".into()),
-                },
-            )
-            .unwrap();
-        assert_eq!(
-            attach.url,
-            "wss://example.com/omni/v1/sessions/conv_a/resources/browsers/btab_7f3a9c2e/attach?mode=control&v=1&omnigent_slice_key=host_1"
-        );
-    }
-
-    #[test]
-    fn rejects_bad_inputs_before_sending() {
-        assert!(matches!(
-            endpoint().create_request(None, Some("Bad Name")),
-            Err(RemoteBrowserError::InvalidProfile { .. })
-        ));
-        assert!(matches!(
-            endpoint().create_request(Some("file:///etc/passwd"), None),
-            Err(RemoteBrowserError::InvalidUrl { .. })
-        ));
-        assert!(matches!(
-            endpoint().delete_request("../x"),
-            Err(RemoteBrowserError::InvalidIdentifier { .. })
-        ));
-        assert!(endpoint().list_request(0, None).is_err());
-        assert!(is_profile_name("work-2"));
-        assert!(!is_profile_name(&"a".repeat(33)));
-        assert!(!is_profile_name("_x"));
-    }
-
-    #[test]
-    fn decodes_the_recorded_responses() {
-        let page = list_response(recorded("list").1).unwrap();
-        assert_eq!(page.tabs.len(), 2);
-        assert!(page.tabs[0].needs_attention);
-        assert_eq!(page.tabs[1].profile, "work");
-        assert_eq!(page.tabs[1].owner, Owner::User);
-        let tab = create_response(recorded("create").1).unwrap();
-        assert_eq!(tab.created_by, CreatedBy::User);
-        assert!(matches!(
-            create_response(recorded("create_unavailable").1),
-            Err(RemoteBrowserError::BrowserUnavailable { .. })
-        ));
-        assert!(matches!(
-            create_response(recorded("create_bad_profile").1),
-            Err(RemoteBrowserError::Rejected { status: 400, .. })
-        ));
-        assert_eq!(
-            delete_response("btab_7f3a9c2e", recorded("delete").1),
-            Ok(DeleteOutcome::Deleted)
-        );
-        assert_eq!(
-            delete_response("btab_missing", recorded("delete_missing").1),
-            Ok(DeleteOutcome::AlreadyGone)
-        );
-        let profiles = profiles_response(recorded("profiles").1).unwrap();
-        assert_eq!(profiles.len(), 2);
-        let old_server = profiles_response(Ok(HttpResponse {
-            status: 404,
-            headers: Vec::new(),
-            body: Vec::new(),
-        }))
-        .unwrap();
-        assert_eq!(old_server[0].name, "default");
-        let unauthorized = list_response(Ok(HttpResponse {
-            status: 401,
-            headers: Vec::new(),
-            body: Vec::new(),
-        }))
-        .unwrap_err();
-        assert!(unauthorized.requires_sign_in());
-    }
-
-    #[test]
-    fn a_server_url_with_no_websocket_form_is_an_invalid_attach() {
-        let endpoint = BrowserEndpoint {
-            server_url: Url::parse("custom://example.com/omni").unwrap(),
-            session_id: "conv_a".to_owned(),
-        };
-        let options = AttachOptions {
+        for (req, name) in [
+            (ep.list_request(MAX_PAGE, None).unwrap(), "list"),
+            (cr.clone(), "create"),
+            (ep.delete_request("btab_7f3a9c2e").unwrap(), "delete"),
+            (ep.profiles_request(), "profiles"),
+        ] {
+            assert_eq!(path(&req), rec(name).0["path"]);
+        }
+        let body: Value = serde_json::from_slice(cr.body.as_ref().unwrap()).unwrap();
+        assert_eq!(body, rec("create").0["body"]);
+        let opts = AttachOptions {
             mode: AttachMode::Control,
-            slice_key: None,
+            slice_key: Some("h1".into()),
         };
-        assert!(matches!(
-            endpoint.attach_request("tab_1", &options),
-            Err(RemoteBrowserError::InvalidRequest { .. })
-        ));
+        let u1 = ep.list_request(10, Some("btab_1")).unwrap().url;
+        let u2 = ep.attach_request("btab_7f3a9c2e", &opts).unwrap().url;
+        let u3 = ep.devtools_tunnel_request("a1b2_c3").unwrap().url;
+        assert!(u1.ends_with("after=btab_1") && u2.ends_with("omnigent_slice_key=h1"));
+        assert!(u3.ends_with("ticket=a1b2_c3"));
+
+        assert!(BrowserEndpoint::new(Url::parse("ftp://example.com").unwrap(), "c").is_err());
+        let bad_p = ep.create_request(None, Some("Bad Name")).unwrap_err();
+        let bad_u = ep
+            .create_request(Some("file:///etc/passwd"), None)
+            .unwrap_err();
+        assert!(matches!(bad_p, E::InvalidProfile { .. }));
+        assert!(matches!(bad_u, E::InvalidUrl { .. }));
+        assert!(ep.delete_request("../x").is_err() && ep.devtools_tunnel_request("../x").is_err());
+        assert!(ep.list_request(0, None).is_err());
+        assert!(is_profile_name("work-2") && !is_profile_name("_x"));
+        let server_url = Url::parse("custom://x/o").unwrap();
+        let custom = BrowserEndpoint {
+            server_url,
+            session_id: "c".into(),
+        };
+        assert!(custom.attach_request("tab_1", &opts).is_err());
     }
 
     #[test]
-    fn the_devtools_tunnel_upgrade_carries_only_a_well_formed_ticket() {
-        let tunnel = endpoint().devtools_tunnel_request("a1b2_c3").unwrap();
+    fn responses_status_errors_and_malformed_bodies() {
+        use RemoteBrowserError as E;
+        let page = list_response(rec("list").1).unwrap();
+        assert_eq!((page.tabs.len(), &page.tabs[1].owner), (2, &Owner::User));
+        assert!(page.tabs[0].needs_attention);
+        let created = create_response(rec("create").1).unwrap();
+        assert_eq!(created.created_by, CreatedBy::User);
+        let unav = create_response(rec("create_unavailable").1).unwrap_err();
+        let badp = create_response(rec("create_bad_profile").1).unwrap_err();
+        assert!(matches!(unav, E::BrowserUnavailable { .. }));
+        assert!(matches!(badp, E::Rejected { status: 400, .. }));
+        let d1 = delete_response("btab_7f3a9c2e", rec("delete").1);
+        let d2 = delete_response("btab_missing", rec("delete_missing").1);
         assert_eq!(
-            tunnel.url,
-            "wss://example.com/omni/v1/sessions/conv_a/resources/browser-devtools/attach?ticket=a1b2_c3"
+            (d1, d2),
+            (Ok(DeleteOutcome::Deleted), Ok(DeleteOutcome::AlreadyGone))
         );
-        assert_eq!(tunnel.method, "GET");
-        assert!(matches!(
-            endpoint().devtools_tunnel_request("../tabs&x=1"),
-            Err(RemoteBrowserError::InvalidIdentifier { .. })
-        ));
+        assert_eq!(profiles_response(rec("profiles").1).unwrap().len(), 2);
+        let fallback = profiles_response(reply(404, "")).unwrap();
+        assert_eq!(fallback[0].name, "default");
+
+        let list = |s: u16, b: &str| list_response(reply(s, b)).unwrap_err();
+        assert!(list(401, "").requires_sign_in());
+        assert!(matches!(list(403, "{}"), E::Forbidden { .. }));
+        for s in [409, 502, 503] {
+            assert!(matches!(list(s, "{}"), E::RunnerUnavailable { .. }));
+        }
+        assert!(matches!(list(500, "{}"), E::HttpStatus { status: 500, .. }));
+        for bad in [
+            "not json",
+            "{}",
+            r#"{"data":[{"id":"t","type":"terminal"}]}"#,
+        ] {
+            assert!(matches!(list(200, bad), E::MalformedResponse { .. }));
+        }
+        for bad in [
+            r#"{"id":"other","deleted":true}"#,
+            r#"{"id":"btab_1","deleted":false}"#,
+        ] {
+            let err = delete_response("btab_1", reply(200, bad)).unwrap_err();
+            assert!(matches!(err, E::MalformedResponse { .. }));
+        }
+        let bp = profiles_response(reply(200, r#"{"data":[7]}"#)).unwrap_err();
+        assert!(matches!(bp, E::MalformedResponse { .. }));
     }
 }

@@ -14,56 +14,12 @@
   import struct OmnigentCoreFFI.SlashCommand
   import AppKit
   import Foundation
-  import ObjectiveC
   import Observation
   import OmnigentPlatform
   import OmnigentViewTesting
   import Testing
 
   @testable import OmnigentUIComponents
-
-  /// The CLI composer with a real draft, the way a screen hosts it.
-  @MainActor
-  struct CLIComposerHost {
-    let state: ComposerViewState
-    let actions: ComposerActions
-    let layoutStyle: ComposerLayoutStyle
-    let preferences: TranscriptPreferences
-    let draft: String
-
-    func makeView(in context: NativeViewContext) -> NSView {
-      let composer = CLIComposer(draft: .local(draft), state: state, actions: actions)
-      var editor: NSView?
-      return ObservedContent(
-        reading: { preferences.appearance(style: .cli) },
-        render: { appearance in
-          var values = context
-          values.composerLayoutStyle = layoutStyle
-          values.transcriptAppearance = appearance
-          if let editor {
-            composer.update(editor, in: values)
-          } else {
-            editor = composer.makeView(in: values)
-          }
-          return editor
-        })
-    }
-  }
-
-  /// Hosts the CLI composer off screen with its own preferences.
-  @MainActor
-  func cliComposerScreen(
-    _ state: ComposerViewState, actions: ComposerActions, layoutStyle: ComposerLayoutStyle = .card,
-    layout: LayoutWidth = .regular, draft: String = "", width: CGFloat = 800
-  ) throws -> OffscreenWindow<NSView> {
-    let defaults = try #require(UserDefaults(suiteName: "cli-composer-\(UUID().uuidString)"))
-    return transcriptScreen(
-      CLIComposerHost(
-        state: state, actions: actions, layoutStyle: layoutStyle,
-        preferences: TranscriptPreferences(defaults: defaults), draft: draft
-      ).makeView(in:),
-      width: width, height: 300, layout: layout)
-  }
 
   /// Requests the native accessibility tree in this test process.
   extension OffscreenWindow {
@@ -119,22 +75,33 @@
       try click(CGPoint(x: frame.midX, y: frame.midY))
     }
 
-    /// The custom action of this name on an element.
-    func customAction(_ name: String, of element: NSObject) throws -> NSAccessibilityCustomAction {
-      let actions = Self.attribute("accessibilityCustomActions", of: element)
-      guard
-        let action = (actions as? [NSAccessibilityCustomAction])?.first(where: { $0.name == name })
-      else { throw OffscreenWindowError.notFound(name) }
-      return action
-    }
-
     private static func attribute(_ name: String, of element: NSObject) -> Any? {
       element.responds(to: NSSelectorFromString(name)) ? element.value(forKey: name) : nil
     }
   }
 
-  /// Stands in for `startDictation:` for this test process: the real one takes the microphone and
-  /// shows the system's HUD on the person's screen. `NSApp.sendAction` is what the product calls.
+  extension OffscreenWindow {
+    /// Whether `condition` comes true within ten seconds, for work a view does in its own tasks:
+    /// a dropped item arrives from NSItemProvider however long the machine lets it.
+    func eventually(_ condition: @MainActor () throws -> Bool) async throws -> Bool {
+      try await waitUntil(timeout: .seconds(10), condition)
+    }
+  }
+
+  /// The composer's inputs, which a test changes between events as the app's store would.
+  @MainActor @Observable
+  final class ComposerScreenModel {
+    var draft: String
+    var state: ComposerViewState
+    var focusRequest = 0
+
+    init(draft: String = "", state: ComposerViewState) {
+      self.draft = draft
+      self.state = state
+    }
+  }
+
+  /// Records every action the composer calls, in order, as one readable word each.
   @MainActor
   enum DictationStub {
     static var count = 0
@@ -169,127 +136,6 @@
     }
   }
 
-  /// Passes a drag location and a private pasteboard directly to the AppKit drop target.
-  @MainActor
-  final class ScriptedDraggingInfo: NSObject, NSDraggingInfo {
-    let draggingPasteboard: NSPasteboard
-    var draggingLocation: NSPoint
-    let draggingDestinationWindow: NSWindow?
-    let draggingSourceOperationMask: NSDragOperation = .every
-    var draggedImageLocation: NSPoint { draggingLocation }
-    var draggedImage: NSImage? { nil }
-    let draggingSource: Any? = nil
-    let draggingSequenceNumber = 1
-    var draggingFormation: NSDraggingFormation = .default
-    var animatesToDestination = false
-    var numberOfValidItemsForDrop = 1
-    let springLoadingHighlight: NSSpringLoadingHighlight = .none
-
-    init(window: NSWindow, location: NSPoint, pasteboard: NSPasteboard) {
-      draggingDestinationWindow = window
-      draggingLocation = location
-      draggingPasteboard = pasteboard
-    }
-
-    func slideDraggedImage(to screenPoint: NSPoint) {}
-
-    func enumerateDraggingItems(
-      options enumOpts: NSDraggingItemEnumerationOptions = [], for view: NSView?,
-      classes classArray: [AnyClass],
-      searchOptions: [NSPasteboard.ReadingOptionKey: Any] = [:],
-      using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
-    ) {}
-
-    func resetSpringLoading() {}
-
-  }
-
-  extension OffscreenWindow {
-    /// A pasteboard private to one test, holding these items.
-    func dragPasteboard(_ write: (NSPasteboard) -> Void) -> NSPasteboard {
-      let pasteboard = NSPasteboard(name: NSPasteboard.Name("omnigent-test-\(UUID().uuidString)"))
-      pasteboard.clearContents()
-      write(pasteboard)
-      return pasteboard
-    }
-
-    /// Whether `condition` comes true within ten seconds, for work a view does in its own tasks:
-    /// a dropped item arrives from NSItemProvider however long the machine lets it.
-    func eventually(_ condition: @MainActor () throws -> Bool) async throws -> Bool {
-      try await waitUntil(timeout: .seconds(10), condition)
-    }
-
-    /// The middle of the editor, where a drop or a click lands on the composer.
-    var editorCenter: CGPoint? {
-      guard let textView, let scroll = textView.enclosingScrollView else { return nil }
-      let frame = scroll.convert(scroll.bounds, to: host)
-      return CGPoint(x: frame.midX, y: frame.midY)
-    }
-
-    /// The topmost drop target under a point, as AppKit picks it.
-    private func dropTarget(at point: CGPoint) -> NSView? {
-      allViews.last { view in
-        !view.registeredDraggedTypes.isEmpty && !view.isHiddenOrHasHiddenAncestor
-          && view.convert(view.bounds, to: host).contains(point)
-      }
-    }
-
-    /// Enters the target at `point` with this pasteboard, as a drag crossing into it does.
-    func beginScriptedDrop(
-      at point: CGPoint, pasteboard: NSPasteboard
-    ) throws -> ScriptedDrop {
-      guard let target = dropTarget(at: point) else {
-        throw OffscreenWindowError.notFound("a drop target at \(point)")
-      }
-      let info = ScriptedDraggingInfo(
-        window: window, location: host.convert(point, to: nil), pasteboard: pasteboard)
-      let operation = target.draggingEntered(info)
-      settle(0.05)
-      _ = target.draggingUpdated(info)
-      settle(0.05)
-      return ScriptedDrop(target: target, info: info, operation: operation)
-    }
-
-    /// Lets go of a drag.
-    @discardableResult
-    func finishScriptedDrop(_ drop: ScriptedDrop) -> Bool {
-      let accepted =
-        drop.target.prepareForDragOperation(drop.info)
-        && drop.target.performDragOperation(drop.info)
-      drop.target.concludeDragOperation(drop.info)
-      settle(0.05)
-      return accepted
-    }
-
-    /// The pointer leaves the target during a drag.
-    func exitScriptedDrop(_ drop: ScriptedDrop) {
-      drop.target.draggingExited(drop.info)
-      settle(0.05)
-    }
-  }
-
-  /// A drag over a drop target.
-  @MainActor
-  struct ScriptedDrop {
-    let target: NSView
-    let info: ScriptedDraggingInfo
-    let operation: NSDragOperation
-  }
-
-  /// The composer's inputs, which a test changes between events as the app's store would.
-  @MainActor @Observable
-  final class ComposerScreenModel {
-    var draft: String
-    var state: ComposerViewState
-    var focusRequest = 0
-
-    init(draft: String = "", state: ComposerViewState) {
-      self.draft = draft
-      self.state = state
-    }
-  }
-
-  /// Records every action the composer calls, in order, as one readable word each.
   @MainActor
   final class ComposerActionLog {
     var events: [String] = []
@@ -610,11 +456,6 @@
 
     func pressTab(_ modifiers: NSEvent.ModifierFlags = []) throws {
       try press(keyCode: ComposerKey.tab, characters: "\t", modifiers: modifiers)
-    }
-
-    /// Shift-Tab as a keyboard sends it: the backtab character.
-    func pressShiftTab() throws {
-      try press(keyCode: ComposerKey.tab, characters: "\u{19}", modifiers: .shift)
     }
 
     func pressEscape() throws {

@@ -78,13 +78,6 @@ pub fn board_arrivals(
     core::arrivals(&summaries, &known, now)
 }
 
-/// The lane a phone opens on: the first with cards, else the first.
-#[must_use]
-#[uniffi::export]
-pub fn board_opening_lane(columns: Vec<BoardColumn>) -> BoardLane {
-    core::opening_lane(&columns)
-}
-
 #[uniffi::export]
 impl ClientCore {
     /// The opening sentences of `session_id`'s last agent reply, as plain prose, for its board

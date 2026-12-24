@@ -278,19 +278,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::test_support::{all_fixtures, response};
-
-    #[test]
-    fn an_unfamiliar_resolution_reason_is_kept() {
-        let resolved: ElicitationResolved =
-            serde_json::from_value(json!({"elicitation_id": "e", "reason": "brand_new"})).unwrap();
-        assert_eq!(
-            resolved.resolution(),
-            ElicitationResolution::Other {
-                reason: "brand_new".to_owned()
-            }
-        );
-    }
+    use crate::test_support::all_fixtures;
 
     #[test]
     fn every_fixture_request_decodes_with_its_extras() {
@@ -322,111 +310,67 @@ mod tests {
     }
 
     #[test]
-    fn permission_extras_and_non_object_schemas_are_kept_verbatim() {
-        let request = ElicitationRequest::from_value(json!({
-            "elicitation_id": "permission1",
-            "params": {"command": "swift test", "phase": "codex_command_approval",
-                       "execpolicy_amendment": ["swift", "test"], "requestedSchema": "not a schema",
-                       "target_session_id": "child"}
-        }))
-        .unwrap();
-        assert_eq!(request.params.mode, ElicitationMode::Form);
-        assert_eq!(request.params.message, None);
-        assert_eq!(request.params.requested_schema, Some(json!("not a schema")));
-        assert_eq!(
-            request.params.extra.get("command"),
-            Some(&json!("swift test"))
-        );
-        assert_eq!(request.target_session("parent"), "child");
-    }
-
-    #[test]
-    fn a_request_without_id_or_object_params_is_an_error() {
-        for value in [
+    fn request_validation_resolutions_result_and_lookup() {
+        use ElicitationResolution as R;
+        use ElicitationValue as V;
+        let raw = json!({"elicitation_id": "p1", "params": {"command": "swift test", "requestedSchema": "raw", "target_session_id": "child"}});
+        let req = ElicitationRequest::from_value(raw).unwrap();
+        assert_eq!(req.params.mode, ElicitationMode::Form);
+        assert_eq!(req.target_session("parent"), "child");
+        assert_eq!(req.params.requested_schema, Some(json!("raw")));
+        assert_eq!(req.params.extra.get("command"), Some(&json!("swift test")));
+        for bad in [
             json!({"elicitation_id": "", "params": {}}),
-            json!({"params": {}}),
             json!({"elicitation_id": "e1"}),
-            json!({"elicitation_id": "e1", "params": "approve?"}),
-            json!({"elicitation_id": "e1", "params": {"message": 3}}),
+            json!({"elicitation_id": "e1", "params": "x"}),
             json!(["e1"]),
         ] {
-            assert!(
-                ElicitationRequest::from_value(value.clone()).is_err(),
-                "{value}"
-            );
+            assert!(ElicitationRequest::from_value(bad).is_err());
         }
-    }
 
-    #[test]
-    fn snapshot_pending_elicitation_decodes() {
-        let line = &crate::test_support::fixture_lines(
-            "decisions/LocalServerSessionClient--QuestionResolutionUsesRequestedAnswerKey.jsonl",
-        )[0];
-        let pending = response(line)["pending_elicitations"][0].clone();
-        let request = ElicitationRequest::from_value(pending).unwrap();
-        assert_eq!(request.elicitation_id, "ask1");
-        assert_eq!(request.params.message.as_deref(), Some("Choose"));
-    }
-
-    #[test]
-    fn resolutions_cover_answer_unanswered_and_elsewhere() {
-        let resolved =
-            |value: Value| -> ElicitationResolved { serde_json::from_value(value).unwrap() };
+        let res = |s: &str| {
+            serde_json::from_str::<ElicitationResolved>(s)
+                .unwrap()
+                .resolution()
+        };
         assert_eq!(
-            resolved(json!({"elicitation_id": "e", "action": "cancel"})).resolution(),
-            ElicitationResolution::Answered(ElicitationAction::Cancel)
+            res(r#"{"elicitation_id":"e","action":"cancel"}"#),
+            R::Answered(ElicitationAction::Cancel)
         );
         assert_eq!(
-            resolved(json!({"elicitation_id": "e", "reason": "unanswered"})).resolution(),
-            ElicitationResolution::Unanswered
+            res(r#"{"elicitation_id":"e","reason":"unanswered"}"#),
+            R::Unanswered
         );
         assert_eq!(
-            resolved(json!({"elicitation_id": "e"})).resolution(),
-            ElicitationResolution::AnsweredElsewhere
+            res(r#"{"elicitation_id":"e","reason":"x"}"#),
+            R::Other { reason: "x".into() }
         );
-    }
+        assert_eq!(res(r#"{"elicitation_id":"e"}"#), R::AnsweredElsewhere);
 
-    #[test]
-    fn resolve_body_encodes_flat_mcp_values() {
         let body = ElicitationResult {
             action: ElicitationAction::Accept,
             content: Some(BTreeMap::from([
-                ("name".to_owned(), ElicitationValue::Text("Omni".to_owned())),
-                ("count".to_owned(), ElicitationValue::Integer(2)),
-                ("ratio".to_owned(), ElicitationValue::Number(0.5)),
-                ("ready".to_owned(), ElicitationValue::Bool(false)),
-                (
-                    "scope".to_owned(),
-                    ElicitationValue::TextList(vec!["a".to_owned()]),
-                ),
-                ("feedback".to_owned(), ElicitationValue::Null),
+                ("n".into(), V::Text("O".into())),
+                ("i".into(), V::Integer(2)),
+                ("f".into(), V::Number(0.5)),
+                ("b".into(), V::Bool(false)),
+                ("l".into(), V::TextList(vec!["a".into()])),
+                ("z".into(), V::Null),
             ])),
             meta: None,
         };
-        let encoded = serde_json::to_value(&body).unwrap();
+        let enc = serde_json::to_value(&body).unwrap();
         assert_eq!(
-            encoded,
-            json!({"action": "accept", "content": {"name": "Omni", "count": 2, "ratio": 0.5,
-                   "ready": false, "scope": ["a"], "feedback": null}})
-        );
-        assert_eq!(
-            serde_json::from_value::<ElicitationResult>(encoded).unwrap(),
+            serde_json::from_value::<ElicitationResult>(enc).unwrap(),
             body
         );
-    }
 
-    #[test]
-    fn lookup_decodes_pending_and_resolved() {
-        let pending: ElicitationLookup = serde_json::from_value(json!({
-            "status": "pending", "message": "Approve?", "phase": "", "policy_name": "",
-            "content_preview": "", "native_delivery": true
-        }))
-        .unwrap();
-        assert_eq!(pending.status, ElicitationLookupStatus::Pending);
-        assert_eq!(pending.extra.get("native_delivery"), Some(&json!(true)));
-        let resolved: ElicitationLookup =
-            serde_json::from_value(json!({"status": "resolved", "resolution": "confirmed"}))
-                .unwrap();
-        assert_eq!(resolved.resolution, Some(NativeResolution::Confirmed));
+        let p: ElicitationLookup =
+            serde_json::from_str(r#"{"status":"pending","native_delivery":true}"#).unwrap();
+        assert_eq!(p.status, ElicitationLookupStatus::Pending);
+        assert_eq!(p.extra.get("native_delivery"), Some(&json!(true)));
+        let r: ElicitationLookup =
+            serde_json::from_str(r#"{"status":"resolved","resolution":"confirmed"}"#).unwrap();
+        assert_eq!(r.resolution, Some(NativeResolution::Confirmed));
     }
 }

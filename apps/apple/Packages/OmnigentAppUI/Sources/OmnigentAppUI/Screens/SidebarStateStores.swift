@@ -211,21 +211,9 @@ private final class SavedNameForm: NativeSlot {
     body.append(field)
     body.append(message)
     body.appendSpace()
-    let controls = NativeStack(.horizontal, spacing: 12, alignment: .center)
-    controls.appendSpace()
     let cancel = ContentAction("Cancel", in: context) { prompt.model.namingViewFor = nil }
     save.identify("sidebar-saved-view-confirm")
-    #if os(macOS)
-      for action in [cancel, save] {
-        action.isBordered = true
-        action.bezelStyle = .push
-      }
-      cancel.keyEquivalent = "\u{1b}"
-      save.keyEquivalent = "\r"
-    #endif
-    controls.append(cancel)
-    controls.append(save)
-    body.append(controls)
+    body.append(NativeStack.dialogButtonBar(cancel: cancel, save: save))
     content = body
     attachmentDidChange = { [weak field] attached in
       if attached { Task { @MainActor [weak field] in field?.focus() } }
@@ -377,11 +365,9 @@ extension ConnectedServerView {
     sidebarModel.groupSorts.update(groupSortAccount) { $0.reorder(group, shown: ids) }
     guard group == .pinned else { return }
     let list = connection.sessionList
-    Task {
-      if await !list.setPinOrder(ids) {
-        list.offerRetry("Could Not Reorder the Pinned Sessions") { reorderGroup(group, ids) }
-      }
-    }
+    runWithRetry(
+      "Could Not Reorder the Pinned Sessions", operation: { await list.setPinOrder(ids) },
+      retry: { reorderGroup(group, ids) })
   }
 
   /// Forgets the sorts of deleted projects and the places of sessions that left a project.

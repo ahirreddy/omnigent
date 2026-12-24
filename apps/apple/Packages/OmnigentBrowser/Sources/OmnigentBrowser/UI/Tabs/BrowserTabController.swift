@@ -99,19 +99,17 @@ public final class BrowserTabController: NativeViewController {
 
   /// Opens a sheet for this tab's profile in its own window.
   public func presentSheet(_ sheet: BrowserTabSheet) {
-    let content: BrowserPlatformView
+    let content: NativeView
     let size: CGSize
     switch sheet {
     case .importTabs:
       content = BrowserTabImportView(environment: environment, opener: model)
       size = CGSize(width: 510, height: 440)
     case .history:
-      let history = BrowserHistoryController(
+      content = BrowserHistoryPanel(
         store: environment.history(for: model.profileID), open: open
-      ) { [weak self] in self?.presentSheet(.clearData)
-      }
-      BrowserSheets.present(history, from: view, size: CGSize(width: 620, height: 510))
-      return
+      ) { [weak self] in self?.presentSheet(.clearData) }
+      size = CGSize(width: 620, height: 510)
     case .bookmarks:
       content = BrowserBookmarksManagerView(
         store: environment.bookmarks(for: model.profileID), open: open)
@@ -154,9 +152,6 @@ private final class BrowserDownloadsSheet: BrowserSheetPanel {
     addSubview(downloads)
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
   override func arrange(in rect: CGRect) { downloads.place(in: placeSheet(in: rect)) }
 }
 
@@ -172,7 +167,7 @@ final class BrowserTabSurface: NativeLayoutView {
     private let bottom: BrowserTouchBottomBar
   #endif
   private let bookmarks: BrowserBookmarksBar
-  private let divider = BrowserPlatformView()
+  private let divider = NativeRule(.horizontal)
   private let agent: BrowserAgentStrip
   private let find: BrowserFindBar
   private let page: BrowserPageArea
@@ -221,20 +216,15 @@ final class BrowserTabSurface: NativeLayoutView {
     }
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
   private func configure(_ model: BrowserTabModel) {
-    for child in [toolbar, bookmarks, divider, agent, find, page] as [BrowserPlatformView] {
+    for child in [toolbar, bookmarks, divider, agent, find, page] as [NativeView] {
       addSubview(child)
     }
     #if os(macOS)
-      divider.wantsLayer = true
-      divider.layer?.backgroundColor = NSColor.separatorColor.cgColor
       progress.style = .bar
       progress.isIndeterminate = false
       progress.maxValue = 1
-      progress.browserID("browser.progress")
+      progress.identify("browser.progress")
       addSubview(progress)
       loading.observe { [weak self] in
         guard let self else { return }
@@ -242,11 +232,10 @@ final class BrowserTabSurface: NativeLayoutView {
         progress.doubleValue = model.isLoading ? max(0.05, model.estimatedProgress) : 0
       }
     #else
-      divider.backgroundColor = .separator
       backgroundColor = .systemBackground
       addSubview(bottom)
-      let traits = [UITraitHorizontalSizeClass.self]
-      registerForTraitChanges(traits) { (surface: Self, _: UITraitCollection) in
+      registerForTraitChanges([UITraitHorizontalSizeClass.self]) {
+        (surface: Self, _: UITraitCollection) in
         surface.requestLayout()
         surface.toolbar.requestLayout()
       }
@@ -268,11 +257,6 @@ final class BrowserTabSurface: NativeLayoutView {
       }
       return super.performKeyEquivalent(with: event)
     }
-
-    override func viewDidChangeEffectiveAppearance() {
-      super.viewDidChangeEffectiveAppearance()
-      divider.layer?.backgroundColor = NSColor.separatorColor.cgColor
-    }
   #endif
 
   override func arrange(in rect: CGRect) {
@@ -289,14 +273,14 @@ final class BrowserTabSurface: NativeLayoutView {
       if !bottom.isHidden {
         let width = min(370, max(0, body.width - 24))
         bottom.place(
-          in: CGRect(x: body.midX - width / 2, y: body.maxY - 54, width: width, height: 50))
+          x: body.midX - width / 2, y: body.maxY - 54, width: width, height: 50)
         body.size.height = max(0, body.height - 60)
       }
       let findHeight: CGFloat = 54
     #endif
     var offset = body.minY
-    func row(_ child: BrowserPlatformView, _ height: CGFloat) {
-      child.place(in: CGRect(x: body.minX, y: offset, width: body.width, height: height))
+    func row(_ child: NativeView, _ height: CGFloat) {
+      child.place(x: body.minX, y: offset, width: body.width, height: height)
       offset += height
     }
     #if os(macOS)
@@ -329,7 +313,7 @@ private final class BrowserPageArea: NativeLayoutView {
     page = BrowserPageView(controller: model.controller)
     design = BrowserDesignOverlay(model: model)
     super.init(frame: .zero)
-    for view in [page, design, border] as [BrowserPlatformView] { addSubview(view) }
+    for view in [page, design, border] as [NativeView] { addSubview(view) }
     activity.bind {
       model.agentControl
     } update: { [weak self] in
@@ -346,9 +330,6 @@ private final class BrowserPageArea: NativeLayoutView {
     }
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
   override func arrange(in rect: CGRect) {
     page.place(in: rect)
     design.place(in: rect)
@@ -356,9 +337,8 @@ private final class BrowserPageArea: NativeLayoutView {
     if let banner {
       let size = banner.contentSizeThatFits(width: max(0, rect.width - 32))
       banner.place(
-        in: CGRect(
-          x: floor(rect.midX - size.width / 2), y: max(0, rect.maxY - 16 - size.height),
-          width: size.width, height: size.height))
+        x: floor(rect.midX - size.width / 2), y: max(0, rect.maxY - 16 - size.height),
+        width: size.width, height: size.height)
     }
   }
 }
@@ -426,25 +406,6 @@ struct BrowserKeyCommand {
 }
 
 #if os(macOS)
-  nonisolated final class BrowserMenuItem: NSMenuItem {
-    private let run: @MainActor () -> Void
-
-    @MainActor init(
-      title: String, key: String = "", modifiers: NSEvent.ModifierFlags = .command,
-      action: @escaping @MainActor () -> Void
-    ) {
-      run = action
-      super.init(title: title, action: #selector(invoke), keyEquivalent: key)
-      keyEquivalentModifierMask = modifiers
-      target = self
-    }
-
-    @available(*, unavailable)
-    required init(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
-    @MainActor @objc private func invoke() { if isEnabled { run() } }
-  }
-
   /// The active browser tab's native menu. Other windows keep their own key equivalents.
   public nonisolated final class BrowserTabMenu: NSMenu, NSMenuDelegate {
     private let activeTab: @MainActor () -> BrowserTabController?
@@ -515,18 +476,18 @@ struct BrowserKeyCommand {
 
     @MainActor private func add(_ commands: [BrowserKeyCommand]) {
       for command in commands {
-        let item = BrowserMenuItem(
-          title: command.title, key: command.key, modifiers: command.modifiers
-        ) { [weak self] in
+        let item = NSMenuItem.action(title: command.title, keyEquivalent: command.key) {
+          [weak self] in
           if let tab = self?.tab { command.perform(tab) }
         }
+        item.keyEquivalentModifierMask = command.modifiers
         addItem(item)
       }
     }
 
     @MainActor private func add(_ title: String, action: @escaping (BrowserTabController) -> Void) {
       addItem(
-        BrowserMenuItem(title: title) { [weak self] in
+        NSMenuItem.action(title: title) { [weak self] in
           if let tab = self?.tab { action(tab) }
         })
     }
@@ -547,12 +508,13 @@ struct BrowserKeyCommand {
         let title = command.opensPopup ? "Open" : command.summary
         let label = "\(entry.item.name): \(title.isEmpty ? command.name : title)"
         let shortcut = command.shortcut
-        let key = shortcut.flatMap(BrowserExtensionCommandItems.key) ?? ""
-        let modifiers = shortcut.map(BrowserExtensionCommandItems.modifiers) ?? []
-        addItem(
-          BrowserMenuItem(title: label, key: key, modifiers: modifiers) { [weak self] in
-            self?.tab?.model.runExtensionCommand(command, of: entry.item)
-          })
+        let item = NSMenuItem.action(
+          title: label, keyEquivalent: shortcut.flatMap(BrowserExtensionCommandItems.key) ?? ""
+        ) { [weak self] in
+          self?.tab?.model.runExtensionCommand(command, of: entry.item)
+        }
+        item.keyEquivalentModifierMask = shortcut.map(BrowserExtensionCommandItems.modifiers) ?? []
+        addItem(item)
       }
     }
   }

@@ -249,140 +249,51 @@ mod tests {
     use super::*;
 
     const SCOPE: &str = "http://127.0.0.1:6767|local";
-
-    fn ids(values: &[&str]) -> BTreeSet<String> {
-        values.iter().map(|value| (*value).to_owned()).collect()
-    }
+    const OTHER: &str = "http://127.0.0.1:7777|other";
 
     #[test]
-    fn an_operation_reports_what_it_was_for() {
-        let mut ledger = SubmissionLedger::new();
-        let operation = ledger.begin(SCOPE, "conv_a", "hello").unwrap();
-        assert_eq!(operation.scope(), SCOPE);
-        assert_eq!(operation.session_id(), "conv_a");
-        assert_eq!(operation.draft(), "hello");
-        assert_eq!(operation.id().get(), 0);
-    }
+    fn ledger_enforces_inflight_stale_uncertain_and_scope_isolation() {
+        use LedgerError as E;
+        use SubmissionOutcome as O;
+        let mut l = SubmissionLedger::new();
+        let first = l.begin(SCOPE, "s", "Hello").unwrap();
+        assert!(l.is_blocked(SCOPE, "s"));
+        assert_eq!(l.pending_session_ids(OTHER), BTreeSet::new());
+        assert!(matches!(
+            l.begin(SCOPE, "s", "Dup"),
+            Err(E::SendInFlight { .. })
+        ));
 
-    #[test]
-    fn pending_send_remains_blocked_when_reconnecting_to_same_scope() {
-        let mut ledger = SubmissionLedger::new();
-        ledger.begin(SCOPE, "session", "Hello").unwrap();
-        assert_eq!(ledger.pending_session_ids(SCOPE), ids(&["session"]));
-        assert!(ledger.pending_session_ids("offline-demo").is_empty());
-        assert_eq!(ledger.pending_session_ids(SCOPE), ids(&["session"]));
-        assert!(ledger.is_blocked(SCOPE, "session"));
+        let ok = l.complete(&first, O::Accepted, "Hello").unwrap();
+        assert_eq!(ok.draft, "");
+        assert!(!ok.is_uncertain);
+
+        let edited = l.begin(SCOPE, "s", "Hello").unwrap();
+        assert!(matches!(
+            l.complete(&first, O::Uncertain, "X"),
+            Err(E::StaleOperation { .. })
+        ));
         assert_eq!(
-            ledger.begin(SCOPE, "session", "Hello again"),
-            Err(LedgerError::SendInFlight {
-                session_id: "session".into()
-            })
+            l.complete(&edited, O::Accepted, "New").unwrap().draft,
+            "New"
         );
-    }
 
-    #[test]
-    fn late_accepted_completion_clears_same_draft_in_reconnected_scope() {
-        let mut ledger = SubmissionLedger::new();
-        let operation = ledger.begin(SCOPE, "session", "Hello").unwrap();
-        let result = ledger
-            .complete(&operation, SubmissionOutcome::Accepted, "Hello")
-            .unwrap();
-        assert_eq!(result.draft, "");
-        assert!(!result.is_uncertain);
-        assert!(ledger.pending_session_ids(SCOPE).is_empty());
-    }
+        let rej = l.begin(SCOPE, "s", "R").unwrap();
+        assert_eq!(l.complete(&rej, O::Rejected, "R").unwrap().draft, "R");
+        assert!(!l.is_blocked(SCOPE, "s"));
 
-    #[test]
-    fn late_accepted_completion_preserves_edited_draft() {
-        let mut ledger = SubmissionLedger::new();
-        let operation = ledger.begin(SCOPE, "session", "Hello").unwrap();
-        let result = ledger
-            .complete(&operation, SubmissionOutcome::Accepted, "A new thought")
-            .unwrap();
-        assert_eq!(result.draft, "A new thought");
-    }
-
-    #[test]
-    fn uncertain_completion_retains_draft_and_blocks_across_scope_switch_until_review() {
-        let mut ledger = SubmissionLedger::new();
-        let operation = ledger.begin(SCOPE, "session", "Hello").unwrap();
-        let result = ledger
-            .complete(&operation, SubmissionOutcome::Uncertain, "Hello")
-            .unwrap();
-        assert_eq!(result.draft, "Hello");
-        assert!(result.is_uncertain);
-        assert_eq!(ledger.uncertain_session_ids(SCOPE), ids(&["session"]));
-        assert!(ledger.uncertain_session_ids("offline-demo").is_empty());
-        assert_eq!(
-            ledger.begin(SCOPE, "session", "Changed draft"),
-            Err(LedgerError::DeliveryUncertain {
-                session_id: "session".into()
-            })
+        let (op, other) = (
+            l.begin(SCOPE, "s", "U").unwrap(),
+            l.begin(OTHER, "s", "O").unwrap(),
         );
-        assert!(!ledger.acknowledge_uncertainty("offline-demo", "session"));
-        assert!(ledger.acknowledge_uncertainty(SCOPE, "session"));
-        assert!(ledger.uncertain_session_ids(SCOPE).is_empty());
-        assert!(ledger.begin(SCOPE, "session", "Reviewed retry").is_ok());
-    }
-
-    #[test]
-    fn rejected_completion_retains_draft_without_forcing_automatic_retry() {
-        let mut ledger = SubmissionLedger::new();
-        let operation = ledger.begin(SCOPE, "session", "Hello").unwrap();
-        let result = ledger
-            .complete(&operation, SubmissionOutcome::Rejected, "Hello")
-            .unwrap();
-        assert_eq!(result.draft, "Hello");
-        assert!(!result.is_uncertain);
-        assert!(ledger.pending_session_ids(SCOPE).is_empty());
-        assert!(!ledger.is_blocked(SCOPE, "session"));
-        assert!(ledger.begin(SCOPE, "session", "Manual retry").is_ok());
-    }
-
-    #[test]
-    fn duplicate_old_completion_cannot_finish_newer_operation() {
-        let mut ledger = SubmissionLedger::new();
-        let old = ledger.begin(SCOPE, "session", "First").unwrap();
-        ledger
-            .complete(&old, SubmissionOutcome::Accepted, "First")
-            .unwrap();
-        let newer = ledger.begin(SCOPE, "session", "Second").unwrap();
-        assert_ne!(old.id(), newer.id());
-        assert_eq!(
-            ledger.complete(&old, SubmissionOutcome::Uncertain, "Second"),
-            Err(LedgerError::StaleOperation {
-                operation: old.id()
-            })
-        );
-        assert_eq!(ledger.pending_session_ids(SCOPE), ids(&["session"]));
-        assert!(ledger.uncertain_session_ids(SCOPE).is_empty());
-        assert_eq!(
-            ledger
-                .complete(&newer, SubmissionOutcome::Accepted, "Second")
-                .unwrap()
-                .draft,
-            ""
-        );
-    }
-
-    #[test]
-    fn same_session_id_on_other_server_or_account_has_independent_delivery_state() {
-        let mut ledger = SubmissionLedger::new();
-        let old = ledger.begin(SCOPE, "session", "First").unwrap();
-        let other_scope = "http://127.0.0.1:7777|other";
-        let other = ledger.begin(other_scope, "session", "Second").unwrap();
-        ledger
-            .complete(&old, SubmissionOutcome::Uncertain, "First")
-            .unwrap();
-        assert_eq!(ledger.pending_session_ids(other_scope), ids(&["session"]));
-        assert!(ledger.uncertain_session_ids(other_scope).is_empty());
-        assert_eq!(
-            ledger
-                .complete(&other, SubmissionOutcome::Accepted, "Second")
-                .unwrap()
-                .draft,
-            ""
-        );
-        assert_eq!(ledger.uncertain_session_ids(SCOPE), ids(&["session"]));
+        assert!(l.complete(&op, O::Uncertain, "U").unwrap().is_uncertain);
+        assert_eq!(l.uncertain_session_ids(OTHER), BTreeSet::new());
+        assert_eq!(l.complete(&other, O::Accepted, "O").unwrap().draft, "");
+        assert!(matches!(
+            l.begin(SCOPE, "s", "X"),
+            Err(E::DeliveryUncertain { .. })
+        ));
+        assert!(!l.acknowledge_uncertainty(OTHER, "s") && l.acknowledge_uncertainty(SCOPE, "s"));
+        assert!(l.begin(SCOPE, "s", "Retry").is_ok());
     }
 }

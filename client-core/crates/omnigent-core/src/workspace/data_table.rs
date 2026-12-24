@@ -123,6 +123,7 @@ fn extension(path: &str) -> Option<&str> {
 
 /// Whether `path` is delimited text that opens in the table preview, with a source view.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export(name = "is_workspace_data_table"))]
 pub fn is_data_table_path(path: &str) -> bool {
     extension(path).is_some_and(|extension| {
         extension.eq_ignore_ascii_case("csv") || extension.eq_ignore_ascii_case("tsv")
